@@ -680,6 +680,38 @@ pub(super) struct Aead {
   num_cached: usize,
 }
 
+/// The powers and the accumulator derive from the one-time key, so they clear on drop, as `State`
+/// does. Copies held only in vector registers or compiler spill slots are not cleared.
+impl Drop for Aead {
+  fn drop(&mut self) {
+    let clear = |vector: &mut __m256i| {
+      // SAFETY: a `__m256i` is 32 bytes of plain integer data, like four `u64` words at a lower
+      // alignment, so the exclusive reference is reinterpreted in place.
+      ct::zeroize_words_no_fence(unsafe { &mut *core::ptr::from_mut(vector).cast::<[u64; 4]>() });
+    };
+    for multiplier in [&mut self.r1, &mut self.r2] {
+      clear(&mut multiplier.a);
+      clear(&mut multiplier.a_5);
+    }
+    if let Some(Par4State { poly, spaced, r4 }) = &mut self.acc {
+      for vector in [
+        &mut poly.v0,
+        &mut poly.v1,
+        &mut poly.v2,
+        &mut spaced.v0,
+        &mut spaced.v1,
+        &mut spaced.r1.a,
+        &mut spaced.r1.a_5,
+        &mut r4.a,
+        &mut r4.a_5,
+      ] {
+        clear(vector);
+      }
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+  }
+}
+
 impl Aead {
   /// # Safety
   ///

@@ -20,6 +20,7 @@ use crate::backend::poly1305::{FULL_BLOCK_HIBIT, LIMB_MASK, load_u32_le};
 const RISCV64_PAR4_MIN: u64 = 4096;
 
 #[cfg(any(
+  target_arch = "aarch64",
   all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"),
   all(target_arch = "riscv64", not(feature = "portable-only")),
   all(target_arch = "s390x", not(feature = "portable-only")),
@@ -980,6 +981,94 @@ pub(crate) fn authenticate_aead_short_text_portable(aad: &[u8], ciphertext: &[u8
     key,
     super::AeadByteLengths::from_usize(aad.len(), ciphertext.len()),
   )
+}
+
+/// The first four powers of the clamped key in 26-bit limbs, for the four-block NEON and RVV
+/// AEAD kernels. They derive from the one-time key, so they clear on drop, as the IFMA kernel's
+/// powers and the shared `State` do.
+#[cfg(any(
+  target_arch = "aarch64",
+  all(target_arch = "riscv64", not(feature = "portable-only"))
+))]
+struct Powers {
+  r1: [u32; 5],
+  r2: [u32; 5],
+  r3: [u32; 5],
+  r4: [u32; 5],
+}
+
+#[cfg(any(
+  target_arch = "aarch64",
+  all(target_arch = "riscv64", not(feature = "portable-only"))
+))]
+impl Powers {
+  #[inline(always)]
+  fn new(r1: [u32; 5]) -> Self {
+    let r2 = reduce_unreduced(mul_unreduced(r1, r1));
+    let r3 = reduce_unreduced(mul_unreduced(r2, r1));
+    let r4 = reduce_unreduced(mul_unreduced(r2, r2));
+    Self { r1, r2, r3, r4 }
+  }
+}
+
+#[cfg(any(
+  target_arch = "aarch64",
+  all(target_arch = "riscv64", not(feature = "portable-only"))
+))]
+impl Drop for Powers {
+  fn drop(&mut self) {
+    for power in [&mut self.r1, &mut self.r2, &mut self.r3, &mut self.r4] {
+      ct::zeroize_words_no_fence(power);
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+  }
+}
+
+/// The five unreduced 26-bit columns of `a·b mod 2^130 - 5` for limbs below 2^27.
+///
+/// Each product is below 2^56 and each column below 2^59. The `u128` sums cannot overflow by
+/// their operand types; the narrowing keeps the low word, which holds the whole column.
+#[cfg(any(
+  target_arch = "aarch64",
+  all(target_arch = "riscv64", not(feature = "portable-only"))
+))]
+#[inline(always)]
+fn mul_unreduced(a: [u32; 5], b: [u32; 5]) -> [u64; 5] {
+  let [b0, b1, b2, b3, b4] = b.map(u64::from);
+  let [s1, s2, s3, s4] = [b1, b2, b3, b4].map(|limb| limb.strict_mul(5));
+  let column = |terms: [u64; 5]| {
+    let sum = a.into_iter().zip(terms).fold(0u128, |sum, (left, right)| {
+      sum.strict_add(u128::from(left).strict_mul(u128::from(right)))
+    });
+    debug_assert!(sum <= u128::from(u64::MAX));
+    let [w0, w1, w2, w3, w4, w5, w6, w7, ..] = sum.to_le_bytes();
+    u64::from_le_bytes([w0, w1, w2, w3, w4, w5, w6, w7])
+  };
+  [
+    column([b0, s4, s3, s2, s1]),
+    column([b1, b0, s4, s3, s2]),
+    column([b2, b1, b0, s4, s3]),
+    column([b3, b2, b1, b0, s4]),
+    column([b4, b3, b2, b1, b0]),
+  ]
+}
+
+/// Carry five columns below 2^62 into limbs below 2^26, except limb 1 at most 2^26 plus a carry.
+#[cfg(any(
+  target_arch = "aarch64",
+  all(target_arch = "riscv64", not(feature = "portable-only"))
+))]
+#[inline(always)]
+fn reduce_unreduced(d: [u64; 5]) -> [u32; 5] {
+  let mask = u64::from(LIMB_MASK);
+  let [d0, d1, d2, d3, d4] = d;
+  let d1 = d1.wrapping_add(d0 >> 26);
+  let d2 = d2.wrapping_add(d1 >> 26);
+  let d3 = d3.wrapping_add(d2 >> 26);
+  let d4 = d4.wrapping_add(d3 >> 26);
+  let h0 = (d0 & mask).wrapping_add((d4 >> 26).strict_mul(5));
+  let h1 = (d1 & mask).wrapping_add(h0 >> 26);
+  [h0 & mask, h1, d2 & mask, d3 & mask, d4 & mask].map(low_u32)
 }
 
 #[cfg(target_arch = "aarch64")]

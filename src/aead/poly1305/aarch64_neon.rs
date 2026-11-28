@@ -2,7 +2,9 @@ use core::arch::aarch64::{
   uint32x4_t, uint64x2_t, vaddq_u64, vaddvq_u64, vcombine_u32, vcreate_u32, vget_high_u32, vget_low_u32, vmull_u32,
 };
 
-use super::{FULL_BLOCK_HIBIT, LIMB_MASK, State, compute_block_aarch64_neon, load_u32_le};
+use super::{
+  FULL_BLOCK_HIBIT, LIMB_MASK, Powers, State, compute_block_aarch64_neon, load_u32_le, mul_unreduced, reduce_unreduced,
+};
 use crate::{aead::AeadByteLengths, traits::ct};
 
 define_target_feature_forwarder! {
@@ -11,24 +13,6 @@ define_target_feature_forwarder! {
     outer_safety = "backend selection guarantees NEON is available before this wrapper is chosen.";
     inner_safety = "this wrapper enables NEON before calling the shared NEON body.";
     call = compute_block_aarch64_neon(state, block, partial);
-  }
-}
-
-#[derive(Clone, Copy)]
-struct Powers {
-  r1: [u32; 5],
-  r2: [u32; 5],
-  r3: [u32; 5],
-  r4: [u32; 5],
-}
-
-impl Powers {
-  #[inline(always)]
-  fn new(r1: [u32; 5]) -> Self {
-    let r2 = mul_mod(r1, r1);
-    let r3 = mul_mod(r2, r1);
-    let r4 = mul_mod(r2, r2);
-    Self { r1, r2, r3, r4 }
   }
 }
 
@@ -320,80 +304,4 @@ unsafe fn accumulate_mul(lo: &mut uint64x2_t, hi: &mut uint64x2_t, x: uint32x4_t
     *lo = vaddq_u64(*lo, vmull_u32(vget_low_u32(x), vget_low_u32(y)));
     *hi = vaddq_u64(*hi, vmull_u32(vget_high_u32(x), vget_high_u32(y)));
   }
-}
-
-#[inline(always)]
-fn mul_mod(a: [u32; 5], b: [u32; 5]) -> [u32; 5] {
-  reduce_unreduced(mul_unreduced(a, b))
-}
-
-#[inline(always)]
-fn mul_unreduced(a: [u32; 5], b: [u32; 5]) -> [u64; 5] {
-  let b0 = u64::from(b[0]);
-  let b1 = u64::from(b[1]);
-  let b2 = u64::from(b[2]);
-  let b3 = u64::from(b[3]);
-  let b4 = u64::from(b[4]);
-  let b1_5 = b1.strict_mul(5);
-  let b2_5 = b2.strict_mul(5);
-  let b3_5 = b3.strict_mul(5);
-  let b4_5 = b4.strict_mul(5);
-
-  [
-    scalar_dot5(a, [b0, b4_5, b3_5, b2_5, b1_5]),
-    scalar_dot5(a, [b1, b0, b4_5, b3_5, b2_5]),
-    scalar_dot5(a, [b2, b1, b0, b4_5, b3_5]),
-    scalar_dot5(a, [b3, b2, b1, b0, b4_5]),
-    scalar_dot5(a, [b4, b3, b2, b1, b0]),
-  ]
-}
-
-#[inline(always)]
-fn scalar_dot5(a: [u32; 5], b: [u64; 5]) -> u64 {
-  let sum = u128::from(a[0])
-    .strict_mul(u128::from(b[0]))
-    .strict_add(u128::from(a[1]).strict_mul(u128::from(b[1])))
-    .strict_add(u128::from(a[2]).strict_mul(u128::from(b[2])))
-    .strict_add(u128::from(a[3]).strict_mul(u128::from(b[3])))
-    .strict_add(u128::from(a[4]).strict_mul(u128::from(b[4])));
-  debug_assert!(sum <= u128::from(u64::MAX));
-
-  let [b0, b1, b2, b3, b4, b5, b6, b7, _, _, _, _, _, _, _, _] = sum.to_le_bytes();
-  u64::from_le_bytes([b0, b1, b2, b3, b4, b5, b6, b7])
-}
-
-#[inline(always)]
-fn narrow_limb(value: u64) -> u32 {
-  debug_assert_eq!(value >> u32::BITS, 0);
-  let [b0, b1, b2, b3, _, _, _, _] = value.to_le_bytes();
-  u32::from_le_bytes([b0, b1, b2, b3])
-}
-
-#[inline(always)]
-fn reduce_unreduced(mut d: [u64; 5]) -> [u32; 5] {
-  let mut c = d[0] >> 26;
-  let mut h0 = d[0] & u64::from(LIMB_MASK);
-  d[1] = d[1].wrapping_add(c);
-
-  c = d[1] >> 26;
-  let h1_base = d[1] & u64::from(LIMB_MASK);
-  d[2] = d[2].wrapping_add(c);
-
-  c = d[2] >> 26;
-  let h2 = narrow_limb(d[2] & u64::from(LIMB_MASK));
-  d[3] = d[3].wrapping_add(c);
-
-  c = d[3] >> 26;
-  let h3 = narrow_limb(d[3] & u64::from(LIMB_MASK));
-  d[4] = d[4].wrapping_add(c);
-
-  c = d[4] >> 26;
-  let h4 = narrow_limb(d[4] & u64::from(LIMB_MASK));
-  h0 = h0.wrapping_add(c.strict_mul(5));
-
-  c = h0 >> 26;
-  h0 &= u64::from(LIMB_MASK);
-  let h1 = h1_base.wrapping_add(c);
-
-  [narrow_limb(h0), narrow_limb(h1), h2, h3, h4]
 }

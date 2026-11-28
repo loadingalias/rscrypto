@@ -1,6 +1,9 @@
 use core::simd::{num::SimdUint, u32x4, u64x2, u64x4};
 
-use super::{FULL_BLOCK_HIBIT, LIMB_MASK, State, compute_block_scalar_reduction, load_u32_le};
+use super::{
+  FULL_BLOCK_HIBIT, LIMB_MASK, Powers, State, compute_block_scalar_reduction, load_u32_le, mul_unreduced,
+  reduce_unreduced,
+};
 use crate::{aead::AeadByteLengths, traits::ct};
 
 #[inline]
@@ -40,24 +43,6 @@ unsafe fn sum4_mul(lhs: [u32; 4], rhs: [u32; 4]) -> u64 {
   let sum = wrapping_add2(prod_lo, prod_hi);
   let lanes = sum.to_array();
   lanes[0].wrapping_add(lanes[1])
-}
-
-#[derive(Clone, Copy)]
-struct Powers {
-  r1: [u32; 5],
-  r2: [u32; 5],
-  r3: [u32; 5],
-  r4: [u32; 5],
-}
-
-impl Powers {
-  #[inline(always)]
-  fn new(r1: [u32; 5]) -> Self {
-    let r2 = mul_mod(r1, r1);
-    let r3 = mul_mod(r2, r1);
-    let r4 = mul_mod(r2, r2);
-    Self { r1, r2, r3, r4 }
-  }
 }
 
 /// The RVV four-block Poly1305 state of one AEAD message, fed segment by segment.
@@ -434,71 +419,4 @@ fn dot5_sum(x: [u32x4; 5], y: [u32x4; 5]) -> u64 {
     .wrapping_add(lanes[1])
     .wrapping_add(lanes[2])
     .wrapping_add(lanes[3])
-}
-
-#[inline(always)]
-fn mul_mod(a: [u32; 5], b: [u32; 5]) -> [u32; 5] {
-  reduce_unreduced(mul_unreduced(a, b))
-}
-
-#[inline(always)]
-fn mul_unreduced(a: [u32; 5], b: [u32; 5]) -> [u64; 5] {
-  let b1_5 = b[1].wrapping_mul(5);
-  let b2_5 = b[2].wrapping_mul(5);
-  let b3_5 = b[3].wrapping_mul(5);
-  let b4_5 = b[4].wrapping_mul(5);
-
-  [
-    mul5_sum(a, [b[0], b4_5, b3_5, b2_5, b1_5]),
-    mul5_sum(a, [b[1], b[0], b4_5, b3_5, b2_5]),
-    mul5_sum(a, [b[2], b[1], b[0], b4_5, b3_5]),
-    mul5_sum(a, [b[3], b[2], b[1], b[0], b4_5]),
-    mul5_sum(a, [b[4], b[3], b[2], b[1], b[0]]),
-  ]
-}
-
-#[inline(always)]
-fn mul5_sum(a: [u32; 5], b: [u32; 5]) -> u64 {
-  let mut sum = 0u64;
-  let mut index = 0usize;
-  while index < 5 {
-    sum = sum.wrapping_add(u64::from(a[index]).wrapping_mul(u64::from(b[index])));
-    index = index.strict_add(1);
-  }
-  sum
-}
-
-#[inline(always)]
-fn reduce_unreduced(mut d: [u64; 5]) -> [u32; 5] {
-  let mut c = d[0] >> 26;
-  let mut h0 = d[0] & u64::from(LIMB_MASK);
-  d[1] = d[1].wrapping_add(c);
-
-  c = d[1] >> 26;
-  let h1_base = d[1] & u64::from(LIMB_MASK);
-  d[2] = d[2].wrapping_add(c);
-
-  c = d[2] >> 26;
-  let h2 = low_u32(d[2]) & LIMB_MASK;
-  d[3] = d[3].wrapping_add(c);
-
-  c = d[3] >> 26;
-  let h3 = low_u32(d[3]) & LIMB_MASK;
-  d[4] = d[4].wrapping_add(c);
-
-  c = d[4] >> 26;
-  let h4 = low_u32(d[4]) & LIMB_MASK;
-  h0 = h0.wrapping_add(c.wrapping_mul(5));
-
-  c = h0 >> 26;
-  h0 &= u64::from(LIMB_MASK);
-  let h1 = h1_base.wrapping_add(c);
-
-  [low_u32(h0), low_u32(h1), h2, h3, h4]
-}
-
-#[inline(always)]
-fn low_u32(value: u64) -> u32 {
-  let bytes = value.to_le_bytes();
-  u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
 }
