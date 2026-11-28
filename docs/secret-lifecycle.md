@@ -35,12 +35,13 @@ by-value keys, native fallbacks, plain-array unwind, returned outputs and
 compiler/register/spill copies remain separate limitations.
 
 On AArch64, `with_data_independent_timing` passes the result of each scope through a compiler
-barrier, so the result gets its own stack slot inside the call. When a scope returns a secret by
-value, that slot is one more copy that nothing clears. ML-KEM encapsulation and decapsulation,
-X-Wing encapsulation, and the HPKE `*_in`, single-shot `seal`, and single-shot `open` forms write
-their results in place, so their scopes return no secret. The by-value HPKE `setup` of both roles
-still returns its context through the barrier, and so does each other scope that returns a key or
-a shared secret by value. The residue boards have no DIT, so no residue run measures this path.
+barrier, so the result gets its own stack slot inside the call. The scope reads the result into its
+return place, then clears the slot with volatile stores before it restores DIT. ML-KEM key
+generation, preparation, encapsulation, and decapsulation, X-Wing encapsulation, and the HPKE
+`*_in`, single-shot `seal`, and single-shot `open` forms write their results in place, so their
+scopes return no secret and the slot costs no stack. A by-value result, such as the context of the
+by-value HPKE `setup`, still passes through the slot, and its return place is the moved owner. The
+residue boards have no DIT, so no residue run measures this path.
 
 The Bao decoder clears its fixed input buffer on returned errors and on drop.
 A caught reader panic permanently disables decoding; the buffer is cleared

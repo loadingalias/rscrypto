@@ -513,12 +513,16 @@ macro_rules! define_mlkem_prepared_keys {
           return Err(MlKemError::InvalidDecapsulationKey);
         }
         // A rejected key never leaves this function, and its owner clears it on drop.
-        let mut key = $decapsulation_key([0; $dk_bytes]);
-        key.0.copy_from_slice(bytes);
-        let arithmetic = operations::validate_and_prepare_decapsulation_key::<$k, $dk_pke_bytes, $ek_bytes, $dk_bytes>(
-          key.as_bytes(),
+        let mut prepared = Self {
+          key: $decapsulation_key([0; $dk_bytes]),
+          arithmetic: operations::PreparedDecapsulationArithmetic::zeroed(),
+        };
+        prepared.key.0.copy_from_slice(bytes);
+        operations::validate_and_prepare_decapsulation_key_into::<$k, $dk_pke_bytes, $ek_bytes, $dk_bytes>(
+          prepared.key.as_bytes(),
+          &mut prepared.arithmetic,
         )?;
-        Ok(Self { key, arithmetic })
+        Ok(prepared)
       }
 
       /// Return the validated decapsulation key.
@@ -562,21 +566,22 @@ macro_rules! define_mlkem_prepared_keys {
     impl From<$decapsulation_key> for $prepared_decapsulation_key {
       #[inline]
       fn from(key: $decapsulation_key) -> Self {
-        let arithmetic =
-          operations::prepare_decapsulation_key::<$k, $dk_pke_bytes, $ek_bytes, $dk_bytes>(key.as_bytes());
-        Self { key, arithmetic }
+        let mut prepared = Self {
+          key,
+          arithmetic: operations::PreparedDecapsulationArithmetic::zeroed(),
+        };
+        operations::prepare_decapsulation_key_into::<$k, $dk_pke_bytes, $ek_bytes, $dk_bytes>(
+          prepared.key.as_bytes(),
+          &mut prepared.arithmetic,
+        );
+        prepared
       }
     }
 
     impl From<&$decapsulation_key> for $prepared_decapsulation_key {
       #[inline]
       fn from(key: &$decapsulation_key) -> Self {
-        let arithmetic =
-          operations::prepare_decapsulation_key::<$k, $dk_pke_bytes, $ek_bytes, $dk_bytes>(key.as_bytes());
-        Self {
-          key: key.duplicate_secret(),
-          arithmetic,
-        }
+        Self::from(key.duplicate_secret())
       }
     }
 
@@ -703,7 +708,6 @@ macro_rules! impl_mlkem_profile_ops {
     $dv:expr,
     $poly_du_bytes:expr,
     $poly_dv_bytes:expr,
-    $keygen:path,
     $encapsulate_prepared:path,
     $decapsulate_prepared:path,
     $arc:literal,
@@ -994,8 +998,14 @@ macro_rules! impl_mlkem_profile_ops {
       /// FIPS 203 ML-KEM.KeyGen_internal from a `d || z` seed. Its output passes
       /// both input checks, because it encodes reduced coefficients and stores `H(ek)`.
       fn keypair_from_seed(seed: &[u8; ML_KEM_KEY_GENERATION_RANDOM_SIZE]) -> ($encapsulation_key, $decapsulation_key) {
-        let (ek, dk) = $keygen(seed);
-        ($encapsulation_key(ek), $decapsulation_key(dk))
+        let mut encapsulation_key = $encapsulation_key([0; $ek_bytes]);
+        let mut decapsulation_key = $decapsulation_key([0; $dk_bytes]);
+        operations::keygen_into::<$k, $k_u8, $eta1_random_bytes, $dk_pke_bytes, $ek_bytes, $dk_bytes>(
+          seed,
+          &mut encapsulation_key.0,
+          &mut decapsulation_key.0,
+        );
+        (encapsulation_key, decapsulation_key)
       }
 
       /// Like [`Self::keypair_from_seed`], with the decapsulation key generated
@@ -1215,8 +1225,7 @@ macro_rules! impl_mlkem_profile_ops {
       ) -> Result<(Self::EncapsulationKey, Self::DecapsulationKey), Self::KeyGenerationError> {
         let mut random = ZeroizingBytes::<{ Self::KEY_GENERATION_RANDOM_SIZE }>::zeroed();
         fill_random(random.as_mut_array())?;
-        let (ek, dk) = $keygen(random.as_array());
-        Ok(($encapsulation_key(ek), $decapsulation_key(dk)))
+        Ok(Self::keypair_from_seed(random.as_array()))
       }
 
       fn encapsulate(
@@ -1404,7 +1413,6 @@ impl_mlkem_profile_ops!(
   4,
   320,
   128,
-  operations::keygen::<2, 2, 192, 768, 800, 1632>,
   operations::encapsulate_prepared_512,
   operations::decapsulate_prepared_512,
   1,
@@ -1431,7 +1439,6 @@ impl_mlkem_profile_ops!(
   4,
   320,
   128,
-  operations::keygen::<3, 3, 128, 1152, 1184, 2400>,
   operations::encapsulate_prepared_768,
   operations::decapsulate_prepared_768,
   2,
@@ -1506,7 +1513,6 @@ impl_mlkem_profile_ops!(
   5,
   352,
   160,
-  operations::keygen_1024,
   operations::encapsulate_prepared_1024,
   operations::decapsulate_prepared_1024,
   3,

@@ -353,25 +353,8 @@ pub(super) fn validate_and_prepare_encapsulation_key_into<const K: usize, const 
   }
 }
 
-/// The prepared arithmetic of a decapsulation key that passed the hash check.
-pub(super) fn prepare_decapsulation_key<
-  const K: usize,
-  const DK_PKE_BYTES: usize,
-  const EK_BYTES: usize,
-  const DK_BYTES: usize,
->(
-  dk: &[u8; DK_BYTES],
-) -> PreparedDecapsulationArithmetic<K> {
-  crate::traits::ct::with_data_independent_timing(|| {
-    let mut arithmetic = PreparedDecapsulationArithmetic::zeroed();
-    write_prepared_decapsulation_key::<K, DK_PKE_BYTES, EK_BYTES, DK_BYTES>(dk, &mut arithmetic);
-    arithmetic
-  })
-}
-
 /// Write the prepared arithmetic of a decapsulation key that passed the hash
 /// check into `out` without moving secret state.
-#[cfg(feature = "alloc")]
 pub(super) fn prepare_decapsulation_key_into<
   const K: usize,
   const DK_PKE_BYTES: usize,
@@ -384,21 +367,6 @@ pub(super) fn prepare_decapsulation_key_into<
   crate::traits::ct::with_data_independent_timing(|| {
     write_prepared_decapsulation_key::<K, DK_PKE_BYTES, EK_BYTES, DK_BYTES>(dk, out);
   });
-}
-
-pub(super) fn validate_and_prepare_decapsulation_key<
-  const K: usize,
-  const DK_PKE_BYTES: usize,
-  const EK_BYTES: usize,
-  const DK_BYTES: usize,
->(
-  dk: &[u8; DK_BYTES],
-) -> Result<PreparedDecapsulationArithmetic<K>, MlKemError> {
-  crate::traits::ct::with_data_independent_timing(|| {
-    let mut arithmetic = PreparedDecapsulationArithmetic::zeroed();
-    validate_and_prepare_decapsulation_key_into::<K, DK_PKE_BYTES, EK_BYTES, DK_BYTES>(dk, &mut arithmetic)?;
-    Ok(arithmetic)
-  })
 }
 
 /// Validate `dk` and write its prepared arithmetic into `out` without moving
@@ -501,24 +469,6 @@ fn prepare_decapsulation_key_slice_into<const K: usize, const DK_PKE_BYTES: usiz
     let start = i.strict_mul(POLY_BYTES);
     byte_decode::<12>(&dk_pke[start..start.strict_add(POLY_BYTES)], poly);
   }
-}
-
-pub(super) fn keygen<
-  const K: usize,
-  const K_U8: u8,
-  const ETA1_RANDOM_BYTES: usize,
-  const DK_PKE_BYTES: usize,
-  const EK_BYTES: usize,
-  const DK_BYTES: usize,
->(
-  random: &[u8; 64],
-) -> ([u8; EK_BYTES], [u8; DK_BYTES]) {
-  crate::traits::ct::with_data_independent_timing(|| {
-    let mut ek = [0u8; EK_BYTES];
-    let mut dk = [0u8; DK_BYTES];
-    keygen_into::<K, K_U8, ETA1_RANDOM_BYTES, DK_PKE_BYTES, EK_BYTES, DK_BYTES>(random, &mut ek, &mut dk);
-    (ek, dk)
-  })
 }
 
 /// Generate a keypair directly into `ek` and `dk`, so no secret key bytes are
@@ -757,32 +707,12 @@ pub(super) fn encapsulate_prepared_1024(
   });
 }
 
-/// Return K' when the re-encryption matched and the implicit-rejection key
-/// otherwise (FIPS 203 ML-KEM.Decaps_internal, steps 9-10).
-#[inline(always)]
-fn select_shared_secret(
-  k_prime: &[u8; SHARED_SECRET_BYTES],
-  k_bar: &[u8; SHARED_SECRET_BYTES],
-  match_mask: u8,
-) -> [u8; SHARED_SECRET_BYTES] {
-  // SECURITY: riscv64 LLVM lowered this masked selection to a branch on the
-  // ciphertext comparison. Keep the mask opaque so the selection stays bitwise;
-  // binary CT evidence is still required.
-  let match_mask = core::hint::black_box(match_mask);
-  let reject_mask = !match_mask;
-  let mut shared = [0u8; SHARED_SECRET_BYTES];
-  for ((out, &accepted), &rejected) in shared.iter_mut().zip(k_prime).zip(k_bar) {
-    *out = (accepted & match_mask) | (rejected & reject_mask);
-  }
-  shared
-}
-
 /// FIPS 203 ML-KEM.Decaps_internal after K-PKE.Decrypt, written into `shared`.
 ///
 /// `decrypt` returns `m'`, and `(K', r') = G(m' || h)` with the `h` of `dk` at
 /// `h_start`. `compare(m', r')` returns `0xff` when the re-encryption equals `c`.
 /// `shared` receives K' on a match and the implicit-rejection key `J(z, c)`
-/// otherwise. The DIT scope returns no secret.
+/// otherwise (steps 9-10). The DIT scope returns no secret.
 fn decapsulate_with<const CT_BYTES: usize>(
   dk: &[u8],
   h_start: usize,
@@ -808,7 +738,13 @@ fn decapsulate_with<const CT_BYTES: usize>(
 
     let mut k_bar = j(z, c);
     let mut match_mask = compare(&m_prime, r_prime);
-    *shared = select_shared_secret(k_prime, &k_bar, match_mask);
+    // SECURITY: riscv64 LLVM lowered this masked selection to a branch on the
+    // ciphertext comparison. Keep the mask opaque so the selection stays bitwise;
+    // binary CT evidence is still required.
+    let accept_mask = core::hint::black_box(match_mask);
+    for ((out, &accepted), &rejected) in shared.iter_mut().zip(k_prime).zip(&k_bar) {
+      *out = (accepted & accept_mask) | (rejected & !accept_mask);
+    }
 
     ct::zeroize(&mut m_prime);
     ct::zeroize(&mut input);
@@ -1083,11 +1019,6 @@ fn keygen_encode_into<const K: usize, const DK_PKE_BYTES: usize, const EK_BYTES:
     let start = i.strict_mul(POLY_BYTES);
     byte_encode::<12>(poly, &mut dk_pke[start..start.strict_add(POLY_BYTES)]);
   }
-}
-
-#[inline]
-pub(super) fn keygen_1024(random: &[u8; 64]) -> ([u8; 1568], [u8; 3168]) {
-  crate::traits::ct::with_data_independent_timing(|| keygen::<4, 4, 128, 1536, 1568, 3168>(random))
 }
 
 fn pke_encrypt<
@@ -9406,6 +9337,22 @@ mod tests {
   /// frequency attacks on the inverse NTT construct.
   type Keygen<const EK_BYTES: usize, const DK_BYTES: usize> = fn(&[u8; 64]) -> ([u8; EK_BYTES], [u8; DK_BYTES]);
 
+  fn keygen<
+    const K: usize,
+    const K_U8: u8,
+    const ETA1_RANDOM_BYTES: usize,
+    const DK_PKE_BYTES: usize,
+    const EK_BYTES: usize,
+    const DK_BYTES: usize,
+  >(
+    random: &[u8; 64],
+  ) -> ([u8; EK_BYTES], [u8; DK_BYTES]) {
+    let mut ek = [0u8; EK_BYTES];
+    let mut dk = [0u8; DK_BYTES];
+    keygen_into::<K, K_U8, ETA1_RANDOM_BYTES, DK_PKE_BYTES, EK_BYTES, DK_BYTES>(random, &mut ek, &mut dk);
+    (ek, dk)
+  }
+
   fn assert_masked_decryption_matches<
     const K: usize,
     const ETA1_RANDOM_BYTES: usize,
@@ -9424,8 +9371,9 @@ mod tests {
     for seed in 0u8..4 {
       let random = core::array::from_fn(|i| test_low_byte(i.strict_mul(37).strict_add(usize::from(seed))));
       let (ek, dk) = keygen(&random);
-      let prepared =
-        validate_and_prepare_decapsulation_key::<K, DK_PKE_BYTES, EK_BYTES, DK_BYTES>(&dk).expect("valid key");
+      let mut prepared = PreparedDecapsulationArithmetic::zeroed();
+      validate_and_prepare_decapsulation_key_into::<K, DK_PKE_BYTES, EK_BYTES, DK_BYTES>(&dk, &mut prepared)
+        .expect("valid key");
       let nonzero = prepared
         .mask
         .hat

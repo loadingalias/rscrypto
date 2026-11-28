@@ -251,6 +251,35 @@ pub(crate) fn zeroize_no_fence(buf: &mut [u8]) {
   }
 }
 
+/// Volatile-zero bytes that need not be initialized, then emit a compiler fence.
+///
+/// Clears storage that a value has moved out of, or an output slot, without reading it.
+#[cfg(any(
+  all(target_arch = "aarch64", not(miri)),
+  feature = "aes-gcm",
+  feature = "aes-gcm-siv",
+  feature = "aes-siv",
+  feature = "chacha20poly1305",
+  feature = "xchacha20poly1305",
+  feature = "aegis256",
+  feature = "ascon-aead"
+))]
+#[inline]
+pub(crate) fn zeroize_uninit(buf: &mut [core::mem::MaybeUninit<u8>]) {
+  // SAFETY: `MaybeUninit<u64>` accepts every byte pattern, including uninitialized bytes.
+  // The three regions are disjoint parts of the same exclusively borrowed slice.
+  let (prefix, words, suffix) = unsafe { buf.align_to_mut::<core::mem::MaybeUninit<u64>>() };
+  for byte in prefix.iter_mut().chain(suffix) {
+    // SAFETY: an exclusive `MaybeUninit` slot is writable in any prior state; the store reads nothing.
+    unsafe { core::ptr::write_volatile(byte.as_mut_ptr(), 0) };
+  }
+  for word in words {
+    // SAFETY: as for the bytes, and `align_to_mut` aligned the word.
+    unsafe { core::ptr::write_volatile(word.as_mut_ptr(), 0) };
+  }
+  core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+}
+
 /// Overwrite a byte slice with zeros using volatile writes.
 ///
 /// The compiler cannot elide these writes, ensuring sensitive data
@@ -428,6 +457,8 @@ pub(crate) fn zeroize_words<T: WordZero>(words: &mut [T]) {
 ///
 /// Compiler barriers keep the work of `f` between the two DIT writes. `f` reads
 /// its captures after DIT is set, and its result is complete before DIT is restored.
+/// On AArch64 the result barrier gives the result its own stack slot. The scope
+/// moves the result out of that slot and clears the slot before DIT is restored.
 ///
 /// The previous state is restored when `f` returns or unwinds. On other
 /// architectures, on cores without `FEAT_DIT`, and under Miri, this calls `f`
@@ -448,9 +479,13 @@ pub(crate) fn zeroize_words<T: WordZero>(words: &mut [T]) {
 pub fn with_data_independent_timing<R>(mut f: impl FnOnce() -> R) -> R {
   let _dit = DataIndependentTiming::enter();
   DataIndependentTiming::barrier(&mut f);
-  let mut result = f();
+  let mut result = core::mem::MaybeUninit::new(f());
   DataIndependentTiming::barrier(&mut result);
-  result
+  // The guard clears the slot after the read below moves the result into the return
+  // place, and before `_dit` drops. A local between the two would be one more copy.
+  let slot = core::mem::DropGuard::new(&mut result, DataIndependentTiming::clear);
+  // SAFETY: the slot holds the value that `f` returned, and only the guard touches it after this read.
+  unsafe { slot.assume_init_read() }
 }
 
 /// Holds `PSTATE.DIT` set on AArch64 and restores the previous state when dropped.
@@ -477,6 +512,19 @@ impl DataIndependentTiming {
     }
     #[cfg(not(all(target_arch = "aarch64", not(miri))))]
     let _ = value;
+  }
+
+  /// Clear the stack slot that [`Self::barrier`] gave a result, after the result moved out.
+  #[inline(always)]
+  fn clear<T>(slot: &mut core::mem::MaybeUninit<T>) {
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
+    // SAFETY: the slot spans `size_of::<T>()` exclusively borrowed bytes, and
+    // `MaybeUninit<u8>` has no validity requirement.
+    zeroize_uninit(unsafe {
+      core::slice::from_raw_parts_mut(core::ptr::from_mut(slot).cast(), core::mem::size_of::<T>())
+    });
+    #[cfg(not(all(target_arch = "aarch64", not(miri))))]
+    let _ = slot;
   }
 
   /// Set `PSTATE.DIT` where `FEAT_DIT` exists; a no-op elsewhere.

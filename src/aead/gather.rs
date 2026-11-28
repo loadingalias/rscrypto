@@ -645,7 +645,7 @@ pub(super) fn fused<'input, 'output, const BLOCK: usize, const UNIT: usize, Stat
 impl Drop for Output<'_> {
   fn drop(&mut self) {
     if !self.complete {
-      crate::traits::aead::clear_gather_output(self.storage);
+      crate::traits::ct::zeroize_uninit(self.storage);
     }
   }
 }

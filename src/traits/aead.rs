@@ -392,17 +392,6 @@ pub trait AeadGather: Aead {
   }
 }
 
-/// Initialize and clear every writable output slot without reading its old value.
-#[inline]
-pub(crate) fn clear_gather_output(output: &mut [MaybeUninit<u8>]) {
-  for byte in output {
-    // SAFETY: an exclusive MaybeUninit<u8> slot is writable regardless of its
-    // prior initialization state. This store initializes it without reading it.
-    unsafe { core::ptr::write_volatile(byte.as_mut_ptr(), 0) };
-  }
-  core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-}
-
 struct InitializedGatherOutput<'a> {
   storage: &'a mut [MaybeUninit<u8>],
   complete: bool,
@@ -411,7 +400,7 @@ struct InitializedGatherOutput<'a> {
 impl Drop for InitializedGatherOutput<'_> {
   fn drop(&mut self) {
     if !self.complete {
-      clear_gather_output(self.storage);
+      super::ct::zeroize_uninit(self.storage);
     }
   }
 }
