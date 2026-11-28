@@ -31,99 +31,14 @@ use core::{
   hash::{Hash, Hasher},
 };
 
-#[cfg(any(
-  not(any(
-    all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      not(feature = "portable-only")
-    ),
-    all(
-      target_arch = "x86_64",
-      any(target_os = "linux", target_os = "windows"),
-      not(feature = "portable-only")
-    )
-  )),
-  miri,
-  test
-))]
-use crate::auth::curve25519_edwards;
-#[cfg(any(
-  not(any(
-    all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      not(feature = "portable-only")
-    ),
-    all(
-      target_arch = "x86_64",
-      any(target_os = "linux", target_os = "windows"),
-      not(feature = "portable-only")
-    )
-  )),
-  miri,
-  test
-))]
-use crate::backend::curve25519::FieldElement;
 use crate::{SecretBytes, secret::ZeroizingBytes, traits::ct};
 
 const POINT_LENGTH: usize = 32;
-#[cfg(any(
-  not(any(
-    all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      not(feature = "portable-only")
-    ),
-    all(
-      target_arch = "x86_64",
-      any(target_os = "linux", target_os = "windows"),
-      not(feature = "portable-only")
-    )
-  )),
-  miri,
-  test
-))]
-const RADIX_BITS: u32 = 51;
-#[cfg(any(
-  not(any(
-    all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      not(feature = "portable-only")
-    ),
-    all(
-      target_arch = "x86_64",
-      any(target_os = "linux", target_os = "windows"),
-      not(feature = "portable-only")
-    )
-  )),
-  miri,
-  test
-))]
-const MASK51: u64 = (1u64 << RADIX_BITS) - 1;
 const BASEPOINT_BYTES: [u8; POINT_LENGTH] = {
   let mut bytes = [0u8; POINT_LENGTH];
   bytes[0] = 9;
   bytes
 };
-#[cfg(any(
-  not(any(
-    all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      not(feature = "portable-only")
-    ),
-    all(
-      target_arch = "x86_64",
-      any(target_os = "linux", target_os = "windows"),
-      not(feature = "portable-only")
-    )
-  )),
-  miri,
-  test
-))]
-const A24: FieldElement = FieldElement::from_small(121665);
 
 #[cfg(all(
   target_arch = "aarch64",
@@ -132,6 +47,24 @@ const A24: FieldElement = FieldElement::from_small(121665);
   not(miri)
 ))]
 mod aarch64_asm;
+#[cfg(any(
+  test,
+  not(any(
+    all(
+      target_arch = "aarch64",
+      any(target_os = "macos", target_os = "linux"),
+      not(feature = "portable-only"),
+      not(miri)
+    ),
+    all(
+      target_arch = "x86_64",
+      any(target_os = "linux", target_os = "windows"),
+      not(feature = "portable-only"),
+      not(miri)
+    )
+  ))
+))]
+mod portable;
 #[cfg(all(
   target_arch = "x86_64",
   any(target_os = "linux", target_os = "windows"),
@@ -140,20 +73,37 @@ mod aarch64_asm;
 ))]
 mod x86_64_asm;
 
+// The selected backend: each provides `x25519(scalar, point)` and `x25519_base(scalar)`
+// on the encoded bytes, with RFC 7748 clamping and u-coordinate decoding.
 #[cfg(all(
   target_arch = "aarch64",
   any(target_os = "macos", target_os = "linux"),
   not(feature = "portable-only"),
   not(miri)
 ))]
-use aarch64_asm as platform_asm;
+use aarch64_asm as backend;
+#[cfg(not(any(
+  all(
+    target_arch = "aarch64",
+    any(target_os = "macos", target_os = "linux"),
+    not(feature = "portable-only"),
+    not(miri)
+  ),
+  all(
+    target_arch = "x86_64",
+    any(target_os = "linux", target_os = "windows"),
+    not(feature = "portable-only"),
+    not(miri)
+  )
+)))]
+use portable as backend;
 #[cfg(all(
   target_arch = "x86_64",
   any(target_os = "linux", target_os = "windows"),
   not(feature = "portable-only"),
   not(miri)
 ))]
-use x86_64_asm as platform_asm;
+use x86_64_asm as backend;
 
 define_unit_error! {
   /// X25519 key agreement failed because the derived secret was all-zero.
@@ -261,43 +211,7 @@ impl X25519SecretKey {
   /// Derive the matching public key.
   #[must_use]
   pub fn public_key(&self) -> X25519PublicKey {
-    crate::traits::ct::with_data_independent_timing(|| {
-      #[cfg(any(
-        all(
-          target_arch = "aarch64",
-          any(target_os = "macos", target_os = "linux"),
-          not(feature = "portable-only"),
-          not(miri)
-        ),
-        all(
-          target_arch = "x86_64",
-          any(target_os = "linux", target_os = "windows"),
-          not(feature = "portable-only"),
-          not(miri)
-        )
-      ))]
-      {
-        X25519PublicKey::from_bytes(platform_asm::x25519_base(&self.0))
-      }
-
-      #[cfg(not(any(
-        all(
-          target_arch = "aarch64",
-          any(target_os = "macos", target_os = "linux"),
-          not(feature = "portable-only"),
-          not(miri)
-        ),
-        all(
-          target_arch = "x86_64",
-          any(target_os = "linux", target_os = "windows"),
-          not(feature = "portable-only"),
-          not(miri)
-        )
-      )))]
-      {
-        self.with_clamped_scalar(public_key_from_scalar)
-      }
-    })
+    crate::traits::ct::with_data_independent_timing(|| X25519PublicKey::from_bytes(backend::x25519_base(&self.0)))
   }
 
   /// Compute an X25519 shared secret with `public`.
@@ -315,68 +229,6 @@ impl X25519SecretKey {
   #[cfg(any(feature = "x-wing", all(feature = "hpke", feature = "aes-gcm")))]
   pub(crate) fn diffie_hellman_into(&self, public: &X25519PublicKey, out: &mut [u8; 32]) -> Result<(), X25519Error> {
     X25519SharedSecret::diffie_hellman_into(self, public, out)
-  }
-
-  #[cfg(any(
-    not(any(
-      all(
-        target_arch = "aarch64",
-        any(target_os = "macos", target_os = "linux"),
-        not(feature = "portable-only")
-      ),
-      all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows"),
-        not(feature = "portable-only")
-      )
-    )),
-    miri,
-    test
-  ))]
-  fn with_clamped_scalar<R>(&self, f: impl FnOnce(&[u8; Self::LENGTH]) -> R) -> R {
-    let mut scalar = ClampedScalar(self.0);
-    crate::backend::curve25519::clamp_secret_scalar(&mut scalar.0);
-    f(&scalar.0)
-  }
-}
-
-#[cfg(any(
-  not(any(
-    all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      not(feature = "portable-only")
-    ),
-    all(
-      target_arch = "x86_64",
-      any(target_os = "linux", target_os = "windows"),
-      not(feature = "portable-only")
-    )
-  )),
-  miri,
-  test
-))]
-struct ClampedScalar([u8; POINT_LENGTH]);
-
-#[cfg(any(
-  not(any(
-    all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      not(feature = "portable-only")
-    ),
-    all(
-      target_arch = "x86_64",
-      any(target_os = "linux", target_os = "windows"),
-      not(feature = "portable-only")
-    )
-  )),
-  miri,
-  test
-))]
-impl Drop for ClampedScalar {
-  fn drop(&mut self) {
-    ct::zeroize(&mut self.0);
   }
 }
 
@@ -399,22 +251,6 @@ impl Drop for X25519SecretKey {
 #[derive(Clone, Copy)]
 pub struct X25519PublicKey {
   bytes: [u8; Self::LENGTH],
-  #[cfg(any(
-    not(any(
-      all(
-        target_arch = "aarch64",
-        any(target_os = "macos", target_os = "linux"),
-        not(feature = "portable-only")
-      ),
-      all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows"),
-        not(feature = "portable-only")
-      )
-    )),
-    miri
-  ))]
-  u: FieldElement,
 }
 
 impl X25519PublicKey {
@@ -426,73 +262,15 @@ impl X25519PublicKey {
   /// The input bytes are preserved exactly for serialization, while internal
   /// arithmetic reduces the u-coordinate modulo `2^255 - 19` per RFC 7748.
   #[must_use]
-  pub fn from_bytes(bytes: [u8; Self::LENGTH]) -> Self {
-    Self {
-      bytes,
-      #[cfg(any(
-        not(any(
-          all(
-            target_arch = "aarch64",
-            any(target_os = "macos", target_os = "linux"),
-            not(feature = "portable-only")
-          ),
-          all(
-            target_arch = "x86_64",
-            any(target_os = "linux", target_os = "windows"),
-            not(feature = "portable-only")
-          )
-        )),
-        miri
-      ))]
-      u: decode_u_coordinate(&bytes),
-    }
+  pub const fn from_bytes(bytes: [u8; Self::LENGTH]) -> Self {
+    Self { bytes }
   }
 
   /// Return the canonical X25519 basepoint `u = 9`.
   #[inline]
   #[must_use]
-  pub fn basepoint() -> Self {
+  pub const fn basepoint() -> Self {
     Self::from_bytes(BASEPOINT_BYTES)
-  }
-
-  #[inline]
-  #[must_use]
-  #[cfg(any(
-    not(any(
-      all(
-        target_arch = "aarch64",
-        any(target_os = "macos", target_os = "linux"),
-        not(feature = "portable-only")
-      ),
-      all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows"),
-        not(feature = "portable-only")
-      )
-    )),
-    miri,
-    test
-  ))]
-  fn from_u(u: FieldElement) -> Self {
-    Self {
-      bytes: u.to_bytes(),
-      #[cfg(any(
-        not(any(
-          all(
-            target_arch = "aarch64",
-            any(target_os = "macos", target_os = "linux"),
-            not(feature = "portable-only")
-          ),
-          all(
-            target_arch = "x86_64",
-            any(target_os = "linux", target_os = "windows"),
-            not(feature = "portable-only")
-          )
-        )),
-        miri
-      ))]
-      u,
-    }
   }
 
   /// Return the public key bytes.
@@ -610,41 +388,7 @@ impl X25519SharedSecret {
     out: &mut [u8; Self::LENGTH],
   ) -> Result<(), X25519Error> {
     crate::traits::ct::with_data_independent_timing(|| {
-      #[cfg(any(
-        all(
-          target_arch = "aarch64",
-          any(target_os = "macos", target_os = "linux"),
-          not(feature = "portable-only"),
-          not(miri)
-        ),
-        all(
-          target_arch = "x86_64",
-          any(target_os = "linux", target_os = "windows"),
-          not(feature = "portable-only"),
-          not(miri)
-        )
-      ))]
-      {
-        *out = platform_asm::x25519(&secret.0, &public.bytes);
-      }
-
-      #[cfg(not(any(
-        all(
-          target_arch = "aarch64",
-          any(target_os = "macos", target_os = "linux"),
-          not(feature = "portable-only"),
-          not(miri)
-        ),
-        all(
-          target_arch = "x86_64",
-          any(target_os = "linux", target_os = "windows"),
-          not(feature = "portable-only"),
-          not(miri)
-        )
-      )))]
-      {
-        *out = secret.with_clamped_scalar(|scalar| montgomery_ladder(scalar, &public.u).to_bytes());
-      }
+      *out = backend::x25519(&secret.0, &public.bytes);
 
       if is_all_zero(out) {
         return Err(X25519Error::new());
@@ -670,92 +414,6 @@ impl Drop for X25519SharedSecret {
 }
 
 #[must_use]
-#[cfg(any(
-  not(any(
-    all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      not(feature = "portable-only")
-    ),
-    all(
-      target_arch = "x86_64",
-      any(target_os = "linux", target_os = "windows"),
-      not(feature = "portable-only")
-    )
-  )),
-  miri,
-  test
-))]
-fn montgomery_ladder(scalar_bytes: &[u8; POINT_LENGTH], u: &FieldElement) -> FieldElement {
-  let x1 = *u;
-  let mut x2 = FieldElement::ONE;
-  let mut z2 = FieldElement::ZERO;
-  let mut x3 = x1;
-  let mut z3 = FieldElement::ONE;
-  let mut swap = 0u8;
-  let mut bit = 255usize;
-
-  while bit > 0 {
-    bit = bit.strict_sub(1);
-
-    let byte_index = bit >> 3;
-    let bit_index = bit & 7;
-    let bit_value = (scalar_bytes[byte_index] >> bit_index) & 1;
-
-    swap ^= bit_value;
-    FieldElement::conditional_swap(&mut x2, &mut x3, swap);
-    FieldElement::conditional_swap(&mut z2, &mut z3, swap);
-    swap = bit_value;
-
-    let a = x2.add(&z2);
-    let aa = a.square();
-    let b = x2.sub(&z2);
-    let bb = b.square();
-    let e = aa.sub(&bb);
-    let c = x3.add(&z3);
-    let d = x3.sub(&z3);
-    let da = d.mul(&a);
-    let cb = c.mul(&b);
-    let da_plus_cb = da.add(&cb);
-    let da_minus_cb = da.sub(&cb);
-    let da_minus_cb_sq = da_minus_cb.square();
-
-    x3 = da_plus_cb.square();
-    z3 = x1.mul(&da_minus_cb_sq);
-    x2 = aa.mul(&bb);
-    z2 = e.mul(&aa.add(&A24.mul(&e)));
-  }
-
-  FieldElement::conditional_swap(&mut x2, &mut x3, swap);
-  FieldElement::conditional_swap(&mut z2, &mut z3, swap);
-
-  x2.mul(&z2.invert())
-}
-
-#[inline]
-#[must_use]
-#[cfg(any(
-  not(any(
-    all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      not(feature = "portable-only")
-    ),
-    all(
-      target_arch = "x86_64",
-      any(target_os = "linux", target_os = "windows"),
-      not(feature = "portable-only")
-    )
-  )),
-  miri,
-  test
-))]
-fn public_key_from_scalar(scalar_bytes: &[u8; POINT_LENGTH]) -> X25519PublicKey {
-  let point = curve25519_edwards::basepoint_mul_dispatch(scalar_bytes);
-  X25519PublicKey::from_u(point.to_montgomery_u())
-}
-
-#[must_use]
 fn is_all_zero(bytes: &[u8; POINT_LENGTH]) -> bool {
   let mut acc = 0u8;
   for &byte in bytes {
@@ -764,9 +422,10 @@ fn is_all_zero(bytes: &[u8; POINT_LENGTH]) -> bool {
   core::hint::black_box(acc) == 0
 }
 
-#[must_use]
-#[cfg(any(
-  not(any(
+#[cfg(test)]
+#[cfg(all(
+  not(miri),
+  any(
     all(
       target_arch = "aarch64",
       any(target_os = "macos", target_os = "linux"),
@@ -777,116 +436,41 @@ fn is_all_zero(bytes: &[u8; POINT_LENGTH]) -> bool {
       any(target_os = "linux", target_os = "windows"),
       not(feature = "portable-only")
     )
-  )),
-  miri,
-  test
+  )
 ))]
-fn decode_u_coordinate(bytes: &[u8; POINT_LENGTH]) -> FieldElement {
-  let mut canonical = *bytes;
-  canonical[POINT_LENGTH - 1] &= 0x7f;
-
-  let mut acc = 0u128;
-  let mut acc_bits = 0u32;
-  let mut byte_iter = canonical.iter().copied();
-  let mut limbs = [0u64; 5];
-
-  for limb in &mut limbs {
-    while acc_bits < RADIX_BITS {
-      let Some(byte) = byte_iter.next() else {
-        break;
-      };
-      acc |= u128::from(byte) << acc_bits;
-      acc_bits = acc_bits.wrapping_add(8);
-    }
-
-    *limb = u64::try_from(acc & u128::from(MASK51)).expect("masked field limb fits u64");
-    acc >>= RADIX_BITS;
-    acc_bits = acc_bits.wrapping_sub(RADIX_BITS);
-  }
-
-  FieldElement::from_limbs(limbs).normalize()
-}
-
-#[cfg(test)]
 mod tests {
-  #[cfg(miri)]
-  #[test]
-  fn miri_uses_portable_x25519_path() {
-    use super::{X25519PublicKey, X25519SecretKey, decode_u_coordinate, montgomery_ladder, public_key_from_scalar};
+  use super::{POINT_LENGTH, backend, portable};
 
-    let secret = X25519SecretKey::from_bytes([7u8; X25519SecretKey::LENGTH]);
-    let expected_public = secret.with_clamped_scalar(|scalar| public_key_from_scalar(scalar).to_bytes());
-    assert_eq!(secret.public_key().to_bytes(), expected_public);
-
-    let public = X25519PublicKey::basepoint();
-    let expected_shared = secret
-      .with_clamped_scalar(|scalar| montgomery_ladder(scalar, &decode_u_coordinate(public.as_bytes())).to_bytes());
-    let shared = secret.diffie_hellman(&public).unwrap();
-    assert_eq!(shared.as_bytes(), &expected_shared);
+  fn bytes(seed: u8, step: u8, offset: u8) -> [u8; POINT_LENGTH] {
+    let mut out = [0u8; POINT_LENGTH];
+    for (index, byte) in (0u8..).zip(&mut out) {
+      *byte = seed.wrapping_mul(step).wrapping_add(index.wrapping_mul(offset | 1));
+    }
+    out
   }
 
-  #[cfg(all(
-    not(miri),
-    any(
-      all(
-        target_arch = "aarch64",
-        any(target_os = "macos", target_os = "linux"),
-        not(feature = "portable-only")
-      ),
-      all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows"),
-        not(feature = "portable-only")
-      )
-    )
-  ))]
-  mod asm {
-    use super::super::{
-      POINT_LENGTH, X25519PublicKey, X25519SecretKey, decode_u_coordinate, montgomery_ladder, platform_asm,
-      public_key_from_scalar,
-    };
-
-    fn scalar(seed: u8) -> [u8; POINT_LENGTH] {
-      let mut out = [0u8; POINT_LENGTH];
-      for (index, byte) in (0u8..).zip(&mut out) {
-        *byte = seed.wrapping_mul(37).wrapping_add(index.wrapping_mul(19));
-      }
-      out
-    }
-
-    fn peer(seed: u8) -> [u8; POINT_LENGTH] {
-      let mut out = [0u8; POINT_LENGTH];
-      for (index, byte) in (0u8..).zip(&mut out) {
-        *byte = seed
-          .wrapping_mul(53)
-          .wrapping_add(index.wrapping_mul(11))
-          .wrapping_add(7);
-      }
-      out[POINT_LENGTH - 1] |= 0x80;
-      out
-    }
-
-    #[test]
-    fn fixed_base_asm_matches_portable_path() {
-      for seed in 0u8..32 {
-        let secret = X25519SecretKey::from_bytes(scalar(seed));
-        let expected = secret.with_clamped_scalar(|scalar| public_key_from_scalar(scalar).to_bytes());
-        let actual = platform_asm::x25519_base(secret.as_bytes());
-
-        assert_eq!(actual, expected, "fixed-base mismatch for seed {seed}");
-      }
-    }
-
-    #[test]
-    fn ladder_asm_matches_portable_path() {
-      for seed in 0u8..32 {
-        let secret = X25519SecretKey::from_bytes(scalar(seed));
-        let public = X25519PublicKey::from_bytes(peer(seed));
-        let expected = secret
-          .with_clamped_scalar(|scalar| montgomery_ladder(scalar, &decode_u_coordinate(public.as_bytes())).to_bytes());
-        let actual = platform_asm::x25519(secret.as_bytes(), public.as_bytes());
-
-        assert_eq!(actual, expected, "ladder mismatch for seed {seed}");
+  /// The assembly backend equals its portable authority for unclamped scalars,
+  /// and for u-coordinates with bit 255 set and at least `p`.
+  #[test]
+  fn assembly_matches_portable_authority() {
+    let mut points = [[0xff; POINT_LENGTH], [0; POINT_LENGTH]];
+    points[1][0] = 0xed;
+    points[1][1..].fill(0xff);
+    for seed in 0u8..32 {
+      let scalar = bytes(seed, 37, 19);
+      assert_eq!(
+        backend::x25519_base(&scalar),
+        portable::x25519_base(&scalar),
+        "base, seed {seed}"
+      );
+      let mut point = bytes(seed, 53, 11);
+      point[POINT_LENGTH - 1] |= 0x80;
+      for point in [point, points[usize::from(seed & 1)]] {
+        assert_eq!(
+          backend::x25519(&scalar, &point),
+          portable::x25519(&scalar, &point),
+          "ladder, seed {seed}"
+        );
       }
     }
   }

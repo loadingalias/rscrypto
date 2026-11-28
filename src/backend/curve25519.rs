@@ -14,9 +14,9 @@
 //!
 //! `add` is lazy: no carry propagation, limbs may exceed 51 bits.
 //! `sub` uses a 16p bias and a single carry-propagation round.
-//! `mul` and `square` reduce via two carry-propagation rounds on u128
-//! accumulators. This matches the dalek/ref10 strategy and keeps the
-//! hot-path field operations as cheap as possible.
+//! `mul` and `square` take limbs below 2^54 and reduce their u128 columns
+//! with one carry pass, as curve25519-dalek's `FieldElement51` does. Their
+//! limbs are then below 2^51, except limb 1 below 2^51 + 2^13.
 
 use core::fmt;
 
@@ -62,6 +62,7 @@ impl FieldElement {
   /// Construct a small field element without reduction.
   #[inline]
   #[must_use]
+  #[cfg(any(feature = "ed25519", all(target_arch = "x86_64", target_feature = "sse2")))]
   pub(crate) const fn from_small(value: u64) -> Self {
     Self([value, 0, 0, 0, 0])
   }
@@ -221,46 +222,41 @@ impl FieldElement {
   #[cfg(feature = "ed25519")]
   pub(crate) fn from_bytes(bytes: &[u8; 32]) -> Option<Self> {
     // Bit 255 and values at least 2^255 - 19 are invalid in a public Edwards coordinate.
-    let words: &[[u8; 8]; 4] = bytes.as_chunks::<8>().0.try_into().expect("four field words");
-    let [w0, w1, w2, w3] = words.map(u64::from_le_bytes);
+    let [w0, w1, w2, w3] = words(bytes);
     if w3 >> 63 != 0 || (w3 == u64::MAX >> 1 && w1 & w2 == u64::MAX && w0 >= u64::MAX - 18) {
       return None;
     }
-    Some(Self([
+    Some(Self::from_low_255_bits(bytes))
+  }
+
+  /// The low 255 bits of `bytes`, little-endian, as limbs below 2^51. The value
+  /// can be at least `p`; RFC 7748 decodes an X25519 u-coordinate this way.
+  #[must_use]
+  pub(crate) fn from_low_255_bits(bytes: &[u8; 32]) -> Self {
+    let [w0, w1, w2, w3] = words(bytes);
+    Self([
       w0 & MASK51,
       ((w0 >> 51) | (w1 << 13)) & MASK51,
       ((w1 >> 38) | (w2 << 26)) & MASK51,
       ((w2 >> 25) | (w3 << 39)) & MASK51,
-      w3 >> 12,
-    ]))
+      (w3 >> 12) & MASK51,
+    ])
   }
 
   /// Encode the field element canonically.
   #[must_use]
   pub(crate) fn to_bytes(self) -> [u8; 32] {
-    let canonical = self.normalize();
+    let [l0, l1, l2, l3, l4] = self.normalize().0;
+    let words = [
+      l0 | (l1 << 51),
+      (l1 >> 13) | (l2 << 38),
+      (l2 >> 26) | (l3 << 25),
+      (l3 >> 39) | (l4 << 12),
+    ];
     let mut out = [0u8; 32];
-    let mut acc = 0u128;
-    let mut acc_bits = 0u32;
-    let mut out_iter = out.iter_mut();
-
-    for &limb in canonical.0.iter() {
-      acc |= u128::from(limb) << acc_bits;
-      acc_bits = acc_bits.wrapping_add(RADIX_BITS);
-
-      while acc_bits >= 8 {
-        if let Some(byte) = out_iter.next() {
-          *byte = u8::try_from(acc & 0xff).expect("masked field byte fits u8");
-        }
-        acc >>= 8;
-        acc_bits = acc_bits.wrapping_sub(8);
-      }
+    for (bytes, word) in out.as_chunks_mut::<8>().0.iter_mut().zip(words) {
+      *bytes = word.to_le_bytes();
     }
-
-    if let Some(byte) = out_iter.next() {
-      *byte = u8::try_from(acc & 0xff).expect("masked field byte fits u8");
-    }
-
     out
   }
 
@@ -271,31 +267,6 @@ impl FieldElement {
     // SECURITY: Inspect all limbs; `Iterator::all` can return after the first
     // nonzero secret limb even when the complete field element is nonzero.
     self.normalize().0.into_iter().fold(0u64, |acc, limb| acc | limb) == 0
-  }
-
-  /// Branchless conditional swap at the Rust source level.
-  #[inline]
-  #[cfg(all(
-    feature = "x25519",
-    any(
-      test,
-      miri,
-      not(any(
-        all(
-          target_arch = "aarch64",
-          any(target_os = "macos", target_os = "linux"),
-          not(feature = "portable-only")
-        ),
-        all(
-          target_arch = "x86_64",
-          any(target_os = "linux", target_os = "windows"),
-          not(feature = "portable-only")
-        )
-      ))
-    )
-  ))]
-  pub(crate) fn conditional_swap(lhs: &mut Self, rhs: &mut Self, swap: u8) {
-    crate::backend::curve25519_swap::conditional_swap(&mut lhs.0, &mut rhs.0, swap);
   }
 
   /// Return the low-bit sign of the canonical encoding.
@@ -389,6 +360,62 @@ impl FieldElement {
   }
 }
 
+/// The operations of the portable X25519 ladder.
+#[cfg(all(
+  feature = "x25519",
+  any(
+    test,
+    miri,
+    not(any(
+      all(
+        target_arch = "aarch64",
+        any(target_os = "macos", target_os = "linux"),
+        not(feature = "portable-only")
+      ),
+      all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows"),
+        not(feature = "portable-only")
+      )
+    ))
+  )
+))]
+impl FieldElement {
+  /// Multiply by a constant below 2^17, such as the ladder constant 121665,
+  /// with one product per limb.
+  #[inline]
+  #[must_use]
+  pub(crate) fn mul_small(&self, k: u32) -> Self {
+    let k = u64::from(k);
+    Self(reduce_wide(self.0.map(|limb| m(limb, k))))
+  }
+
+  /// Subtract `rhs` without a carry pass, where both operands have limbs below
+  /// 2^52, as the outputs of `mul`, `square`, and `mul_small` do. The 2p bias
+  /// keeps each limb non-negative, and the result below 2^53 stays within the
+  /// input bound of `mul` and `square`.
+  #[inline]
+  #[must_use]
+  pub(crate) fn sub_reduced(&self, rhs: &Self) -> Self {
+    const TWO_P: [u64; FIELD_LIMBS] = [
+      MODULUS_0 << 1,
+      MODULUS_N << 1,
+      MODULUS_N << 1,
+      MODULUS_N << 1,
+      MODULUS_N << 1,
+    ];
+    Self(core::array::from_fn(|index| {
+      self.0[index].wrapping_add(TWO_P[index]).wrapping_sub(rhs.0[index])
+    }))
+  }
+
+  /// Branchless conditional swap at the Rust source level.
+  #[inline]
+  pub(crate) fn conditional_swap(lhs: &mut Self, rhs: &mut Self, swap: u8) {
+    crate::backend::curve25519_swap::conditional_swap(&mut lhs.0, &mut rhs.0, swap);
+  }
+}
+
 impl Default for FieldElement {
   #[inline]
   fn default() -> Self {
@@ -409,38 +436,44 @@ fn m(a: u64, b: u64) -> u128 {
   (a as u128).wrapping_mul(b as u128)
 }
 
-/// Two-round carry propagation on u128 accumulators from mul/square.
+/// The four little-endian words of a field encoding.
 #[inline]
+fn words(bytes: &[u8; 32]) -> [u64; 4] {
+  let (words, _) = bytes.as_chunks::<8>();
+  core::array::from_fn(|index| u64::from_le_bytes(words[index]))
+}
+
+/// Low 64 bits of a column; each caller's bound makes the value fit.
+#[inline(always)]
+fn low_u64(value: u128) -> u64 {
+  let [b0, b1, b2, b3, b4, b5, b6, b7, ..] = value.to_le_bytes();
+  u64::from_le_bytes([b0, b1, b2, b3, b4, b5, b6, b7])
+}
+
+/// One carry pass over the u128 columns of `mul`, `square`, or `mul_small`.
+///
+/// For input limbs below 2^54, each column is below 2^115, and the top column,
+/// which has no 19-fold terms, is below 2^111 with its carry. Its carry is then
+/// below 2^60, so 19 times it fits beside limb 0 (curve25519-dalek's
+/// `FieldElement51` bound). The result has limbs below 2^51, except limb 1
+/// below 2^51 + 2^13.
+#[inline(always)]
 #[must_use]
 fn reduce_wide(wide: [u128; FIELD_LIMBS]) -> [u64; FIELD_LIMBS] {
-  let [mut h0, mut h1, mut h2, mut h3, mut h4] = wide;
-  let mask = u128::from(MASK51);
-
-  // Round 1: the wrap-around carry (h4 → h0 × 19) may leave h0 wide.
-  h1 = h1.wrapping_add(h0 >> RADIX_BITS);
-  h0 &= mask;
-  h2 = h2.wrapping_add(h1 >> RADIX_BITS);
-  h1 &= mask;
-  h3 = h3.wrapping_add(h2 >> RADIX_BITS);
-  h2 &= mask;
-  h4 = h4.wrapping_add(h3 >> RADIX_BITS);
-  h3 &= mask;
-  h0 = h0.wrapping_add((h4 >> RADIX_BITS).wrapping_mul(19));
-  h4 &= mask;
-
-  // Round 2: flush the residual carry from round 1.
-  h1 = h1.wrapping_add(h0 >> RADIX_BITS);
-  h0 &= mask;
-  h2 = h2.wrapping_add(h1 >> RADIX_BITS);
-  h1 &= mask;
-  h3 = h3.wrapping_add(h2 >> RADIX_BITS);
-  h2 &= mask;
-  h4 = h4.wrapping_add(h3 >> RADIX_BITS);
-  h3 &= mask;
-  h0 = h0.wrapping_add((h4 >> RADIX_BITS).wrapping_mul(19));
-  h4 &= mask;
-
-  [h0, h1, h2, h3, h4].map(|limb| u64::try_from(limb).expect("reduced field limb fits u64"))
+  let [h0, h1, h2, h3, h4] = wide;
+  let h1 = h1.wrapping_add(h0 >> RADIX_BITS);
+  let h2 = h2.wrapping_add(h1 >> RADIX_BITS);
+  let h3 = h3.wrapping_add(h2 >> RADIX_BITS);
+  let h4 = h4.wrapping_add(h3 >> RADIX_BITS);
+  let l0 = (low_u64(h0) & MASK51).wrapping_add(low_u64(h4 >> RADIX_BITS).wrapping_mul(19));
+  let l1 = (low_u64(h1) & MASK51).wrapping_add(l0 >> RADIX_BITS);
+  [
+    l0 & MASK51,
+    l1,
+    low_u64(h2) & MASK51,
+    low_u64(h3) & MASK51,
+    low_u64(h4) & MASK51,
+  ]
 }
 
 /// Single-round carry propagation on u64 limbs (sub output, normalize).
