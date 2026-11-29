@@ -163,7 +163,7 @@ pub(super) fn implicit_rejection_length(
   candidates: &[u8; IMPLICIT_REJECTION_CANDIDATE_BYTES],
   max_len: usize,
 ) -> usize {
-  let bits = usize::BITS.strict_sub(max_len.leading_zeros());
+  let bits = max_len.bit_width();
   let mask = (1usize << bits).strict_sub(1);
   let mut selected = 0usize;
   for pair in candidates.as_chunks::<2>().0 {

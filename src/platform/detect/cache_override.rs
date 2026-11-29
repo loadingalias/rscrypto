@@ -111,6 +111,7 @@ fn detect_with_override() -> Detected {
 mod atomic_cache {
   use core::{
     cell::UnsafeCell,
+    mem::DropGuard,
     sync::atomic::{AtomicBool, AtomicU8, Ordering},
   };
 
@@ -215,22 +216,14 @@ mod atomic_cache {
   static OVERRIDE_SET: AtomicBool = AtomicBool::new(false);
   static OVERRIDE_VALUE: Slot<Option<Detected>> = Slot::new(None);
 
-  struct OverrideGuard;
-
-  impl Drop for OverrideGuard {
-    fn drop(&mut self) {
-      OVERRIDE_LOCK.store(false, Ordering::Release);
-    }
-  }
-
-  fn lock_override() -> OverrideGuard {
+  fn lock_override() -> DropGuard<(), impl FnOnce(())> {
     while OVERRIDE_LOCK
       .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
       .is_err()
     {
       core::hint::spin_loop();
     }
-    OverrideGuard
+    DropGuard::new((), |()| OVERRIDE_LOCK.store(false, Ordering::Release))
   }
 
   pub(super) fn try_set_override(value: Option<Detected>) -> Result<(), OverrideError> {

@@ -201,7 +201,7 @@ assert!(
       feature = "xxh3"
     )
   ),
-  feature(asm_experimental_reg, portable_simd, stdarch_s390x),
+  feature(portable_simd, stdarch_s390x),
   allow(unused_features, reason = "a build with few backends leaves some unused")
 )]
 #![cfg_attr(
@@ -224,16 +224,11 @@ assert!(
       feature = "crc32",
       feature = "crc64",
       feature = "poly1305",
-      feature = "sha2",
       feature = "xchacha20poly1305"
     )
   ),
-  feature(asm_experimental_reg, portable_simd, riscv_ext_intrinsics, riscv_target_feature),
+  feature(portable_simd, riscv_ext_intrinsics, riscv_target_feature),
   allow(unused_features, reason = "a build with few backends leaves some unused")
-)]
-#![cfg_attr(
-  all(target_arch = "riscv32", feature = "sha2", not(feature = "portable-only")),
-  feature(riscv_ext_intrinsics)
 )]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(not(feature = "std"), no_std)]

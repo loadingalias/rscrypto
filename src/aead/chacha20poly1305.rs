@@ -1410,8 +1410,8 @@ mod tests {
           ends.push(len);
           // Guards and independent allocations keep each segment a separate range.
           let mut storage: Vec<Vec<u8>> = ends
-            .windows(2)
-            .map(|range| [&[0xa5], &ciphertext[range[0]..range[1]], &[0x5a][..]].concat())
+            .array_windows()
+            .map(|&[start, end]| [&[0xa5], &ciphertext[start..end], &[0x5a][..]].concat())
             .collect();
           if corrupt {
             storage[1][1] ^= 0x01;

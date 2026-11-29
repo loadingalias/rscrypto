@@ -710,10 +710,16 @@ fn words16_to_le_bytes_64(words: &[u32; 16]) -> [u8; 64] {
   out
 }
 
+/// The chunk count of the largest complete subtree that starts at chunk `counter` and fits in
+/// `remaining` chunks: the largest power of two that is at most `remaining` and divides `counter`.
 #[inline(always)]
-fn pow2_floor(n: usize) -> usize {
-  debug_assert!(n != 0);
-  1usize.strict_shl(usize::BITS.strict_sub(1).strict_sub(n.leading_zeros()))
+fn aligned_subtree_chunks(remaining: usize, counter: u64) -> usize {
+  // A zero counter, or one whose lowest set bit exceeds `usize`, does not limit the size.
+  let aligned = match usize::try_from(counter.isolate_lowest_one()) {
+    Ok(0) | Err(_) => usize::MAX,
+    Ok(aligned) => aligned,
+  };
+  remaining.isolate_highest_one().min(aligned)
 }
 
 #[cfg(any(target_endian = "little", feature = "parallel"))]
@@ -1030,20 +1036,7 @@ fn add_chunk_cvs_batched(
 
   while offset < cvs.len() {
     let remaining = cvs.len().strict_sub(offset);
-    let mut size = pow2_floor(remaining);
-
-    let aligned_max = if chunk_counter == 0 {
-      usize::MAX
-    } else {
-      let tz = chunk_counter.trailing_zeros() as usize;
-      if tz >= (usize::BITS as usize) {
-        usize::MAX
-      } else {
-        1usize.strict_shl(u32::try_from(tz).expect("BLAKE3 tree level fits in u32"))
-      }
-    };
-
-    size = size.min(aligned_max).min(remaining);
+    let size = aligned_subtree_chunks(remaining, chunk_counter);
     debug_assert!(size.is_power_of_two());
 
     let subtree_cv = reduce_power_of_two_chunk_cvs(kernel, key_words, flags, &cvs[offset..offset.strict_add(size)]);
@@ -1100,20 +1093,7 @@ fn add_chunk_cvs_batched_bytes(
 
   while offset < cvs.len() {
     let remaining = cvs.len().strict_sub(offset);
-    let mut size = pow2_floor(remaining);
-
-    let aligned_max = if chunk_counter == 0 {
-      usize::MAX
-    } else {
-      let tz = chunk_counter.trailing_zeros() as usize;
-      if tz >= (usize::BITS as usize) {
-        usize::MAX
-      } else {
-        1usize.strict_shl(u32::try_from(tz).expect("BLAKE3 tree level fits in u32"))
-      }
-    };
-
-    size = size.min(aligned_max).min(remaining);
+    let size = aligned_subtree_chunks(remaining, chunk_counter);
     debug_assert!(size.is_power_of_two());
 
     let subtree_cv_bytes =
@@ -2937,10 +2917,7 @@ impl Blake3 {
     // Compute the largest power-of-2 subtree aligned with the chunk counter.
     // Alignment guarantees the canonical BLAKE3 tree shape: the subtree must
     // evenly divide the total number of chunks processed so far.
-    let mut subtree_chunks = pow2_floor(full_chunks);
-    while subtree_chunks > 1 && (subtree_chunks as u64).strict_sub(1) & chunk_counter != 0 {
-      subtree_chunks /= 2;
-    }
+    let mut subtree_chunks = aligned_subtree_chunks(full_chunks, chunk_counter);
     if subtree_chunks <= 1 {
       return None;
     }

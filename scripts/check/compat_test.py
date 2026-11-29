@@ -94,7 +94,10 @@ sys.exit(7 if count == int(os.environ['FAIL_AT']) else 0)
             self.assertEqual(command[1], '+' + compat.toolchain.msrv())
             features = set(command[command.index('--features') + 1].split(','))
             self.assertIn('websocket-sha1', features)
-            self.assertFalse(features & {'portable-only', 'sha2' if target.startswith('riscv') else 'crc32'})
+            # RV32 has no nightly backend. The RISC-V Zknh SHA-2 kernels use stable `asm!`.
+            self.assertFalse(features & {'portable-only', *([] if target.startswith('riscv32') else ['crc32'])})
+            if target.startswith('riscv'):
+                self.assertIn('sha2', features)
             allowed = compat.boundary_features(manifest['features'], 'alloc') if '-none' in target else manifest['features']
             for feature in allowed:
                 _, commands, _ = next(row for row in plan if row[0] == f'{target}-{feature}')

@@ -950,9 +950,7 @@ fn limb_bit_len(limbs: &[u64]) -> usize {
   for index in (0..limbs.len()).rev() {
     let limb = limbs[index];
     if limb != 0 {
-      return index
-        .strict_mul(64)
-        .strict_add(64usize.strict_sub(limb.leading_zeros() as usize));
+      return index.strict_mul(64).strict_add(limb.bit_width() as usize);
     }
   }
   0

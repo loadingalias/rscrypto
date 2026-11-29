@@ -119,7 +119,7 @@ impl Blake3Tree {
       return None;
     }
     // The largest power of two strictly below `input_len`; at least one chunk.
-    Some(1u64 << input_len.strict_sub(1).ilog2())
+    Some(input_len.strict_sub(1).isolate_highest_one())
   }
 
   /// Start a subtree whose input begins `input_offset` bytes into the whole input.

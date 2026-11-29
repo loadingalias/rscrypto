@@ -3655,7 +3655,7 @@ mod tests {
     }
 
     let transitions = classes[..64]
-      .windows(2)
+      .array_windows()
       .filter(|pair| matches!(pair, [Class::Left, Class::Right] | [Class::Right, Class::Left]))
       .count();
     assert!(transitions > 16 && transitions < 48);

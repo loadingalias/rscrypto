@@ -4,38 +4,15 @@
 //! `sha512sig0`, `sha512sig1`, `sha512sum0`, `sha512sum1` to accelerate the
 //! sigma/sum operations in SHA-512 compression. Each replaces a 3-instruction
 //! rotate-shift-xor sequence with a single dedicated instruction.
+//! Stable `asm!` issues each instruction, so the kernel builds on the MSRV.
+//!
 //! # Safety
 //!
 //! All functions require the `zknh` target feature.
 
-#[cfg(target_arch = "riscv64")]
-use core::arch::riscv64::{sha512sig0, sha512sig1, sha512sum0, sha512sum1};
-
 use super::BLOCK_LEN;
 
-#[inline(always)]
-fn sum0(x: u64) -> u64 {
-  // SAFETY: `compress_blocks_zknh` calls this wrapper only inside its Zknh target-feature scope.
-  unsafe { sha512sum0(x) }
-}
-
-#[inline(always)]
-fn sum1(x: u64) -> u64 {
-  // SAFETY: `compress_blocks_zknh` calls this wrapper only inside its Zknh target-feature scope.
-  unsafe { sha512sum1(x) }
-}
-
-#[inline(always)]
-fn sig0(x: u64) -> u64 {
-  // SAFETY: `compress_blocks_zknh` calls this wrapper only inside its Zknh target-feature scope.
-  unsafe { sha512sig0(x) }
-}
-
-#[inline(always)]
-fn sig1(x: u64) -> u64 {
-  // SAFETY: `compress_blocks_zknh` calls this wrapper only inside its Zknh target-feature scope.
-  unsafe { sha512sig1(x) }
-}
+crate::hashes::crypto::zknh_wrappers!(u64: sum0 = "sha512sum0", sum1 = "sha512sum1", sig0 = "sha512sig0", sig1 = "sha512sig1");
 
 /// SHA-512 multi-block compression using Zknh scalar crypto instructions.
 ///

@@ -130,7 +130,7 @@ pub(super) fn valid_hints(hints: &[u8], p: Parameters) -> bool {
     if end < start || end > p.omega {
       return false;
     }
-    if hints[start..end].windows(2).any(|pair| pair[0] >= pair[1]) {
+    if hints[start..end].array_windows().any(|[left, right]| left >= right) {
       return false;
     }
     start = end;

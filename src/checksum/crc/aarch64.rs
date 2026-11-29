@@ -390,7 +390,7 @@ unsafe fn fused<const CASTAGNOLI: bool, const EOR3: bool>(
       if steps < FUSED_MIN_STEPS {
         break;
       }
-      let n = 1usize << steps.ilog2();
+      let n = steps.isolate_highest_one();
       let (round, rest) = data.split_at(n.strict_mul(FUSED_STEP));
       state = fused_round::<CASTAGNOLI, EOR3>(state, round, n, keys, powers);
       data = rest;

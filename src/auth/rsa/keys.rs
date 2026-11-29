@@ -1392,7 +1392,7 @@ pub(super) fn unsigned_be_bit_len(bytes: &[u8]) -> usize {
     .len()
     .strict_sub(1)
     .strict_mul(8)
-    .strict_add(8usize.strict_sub(first.leading_zeros() as usize))
+    .strict_add(first.bit_width() as usize)
 }
 
 fn unsigned_be_mod_u64(bytes: &[u8], modulus: u64) -> u64 {
@@ -1494,7 +1494,7 @@ pub(super) fn validate_modulus(modulus: &[u8], policy: &RsaPublicKeyPolicy) -> R
     .len()
     .strict_sub(1)
     .strict_mul(8)
-    .strict_add(8usize.strict_sub(first.leading_zeros() as usize));
+    .strict_add(first.bit_width() as usize);
 
   if modulus_bits < policy.min_modulus_bits || modulus_bits > policy.max_modulus_bits {
     return Err(RsaKeyError::InvalidModulus);

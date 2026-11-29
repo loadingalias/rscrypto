@@ -4,40 +4,16 @@
 //! `sha256sum0`, `sha256sum1`, `sha256sig0`, `sha256sig1` to accelerate the
 //! sigma/sum operations in SHA-256 compression. Each replaces 5-10 base
 //! instructions (shifts, rotates, XORs) with a single dedicated instruction.
+//! Stable `asm!` issues each instruction, so the kernel builds on the MSRV.
+//! On RV64 each instruction reads bits 31:0 and sign-extends its result.
+//!
 //! # Safety
 //!
 //! All functions require the `zknh` target feature.
 
-#[cfg(target_arch = "riscv32")]
-use core::arch::riscv32::{sha256sig0, sha256sig1, sha256sum0, sha256sum1};
-#[cfg(target_arch = "riscv64")]
-use core::arch::riscv64::{sha256sig0, sha256sig1, sha256sum0, sha256sum1};
-
 use super::BLOCK_LEN;
 
-#[inline(always)]
-fn sum0(x: u32) -> u32 {
-  // SAFETY: `compress_blocks_zknh` calls this wrapper only inside its Zknh target-feature scope.
-  unsafe { sha256sum0(x) }
-}
-
-#[inline(always)]
-fn sum1(x: u32) -> u32 {
-  // SAFETY: `compress_blocks_zknh` calls this wrapper only inside its Zknh target-feature scope.
-  unsafe { sha256sum1(x) }
-}
-
-#[inline(always)]
-fn sig0(x: u32) -> u32 {
-  // SAFETY: `compress_blocks_zknh` calls this wrapper only inside its Zknh target-feature scope.
-  unsafe { sha256sig0(x) }
-}
-
-#[inline(always)]
-fn sig1(x: u32) -> u32 {
-  // SAFETY: `compress_blocks_zknh` calls this wrapper only inside its Zknh target-feature scope.
-  unsafe { sha256sig1(x) }
-}
+crate::hashes::crypto::zknh_wrappers!(u32: sum0 = "sha256sum0", sum1 = "sha256sum1", sig0 = "sha256sig0", sig1 = "sha256sig1");
 
 /// SHA-256 multi-block compression using Zknh scalar crypto instructions.
 ///

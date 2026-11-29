@@ -1,9 +1,9 @@
 use core::mem::MaybeUninit;
 
 use super::{
-  BLOCK_LEN, Blake3, CHUNK_LEN, CV_STACK_LEN, ChunkState, CvBytes, OUT_LEN, OutputState, control,
-  hash_full_chunks_cvs_scoped, hash_one_full_chunk_cv, hash_power_of_two_subtree_roots_parallel_rayon, join, kernels,
-  pow2_floor, reduce_power_of_two_chunk_cvs_any, single_chunk_output, words8_to_le_bytes, words16_from_le_bytes_64,
+  BLOCK_LEN, Blake3, CHUNK_LEN, CV_STACK_LEN, ChunkState, CvBytes, OUT_LEN, OutputState, aligned_subtree_chunks,
+  control, hash_full_chunks_cvs_scoped, hash_one_full_chunk_cv, hash_power_of_two_subtree_roots_parallel_rayon, join,
+  kernels, reduce_power_of_two_chunk_cvs_any, single_chunk_output, words8_to_le_bytes, words16_from_le_bytes_64,
 };
 use crate::{hashes::crypto::blake3::kernels::Kernel, traits::ct};
 
@@ -185,19 +185,7 @@ impl Blake3 {
     scratch.zeroize = zeroize;
 
     while remaining_commit != 0 {
-      let mut size = pow2_floor(remaining_commit);
-
-      let aligned_max = if counter == 0 {
-        usize::MAX
-      } else {
-        let tz = counter.trailing_zeros() as usize;
-        if tz >= (usize::BITS as usize) {
-          usize::MAX
-        } else {
-          1usize << tz
-        }
-      };
-      size = size.min(aligned_max).min(remaining_commit);
+      let size = aligned_subtree_chunks(remaining_commit, counter);
       debug_assert!(size.is_power_of_two());
 
       let bytes_base = offset_chunks.strict_mul(CHUNK_LEN);
@@ -214,7 +202,7 @@ impl Blake3 {
           .checked_div(threads)
           .expect("parallel BLAKE3 thread count is nonzero");
         subtree_chunks = subtree_chunks.max(1);
-        subtree_chunks = pow2_floor(subtree_chunks);
+        subtree_chunks = subtree_chunks.isolate_highest_one();
         subtree_chunks = subtree_chunks.min(MAX_SUBTREE_CHUNKS).min(size);
 
         let roots_len = size
@@ -378,7 +366,7 @@ fn left_subtree_len_bytes(input_len: usize) -> usize {
   let left_chunks = if total_chunks.is_power_of_two() {
     total_chunks / 2
   } else {
-    pow2_floor(total_chunks)
+    total_chunks.isolate_highest_one()
   };
   debug_assert!(left_chunks >= 1 && left_chunks < total_chunks);
   left_chunks.strict_mul(CHUNK_LEN)

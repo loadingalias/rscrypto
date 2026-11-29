@@ -508,7 +508,7 @@ unsafe fn fused<const WIDE: bool>(mut state: u64, mut data: &[u8], keys: &Keys, 
       if steps < FUSED_MIN_STEPS {
         break;
       }
-      let n = 1usize << steps.ilog2();
+      let n = steps.isolate_highest_one();
       let (round, rest) = data.split_at(n.strict_mul(step));
       state = if WIDE {
         fused_round_wide(state, round, n, keys, powers)

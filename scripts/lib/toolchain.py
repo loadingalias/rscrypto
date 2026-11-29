@@ -14,6 +14,8 @@ import sys
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
+# The newest Rust release whose language and library changes the code has adopted or declined.
+REVIEWED_RUST = "1.100.0"
 
 
 def channel():
@@ -22,7 +24,11 @@ def channel():
 
 def msrv():
   """Released toolchain that validates the declared MSRV: the manifest's `rust-version`."""
-  return tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["rust-version"]
+  version = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["rust-version"]
+  if [int(part) for part in version.split(".")] > [int(part) for part in REVIEWED_RUST.split(".")]:
+    raise SystemExit(f"rust-version {version} is newer than the reviewed Rust {REVIEWED_RUST}: review the "
+                     "release notes since then, adopt or decline each change, then raise REVIEWED_RUST")
+  return version
 
 
 def host():

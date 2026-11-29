@@ -35,6 +35,43 @@ pub mod sha512_256;
 #[cfg(feature = "sha3")]
 pub(crate) mod sp800185;
 
+/// Define one safe wrapper for each RISC-V Zknh instruction that the SHA-2 compression takes as a
+/// `fn` value. `.option arch, +zknh` enables the extension for that one instruction, so a wrapper
+/// that the compiler does not inline into its Zknh kernel still assembles.
+#[cfg(all(
+  feature = "sha2",
+  any(target_arch = "riscv32", target_arch = "riscv64"),
+  not(feature = "portable-only")
+))]
+macro_rules! zknh_wrappers {
+  ($word:ty: $($name:ident = $instruction:literal),+) => {$(
+    #[inline(always)]
+    fn $name(x: $word) -> $word {
+      let out: $word;
+      // SAFETY: only `compress_blocks_zknh` calls this wrapper, after dispatch establishes Zknh.
+      // The instruction reads and writes one register, and it touches no memory, stack, or flags.
+      unsafe {
+        core::arch::asm!(
+          ".option push",
+          ".option arch, +zknh",
+          concat!($instruction, " {out}, {x}"),
+          ".option pop",
+          out = lateout(reg) out,
+          x = in(reg) x,
+          options(pure, nomem, nostack, preserves_flags),
+        );
+      }
+      out
+    }
+  )+};
+}
+#[cfg(all(
+  feature = "sha2",
+  any(target_arch = "riscv32", target_arch = "riscv64"),
+  not(feature = "portable-only")
+))]
+pub(crate) use zknh_wrappers;
+
 #[cfg(feature = "ascon-hash")]
 pub use ascon::{AsconCxof128, AsconCxof128Reader, AsconHash256, AsconXof, AsconXofReader};
 #[cfg(feature = "blake2b")]
