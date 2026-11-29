@@ -356,6 +356,33 @@ impl<const N: usize> Suite<N> for Shake<N> {
   }
 }
 
+#[cfg(all(test, not(miri), feature = "portable-only"))]
+mod binsec {
+  use super::{Sha2Category1, Suite};
+  use crate::auth::slhdsa::address::{self, Address};
+  use crate::binsec::{CT_BINSEC_KEY_16, array_from_global, ct_binsec_done};
+
+  /// Analyze the production SHA2 category 1 suite where a secret first
+  /// enters SHA-256: one WOTS+ PRF over SK.seed, then one F step over the
+  /// secret chain value that it returns. PK.seed and both addresses are
+  /// public constants.
+  #[unsafe(no_mangle)]
+  #[inline(never)]
+  pub(super) extern "C" fn ct_binsec_slhdsa_sha2_prf_f() -> ! {
+    // SAFETY: This pointer references a fixed harness global of 16 initialized bytes.
+    let sk_seed = unsafe { array_from_global(&raw const CT_BINSEC_KEY_16) };
+    let suite = Sha2Category1::<16>::new(&[0x5a; 16]);
+    let mut prf_address = Address::new();
+    prf_address.set_type_and_clear(address::WOTS_PRF);
+    let mut value = [0u8; 16];
+    suite.prf(&prf_address, &sk_seed, &mut value);
+    let mut chain_address = Address::new();
+    chain_address.set_type_and_clear(address::WOTS_HASH);
+    suite.f(&chain_address, &mut value);
+    ct_binsec_done(value.iter().fold(0, |acc, byte| acc ^ byte))
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;

@@ -6009,7 +6009,7 @@ timeout_seconds = 3600
 timeout_reason = "Each sample includes a full ML-DSA-65 signature, which physical RISC-V runs slowly."
 notes = "Fixed ML-DSA randomness keeps the ML-DSA component's work equal across classes; the P-256 component takes fresh blinding."
 
-# SLH-DSA: DudeCT cases and linked roots cover the SHA2-128s key generation, import, and signing calls; no BINSEC kernel.
+# SLH-DSA: signature.slhdsa.sha2_128s owns the five SHA2-128s custody calls; this row covers the rest.
 [[primitive]]
 id = "signature.slhdsa"
 tier = "A"
@@ -6029,15 +6029,35 @@ variants = [
   "SLH-DSA-SHAKE-256s",
   "SLH-DSA-SHAKE-256f",
 ]
-entrypoints = ["SlhDsa*::{generate_keypair,generate_keypair_in}", "SlhDsa*SecretKey::{from_pkcs8_der_in,sign_deterministic,sign_with}", "HashSlhDsa*SecretKey::sign_prehash_deterministic"]
+entrypoints = ["SlhDsa*::generate_keypair", "SlhDsa*SecretKey::{try_from_slice,from_pkcs8_der,sign_deterministic,sign_with}", "HashSlhDsa*SecretKey::{sign_prehash_deterministic,sign_prehash_with}"]
 secrets = ["sk_seed", "sk_prf", "wots_chain_values", "fors_leaf_secrets", "signing_randomness"]
 public = ["parameter_set", "profile", "public_key", "signature", "message_length", "context_length", "tree_and_leaf_indices"]
 may_leak = ["opaque_success_or_failure"]
 must_not_leak_ref = "common_secret_data"
 required = []
-notes = "Work is fixed by the parameter set apart from message hashing, and every index derives from the public digest, which the signature reveals. The DudeCT cases measure SLH-DSA-SHA2-128s, the family trust-root profile, through its public calls: key generation by value and into a caller's allocation, PKCS #8 import into a caller's allocation, and deterministic and hedged pure signing. The linked roots reach the same five calls; each signing root imports its key first."
+notes = "Work is fixed by the parameter set apart from message hashing, and every index derives from the public digest, which the signature reveals. The other 11 sets share the code of SLH-DSA-SHA2-128s with other parameters, hash suites, and sizes. The five SHA2-128s custody calls have their own row, signature.slhdsa.sha2_128s."
 [primitive.harness]
-status = "partial"
+status = "missing"
+symbols = []
+gap = "No DudeCT case, linked root, or BINSEC kernel covers the other 11 sets, or raw import, by-value PKCS #8 import, and pre-hash signing of any set. The shared SHA-2, HMAC, and Keccak workers it reaches are qualified only on their own paths."
+
+# SLH-DSA-SHA2-128s custody calls (rsauthnz A309): DudeCT cases, linked roots, and a BINSEC leaf kernel.
+# The claim becomes ct-intended when every case passes on every lane and the closure scan of the roots is clean.
+[[primitive]]
+id = "signature.slhdsa.sha2_128s"
+tier = "A"
+claim = "best-effort"
+features = ["slh-dsa"]
+variants = ["SLH-DSA-SHA2-128s"]
+entrypoints = ["SlhDsaSha2_128s::{generate_keypair,generate_keypair_in}", "SlhDsaSha2_128sSecretKey::{from_pkcs8_der_in,sign_deterministic,sign_with}"]
+secrets = ["sk_seed", "sk_prf", "wots_chain_values", "fors_leaf_secrets", "signing_randomness", "pkcs8_private_key_contents"]
+public = ["public_key", "signature", "message_length", "context_length", "tree_and_leaf_indices", "pkcs8_container_structure"]
+may_leak = ["message_length", "public_shape_error", "opaque_success_or_failure"]
+must_not_leak_ref = "common_secret_data"
+required = ["tier_a"]
+notes = "Work is fixed by the parameter set apart from message hashing. Every tree, leaf, and chain index derives from the public digest, which the signature reveals. Key generation and both imports compute the whole 512-leaf top tree. Import compares the regenerated PK.root with the encoded one in fixed time and declassifies only the result. It compares the public key of a version 2 PKCS #8 container, which is public, in variable time. The DudeCT cases compare a fixed with a random SK.seed and SK.prf for each call. The signing cases sign random messages or draw fresh addrnd, so the public digest work has one distribution in both classes. Each signing root imports its key first. The BINSEC kernel proves the SHA2 suite where a secret first enters SHA-256: one PRF over SK.seed and one F step. Whole operations take 287,000 to 2.2 million SHA-256 compressions, which is beyond the proof budget."
+[primitive.harness]
+status = "covered"
 symbols = [
   "ct_entry_slhdsa_sha2_128s_keygen",
   "ct_entry_slhdsa_sha2_128s_keygen_in",
@@ -6045,11 +6065,10 @@ symbols = [
   "ct_entry_slhdsa_sha2_128s_sign",
   "ct_entry_slhdsa_sha2_128s_sign_hedged",
 ]
-gap = "The DudeCT cases and linked roots cover only the five SLH-DSA-SHA2-128s calls in the notes. No case or root covers raw secret-key import, by-value PKCS #8 import, pre-hash signing, or the other 11 sets, and no BINSEC kernel covers SLH-DSA. While the claim is best effort, the asm scan reads only the root bodies, not their call closures. The shared SHA-2, HMAC, and Keccak workers it reaches are qualified only on their own paths."
 
 [[dudect_case]]
 name = "slhdsa_sha2_128s_keygen_fixed_vs_random_secret"
-primitive = "signature.slhdsa"
+primitive = "signature.slhdsa.sha2_128s"
 filter = "slhdsa_sha2_128s_keygen_fixed_vs_random_secret"
 left_class = "SLH-DSA-SHA2-128s key generation from a fixed SK.seed and SK.prf"
 right_class = "SLH-DSA-SHA2-128s key generation from a random SK.seed and SK.prf"
@@ -6061,7 +6080,7 @@ notes = "PK.seed is fixed, so the classes differ only in the secret seeds. Every
 
 [[dudect_case]]
 name = "slhdsa_sha2_128s_keygen_in_fixed_vs_random_secret"
-primitive = "signature.slhdsa"
+primitive = "signature.slhdsa.sha2_128s"
 filter = "slhdsa_sha2_128s_keygen_in_fixed_vs_random_secret"
 left_class = "SLH-DSA-SHA2-128s key generation into a global-allocator box from a fixed SK.seed and SK.prf"
 right_class = "SLH-DSA-SHA2-128s key generation into a global-allocator box from a random SK.seed and SK.prf"
@@ -6073,7 +6092,7 @@ notes = "The rsauthnz custody form of key generation. PK.seed is fixed, so the c
 
 [[dudect_case]]
 name = "slhdsa_sha2_128s_pkcs8_import_in_fixed_vs_random_secret"
-primitive = "signature.slhdsa"
+primitive = "signature.slhdsa.sha2_128s"
 filter = "slhdsa_sha2_128s_pkcs8_import_in_fixed_vs_random_secret"
 left_class = "SLH-DSA-SHA2-128s PKCS #8 import into a global-allocator box of one key from a fixed SK.seed and SK.prf"
 right_class = "SLH-DSA-SHA2-128s PKCS #8 import into a global-allocator box of a key from a random SK.seed and SK.prf"
@@ -6085,7 +6104,7 @@ notes = "The rsauthnz custody form of import. PK.seed is fixed and every key is 
 
 [[dudect_case]]
 name = "slhdsa_sha2_128s_sign_fixed_vs_random_secret"
-primitive = "signature.slhdsa"
+primitive = "signature.slhdsa.sha2_128s"
 filter = "slhdsa_sha2_128s_sign_fixed_vs_random_secret"
 left_class = "deterministic SLH-DSA-SHA2-128s signing of a random message with a fixed SK.seed and SK.prf"
 right_class = "deterministic SLH-DSA-SHA2-128s signing of a random message with a random SK.seed and SK.prf"
@@ -6097,7 +6116,7 @@ notes = "The digest selects the revealed leaves and WOTS+ chain lengths, and it 
 
 [[dudect_case]]
 name = "slhdsa_sha2_128s_sign_hedged_fixed_vs_random_secret"
-primitive = "signature.slhdsa"
+primitive = "signature.slhdsa.sha2_128s"
 filter = "slhdsa_sha2_128s_sign_hedged_fixed_vs_random_secret"
 left_class = "hedged SLH-DSA-SHA2-128s signing of a fixed message with random addrnd, a fixed SK.seed, and a fixed SK.prf"
 right_class = "hedged SLH-DSA-SHA2-128s signing of a fixed message with random addrnd, a random SK.seed, and a random SK.prf"
@@ -6491,6 +6510,35 @@ dudect = [
 ]
 binsec = ["signature.mldsa.montgomery.portable.all"]
 
+[[evidence_unit]]
+id = "signature.slhdsa.sha2_128s.custody"
+primitive = "signature.slhdsa.sha2_128s"
+variant = "SLH-DSA-SHA2-128s"
+dudect = [
+  "slhdsa_sha2_128s_keygen_fixed_vs_random_secret",
+  "slhdsa_sha2_128s_keygen_in_fixed_vs_random_secret",
+  "slhdsa_sha2_128s_pkcs8_import_in_fixed_vs_random_secret",
+  "slhdsa_sha2_128s_sign_fixed_vs_random_secret",
+  "slhdsa_sha2_128s_sign_hedged_fixed_vs_random_secret",
+]
+binsec = ["signature.slhdsa.sha2_128s.prf_f.portable.all"]
+
+[[binsec_kernel]]
+id = "signature.slhdsa.sha2_128s.prf_f.portable.all"
+primitive = "signature.slhdsa.sha2_128s"
+symbol = "ct_binsec_slhdsa_sha2_prf_f"
+harness = "lib-test"
+tier = "A"
+required = true
+targets = ["*"]
+rustflags = []
+sse_depth = 30000
+secrets = [{ name = "CT_BINSEC_KEY_16", kind = "global", bytes = 16 }]
+public = []
+assumptions = []
+notes = "Bounded production portable SHA2 category 1 suite with a public PK.seed and public addresses: one WOTS+ PRF over a secret SK.seed, then one F step over the secret chain value. Every secret value of the SHA2-128s operations enters SHA-256 through these calls or through H and T over the same compression. This is not proof of whole key generation, import, or signing, of the tree and index control flow, or of the accelerated SHA-256 kernels; native timing and the linked closure scan cover those."
+claim = "ct-intended"
+
 [[binsec_kernel]]
 id = "signature.mldsa.montgomery.portable.all"
 primitive = "signature.mldsa.secret_kernels"
@@ -6553,7 +6601,23 @@ variable_time_components = ["message and context hashing length", "public parsin
 permitted_leakage = ["public shapes", "opaque success or failure", "caller-authorized secret exposure"]
 claim = "best-effort"
 evidence = ["primitive:signature.slhdsa"]
-limitation = "DudeCT cases and linked roots cover SLH-DSA-SHA2-128s key generation by value and with generate_keypair_in, PKCS #8 import with from_pkcs8_der_in, and deterministic and hedged pure signing. Raw and by-value PKCS #8 import, pre-hash signing, and the other 11 parameter sets have no case or root. No closure review covers the roots yet; target qualification is open. Secret-key import regenerates the public root, so its cost equals key generation."
+limitation = "The five SLH-DSA-SHA2-128s custody calls belong to the signature.slhdsa.sha2_128s operation. Raw and by-value PKCS #8 import, pre-hash signing, and the other 11 parameter sets have no DudeCT case, linked root, or BINSEC kernel; target qualification is open. Secret-key import regenerates the public root, so its cost equals key generation."
+
+[[operation]]
+id = "signature.slhdsa.sha2_128s"
+api = [
+  "rscrypto::SlhDsaSha2_128s::{generate_keypair,generate_keypair_in}",
+  "rscrypto::SlhDsaSha2_128sSecretKey::{from_pkcs8_der_in,sign_deterministic,sign_with}",
+]
+features = ["slh-dsa", "alloc"]
+targets = ["all-supported", "portable implementation"]
+secret_inputs = ["SK.seed", "SK.prf", "PKCS #8 private-key contents", "signing randomness", "WOTS+ chain values and FORS leaf secrets"]
+public_inputs = ["message and context lengths", "public key", "signature", "PKCS #8 container structure and version 2 public key"]
+variable_time_components = ["message and context hashing length", "public PKCS #8 structure parsing", "comparison of a version 2 container's public key"]
+permitted_leakage = ["public shapes", "opaque success or failure"]
+claim = "best-effort"
+evidence = ["primitive:signature.slhdsa.sha2_128s", "unit:signature.slhdsa.sha2_128s.custody"]
+limitation = "These are the calls of the rsauthnz custody code (A309) and the via trust roots. The other SHA2-128s calls stay in the signature.slhdsa operation. Each _in call allocates its box from the caller's allocator, whose timing is the caller's. The DudeCT cases and linked roots use the global and system allocators."
 
 [[operation]]
 id = "signature.composite_mldsa"

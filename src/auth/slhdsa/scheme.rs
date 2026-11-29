@@ -291,9 +291,13 @@ fn ht_sign<S: Suite<N>, const N: usize>(
 ) {
   let mut address = Address::new();
   address.set_tree(tree);
-  let (bottom, upper) = out.split_at_mut(p.xmss_nodes());
+  let (bottom, mut upper) = out.split_at_mut(p.xmss_nodes());
   let mut root = xmss_sign(p, suite, message, sk_seed, leaf, &address, bottom);
-  for (layer, xmss) in (1u8..).zip(upper.chunks_exact_mut(p.xmss_nodes())) {
+  // Each layer splits off in turn: `chunks_exact_mut` would divide by the
+  // runtime layer size, a division in the secret signing closure.
+  for layer in (1u8..).take(p.d.strict_sub(1) as usize) {
+    let (xmss, rest) = core::mem::take(&mut upper).split_at_mut(p.xmss_nodes());
+    upper = rest;
     (leaf, tree) = parent_position(p, tree);
     address.set_layer(layer);
     address.set_tree(tree);
@@ -353,11 +357,12 @@ fn fors_sign<S: Suite<N>, const N: usize>(
   let mut indices = [0; MAX_FORS_TREES];
   base_2b(md, p.a, &mut indices[..p.k]);
   let mut roots = [[0u8; N]; MAX_FORS_TREES];
-  let trees = (0u32..)
-    .zip(out.chunks_exact_mut(1usize.strict_add(p.a as usize)))
-    .zip(&indices[..p.k])
-    .zip(&mut roots[..p.k]);
-  for (((tree, signature), &index), root) in trees {
+  let mut rest = out;
+  for ((tree, &index), root) in (0u32..).zip(&indices[..p.k]).zip(&mut roots[..p.k]) {
+    // Each tree splits off in turn: `chunks_exact_mut` would divide by the
+    // runtime tree size, a division in the secret signing closure.
+    let (signature, tail) = core::mem::take(&mut rest).split_at_mut(1usize.strict_add(p.a as usize));
+    rest = tail;
     let first = tree << p.a;
     let (secret, auth) = signature.split_at_mut(1);
     fors_secret(suite, sk_seed, address, first.strict_add(index), &mut secret[0]);

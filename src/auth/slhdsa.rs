@@ -56,7 +56,7 @@ use crate::backend::{
 };
 use crate::hashes::crypto::{Sha256, Sha512, Shake128, Shake256};
 use crate::secret::ZeroizingBytes;
-use crate::traits::ct::with_data_independent_timing;
+use crate::traits::ct::{self, with_data_independent_timing};
 use crate::{SecretBytes, VerificationError, Verifier};
 #[cfg(feature = "alloc")]
 use alloc::boxed::Box;
@@ -759,7 +759,9 @@ macro_rules! profile {
 
       /// Import the encoded key `input` into this zeroed owner, and check its
       /// PK.root. On failure the owner holds partial key material, which it
-      /// clears on drop.
+      /// clears on drop. The check compares all n bytes, so its time shows
+      /// only the result, not where a rejected root differs from the
+      /// regenerated one.
       fn import_into(&mut self, input: &[u8]) -> Result<(), SlhDsaKeyError> {
         with_data_independent_timing(|| {
           if input.len() != $sk {
@@ -772,7 +774,7 @@ macro_rules! profile {
           self.public.0[$n..].copy_from_slice(&fields[3]);
           let mut root = [0; $n];
           self.root(&mut root);
-          if root != fields[3] {
+          if !ct::fixed_eq(&root, &fields[3]).declassify() {
             return Err(SlhDsaKeyError::InvalidSecretKey);
           }
           Ok(())

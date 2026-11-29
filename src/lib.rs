@@ -287,6 +287,7 @@ mod ct_tests;
     feature = "p256-ecdh",
     feature = "p384-ecdh",
     feature = "rsa",
+    feature = "slh-dsa",
     feature = "x25519"
   )
 ))]

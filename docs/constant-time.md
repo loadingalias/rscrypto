@@ -1531,8 +1531,9 @@ Authentication failures stay opaque, also when their inputs are public.
 
 ### Best-effort rows
 
-`ct.toml` registers ten primitives with `claim = "best-effort"`.
-The owner signed them off for v0.13 on 2026-11-20, in three groups.
+`ct.toml` registers eleven primitives with `claim = "best-effort"`.
+The owner signed off ten of them for v0.13 on 2026-11-20, in three groups.
+`signature.slhdsa.sha2_128s` split from `signature.slhdsa` on 2026-11-28.
 
 - **Variable time by specification.** These rows stay best effort.
   `password.argon2d_argon2id` and `password.scrypt` use password-derived memory access.
@@ -1542,8 +1543,9 @@ The owner signed them off for v0.13 on 2026-11-20, in three groups.
   `secret_wrappers.exposure_and_display` covers the shape of the wrapper API, not arithmetic.
 - **Constant time by construction, with the claim waiting for evidence.**
   `mac.poly1305_authenticate` and `keyed_hash.siphash` have required native DudeCT cases.
-  `signature.slhdsa` has DudeCT cases and linked roots for SHA2-128s key generation, PKCS #8 import, and signing.
+  `signature.slhdsa.sha2_128s` has DudeCT cases, linked roots, and a BINSEC leaf kernel for five SHA2-128s calls.
   Each row becomes `ct-intended` when its cases pass on every lane and the assembly scan of its roots is clean.
+  `signature.slhdsa` covers the other SLH-DSA calls and sets, which have no case or root.
 
 ### P-256 ECDH
 
@@ -1862,23 +1864,38 @@ Standard ML-DSA signing has variable retries, so composite signing has no whole-
 
 ### SLH-DSA
 
-`ct.toml` registers `signature.slhdsa` as best effort.
-Five DudeCT cases measure SLH-DSA-SHA2-128s through its public calls, with a fixed against a random
-SK.seed and SK.prf:
+`ct.toml` registers two SLH-DSA rows, both best effort.
+`signature.slhdsa.sha2_128s` owns five SLH-DSA-SHA2-128s calls, the calls of the rsauthnz custody
+code and the via trust roots. `signature.slhdsa` covers the other calls and the other 11 sets.
+
+Five DudeCT cases measure the five calls, with a fixed against a random SK.seed and SK.prf:
 
 - key generation by value, and with `generate_keypair_in` into a box from the global allocator;
 - PKCS #8 import with `from_pkcs8_der_in`, which regenerates PK.root;
 - deterministic signing of random messages, and hedged signing of one message with random `addrnd`.
 
-The rsauthnz custody code calls `generate_keypair_in`, `from_pkcs8_der_in`, and hedged `sign_with`.
 The digest selects the revealed leaves and chain lengths, and it depends on the key.
 A random message or random `addrnd` in both classes gives that public work one distribution.
-No case covers raw import, pre-hash signing, or the other 11 sets.
 
 Five linked roots, `ct_entry_slhdsa_sha2_128s_*`, reach the same calls. Each signing root imports
 its key first. While the claim is best effort, the asm scan reads only the root bodies.
-No BINSEC kernel covers SLH-DSA.
-Promotion requires passing native timing cases on every required lane and a review of the root closures on every required lane.
+The BINSEC kernel `ct_binsec_slhdsa_sha2_prf_f` proves the portable SHA2 suite where a secret
+first enters SHA-256: one WOTS+ PRF over SK.seed, then one F step. Whole operations take 287,000
+to 2.2 million SHA-256 compressions, which is beyond the proof budget.
+
+Import compares the regenerated PK.root with the encoded one with `ct::fixed_eq`, and declassifies
+only the result. Before 2026-11-28 it compared the two with `!=`. The signing path splits its FORS
+trees and hypertree layers off one at a time. With `chunks_exact_mut`, the shared SHA2 category 1
+code had divided by the runtime tree and layer sizes: two `udiv` instructions in signing.
+
+On 2026-11-28 a local Apple scan of the linked binary, with the row set to `ct-intended`, walked the
+29 reachable functions of the five roots. It found no division, multiplication, or indirect jump.
+The 12 register-indexed accesses of the SLH-DSA functions use public positions: the pad offset of
+the SHA-256 block, the digit cursor of `base_2b`, the depth of the tree-hash stack, and DER offsets.
+The PK.root check compiles to `eor`, `orr`, and a branchless `csinv`. `msr DIT` brackets each call.
+
+Promotion to `ct-intended` requires the five cases to pass on every required lane, and the same
+closure scan to be clean on the artifacts of each lane.
 
 ## Native evidence by platform
 

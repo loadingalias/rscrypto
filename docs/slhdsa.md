@@ -58,19 +58,20 @@ These checks cover every set unless the row names one.
 | Fuzzing | The `auth_slhdsa` target checks verification and the canonical key encodings for all 24 profiles |
 | WebAssembly | Scalar and SIMD128 builds generate each set's ACVP key, sign one deterministic case again, and verify pure and pre-hash signatures |
 | Stack bounds (`just stack-frames --whole-calls slhdsa`) | SHA2-128s only: key generation, signing, and verification on the five Linux CI targets, in both dispatch configurations, against `.config/stack-budgets.json` |
-| Secret residue (`just stack-residue`) | SHA2-128s and the six fast sets on QEMU RV32 and Cortex-M3; SHA2-128s on native macOS AArch64 and Linux x86-64 and AArch64 (`--native-slhdsa`), with every derived WOTS+ and FORS secret. The `*_in` constructors of SHA2-128s on native macOS AArch64, with the caller's allocation. See [the secret lifecycle](secret-lifecycle.md#slh-dsa) |
+| Secret residue (`just stack-residue`) | SHA2-128s and the six fast sets on QEMU RV32 and Cortex-M3; SHA2-128s on native macOS AArch64 and Linux x86-64 and AArch64 (`--native-slhdsa`), with every derived WOTS+ and FORS secret. The `*_in` constructors of SHA2-128s on the same three native targets, with the caller's allocation. See [the secret lifecycle](secret-lifecycle.md#slh-dsa) |
 
 ## Limits
 
-- **Timing.** `ct.toml` registers `signature.slhdsa` with a best-effort claim. Its DudeCT cases
-  measure five SHA2-128s operations, with a fixed against a random secret key: key generation by
-  value and with `generate_keypair_in`, PKCS #8 import with `from_pkcs8_der_in`, and deterministic
-  and hedged signing. Linked assembly roots reach the same five operations. Promotion requires
-  passing timing cases on every required lane and a review of the root assembly.
-  The cases cover neither raw import nor pre-hash signing. The other 11 parameter sets have no timing case.
+- **Timing.** `ct.toml` registers two SLH-DSA rows with a best-effort claim. The row
+  `signature.slhdsa.sha2_128s` owns five SHA2-128s operations: key generation by value and with
+  `generate_keypair_in`, PKCS #8 import with `from_pkcs8_der_in`, and deterministic and hedged
+  signing. DudeCT cases measure each with a fixed against a random secret key, linked assembly
+  roots reach each, and a BINSEC kernel proves the SHA2 PRF and F leaf. Promotion requires
+  passing timing cases on every required lane and a clean scan of the root assembly on each lane.
+  Raw import, pre-hash signing, and the other 11 parameter sets have no timing case.
   [Constant-time evidence](constant-time.md#slh-dsa)
-- **Stack and residue.** No native residue run covers Windows or a set other than SHA2-128s, and only
-  macOS covers the `*_in` constructors. No stack bound covers a set other than SHA2-128s.
+- **Stack and residue.** No native residue run covers Windows or a set other than SHA2-128s, and no
+  stack bound covers a set other than SHA2-128s.
 - **Targets.** POWER, IBM Z, and RISC-V run no small-set differentials or fuzzing. Windows AArch64
   runs nothing.
 - **No Wycheproof suite** exists for SLH-DSA. OpenSSL and RustCrypto have no HashSLH-DSA codecs, so

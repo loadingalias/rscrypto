@@ -397,9 +397,10 @@ erasure of every compiler-created copy, register, or spill.
   leave moved-from copies.
 - With `alloc`, `generate_keypair_in`, `try_from_slice_in`, and `from_pkcs8_der_in` fill a box that
   the caller allocated, in place, and return only the pointer.
-  In the measured native run of SLH-DSA-SHA2-128s on macOS AArch64, they leave no SK.seed, SK.prf, or
-  WOTS+ chain value on the stack. A rejected PKCS #8 import gives the same result. After the box
-  drops or the import fails, the caller's allocation holds no SK.seed or SK.prf.
+  In the measured native runs of SLH-DSA-SHA2-128s on macOS AArch64 and Linux x86-64 and AArch64,
+  they leave no SK.seed, SK.prf, or WOTS+ chain value on the stack. A rejected PKCS #8 import gives
+  the same result. After the box drops or the import fails, the caller's allocation holds no
+  SK.seed or SK.prf.
 - In the measured native runs of SLH-DSA-SHA2-128s on macOS AArch64 and Linux x86-64 and AArch64,
   signing also leaves no unrevealed WOTS+ chain value or FORS leaf secret, and key generation and
   import leave no WOTS+ chain value.
@@ -407,8 +408,7 @@ erasure of every compiler-created copy, register, or spill.
   See [the residue results](#optimized-evidence).
 - The per-call clearing above is the whole cleanup boundary. No dead-stack scrub follows the
   operation: the measured runs found no residue to clear, and a scrub would add stack on every target.
-- **Not claimed:** registers, a native Windows run, the other parameter sets on native targets,
-  and the in-place constructors on Linux.
+- **Not claimed:** registers, a native Windows run, and the other parameter sets on native targets.
 
 ### Argon2 and scrypt
 
@@ -839,8 +839,27 @@ in a freed arena block must be found. Both dispatch configurations give the same
 - No call allocates from the global allocator. The private stack reaches 2,576 B in in-place key
   generation, 2,880 B in in-place raw import, 3,024 B in in-place PKCS #8 import, 4,096 B in hedged
   signing, and 6,320 B in deterministic and pre-hash signing.
-- Limits: the dead stack and the caller arena, not registers; macOS only.
+- Limits: the dead stack and the caller arena, not registers.
 - Raw results: `benchmark_results/slhdsa-native-residue-20261128/` (local; `SHA256SUMS` inside).
+
+The same command ran on 2026-11-28 at `2909bd4e` on ephemeral Linux Spot hosts (glibc 2.43): x86-64
+on an AWS c8i.xlarge (Intel Granite Rapids, SHA-NI) and AArch64 on an AWS c8g.xlarge (Graviton4,
+SHA2). Both dispatch configurations on both hosts give the macOS result. The four in-place calls
+leave no secret on the stack or in the freed arena, and by-value key generation and import leave
+one copy each of SK.seed and SK.prf. No call allocates from the global allocator.
+
+| Private stack (B) | x86-64 native | x86-64 portable | AArch64 native | AArch64 portable |
+| --- | ---: | ---: | ---: | ---: |
+| In-place key generation | 2,424 | 2,752 | 2,576 | 2,736 |
+| In-place raw import | 2,424 | 2,752 | 2,672 | 2,832 |
+| In-place PKCS #8 import | 2,552 | 2,880 | 2,800 | 2,960 |
+| Hedged signing | 3,672 | 4,000 | 4,096 | 4,256 |
+| Deterministic and pre-hash signing | 5,736 | 6,064 | 6,304 | 6,464 |
+
+- Limits: the dead stack and the caller arena, not registers; no Windows run.
+- Raw results: `report.json`, `identity.json`, and `SHA256SUMS` in
+  `benchmark_results/slhdsa-native-residue-linux-{x64,arm64}-20261128/` (local). The hosts, their
+  volumes, and the stack snapshots were deleted after each run.
 
 On 2026-10-16 the harness measured HKDF-SHA256, HKDF-SHA384, and HKDF-SHA512 extract,
 on `nightly-2026-10-14` and QEMU 11.1.2. Each scenario searches for the PRK and both HMAC prefix states:
