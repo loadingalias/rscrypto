@@ -397,7 +397,9 @@ erasure of every compiler-created copy, register, or spill.
   leave moved-from copies.
 - With `alloc`, `generate_keypair_in`, `try_from_slice_in`, and `from_pkcs8_der_in` fill a box that
   the caller allocated, in place, and return only the pointer.
-  No residue run measures these constructors yet.
+  In the measured native run of SLH-DSA-SHA2-128s on macOS AArch64, they leave no SK.seed, SK.prf, or
+  WOTS+ chain value on the stack. A rejected PKCS #8 import gives the same result. After the box
+  drops or the import fails, the caller's allocation holds no SK.seed or SK.prf.
 - In the measured native runs of SLH-DSA-SHA2-128s on macOS AArch64 and Linux x86-64 and AArch64,
   signing also leaves no unrevealed WOTS+ chain value or FORS leaf secret, and key generation and
   import leave no WOTS+ chain value.
@@ -405,7 +407,8 @@ erasure of every compiler-created copy, register, or spill.
   See [the residue results](#optimized-evidence).
 - The per-call clearing above is the whole cleanup boundary. No dead-stack scrub follows the
   operation: the measured runs found no residue to clear, and a scrub would add stack on every target.
-- **Not claimed:** registers, a native Windows run, and the other parameter sets on native targets.
+- **Not claimed:** registers, a native Windows run, the other parameter sets on native targets,
+  and the in-place constructors on Linux.
 
 ### Argon2 and scrypt
 
@@ -821,6 +824,23 @@ reaches 5,736 B native and 6,064 B portable on x86-64, and 5,936 B and 6,096 B o
 - Raw results: the reports and identities in
   `benchmark_results/slhdsa-native-residue-linux-20261118/` (local); the hosts and their snapshots
   were deleted after each run.
+
+On 2026-11-28 the same command measured SLH-DSA-SHA2-128s at `7fa71640` plus the uncommitted
+harness, on `nightly-2026-10-24` and macOS 27.2.1 on Apple Silicon. The harness now also runs
+`generate_keypair_in`, `try_from_slice_in`, `from_pkcs8_der_in`, and a `from_pkcs8_der_in` call
+with a wrong PK.root. Each fills a box from a painted 256-byte caller arena. After the box drops,
+or after the rejection, the harness searches that arena for SK.seed and SK.prf. A planted control
+in a freed arena block must be found. Both dispatch configurations give the same result.
+
+- The four in-place calls leave no SK.seed, SK.prf, or secret WOTS+ chain value of the top tree on
+  the stack, and the freed arena holds no SK.seed or SK.prf.
+- By-value key generation and import now leave one copy each of SK.seed and SK.prf.
+- Signing, the rejected by-value import, and the failed callbacks leave no secret byte, as before.
+- No call allocates from the global allocator. The private stack reaches 2,576 B in in-place key
+  generation, 2,880 B in in-place raw import, 3,024 B in in-place PKCS #8 import, 4,096 B in hedged
+  signing, and 6,320 B in deterministic and pre-hash signing.
+- Limits: the dead stack and the caller arena, not registers; macOS only.
+- Raw results: `benchmark_results/slhdsa-native-residue-20261128/` (local; `SHA256SUMS` inside).
 
 On 2026-10-16 the harness measured HKDF-SHA256, HKDF-SHA384, and HKDF-SHA512 extract,
 on `nightly-2026-10-14` and QEMU 11.1.2. Each scenario searches for the PRK and both HMAC prefix states:

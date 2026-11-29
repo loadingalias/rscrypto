@@ -38,6 +38,14 @@ pub(super) fn retain_roots() {
   retain!(super::operations::ct_entry_siphash_hash);
 
   retain!(
+    super::operations::ct_entry_slhdsa_sha2_128s_keygen,
+    super::operations::ct_entry_slhdsa_sha2_128s_keygen_in,
+    super::operations::ct_entry_slhdsa_sha2_128s_pkcs8_import_in,
+    super::operations::ct_entry_slhdsa_sha2_128s_sign,
+    super::operations::ct_entry_slhdsa_sha2_128s_sign_hedged,
+  );
+
+  retain!(
     super::operations::ct_entry_quic_lb_encrypt,
     super::operations::ct_entry_quic_lb_decrypt,
   );

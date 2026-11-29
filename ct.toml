@@ -370,6 +370,11 @@ symbols = [
   "ct_entry_secret_bytes32_debug_masked",
   "ct_entry_poly1305_authenticate",
   "ct_entry_siphash_hash",
+  "ct_entry_slhdsa_sha2_128s_keygen",
+  "ct_entry_slhdsa_sha2_128s_keygen_in",
+  "ct_entry_slhdsa_sha2_128s_pkcs8_import_in",
+  "ct_entry_slhdsa_sha2_128s_sign",
+  "ct_entry_slhdsa_sha2_128s_sign_hedged",
   "ct_entry_quic_lb_encrypt",
   "ct_entry_quic_lb_decrypt",
   "ct_entry_chacha20_rng_fill",
@@ -6004,7 +6009,7 @@ timeout_seconds = 3600
 timeout_reason = "Each sample includes a full ML-DSA-65 signature, which physical RISC-V runs slowly."
 notes = "Fixed ML-DSA randomness keeps the ML-DSA component's work equal across classes; the P-256 component takes fresh blinding."
 
-# SLH-DSA: DudeCT covers SHA2-128s key generation and signing; no linked-root closure or BINSEC kernel.
+# SLH-DSA: DudeCT cases and linked roots cover the SHA2-128s key generation, import, and signing calls; no BINSEC kernel.
 [[primitive]]
 id = "signature.slhdsa"
 tier = "A"
@@ -6024,17 +6029,23 @@ variants = [
   "SLH-DSA-SHAKE-256s",
   "SLH-DSA-SHAKE-256f",
 ]
-entrypoints = ["SlhDsa*::generate_keypair", "SlhDsa*SecretKey::sign_deterministic", "HashSlhDsa*SecretKey::sign_prehash_deterministic"]
+entrypoints = ["SlhDsa*::{generate_keypair,generate_keypair_in}", "SlhDsa*SecretKey::{from_pkcs8_der_in,sign_deterministic,sign_with}", "HashSlhDsa*SecretKey::sign_prehash_deterministic"]
 secrets = ["sk_seed", "sk_prf", "wots_chain_values", "fors_leaf_secrets", "signing_randomness"]
 public = ["parameter_set", "profile", "public_key", "signature", "message_length", "context_length", "tree_and_leaf_indices"]
 may_leak = ["opaque_success_or_failure"]
 must_not_leak_ref = "common_secret_data"
 required = []
-notes = "Work is fixed by the parameter set apart from message hashing, and every index derives from the public digest, which the signature reveals. The DudeCT cases measure SLH-DSA-SHA2-128s, the family trust-root profile, through its public key-generation and deterministic signing calls."
+notes = "Work is fixed by the parameter set apart from message hashing, and every index derives from the public digest, which the signature reveals. The DudeCT cases measure SLH-DSA-SHA2-128s, the family trust-root profile, through its public calls: key generation by value and into a caller's allocation, PKCS #8 import into a caller's allocation, and deterministic and hedged pure signing. The linked roots reach the same five calls; each signing root imports its key first."
 [primitive.harness]
 status = "partial"
-symbols = []
-gap = "DudeCT covers SLH-DSA-SHA2-128s key generation and deterministic pure signing with fixed or random SK.seed and SK.prf. No case covers secret-key import, hedged or pre-hash signing, or the other 11 sets, and no linked-root closure or BINSEC kernel covers SLH-DSA. The shared SHA-2, HMAC, and Keccak workers it reaches are qualified only on their own paths."
+symbols = [
+  "ct_entry_slhdsa_sha2_128s_keygen",
+  "ct_entry_slhdsa_sha2_128s_keygen_in",
+  "ct_entry_slhdsa_sha2_128s_pkcs8_import_in",
+  "ct_entry_slhdsa_sha2_128s_sign",
+  "ct_entry_slhdsa_sha2_128s_sign_hedged",
+]
+gap = "The DudeCT cases and linked roots cover only the five SLH-DSA-SHA2-128s calls in the notes. No case or root covers raw secret-key import, by-value PKCS #8 import, pre-hash signing, or the other 11 sets, and no BINSEC kernel covers SLH-DSA. While the claim is best effort, the asm scan reads only the root bodies, not their call closures. The shared SHA-2, HMAC, and Keccak workers it reaches are qualified only on their own paths."
 
 [[dudect_case]]
 name = "slhdsa_sha2_128s_keygen_fixed_vs_random_secret"
@@ -6049,6 +6060,30 @@ timeout_reason = "Each sample computes a whole 512-leaf XMSS tree, about 287,000
 notes = "PK.seed is fixed, so the classes differ only in the secret seeds. Every key generation computes the whole top tree, so the work does not depend on any input."
 
 [[dudect_case]]
+name = "slhdsa_sha2_128s_keygen_in_fixed_vs_random_secret"
+primitive = "signature.slhdsa"
+filter = "slhdsa_sha2_128s_keygen_in_fixed_vs_random_secret"
+left_class = "SLH-DSA-SHA2-128s key generation into a global-allocator box from a fixed SK.seed and SK.prf"
+right_class = "SLH-DSA-SHA2-128s key generation into a global-allocator box from a random SK.seed and SK.prf"
+samples = 4000
+smoke_samples = 16
+timeout_seconds = 3600
+timeout_reason = "Each sample computes a whole 512-leaf XMSS tree, about 287,000 SHA-256 compressions, which physical RISC-V runs with portable SHA-256."
+notes = "The rsauthnz custody form of key generation. PK.seed is fixed, so the classes differ only in the secret seeds. Each sample also allocates and frees the 64-byte box, the same work in both classes."
+
+[[dudect_case]]
+name = "slhdsa_sha2_128s_pkcs8_import_in_fixed_vs_random_secret"
+primitive = "signature.slhdsa"
+filter = "slhdsa_sha2_128s_pkcs8_import_in_fixed_vs_random_secret"
+left_class = "SLH-DSA-SHA2-128s PKCS #8 import into a global-allocator box of one key from a fixed SK.seed and SK.prf"
+right_class = "SLH-DSA-SHA2-128s PKCS #8 import into a global-allocator box of a key from a random SK.seed and SK.prf"
+samples = 4000
+smoke_samples = 16
+timeout_seconds = 7200
+timeout_reason = "Each import regenerates the 512-leaf XMSS top tree, the cost of one key generation, and the setup generates each right-class key: 1.5 key generations per sample, which physical RISC-V runs with portable SHA-256."
+notes = "The rsauthnz custody form of import. PK.seed is fixed and every key is valid, so the PK.root check compares all 16 bytes in both classes, and the classes differ only in the secret seeds and the public PK.root."
+
+[[dudect_case]]
 name = "slhdsa_sha2_128s_sign_fixed_vs_random_secret"
 primitive = "signature.slhdsa"
 filter = "slhdsa_sha2_128s_sign_fixed_vs_random_secret"
@@ -6059,6 +6094,18 @@ smoke_samples = 16
 timeout_seconds = 10800
 timeout_reason = "Each sample is one whole signature, about 2.2 million SHA-256 compressions, and its setup adds one key generation; physical RISC-V runs both with portable SHA-256."
 notes = "The digest selects the revealed leaves and WOTS+ chain lengths, and it depends on the key, so both classes sign random messages under a fixed PK.seed: that public work has one distribution in both classes. Each sample owns its key in both classes. Every signature computes all seven XMSS trees and all 14 FORS trees, so 1,000 observations per class find a systematic leak in that work."
+
+[[dudect_case]]
+name = "slhdsa_sha2_128s_sign_hedged_fixed_vs_random_secret"
+primitive = "signature.slhdsa"
+filter = "slhdsa_sha2_128s_sign_hedged_fixed_vs_random_secret"
+left_class = "hedged SLH-DSA-SHA2-128s signing of a fixed message with random addrnd, a fixed SK.seed, and a fixed SK.prf"
+right_class = "hedged SLH-DSA-SHA2-128s signing of a fixed message with random addrnd, a random SK.seed, and a random SK.prf"
+samples = 2000
+smoke_samples = 16
+timeout_seconds = 10800
+timeout_reason = "Each sample is one whole signature, about 2.2 million SHA-256 compressions, and its setup adds one key generation; physical RISC-V runs both with portable SHA-256."
+notes = "The rsauthnz custody form of signing. Fresh addrnd gives each sample a random R and digest in both classes, so the public work has one distribution under a fixed PK.seed. Each sample owns its key in both classes."
 
 [[primitive]]
 id = "signature.mldsa.secret_kernels"
@@ -6506,7 +6553,7 @@ variable_time_components = ["message and context hashing length", "public parsin
 permitted_leakage = ["public shapes", "opaque success or failure", "caller-authorized secret exposure"]
 claim = "best-effort"
 evidence = ["primitive:signature.slhdsa"]
-limitation = "DudeCT covers SLH-DSA-SHA2-128s key generation and deterministic signing. Secret-key import, hedged and pre-hash signing, and the other 11 parameter sets have no DudeCT case, and no CT harness or binary review covers SLH-DSA; target qualification is open. Secret-key import regenerates the public root, so its cost equals key generation. The alloc-gated _in constructors run the generation and import code of the by-value forms in a caller's allocation; no DudeCT case calls them."
+limitation = "DudeCT cases and linked roots cover SLH-DSA-SHA2-128s key generation by value and with generate_keypair_in, PKCS #8 import with from_pkcs8_der_in, and deterministic and hedged pure signing. Raw and by-value PKCS #8 import, pre-hash signing, and the other 11 parameter sets have no case or root. No closure review covers the roots yet; target qualification is open. Secret-key import regenerates the public root, so its cost equals key generation."
 
 [[operation]]
 id = "signature.composite_mldsa"

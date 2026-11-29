@@ -8,8 +8,9 @@
 //! must find every revealed value of the measured signature on its chain or
 //! leaf. The harness searches the touched stack for each secret in byte order
 //! and in SHA-256's big-endian word order, as a whole 16-byte value and as
-//! 8-byte halves. It also counts the call's heap allocations. It records no
-//! timings.
+//! 8-byte halves. It also counts the call's heap allocations. The in-place
+//! constructors fill a box from a painted arena, which the harness also
+//! searches once the box drops. It records no timings.
 
 #[cfg(any(
   all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
@@ -23,9 +24,11 @@ mod native_stack;
 ))]
 mod native {
   use core::{
-    alloc::{GlobalAlloc, Layout},
+    alloc::{AllocError, Allocator, GlobalAlloc, Layout},
+    cell::{Cell, UnsafeCell},
     fmt::Write as _,
     hint::black_box,
+    ptr::NonNull,
     sync::atomic::{AtomicUsize, Ordering},
   };
   use std::{alloc::System, collections::HashSet, fs, path::Path};
@@ -60,6 +63,54 @@ mod native {
 
   #[global_allocator]
   static GLOBAL: Counting = Counting;
+
+  const ARENA_BYTES: usize = 256;
+
+  /// A painted caller allocation for the in-place constructors. It holds one
+  /// live block at a time, at its start, and keeps the bytes after the block
+  /// is freed.
+  #[repr(C, align(64))]
+  struct Arena {
+    memory: UnsafeCell<[u8; ARENA_BYTES]>,
+    live: Cell<bool>,
+  }
+
+  impl Arena {
+    fn new() -> Self {
+      Self {
+        memory: UnsafeCell::new([PAINT; ARENA_BYTES]),
+        live: Cell::new(false),
+      }
+    }
+
+    fn start(&self) -> usize {
+      self.memory.get().addr()
+    }
+
+    /// A copy of the arena after its block is freed.
+    fn snapshot(&self) -> Vec<u8> {
+      assert!(!self.live.get(), "arena snapshot with a live block");
+      // SAFETY: no block is live, so no reference into the memory exists.
+      unsafe { (*self.memory.get()).to_vec() }
+    }
+  }
+
+  // SAFETY: the one block starts at the 64-byte aligned memory, fits in it,
+  // and stays valid until it is freed. A second request fails while it lives.
+  unsafe impl Allocator for &Arena {
+    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+      if self.live.get() || layout.size() > ARENA_BYTES || layout.align() > 64 {
+        return Err(AllocError);
+      }
+      self.live.set(true);
+      let start = NonNull::new(self.memory.get().cast::<u8>()).ok_or(AllocError)?;
+      Ok(NonNull::slice_from_raw_parts(start, layout.size()))
+    }
+
+    unsafe fn deallocate(&self, _: NonNull<u8>, _: Layout) {
+      self.live.set(false);
+    }
+  }
 
   // FIPS 205 Table 2, SLH-DSA-SHA2-128s.
   const N: usize = 16;
@@ -277,12 +328,14 @@ mod native {
     name: &'a str,
     /// Classes whose residue is recorded but not judged.
     report_only: &'a [&'a str],
-    stack: Vec<u8>,
+    /// `stack`, or `heap` for an arena after its block is freed.
+    region: &'a str,
+    memory: Vec<u8>,
     allocations: usize,
   }
 
   fn judge(scenario: &Scenario<'_>, sequence: usize, derive: impl FnOnce(Visit<'_>), json: &mut String) -> bool {
-    let search = Search::new(&scenario.stack);
+    let search = Search::new(&scenario.memory);
     let mut classes: Vec<(String, Class)> = Vec::new();
     derive(&mut |class, needle, detail| {
       let row = match classes.iter().position(|(name, _)| name == class) {
@@ -312,16 +365,17 @@ mod native {
         .iter()
         .all(|(name, row)| scenario.report_only.contains(&name.as_str()) || row.whole.strict_add(row.half) == 0);
     println!(
-      "{}: {} B stack, {} allocations: {}",
+      "{}: {} B {}, {} allocations: {}",
       scenario.name,
       search.touched,
+      scenario.region,
       scenario.allocations,
       if passed { "pass" } else { "FAIL" }
     );
     write!(
       json,
-      "{{\"sequence\":{sequence},\"scenario\":\"{}\",\"passed\":{passed},\"stack_touched_bytes\":{},\"allocations\":{},\"report_only\":{:?},\"classes\":{{",
-      scenario.name, search.touched, scenario.allocations, scenario.report_only
+      "{{\"sequence\":{sequence},\"scenario\":\"{}\",\"passed\":{passed},\"region\":\"{}\",\"touched_bytes\":{},\"allocations\":{},\"report_only\":{:?},\"classes\":{{",
+      scenario.name, scenario.region, search.touched, scenario.allocations, scenario.report_only
     )
     .expect("String formatting");
     for (index, (name, row)) in classes.iter().enumerate() {
@@ -358,7 +412,8 @@ mod native {
     Scenario {
       name,
       report_only,
-      stack,
+      region: "stack",
+      memory: stack,
       allocations,
     }
   }
@@ -398,8 +453,8 @@ mod native {
       if sequence != 0 {
         json.push(',');
       }
-      let path = directory.join(format!("{sequence:02}-{}.stack", scenario.name));
-      fs::write(path, &scenario.stack).expect("write stack snapshot");
+      let path = directory.join(format!("{sequence:02}-{}.{}", scenario.name, scenario.region));
+      fs::write(path, &scenario.memory).expect("write memory snapshot");
       passed &= judge(scenario, sequence, |visit| derive(visit), json);
       sequence = sequence.strict_add(1);
     };
@@ -473,6 +528,53 @@ mod native {
         &mut json,
       );
 
+      // The in-place constructors leave no secret on the stack, and none in
+      // the arena once the box drops or the constructor rejects the key.
+      let mut der = [0u8; SecretKey::PKCS8_DER_LENGTH];
+      secret.to_pkcs8_der_into(&mut der);
+      let mut foreign_der = der;
+      *foreign_der.last_mut().expect("a PK.root byte") ^= 1;
+      for mode in ["keygen-in", "import-in", "pkcs8-in", "pkcs8-in-reject"] {
+        let arena = Arena::new();
+        let mut boxed = None;
+        let scenario = run(mode, &[], || {
+          let fill = |out: &mut [u8]| {
+            out.copy_from_slice(black_box(&seeds));
+            Ok(())
+          };
+          boxed = match mode {
+            "keygen-in" => Profile::generate_keypair_in(fill, &arena).map(|(_, key)| key).ok(),
+            "import-in" => SecretKey::try_from_slice_in(black_box(raw), &arena).ok(),
+            "pkcs8-in" => SecretKey::from_pkcs8_der_in(black_box(&der), &arena).ok(),
+            _ => SecretKey::from_pkcs8_der_in(black_box(&foreign_der), &arena).ok(),
+          };
+        });
+        record(
+          &scenario,
+          &mut |visit| {
+            keys(visit);
+            top_tree(visit);
+          },
+          &mut json,
+        );
+        match boxed {
+          Some(key) => {
+            assert!(mode != "pkcs8-in-reject" && key.public_key() == &public, "{mode} key");
+            assert_eq!(core::ptr::from_ref(&*key).addr(), arena.start(), "{mode} key in the arena");
+          }
+          None => assert_eq!(mode, "pkcs8-in-reject", "{mode} rejected the key"),
+        }
+        let name = format!("{mode}-dropped");
+        let heap = Scenario {
+          name: &name,
+          report_only: &[],
+          region: "heap",
+          memory: arena.snapshot(),
+          allocations: 0,
+        };
+        record(&heap, &mut |visit| keys(visit), &mut json);
+      }
+
       let hash_secret = HashSecretKey::try_from_slice(raw).expect("pre-hash key import");
       let message = input(MESSAGE, index);
       let addrnd: [u8; N] = input(ADDRND, index)[..N].try_into().expect("addrnd");
@@ -529,7 +631,8 @@ mod native {
     }
 
     // Controls: the search must find a secret planted in a returned frame in
-    // either word order, and must not find it once cleared.
+    // either word order, and in a freed arena block, and must not find it
+    // once cleared.
     let pk_seed: [u8; N] = seeds(0)[2 * N..].try_into().expect("PK.seed");
     let sk_seed: [u8; N] = seeds(0)[..N].try_into().expect("SK.seed");
     let control = Oracle::new(&pk_seed).tweak(&address(D - 1, 0, WOTS_PRF, [0, 0, 0]), &sk_seed);
@@ -550,8 +653,19 @@ mod native {
         false,
         run("control-cleared", &[], || plant(&control, true)),
       ),
+      ("control-heap-planted", true, {
+        let arena = Arena::new();
+        drop(Box::new_in(black_box(control), &arena));
+        Scenario {
+          name: "control-heap-planted",
+          report_only: &[],
+          region: "heap",
+          memory: arena.snapshot(),
+          allocations: 0,
+        }
+      }),
     ] {
-      let search = Search::new(&scenario.stack);
+      let search = Search::new(&scenario.memory);
       let found = search.whole.contains(&control);
       let ok = found == expect_found;
       println!("{name}: {}", if ok { "pass" } else { "FAIL" });

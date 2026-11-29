@@ -12,6 +12,7 @@ pub(crate) mod zeroization;
 
 use core::hash::BuildHasher as _;
 use core::{ptr, slice};
+use std::alloc::System;
 use std::format;
 
 use rscrypto::aead::expert::quic_lb::{QuicLbCipher, QuicLbKey};
@@ -28,9 +29,10 @@ use rscrypto::{
   MlKem768EncapsulationKey, MlKem1024, MlKem1024Ciphertext, MlKem1024DecapsulationKey, MlKem1024EncapsulationKey,
   MlKemError, P256EphemeralSecret, P256PublicKey, P384EphemeralSecret, P384PublicKey, Pbkdf2Sha256, Pbkdf2Sha512,
   Poly1305, Poly1305OneTimeKey, RsaBlindingPair, RsaOaepProfile, RsaPkcs1v15Profile, RsaPrivateKey, RsaPssProfile,
-  RsaPublicKeyPolicy, Scrypt, ScryptParams, SecretBytes, Sha256, SipHash24, SipHashKey, SipRandomState,
-  X25519PublicKey, X25519SecretKey, XChaCha20Poly1305, XChaCha20Poly1305Key, XWing, XWingCiphertext,
-  XWingDecapsulationKey, XWingEncapsulationKey, XWingError, XWingPreparedEncapsulationKey,
+  RsaPublicKeyPolicy, Scrypt, ScryptParams, SecretBytes, Sha256, SipHash24, SipHashKey, SipRandomState, SlhDsaError,
+  SlhDsaSha2_128s, SlhDsaSha2_128sPublicKey, SlhDsaSha2_128sSecretKey, X25519PublicKey, X25519SecretKey,
+  XChaCha20Poly1305, XChaCha20Poly1305Key, XWing, XWingCiphertext, XWingDecapsulationKey, XWingEncapsulationKey,
+  XWingError, XWingPreparedEncapsulationKey,
   aead::{Nonce96, Nonce128, Nonce192, Nonce256},
   checksum::Checksum,
   traits::Kem as _,
@@ -2599,6 +2601,208 @@ pub(crate) unsafe extern "C" fn ct_entry_siphash_hash(
     STATUS_OK
   } else {
     STATUS_ERR
+  }
+}
+
+/// Copy the 48 bytes of SK.seed, SK.prf, and PK.seed at `seeds` into a key-generation request.
+///
+/// # Safety
+///
+/// A non-null `seeds` must expose 48 initialized readable bytes that stay immutable while copied.
+unsafe fn slhdsa_seeds(seeds: *const u8) -> Option<impl FnMut(&mut [u8]) -> Result<(), SlhDsaError>> {
+  // SAFETY: The caller establishes 48 readable bytes for a non-null seeds; read_array rejects null.
+  let seeds = unsafe { read_array::<48>(seeds) }?;
+  Some(move |out: &mut [u8]| {
+    out.copy_from_slice(&seeds);
+    Ok(())
+  })
+}
+
+/// Write the public key of an SLH-DSA key operation, or report its failure.
+///
+/// # Safety
+///
+/// A non-null `out` must allow 32 writes with no other access during the call.
+unsafe fn write_slhdsa_public_key(out: *mut u8, public_key: Option<&SlhDsaSha2_128sPublicKey>) -> u8 {
+  let Some(public_key) = public_key else {
+    return STATUS_ERR;
+  };
+  // SAFETY: The caller gives a non-null out 32 writable bytes; write_array rejects null.
+  if unsafe { write_array(out, public_key.as_bytes()) } {
+    STATUS_OK
+  } else {
+    STATUS_ERR
+  }
+}
+
+/// SLH-DSA-SHA2-128s key generation by value from the seeds at `seeds`. Writes the public key.
+///
+/// # Safety
+///
+/// A non-null `seeds` must expose 48 initialized readable bytes. A non-null `public_key_out` must
+/// allow 32 writes with no other access during the call. Null pointers are rejected.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn ct_entry_slhdsa_sha2_128s_keygen(public_key_out: *mut u8, seeds: *const u8) -> u8 {
+  // SAFETY: The function contract gives a non-null seeds 48 readable bytes.
+  let Some(fill) = (unsafe { slhdsa_seeds(seeds) }) else {
+    return STATUS_ERR;
+  };
+  let keys = SlhDsaSha2_128s::generate_keypair(fill);
+  // SAFETY: The function contract gives a non-null public_key_out 32 writable bytes.
+  unsafe { write_slhdsa_public_key(public_key_out, keys.as_ref().ok().map(|(public, _)| public)) }
+}
+
+/// SLH-DSA-SHA2-128s key generation into a box from the system allocator, from the seeds at
+/// `seeds`. Writes the public key.
+///
+/// # Safety
+///
+/// As for [`ct_entry_slhdsa_sha2_128s_keygen`].
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn ct_entry_slhdsa_sha2_128s_keygen_in(public_key_out: *mut u8, seeds: *const u8) -> u8 {
+  // SAFETY: The function contract gives a non-null seeds 48 readable bytes.
+  let Some(fill) = (unsafe { slhdsa_seeds(seeds) }) else {
+    return STATUS_ERR;
+  };
+  let keys = SlhDsaSha2_128s::generate_keypair_in(fill, System);
+  // SAFETY: The function contract gives a non-null public_key_out 32 writable bytes.
+  unsafe { write_slhdsa_public_key(public_key_out, keys.as_ref().ok().map(|(public, _)| public)) }
+}
+
+/// SLH-DSA-SHA2-128s PKCS #8 import into a box from the system allocator. The import regenerates
+/// PK.root. Writes the public key.
+///
+/// # Safety
+///
+/// A null `der` represents an empty slice only when `der_len` is zero. A non-null `der` must
+/// reference one allocation of `der_len` initialized bytes, `der_len` must not exceed
+/// `isize::MAX`, and the range must stay immutable during the call. A non-null `public_key_out`
+/// must allow 32 writes with no other access during the call; a null one is rejected.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn ct_entry_slhdsa_sha2_128s_pkcs8_import_in(
+  public_key_out: *mut u8,
+  der: *const u8,
+  der_len: usize,
+) -> u8 {
+  // SAFETY: The function contract establishes the allocation, length bound, initialization,
+  // immutability, and lifetime of a non-null der; input_slice handles both null shapes.
+  let Some(der) = (unsafe { input_slice(der, der_len) }) else {
+    return STATUS_ERR;
+  };
+  let key = SlhDsaSha2_128sSecretKey::from_pkcs8_der_in(der, System);
+  // SAFETY: The function contract gives a non-null public_key_out 32 writable bytes.
+  unsafe { write_slhdsa_public_key(public_key_out, key.as_ref().ok().map(|key| key.public_key())) }
+}
+
+/// Import the SLH-DSA-SHA2-128s secret key at `secret_key`, then run `sign` over `message` into
+/// the signature buffer at `signature_out`. The import regenerates PK.root.
+///
+/// # Safety
+///
+/// A non-null `secret_key` must expose 64 initialized readable bytes. A null `message`
+/// represents an empty slice only when `message_len` is zero; a non-null one must reference one
+/// allocation of `message_len` initialized bytes, with `message_len` at most `isize::MAX`. Both
+/// inputs stay immutable during the call. A non-null `signature_out` must allow
+/// `SlhDsaSha2_128s::SIGNATURE_LENGTH` writes, overlap neither input, and see no other access
+/// during the call. Null key and signature pointers are rejected.
+unsafe fn slhdsa_sign(
+  signature_out: *mut u8,
+  secret_key: *const u8,
+  message: *const u8,
+  message_len: usize,
+  sign: impl FnOnce(
+    &SlhDsaSha2_128sSecretKey,
+    &[u8],
+    &mut [u8; SlhDsaSha2_128s::SIGNATURE_LENGTH],
+  ) -> Result<(), SlhDsaError>,
+) -> u8 {
+  // SAFETY: The caller gives a non-null secret_key 64 readable bytes; read_array rejects null.
+  let Some(secret_key) = (unsafe { read_array::<{ SlhDsaSha2_128sSecretKey::LENGTH }>(secret_key) }) else {
+    return STATUS_ERR;
+  };
+  // SAFETY: The caller establishes the allocation, length bound, initialization, immutability,
+  // and lifetime of a non-null message; input_slice handles both null shapes.
+  let Some(message) = (unsafe { input_slice(message, message_len) }) else {
+    return STATUS_ERR;
+  };
+  // SAFETY: The caller gives a non-null signature_out SIGNATURE_LENGTH writable bytes that
+  // overlap no input and see no other access; output_slice rejects null with a nonzero length.
+  let Some(signature) = (unsafe { output_slice(signature_out, SlhDsaSha2_128s::SIGNATURE_LENGTH) }) else {
+    return STATUS_ERR;
+  };
+  let (Ok(key), Ok(signature)) = (
+    SlhDsaSha2_128sSecretKey::try_from_slice(&secret_key),
+    signature.try_into(),
+  ) else {
+    return STATUS_ERR;
+  };
+  if sign(&key, message, signature).is_ok() {
+    STATUS_OK
+  } else {
+    STATUS_ERR
+  }
+}
+
+/// Deterministic SLH-DSA-SHA2-128s signing of `message` with the empty context. The root imports
+/// the key at `secret_key` first.
+///
+/// # Safety
+///
+/// As for `slhdsa_sign`.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn ct_entry_slhdsa_sha2_128s_sign(
+  signature_out: *mut u8,
+  secret_key: *const u8,
+  message: *const u8,
+  message_len: usize,
+) -> u8 {
+  // SAFETY: The function contract is the contract of slhdsa_sign.
+  unsafe {
+    slhdsa_sign(
+      signature_out,
+      secret_key,
+      message,
+      message_len,
+      |key, message, signature| key.sign_deterministic(message, b"", signature),
+    )
+  }
+}
+
+/// Hedged SLH-DSA-SHA2-128s signing of `message` with the empty context and the 16 bytes of
+/// `addrnd` at `random`. The root imports the key at `secret_key` first.
+///
+/// # Safety
+///
+/// As for `slhdsa_sign`. A non-null `random` must also expose 16 initialized readable bytes; a
+/// null one is rejected.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn ct_entry_slhdsa_sha2_128s_sign_hedged(
+  signature_out: *mut u8,
+  secret_key: *const u8,
+  message: *const u8,
+  message_len: usize,
+  random: *const u8,
+) -> u8 {
+  // SAFETY: The function contract gives a non-null random 16 readable bytes; read_array rejects
+  // null.
+  let Some(random) = (unsafe { read_array::<16>(random) }) else {
+    return STATUS_ERR;
+  };
+  // SAFETY: The function contract is the contract of slhdsa_sign.
+  unsafe {
+    slhdsa_sign(
+      signature_out,
+      secret_key,
+      message,
+      message_len,
+      |key, message, signature| {
+        let fill = |out: &mut [u8]| {
+          out.copy_from_slice(&random);
+          Ok(())
+        };
+        key.sign_with(message, b"", fill, signature)
+      },
+    )
   }
 }
 

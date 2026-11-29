@@ -823,7 +823,10 @@ selects the first message index for reproducing a discovered rejection case.
 AArch64 and Linux AArch64/x86-64, with both dispatch configurations. It uses the
 same private painted stack for each production call: key generation, raw import,
 rejected import, deterministic, hedged, and pre-hash signing, and the failed key
-generation and hedged signing callbacks. After each call, an independent FIPS 205
+generation and hedged signing callbacks. It also runs `generate_keypair_in`,
+`try_from_slice_in`, `from_pkcs8_der_in`, and a rejected `from_pkcs8_der_in` into
+a painted caller arena, and searches that arena for SK.seed and SK.prf after the
+box drops. After each call, an independent FIPS 205
 oracle over RustCrypto `sha2` derives the call's secrets: SK.seed, SK.prf,
 `addrnd`, each WOTS+ chain value below its revealed or public end, and each
 unrevealed FORS leaf secret. The oracle must find every revealed value of the
@@ -831,8 +834,8 @@ signature on its chain or leaf, so a wrong derivation stops the run. The search
 covers the touched stack in byte order and in SHA-256 word order, as whole
 16-byte values and as 8-byte halves. Any find fails the scenario, except the
 moved-from SK.seed and SK.prf copies of the by-value key generation and import.
-A counting allocator also fails any call that allocates. Planted, planted-word,
-and cleared controls check the search. `--cases N` sets the keys and messages per
+A counting allocator also fails any call that allocates from the global
+allocator. Planted, planted-word, cleared, and freed-arena controls check the search. `--cases N` sets the keys and messages per
 scenario (default two). Snapshots, binaries, build logs, and `report.json` stay in
 the output directory. It records no timing measurements, and it does not cover
 registers or the other parameter sets.

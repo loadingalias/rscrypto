@@ -1,3 +1,4 @@
+use alloc::alloc::Global;
 use core::cell::RefCell;
 
 use dudect_bencher::{BenchRng, Class, CtRunner, rand::RngExt};
@@ -2318,51 +2319,125 @@ fn slhdsa_sha2_128s_keygen(seeds: &[u8; 48]) -> SlhDsaSha2_128sSecretKey {
   key
 }
 
-fn slhdsa_sha2_128s_keygen_fixed_vs_random_secret(runner: &mut CtRunner, rng: &mut BenchRng) {
-  let mut inputs = Vec::with_capacity(samples());
-  for class in balanced_classes(rng, samples()) {
-    let secret = if matches!(class, Class::Left) {
-      [0x42; 32]
-    } else {
-      rand_array::<32>(rng)
-    };
-    inputs.push((class, slhdsa_sha2_128s_seeds(secret)));
+/// SK.seed and SK.prf of one sample: fixed in the left class, random in the right.
+fn slhdsa_sha2_128s_class_secret(class: Class, rng: &mut BenchRng) -> [u8; 32] {
+  if matches!(class, Class::Left) {
+    [0x42; 32]
+  } else {
+    rand_array::<32>(rng)
   }
+}
 
-  for (class, seeds) in inputs {
+/// Balanced classes, each with the key-generation seeds of its sample.
+fn slhdsa_sha2_128s_class_seeds(rng: &mut BenchRng) -> Vec<(Class, [u8; 48])> {
+  balanced_classes(rng, samples())
+    .into_iter()
+    .map(|class| (class, slhdsa_sha2_128s_seeds(slhdsa_sha2_128s_class_secret(class, rng))))
+    .collect()
+}
+
+fn slhdsa_sha2_128s_keygen_fixed_vs_random_secret(runner: &mut CtRunner, rng: &mut BenchRng) {
+  for (class, seeds) in slhdsa_sha2_128s_class_seeds(rng) {
     runner.run_one(class, || {
       core::hint::black_box(slhdsa_sha2_128s_keygen(core::hint::black_box(&seeds)));
     });
   }
 }
 
+/// The custody form: the key is generated into a box from the allocator, and
+/// each call also allocates and frees that box.
+fn slhdsa_sha2_128s_keygen_in_fixed_vs_random_secret(runner: &mut CtRunner, rng: &mut BenchRng) {
+  for (class, seeds) in slhdsa_sha2_128s_class_seeds(rng) {
+    runner.run_one(class, || {
+      let seeds = core::hint::black_box(&seeds);
+      let keys = SlhDsaSha2_128s::generate_keypair_in(
+        |out| {
+          out.copy_from_slice(seeds);
+          Ok(())
+        },
+        Global,
+      );
+      core::hint::black_box(keys.expect("SLH-DSA key generation from fixed-length seeds"));
+    });
+  }
+}
+
+/// PKCS #8 import regenerates PK.root, the cost of one key generation. Every
+/// key is valid, so the PK.root check compares all of its bytes in both
+/// classes.
+fn slhdsa_sha2_128s_pkcs8_import_in_fixed_vs_random_secret(runner: &mut CtRunner, rng: &mut BenchRng) {
+  let pkcs8 = |seeds: &[u8; 48]| {
+    let mut der = [0u8; SlhDsaSha2_128sSecretKey::PKCS8_DER_LENGTH];
+    slhdsa_sha2_128s_keygen(seeds).to_pkcs8_der_into(&mut der);
+    der
+  };
+  let fixed = pkcs8(&slhdsa_sha2_128s_seeds([0x42; 32]));
+  let mut inputs = Vec::with_capacity(samples());
+  for class in balanced_classes(rng, samples()) {
+    // Each sample owns its encoding in both classes, so input placement is the same.
+    let der = if matches!(class, Class::Left) {
+      fixed
+    } else {
+      pkcs8(&slhdsa_sha2_128s_seeds(rand_array::<32>(rng)))
+    };
+    inputs.push((class, der));
+  }
+
+  for (class, der) in inputs {
+    runner.run_one(class, || {
+      let key = SlhDsaSha2_128sSecretKey::from_pkcs8_der_in(core::hint::black_box(&der), Global);
+      core::hint::black_box(key.expect("SLH-DSA PKCS #8 import of a generated key"));
+    });
+  }
+}
+
+/// Signing samples: a key from fixed or random SK.seed and SK.prf, and `R`
+/// random bytes. Each sample owns its key in both classes, so key placement
+/// is the same.
+fn slhdsa_sha2_128s_signing_inputs<const R: usize>(
+  rng: &mut BenchRng,
+) -> Vec<(Class, SlhDsaSha2_128sSecretKey, [u8; R])> {
+  balanced_classes(rng, samples())
+    .into_iter()
+    .map(|class| {
+      let seeds = slhdsa_sha2_128s_seeds(slhdsa_sha2_128s_class_secret(class, rng));
+      (class, slhdsa_sha2_128s_keygen(&seeds), rand_array::<R>(rng))
+    })
+    .collect()
+}
+
 /// The digest selects the revealed leaves and WOTS+ chain lengths, and it
 /// depends on the key. Both classes sign random messages, so that public work
 /// has one distribution in both classes; only the secret key differs.
 fn slhdsa_sha2_128s_sign_fixed_vs_random_secret(runner: &mut CtRunner, rng: &mut BenchRng) {
-  let mut inputs = Vec::with_capacity(samples());
-  for class in balanced_classes(rng, samples()) {
-    let secret = if matches!(class, Class::Left) {
-      [0x42; 32]
-    } else {
-      rand_array::<32>(rng)
-    };
-    // Each sample owns its key in both classes, so key placement is the same.
-    inputs.push((
-      class,
-      slhdsa_sha2_128s_keygen(&slhdsa_sha2_128s_seeds(secret)),
-      rand_array::<32>(rng),
-    ));
-  }
-
   let signature = RefCell::new(vec![0u8; SlhDsaSha2_128s::SIGNATURE_LENGTH]);
-  for (class, key, message) in inputs {
+  for (class, key, message) in slhdsa_sha2_128s_signing_inputs::<32>(rng) {
     runner.run_one(class, || {
       let mut signature = signature.borrow_mut();
       let output = signature.as_mut_slice().try_into().expect("signature length");
       key
         .sign_deterministic(core::hint::black_box(&message), b"", output)
         .expect("SLH-DSA signing with an empty context");
+      core::hint::black_box(&*signature);
+    });
+  }
+}
+
+/// Fresh `addrnd` in each sample gives a random digest in both classes, so
+/// the public work has one distribution over the fixed message.
+fn slhdsa_sha2_128s_sign_hedged_fixed_vs_random_secret(runner: &mut CtRunner, rng: &mut BenchRng) {
+  let signature = RefCell::new(vec![0u8; SlhDsaSha2_128s::SIGNATURE_LENGTH]);
+  for (class, key, addrnd) in slhdsa_sha2_128s_signing_inputs::<16>(rng) {
+    runner.run_one(class, || {
+      let mut signature = signature.borrow_mut();
+      let output = signature.as_mut_slice().try_into().expect("signature length");
+      let fill = |out: &mut [u8]| {
+        out.copy_from_slice(core::hint::black_box(&addrnd));
+        Ok(())
+      };
+      key
+        .sign_with(MESSAGE, b"", fill, output)
+        .expect("hedged SLH-DSA signing with an empty context");
       core::hint::black_box(&*signature);
     });
   }
@@ -3814,7 +3889,19 @@ fn measure() {
       Some(0x636d6c6473617032)
     ),
     (slhdsa_sha2_128s_keygen_fixed_vs_random_secret, Some(0x736c6864736b6731)),
+    (
+      slhdsa_sha2_128s_keygen_in_fixed_vs_random_secret,
+      Some(0x736c68646b676931)
+    ),
+    (
+      slhdsa_sha2_128s_pkcs8_import_in_fixed_vs_random_secret,
+      Some(0x736c6864706b6931)
+    ),
     (slhdsa_sha2_128s_sign_fixed_vs_random_secret, Some(0x736c686473736731)),
+    (
+      slhdsa_sha2_128s_sign_hedged_fixed_vs_random_secret,
+      Some(0x736c686473686731)
+    ),
     (
       ecdsa_p256_diag_reduce_wide_fixed_vs_random_input,
       Some(0x7032353672656475)
