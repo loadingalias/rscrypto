@@ -332,10 +332,29 @@ def test_exact_case_selection():
     raise AssertionError("a substring must not select a case")
 
 
+def test_shard_partition():
+  budgets = (10800, 10800, 7200, 3600, 3600, 1800, None, None, None)
+  cases = [{"name": f"case{index}", **({} if budget is None else {"timeout_seconds": budget})}
+           for index, budget in enumerate(budgets)]
+  shards = [[case["name"] for case in full.shard_dudect_cases(cases, (index, 2), 300)] for index in (1, 2)]
+  # Every case runs in exactly one shard, and the two longest cases run in parallel.
+  assert sorted(shards[0] + shards[1]) == sorted(case["name"] for case in cases)
+  assert not set(shards[0]) & set(shards[1])
+  assert {"case0", "case1"} - set(shards[0]) and {"case0", "case1"} - set(shards[1])
+  # A shard outside 1..N would time nothing and pass.
+  for value in ("0/2", "3/2", "2", "a/b"):
+    try:
+      full.dudect_shard(value)
+    except full.argparse.ArgumentTypeError:
+      continue
+    raise AssertionError(f"invalid shard accepted: {value}")
+
+
 if __name__ == "__main__":
   test_target_timing_policy()
   test_confirmation_policy()
   test_exact_case_selection()
+  test_shard_partition()
   test_utf8_child_process()
   test_windows_shell_entry_paths()
   test_proof_failure_stops_timing()

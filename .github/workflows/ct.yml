@@ -198,11 +198,16 @@ jobs:
   # the RISC-V measurement as its own run and skips it when no runner starts it in
   # time. A started run must pass. It sits outside the CT matrix so that only this
   # job, which runs no build or measurement tooling, holds actions: write. A failure
-  # in another job does not stop the RISC-V run.
+  # in another job does not stop the RISC-V run. The full suite outlasts this job's
+  # limit, so each leg dispatches one shard; the result passes only when every leg does.
   riscv64-linux:
     needs: [select, cross-build]
     if: ${{ !cancelled() && needs.select.outputs.riscv != '' }}
-    name: riscv64-linux (${{ inputs.diagnostic_case && 'diagnostic' || 'full' }})
+    name: riscv64-linux (${{ inputs.diagnostic_case && 'diagnostic' || format('full {0}', matrix.shard) }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.select.outputs.riscv || '{"shards":[""]}').shards }}
     runs-on: ubuntu-24.04
     # GitHub-hosted jobs stop at six hours; this one waits for the queue and the run.
     timeout-minutes: 360
@@ -222,11 +227,12 @@ jobs:
           QUEUE_MINUTES: ${{ inputs.require_riscv && '0' || '30' }}
           REF: ${{ github.ref_name }}
           TIMEOUT_MINUTES: ${{ fromJSON(needs.select.outputs.riscv).timeout }}
+          SHARD: ${{ matrix.shard }}
         run: >-
-          scripts/lib/python.sh scripts/lib/dispatched_run.py run --workflow riscv.yml --ref "$REF" --label RISC-V
-          --queue-minutes "$QUEUE_MINUTES" --state "$RUNNER_TEMP/riscv-run"
+          scripts/lib/python.sh scripts/lib/dispatched_run.py run --workflow riscv.yml --ref "$REF"
+          --label "RISC-V $SHARD" --queue-minutes "$QUEUE_MINUTES" --state "$RUNNER_TEMP/riscv-run"
           --input run_id="$GITHUB_RUN_ID" --input sha="$GITHUB_SHA" --input suite=ct
-          --input timeout_minutes="$TIMEOUT_MINUTES" --input diagnostic_case="$DIAGNOSTIC_CASE"
+          --input timeout_minutes="$TIMEOUT_MINUTES" --input diagnostic_case="$DIAGNOSTIC_CASE" --input shard="$SHARD"
       - name: Cancel the RISC-V run if this job stopped first
         if: always()
         env:

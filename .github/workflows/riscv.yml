@@ -1,5 +1,5 @@
 name: RISC-V
-run-name: RISC-V ${{ inputs.suite }} for run ${{ inputs.run_id }}
+run-name: RISC-V ${{ inputs.suite }} ${{ inputs.shard }} for run ${{ inputs.run_id }}
 
 # CI and Constant-Time dispatch this run so they can stop waiting for the donated
 # RISC-V runner pool. GitHub can neither time out a queued job nor cancel one job
@@ -26,6 +26,10 @@ on:
         required: true
       diagnostic_case:
         description: CT case to replay instead of the full campaign
+        type: string
+        default: ""
+      shard:
+        description: K/N shard of the full CT campaign; empty runs every case
         type: string
         default: ""
 
@@ -108,13 +112,14 @@ jobs:
         if: inputs.suite == 'ct'
         env:
           DIAGNOSTIC_CASE: ${{ inputs.diagnostic_case }}
+          SHARD: ${{ inputs.shard }}
         run: |
           scripts/tooling/"$PLATFORM.sh" --ci-cross-run "target/cross-download/$TARGET-tools.tar.gz"
           source "$HOME/.local/share/rscrypto-tooling/environment.sh"
           if [[ -n "$DIAGNOSTIC_CASE" ]]; then
             just ct-replay --target "$TARGET" --source-root . --archive "target/cross-download/$TARGET-ct.tar.gz" --out target/ct/diagnostic --case="$DIAGNOSTIC_CASE" --repetitions 1
           else
-            just ct-full --target "$TARGET" --run-archive "target/cross-download/$TARGET-ct.tar.gz"
+            just ct-full --target "$TARGET" --run-archive "target/cross-download/$TARGET-ct.tar.gz" ${SHARD:+--dudect-shard "$SHARD"}
           fi
       - name: Package CT evidence
         if: ${{ !cancelled() && inputs.suite == 'ct' }}

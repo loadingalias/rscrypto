@@ -280,7 +280,8 @@ That run checks out the caller's commit and downloads the caller's prepared arch
 `lib/dispatched_run.py` reports its result to the calling job:
 
 - If no runner starts the run within 30 minutes, it cancels the run and passes with a skip notice.
-- A started run must pass within its budget: 120 minutes for CI tests, 360 for CT.
+- A started run must pass within its budget: 120 minutes for CI tests, 360 for each of the two CT shards.
+  Each CT shard has its own dispatching job; the RISC-V result passes only when both pass.
 - If another job of the calling run fails, it cancels the run and fails.
 - `require_riscv`, which releases set, removes the 30-minute limit.
   The dispatching job still stops after six hours, including the queue wait.
@@ -471,6 +472,11 @@ RISC-V, POWER, and IBM Z use `just ct-full --target TARGET --prepare-archive ARC
   It also compiles and disassembles the exact DudeCT executable that will be timed.
 - The consumer verifies the source and the artifacts.
   It then runs the full manifest campaign, with the same sampling, threshold, and per-case timeouts.
+- `--dudect-shard K/N` times only shard K of N disjoint sets of the required cases.
+  Longest `timeout_seconds` first, each case joins the shard with the smallest total budget.
+  A shard checks its own cases for results and the manifest for primitive coverage.
+  The lane passes only when every shard passes.
+  The CT workflow runs RISC-V as shards `1/2` and `2/2`: there, the SLH-DSA cases alone take about 334 minutes.
 - No target code is rebuilt during measurement.
 - Reports separate the build host from the measurement host,
   and keep the original preparation bundle.

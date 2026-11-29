@@ -308,6 +308,30 @@ def filter_dudect_cases_by_gate(cases: list[dict[str, Any]], gate: str) -> list[
   raise ValueError(f"unsupported DudeCT gate {gate!r}")
 
 
+def dudect_shard(value: str) -> tuple[int, int]:
+  """Parse `K/N`, the Kth of N disjoint shards of the selected required cases."""
+  index, _, count = value.partition("/")
+  if not (index.isdecimal() and count.isdecimal() and 1 <= int(index) <= int(count)):
+    raise argparse.ArgumentTypeError(f"expected K/N with 1 <= K <= N, got {value!r}")
+  return int(index), int(count)
+
+
+def shard_dudect_cases(cases: list[dict[str, Any]], shard: tuple[int, int], fallback: int) -> list[dict[str, Any]]:
+  """Return one shard of `cases`, in manifest order.
+
+  Longest time budget first, each case joins the shard with the least budget, so the
+  shards partition `cases` and keep the longest cases apart.
+  """
+  index, count = shard
+  budgets = [0] * count
+  owner = {}
+  for case in sorted(cases, key=lambda case: (-case_timeout_seconds(case, fallback), case["name"])):
+    lightest = budgets.index(min(budgets))
+    budgets[lightest] += case_timeout_seconds(case, fallback)
+    owner[case["name"]] = lightest
+  return [case for case in cases if owner[case["name"]] == index - 1]
+
+
 def case_sample_count(case: dict[str, Any], *, fallback: int) -> int:
   return dudect_sample_count(case, fallback=fallback)
 
@@ -1274,9 +1298,17 @@ def main() -> int:
     default=os.environ.get("RSCRYPTO_CT_DUDECT_GATE", "required"),
     help="DudeCT gate class to execute; required is the release evidence gate, diagnostic is non-blocking trace evidence",
   )
+  parser.add_argument(
+    "--dudect-shard",
+    type=dudect_shard,
+    help="K/N: time shard K of N disjoint sets of the required cases; the lane needs every shard to pass",
+  )
   args = parser.parse_args()
   if args.prepare_archive and args.prepare_archive.exists():
     parser.error(f"refusing to overwrite existing evidence: {args.prepare_archive}")
+  if args.dudect_shard and (args.prepare_archive or args.dudect_filter or args.dudect_case
+                            or args.dudect_gate != "required"):
+    parser.error("--dudect-shard times the complete required gate and prepares nothing")
 
   root = Path(__file__).resolve().parents[2]
   os.environ["RUSTUP_TOOLCHAIN"] = subprocess.check_output(
@@ -1332,7 +1364,11 @@ def main() -> int:
   ]
   gate_manifest_cases = filter_dudect_cases_by_target(ct, all_gate_manifest_cases, target)
   manifest_cases = filter_dudect_cases_by_target(ct, filtered_gate_manifest_cases, target)
+  if args.dudect_shard:
+    manifest_cases = shard_dudect_cases(manifest_cases, args.dudect_shard, args.dudect_timeout)
   filtered_dudect = bool(dudect_filter)
+  shard = "{}/{}".format(*args.dudect_shard) if args.dudect_shard else None
+  coverage_mode = "filtered" if filtered_dudect else f"{args.dudect_gate} shard {shard}" if shard else args.dudect_gate
   if filtered_dudect and not manifest_cases:
     skipped = ", ".join(case["name"] for case in target_skipped_cases)
     target_note = f"; target-unsupported match(es): {skipped}" if skipped else ""
@@ -1423,7 +1459,7 @@ def main() -> int:
         "filter": args.dudect_filter or None,
         "filter_tokens": dudect_filter,
         "gate": args.dudect_gate,
-        "coverage_mode": "filtered" if filtered_dudect else args.dudect_gate,
+        "coverage_mode": coverage_mode,
         "samples": "manifest",
         "default_timeout_seconds": args.dudect_timeout,
         "threshold_abs_max_t": args.threshold,
@@ -1587,9 +1623,11 @@ def main() -> int:
   }
   required_dudect = primitive_ids_requiring_dudect(ct, target)
   manifest_required_dudect = required_dudect_primitives(ct, target)
+  # A shard runs only its cases. The partition holds every case once, and the
+  # verdict needs every shard, so a shard checks primitive coverage on the manifest.
   missing_dudect = (
     []
-    if filtered_dudect or args.dudect_gate != "required"
+    if filtered_dudect or args.dudect_gate != "required" or shard
     else sorted(required_dudect - executed_required_dudect)
   )
   missing_manifest_required_dudect = (
@@ -1653,7 +1691,8 @@ def main() -> int:
       "filter": args.dudect_filter or None,
       "filter_tokens": dudect_filter,
       "gate": args.dudect_gate,
-      "coverage_mode": "filtered" if filtered_dudect else args.dudect_gate,
+      "coverage_mode": coverage_mode,
+      "shard": shard,
       "samples": "manifest",
       "default_timeout_seconds": args.dudect_timeout,
       "threshold_abs_max_t": args.threshold,
@@ -1689,7 +1728,7 @@ def main() -> int:
       binsec_kernels,
       asm_report,
       binsec_enabled=binsec_enabled,
-      coverage_limited=filtered_dudect or args.dudect_gate != "required",
+      coverage_limited=filtered_dudect or args.dudect_gate != "required" or bool(shard),
     ),
     "known_findings": [],
     "artifacts": artifact_records,
@@ -1700,6 +1739,8 @@ def main() -> int:
       (
         "Filtered DudeCT runs are diagnostic evidence; skipped manifest cases are not release coverage."
         if filtered_dudect
+        else f"Shard {shard} timed only its cases; the lane passes only when every shard passes."
+        if shard
         else "Uncovered CT-intended primitives remain blockers for ct-claimed release status."
       ),
     ],
