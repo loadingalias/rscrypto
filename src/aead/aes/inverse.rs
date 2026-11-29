@@ -2,12 +2,11 @@
 //!
 //! The only caller is the single-pass QUIC-LB connection-ID decoder. The decryption schedule is
 //! selected at expansion time with the same capability rules as [`super::aes128_expand_key`]. The
-//! portable inverse cipher is the semantic authority. On RV64 and IBM Z, the bitsliced inverse in
-//! the fixslice backend takes that role, as it does for encryption.
+//! bitsliced inverse cipher of the fixslice backend is the semantic authority, as the fixslice
+//! cipher is for encryption, and it serves each target without AES hardware.
 
 #[cfg(target_arch = "aarch64")]
 use super::ce;
-#[cfg(any(target_arch = "riscv64", target_arch = "s390x"))]
 use super::fixslice64;
 #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
 use super::km;
@@ -15,9 +14,7 @@ use super::km;
 use super::ni;
 #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
 use super::ppc;
-use super::{BLOCK_SIZE, KEY_SIZE_128};
-#[cfg(not(any(target_arch = "riscv64", target_arch = "s390x")))]
-use super::{EXPANDED_KEY_WORDS_128, ROUNDS_128, col_byte, gf256_inv, mix_column, xtime};
+use super::{BLOCK_SIZE, FixsliceSlot, KEY_SIZE_128, fixslice_slot};
 #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
 use super::{rv_aes, rv_scalar_aes};
 
@@ -28,18 +25,22 @@ pub(crate) struct Aes128DecKey {
 
 #[cfg_attr(
   all(
-    not(feature = "portable-only"),
-    any(target_arch = "s390x", all(target_arch = "riscv64", not(feature = "alloc")))
+    not(feature = "alloc"),
+    any(
+      all(target_arch = "x86_64", target_feature = "sse2"),
+      target_arch = "aarch64",
+      all(
+        any(target_arch = "powerpc64", target_arch = "riscv64", target_arch = "s390x"),
+        not(feature = "portable-only")
+      )
+    )
   ),
   expect(
     clippy::large_enum_variant,
-    reason = "IBM Z and no-alloc RISC-V keep the fallback schedule inline"
+    reason = "without an allocator, the fixslice schedule stays inline beside the hardware schedule"
   )
 )]
 enum Dec128Inner {
-  /// The encryption schedule, used in reverse order.
-  #[cfg(not(any(target_arch = "riscv64", target_arch = "s390x")))]
-  PortableRoundKeys([u32; EXPANDED_KEY_WORDS_128]),
   /// The equivalent inverse cipher schedule for `aesdec`.
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
   X86AesNi(ni::Ni128RoundKeys),
@@ -58,19 +59,13 @@ enum Dec128Inner {
   /// The encryption schedule, used in reverse order by `vaesdm`.
   #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
   VectorCrypto(rv_aes::Rv128RoundKeys),
-  /// The plain bitsliced schedule, boxed like the alloc-enabled RISC-V encryption fallback.
-  #[cfg(all(target_arch = "riscv64", feature = "alloc"))]
-  Fixslice(alloc::boxed::Box<fixslice64::Fixslice128InvRoundKeys>),
-  /// IBM Z and no-alloc RISC-V builds keep the bitsliced schedule inline.
-  #[cfg(any(target_arch = "s390x", all(target_arch = "riscv64", not(feature = "alloc"))))]
-  Fixslice(fixslice64::Fixslice128InvRoundKeys),
+  /// The plain bitsliced schedule, stored as the encryption fallback is.
+  Fixslice(FixsliceSlot<fixslice64::Fixslice128InvRoundKeys>),
 }
 
 impl Drop for Aes128DecKey {
   fn drop(&mut self) {
     match &mut self.inner {
-      #[cfg(not(any(target_arch = "riscv64", target_arch = "s390x")))]
-      Dec128Inner::PortableRoundKeys(rk) => crate::traits::ct::zeroize_words(rk),
       // The hardware schedules clear themselves on drop.
       #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
       Dec128Inner::X86AesNi(_) => {}
@@ -84,7 +79,6 @@ impl Drop for Aes128DecKey {
       Dec128Inner::ScalarCrypto(rk) => rk.zeroize(),
       #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
       Dec128Inner::VectorCrypto(rk) => rk.zeroize(),
-      #[cfg(any(target_arch = "riscv64", target_arch = "s390x"))]
       Dec128Inner::Fixslice(rk) => rk.zeroize(),
     }
   }
@@ -148,29 +142,18 @@ pub(crate) fn aes128_expand_decrypt_key(key: &[u8; KEY_SIZE_128]) -> Aes128DecKe
       };
     }
   }
-  let inner = cfg_select! {
-    all(target_arch = "riscv64", feature = "alloc") => {{
-      // Expand into the allocation, as `aes128_expand_key` does.
-      let mut round_keys = alloc::boxed::Box::new(fixslice64::Fixslice128InvRoundKeys::ZERO);
-      round_keys.expand(key);
-      Dec128Inner::Fixslice(round_keys)
-    }}
-    any(target_arch = "riscv64", target_arch = "s390x") => {{
-      let mut round_keys = fixslice64::Fixslice128InvRoundKeys::ZERO;
-      round_keys.expand(key);
-      Dec128Inner::Fixslice(round_keys)
-    }}
-    _ => Dec128Inner::PortableRoundKeys(super::aes128_expand_key_portable(key)),
-  };
-  Aes128DecKey { inner }
+  // Expand into the final storage, as `aes128_expand_key` does.
+  let mut round_keys = fixslice_slot(fixslice64::Fixslice128InvRoundKeys::ZERO);
+  round_keys.expand(key);
+  Aes128DecKey {
+    inner: Dec128Inner::Fixslice(round_keys),
+  }
 }
 
 /// Decrypt one 16-byte block with AES-128.
 #[inline]
 pub(crate) fn aes128_decrypt_block(dk: &Aes128DecKey, block: &mut [u8; BLOCK_SIZE]) {
   match &dk.inner {
-    #[cfg(not(any(target_arch = "riscv64", target_arch = "s390x")))]
-    Dec128Inner::PortableRoundKeys(rk) => aes128_decrypt_block_portable(rk, block),
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     Dec128Inner::X86AesNi(rk) => {
       // SAFETY: this variant is only constructed after runtime detection confirms AES-NI.
@@ -201,97 +184,8 @@ pub(crate) fn aes128_decrypt_block(dk: &Aes128DecKey, block: &mut [u8; BLOCK_SIZ
       // SAFETY: this variant is only constructed after runtime detection confirms Zvkned.
       unsafe { rv_aes::decrypt_block_128(rk, block) }
     }
-    #[cfg(any(target_arch = "riscv64", target_arch = "s390x"))]
     Dec128Inner::Fixslice(rk) => fixslice64::decrypt_block_128(rk, block),
   }
-}
-
-/// AES inverse S-box: `S^-1(y) = inv(L(y) ^ 0x05)`.
-///
-/// `L(y) = rotl(y, 1) ^ rotl(y, 3) ^ rotl(y, 6)` is the inverse of the AES affine matrix, and
-/// `L(0x63) = 0x05` (FIPS 197 equation 5.6). The source has no table lookup and a fixed schedule.
-#[inline(always)]
-#[cfg(not(any(target_arch = "riscv64", target_arch = "s390x")))]
-const fn inv_sbox(y: u8) -> u8 {
-  gf256_inv(y.rotate_left(1) ^ y.rotate_left(3) ^ y.rotate_left(6) ^ 0x05)
-}
-
-/// InvShiftRows then InvSubBytes on four big-endian column words.
-///
-/// After InvShiftRows, row `r` of column `j` comes from column `(j - r) mod 4`.
-#[inline(always)]
-#[cfg(not(any(target_arch = "riscv64", target_arch = "s390x")))]
-const fn inv_shift_sub(s0: u32, s1: u32, s2: u32, s3: u32) -> [[u8; 4]; 4] {
-  [
-    [
-      inv_sbox(col_byte(s0, 0)),
-      inv_sbox(col_byte(s3, 1)),
-      inv_sbox(col_byte(s2, 2)),
-      inv_sbox(col_byte(s1, 3)),
-    ],
-    [
-      inv_sbox(col_byte(s1, 0)),
-      inv_sbox(col_byte(s0, 1)),
-      inv_sbox(col_byte(s3, 2)),
-      inv_sbox(col_byte(s2, 3)),
-    ],
-    [
-      inv_sbox(col_byte(s2, 0)),
-      inv_sbox(col_byte(s1, 1)),
-      inv_sbox(col_byte(s0, 2)),
-      inv_sbox(col_byte(s3, 3)),
-    ],
-    [
-      inv_sbox(col_byte(s3, 0)),
-      inv_sbox(col_byte(s2, 1)),
-      inv_sbox(col_byte(s1, 2)),
-      inv_sbox(col_byte(s0, 3)),
-    ],
-  ]
-}
-
-/// InvMixColumns on one big-endian column word.
-///
-/// InvMixColumns multiplies by `0Bx^3 + 0Dx^2 + 09x + 0E = c(x) * (04x^2 + 05)` modulo `x^4 + 1`
-/// (FIPS 197 equation 5.10). Daemen and Rijmen give the factorization in "The Design of
-/// Rijndael", section 4.1.3. So the column is first multiplied by `04x^2 + 05`, then by MixColumns.
-#[inline(always)]
-#[cfg(not(any(target_arch = "riscv64", target_arch = "s390x")))]
-const fn inv_mix_column(column: u32) -> u32 {
-  let [b0, b1, b2, b3] = column.to_be_bytes();
-  let u = xtime(xtime(b0 ^ b2));
-  let v = xtime(xtime(b1 ^ b3));
-  mix_column([b0 ^ u, b1 ^ v, b2 ^ u, b3 ^ v])
-}
-
-/// Portable AES-128 block decryption with the inverse cipher (FIPS 197 section 5.3).
-#[inline]
-#[cfg(not(any(target_arch = "riscv64", target_arch = "s390x")))]
-fn aes128_decrypt_block_portable(rk: &[u32; EXPANDED_KEY_WORDS_128], block: &mut [u8; BLOCK_SIZE]) {
-  let last = ROUNDS_128.strict_mul(4);
-  let mut s0 = u32::from_be_bytes([block[0], block[1], block[2], block[3]]) ^ rk[last];
-  let mut s1 = u32::from_be_bytes([block[4], block[5], block[6], block[7]]) ^ rk[last.strict_add(1)];
-  let mut s2 = u32::from_be_bytes([block[8], block[9], block[10], block[11]]) ^ rk[last.strict_add(2)];
-  let mut s3 = u32::from_be_bytes([block[12], block[13], block[14], block[15]]) ^ rk[last.strict_add(3)];
-
-  // Rounds 9 down to 1: InvShiftRows, InvSubBytes, AddRoundKey, InvMixColumns.
-  let mut round = ROUNDS_128;
-  while round > 1 {
-    round = round.strict_sub(1);
-    let [t0, t1, t2, t3] = inv_shift_sub(s0, s1, s2, s3);
-    let off = round.strict_mul(4);
-    s0 = inv_mix_column(u32::from_be_bytes(t0) ^ rk[off]);
-    s1 = inv_mix_column(u32::from_be_bytes(t1) ^ rk[off.strict_add(1)]);
-    s2 = inv_mix_column(u32::from_be_bytes(t2) ^ rk[off.strict_add(2)]);
-    s3 = inv_mix_column(u32::from_be_bytes(t3) ^ rk[off.strict_add(3)]);
-  }
-
-  // Final round: no InvMixColumns.
-  let [t0, t1, t2, t3] = inv_shift_sub(s0, s1, s2, s3);
-  block[0..4].copy_from_slice(&(u32::from_be_bytes(t0) ^ rk[0]).to_be_bytes());
-  block[4..8].copy_from_slice(&(u32::from_be_bytes(t1) ^ rk[1]).to_be_bytes());
-  block[8..12].copy_from_slice(&(u32::from_be_bytes(t2) ^ rk[2]).to_be_bytes());
-  block[12..16].copy_from_slice(&(u32::from_be_bytes(t3) ^ rk[3]).to_be_bytes());
 }
 
 #[cfg(test)]
@@ -341,12 +235,6 @@ mod tests {
       name: "dispatched",
       available: || true,
       decrypt: |key, block| aes128_decrypt_block(&aes128_expand_decrypt_key(key), block),
-    });
-    #[cfg(not(any(target_arch = "riscv64", target_arch = "s390x")))]
-    backends.push(Backend {
-      name: "portable",
-      available: || true,
-      decrypt: |key, block| aes128_decrypt_block_portable(&super::super::aes128_expand_key_portable(key), block),
     });
     backends.push(Backend {
       name: "fixslice",
@@ -479,15 +367,6 @@ mod tests {
       for (input, output) in blocks.iter().flatten().zip(inv_bitslice(&state).iter().flatten()) {
         assert_eq!(*output, FIPS_INV_SBOX[usize::from(*input)], "input {input:#04x}");
       }
-    }
-  }
-
-  /// The portable inverse S-box matches FIPS 197 Figure 14 on all 256 inputs.
-  #[cfg(not(any(target_arch = "riscv64", target_arch = "s390x")))]
-  #[test]
-  fn portable_inv_sbox_matches_fips_197_exhaustively() {
-    for (input, &expected) in (0u8..=u8::MAX).zip(&FIPS_INV_SBOX) {
-      assert_eq!(inv_sbox(input), expected, "input {input:#04x}");
     }
   }
 }

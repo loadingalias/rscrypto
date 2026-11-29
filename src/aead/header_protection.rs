@@ -80,8 +80,9 @@ define_header_protection_key!(
 /// the unused output bytes. Other backends clear their complete operation-local output block.
 ///
 /// The context owns an expanded AES key schedule and is intentionally neither `Clone` nor `Copy`.
-/// Mask generation does not allocate. On alloc-enabled RISC-V without a hardware AES backend,
-/// construction retains the existing boxed fixslice schedule; no-alloc builds store it inline.
+/// Mask generation does not allocate. Without AES hardware, the key is the bitsliced fixslice
+/// schedule. Construction allocates it on the targets that have a hardware schedule, when `alloc`
+/// is enabled; other builds store it inline.
 #[cfg(feature = "aes-gcm")]
 pub struct Aes128HeaderProtection {
   expanded_key: aes::Aes128EncKey,
@@ -123,8 +124,9 @@ impl Aes128HeaderProtection {
 /// the unused output bytes. Other backends clear their complete operation-local output block.
 ///
 /// The context owns an expanded AES key schedule and is intentionally neither `Clone` nor `Copy`.
-/// Mask generation does not allocate. On alloc-enabled RISC-V without a hardware AES backend,
-/// construction retains the existing boxed fixslice schedule; no-alloc builds store it inline.
+/// Mask generation does not allocate. Without AES hardware, the key is the bitsliced fixslice
+/// schedule. Construction allocates it on the targets that have a hardware schedule, when `alloc`
+/// is enabled; other builds store it inline.
 #[cfg(feature = "aes-gcm")]
 pub struct Aes256HeaderProtection {
   expanded_key: aes::Aes256EncKey,

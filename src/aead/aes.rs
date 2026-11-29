@@ -21,30 +21,30 @@ pub(crate) const KEY_SIZE: usize = 32;
 pub(crate) const KEY_SIZE_128: usize = 16;
 
 /// Number of rounds for AES-256.
-#[cfg(any(
-  test,
-  not(any(target_arch = "s390x", all(target_arch = "riscv64", feature = "portable-only")))
+#[cfg(all(
+  any(target_arch = "powerpc64", target_arch = "riscv64"),
+  not(feature = "portable-only")
 ))]
 const ROUNDS: usize = 14;
 
 /// Number of rounds for AES-128.
-#[cfg(any(
-  test,
-  not(any(target_arch = "s390x", all(target_arch = "riscv64", feature = "portable-only")))
+#[cfg(all(
+  any(target_arch = "powerpc64", target_arch = "riscv64"),
+  not(feature = "portable-only")
 ))]
 pub(crate) const ROUNDS_128: usize = 10;
 
 /// Number of 32-bit words in the AES-256 expanded key schedule.
-#[cfg(any(
-  test,
-  not(any(target_arch = "s390x", all(target_arch = "riscv64", feature = "portable-only")))
+#[cfg(all(
+  any(target_arch = "powerpc64", target_arch = "riscv64"),
+  not(feature = "portable-only")
 ))]
 const EXPANDED_KEY_WORDS: usize = 4 * (ROUNDS + 1); // 60
 
 /// Number of 32-bit words in the AES-128 expanded key schedule.
-#[cfg(any(
-  test,
-  not(any(target_arch = "s390x", all(target_arch = "riscv64", feature = "portable-only")))
+#[cfg(all(
+  any(target_arch = "powerpc64", target_arch = "riscv64"),
+  not(feature = "portable-only")
 ))]
 pub(crate) const EXPANDED_KEY_WORDS_128: usize = 4 * (ROUNDS_128 + 1); // 44
 
@@ -58,7 +58,6 @@ mod ce;
 mod inverse;
 #[cfg(feature = "aes-gcm")]
 pub(crate) use inverse::{Aes128DecKey, aes128_decrypt_block, aes128_expand_decrypt_key};
-#[cfg(any(test, target_arch = "riscv64", target_arch = "s390x"))]
 #[path = "aes/fixslice64.rs"]
 mod fixslice64;
 #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
@@ -473,30 +472,79 @@ pub(crate) struct X86GcmTables<'a> {
 
 // Aes256EncKey: enum-dispatched key storage
 
+// The storage of a fixslice schedule (704 or 960 bytes). Where a smaller hardware schedule shares
+// the key enum and an allocator exists, the schedule is on the heap, so a key that hardware serves
+// stays small. Otherwise the schedule is inline, and a key costs no allocation.
+cfg_select! {
+  all(
+    feature = "alloc",
+    any(
+      all(target_arch = "x86_64", target_feature = "sse2"),
+      target_arch = "aarch64",
+      all(
+        any(target_arch = "powerpc64", target_arch = "riscv64", target_arch = "s390x"),
+        not(feature = "portable-only")
+      )
+    )
+  ) => {
+    type FixsliceSlot<T> = alloc::boxed::Box<T>;
+
+    /// Storage for a schedule that the caller then expands in place, so no stack copy of it remains.
+    #[inline]
+    fn fixslice_slot<T>(zero: T) -> FixsliceSlot<T> {
+      alloc::boxed::Box::new(zero)
+    }
+  }
+  _ => {
+    type FixsliceSlot<T> = T;
+
+    /// Storage for a schedule that the caller then expands in place.
+    #[inline(always)]
+    fn fixslice_slot<T>(zero: T) -> FixsliceSlot<T> {
+      zero
+    }
+  }
+}
+
 /// AES-256 expanded round keys.
 ///
 /// On x86_64 with AES-NI, stores round keys as `__m128i`; on aarch64 with
 /// AES-CE, stores round keys as `uint8x16_t`; on s390x with MSA, stores the
 /// raw 32-byte key for the KM instruction; on powerpc64 with POWER8 crypto,
-/// stores round keys as 128-bit vectors. Otherwise stores 60 big-endian
-/// u32 words for the portable path. Zeroized on drop.
+/// stores round keys as 128-bit vectors. Otherwise stores the bitsliced
+/// fixslice schedule. Zeroized on drop.
 pub(crate) struct Aes256EncKey {
   inner: KeyInner,
 }
 
 #[cfg_attr(
-  all(
-    not(feature = "portable-only"),
-    any(target_arch = "s390x", all(target_arch = "riscv64", not(feature = "alloc")))
+  any(
+    all(
+      feature = "alloc",
+      any(
+        all(target_arch = "x86_64", target_feature = "sse2"),
+        target_arch = "aarch64",
+        all(target_arch = "powerpc64", not(feature = "portable-only"))
+      )
+    ),
+    all(
+      not(feature = "alloc"),
+      any(
+        all(target_arch = "x86_64", target_feature = "sse2"),
+        target_arch = "aarch64",
+        all(
+          any(target_arch = "powerpc64", target_arch = "riscv64", target_arch = "s390x"),
+          not(feature = "portable-only")
+        )
+      )
+    )
   ),
   expect(
     clippy::large_enum_variant,
-    reason = "IBM Z and no-alloc RISC-V keep the fallback schedule inline"
+    reason = "a boxed fixslice schedule beside one 240-byte hardware schedule, or an inline one without an allocator"
   )
 )]
 enum KeyInner {
-  #[cfg(not(any(target_arch = "riscv64", target_arch = "s390x")))]
-  PortableRoundKeys([u32; EXPANDED_KEY_WORDS]),
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
   X86AesNi(ni::NiRoundKeys),
   #[cfg(target_arch = "aarch64")]
@@ -509,24 +557,13 @@ enum KeyInner {
   ScalarCrypto(rv_scalar_aes::RvScalarRoundKeys),
   #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
   VectorCrypto(rv_aes::RvRoundKeys),
-  /// Boxed four-block table-free fixslice fallback for alloc-enabled RISC-V builds.
-  #[cfg(all(target_arch = "riscv64", feature = "alloc"))]
-  Fixslice(alloc::boxed::Box<fixslice64::FixsliceRoundKeys>),
-  /// IBM Z and no-alloc RISC-V builds keep the fixslice key schedule inline.
-  #[cfg(any(target_arch = "s390x", all(target_arch = "riscv64", not(feature = "alloc"))))]
-  Fixslice(fixslice64::FixsliceRoundKeys),
+  /// The table-free fixslice schedule: the backend of each target without AES hardware.
+  Fixslice(FixsliceSlot<fixslice64::FixsliceRoundKeys>),
 }
 
 impl Drop for Aes256EncKey {
   fn drop(&mut self) {
     match &mut self.inner {
-      #[cfg(not(any(target_arch = "riscv64", target_arch = "s390x")))]
-      KeyInner::PortableRoundKeys(rk) => {
-        // SAFETY: [u32; 60] is layout-compatible with [u8; 240].
-        crate::traits::ct::zeroize(unsafe {
-          core::slice::from_raw_parts_mut(rk.as_mut_ptr().cast::<u8>(), EXPANDED_KEY_WORDS.strict_mul(4))
-        });
-      }
       #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
       KeyInner::X86AesNi(_) => {}
       #[cfg(target_arch = "aarch64")]
@@ -547,7 +584,6 @@ impl Drop for Aes256EncKey {
       KeyInner::VectorCrypto(rv_rk) => {
         rv_rk.zeroize();
       }
-      #[cfg(any(target_arch = "riscv64", target_arch = "s390x"))]
       KeyInner::Fixslice(rk) => {
         rk.zeroize();
       }
@@ -567,17 +603,22 @@ pub(crate) struct Aes128EncKey {
 
 #[cfg_attr(
   all(
-    not(feature = "portable-only"),
-    any(target_arch = "s390x", all(target_arch = "riscv64", not(feature = "alloc")))
+    not(feature = "alloc"),
+    any(
+      all(target_arch = "x86_64", target_feature = "sse2"),
+      target_arch = "aarch64",
+      all(
+        any(target_arch = "powerpc64", target_arch = "riscv64", target_arch = "s390x"),
+        not(feature = "portable-only")
+      )
+    )
   ),
   expect(
     clippy::large_enum_variant,
-    reason = "IBM Z and no-alloc RISC-V keep the fallback schedule inline"
+    reason = "without an allocator, the fixslice schedule stays inline beside the hardware schedule"
   )
 )]
 enum Key128Inner {
-  #[cfg(not(any(target_arch = "riscv64", target_arch = "s390x")))]
-  PortableRoundKeys([u32; EXPANDED_KEY_WORDS_128]),
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
   X86AesNi(ni::Ni128RoundKeys),
   #[cfg(target_arch = "aarch64")]
@@ -590,24 +631,13 @@ enum Key128Inner {
   ScalarCrypto(rv_scalar_aes::RvScalar128RoundKeys),
   #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
   VectorCrypto(rv_aes::Rv128RoundKeys),
-  /// Boxed four-block table-free fixslice fallback for alloc-enabled RISC-V builds.
-  #[cfg(all(target_arch = "riscv64", feature = "alloc"))]
-  Fixslice(alloc::boxed::Box<fixslice64::Fixslice128RoundKeys>),
-  /// IBM Z and no-alloc RISC-V builds keep the fixslice key schedule inline.
-  #[cfg(any(target_arch = "s390x", all(target_arch = "riscv64", not(feature = "alloc"))))]
-  Fixslice(fixslice64::Fixslice128RoundKeys),
+  /// The table-free fixslice schedule: the backend of each target without AES hardware.
+  Fixslice(FixsliceSlot<fixslice64::Fixslice128RoundKeys>),
 }
 
 impl Drop for Aes128EncKey {
   fn drop(&mut self) {
     match &mut self.inner {
-      #[cfg(not(any(target_arch = "riscv64", target_arch = "s390x")))]
-      Key128Inner::PortableRoundKeys(rk) => {
-        // SAFETY: [u32; 44] is layout-compatible with [u8; 176].
-        crate::traits::ct::zeroize(unsafe {
-          core::slice::from_raw_parts_mut(rk.as_mut_ptr().cast::<u8>(), EXPANDED_KEY_WORDS_128.strict_mul(4))
-        });
-      }
       #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
       Key128Inner::X86AesNi(_) => {}
       #[cfg(target_arch = "aarch64")]
@@ -628,7 +658,6 @@ impl Drop for Aes128EncKey {
       Key128Inner::VectorCrypto(rv_rk) => {
         rv_rk.zeroize();
       }
-      #[cfg(any(target_arch = "riscv64", target_arch = "s390x"))]
       Key128Inner::Fixslice(rk) => {
         rk.zeroize();
       }
@@ -1635,10 +1664,7 @@ impl AesKey for Aes256EncKey {
 ///
 /// The Rust source has a fixed operation count and no secret-dependent branches.
 #[inline(always)]
-#[cfg(any(
-  test,
-  not(any(target_arch = "s390x", all(target_arch = "riscv64", feature = "portable-only")))
-))]
+#[cfg(any(test, all(target_arch = "riscv64", not(feature = "portable-only"))))]
 const fn gf256_mul(a: u8, b: u8) -> u8 {
   // Schoolbook carryless multiply into a u16, then reduce.
   let a = a as u16;
@@ -1670,10 +1696,7 @@ const fn gf256_mul(a: u8, b: u8) -> u8 {
 
 /// Square in GF(2^8). Equivalent to `gf256_mul(x, x)` but slightly cheaper.
 #[inline(always)]
-#[cfg(any(
-  test,
-  not(any(target_arch = "s390x", all(target_arch = "riscv64", feature = "portable-only")))
-))]
+#[cfg(any(test, all(target_arch = "riscv64", not(feature = "portable-only"))))]
 const fn gf256_sq(x: u8) -> u8 {
   gf256_mul(x, x)
 }
@@ -1683,10 +1706,7 @@ const fn gf256_sq(x: u8) -> u8 {
 /// Returns 0 for input 0 (matching the AES S-box convention).
 /// The Rust source always executes the same operations regardless of input.
 #[inline(always)]
-#[cfg(any(
-  test,
-  not(any(target_arch = "s390x", all(target_arch = "riscv64", feature = "portable-only")))
-))]
+#[cfg(any(test, all(target_arch = "riscv64", not(feature = "portable-only"))))]
 const fn gf256_inv(x: u8) -> u8 {
   // Addition chain for 254 = 2+4+8+16+32+64+128:
   //   x^2, x^3, x^6, x^12, x^14, x^15, x^30, x^60, x^62, x^63,
@@ -1711,10 +1731,7 @@ const fn gf256_inv(x: u8) -> u8 {
 /// Computes the inverse in GF(2^8), then applies the AES affine transform.
 /// The Rust source has no table lookups and a fixed operation schedule.
 #[inline(always)]
-#[cfg(any(
-  test,
-  not(any(target_arch = "s390x", all(target_arch = "riscv64", feature = "portable-only")))
-))]
+#[cfg(any(test, all(target_arch = "riscv64", not(feature = "portable-only"))))]
 const fn sbox(x: u8) -> u8 {
   let inv = gf256_inv(x);
 
@@ -1728,10 +1745,7 @@ const fn sbox(x: u8) -> u8 {
 
 /// Apply SubBytes to a 32-bit word (four S-box applications).
 #[inline(always)]
-#[cfg(any(
-  test,
-  not(any(target_arch = "s390x", all(target_arch = "riscv64", feature = "portable-only")))
-))]
+#[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
 const fn sub_word(w: u32) -> u32 {
   let [b0, b1, b2, b3] = w.to_be_bytes();
   u32::from_be_bytes([sbox(b0), sbox(b1), sbox(b2), sbox(b3)])
@@ -1739,9 +1753,9 @@ const fn sub_word(w: u32) -> u32 {
 
 /// Rotate a 32-bit word left by 8 bits.
 #[inline(always)]
-#[cfg(any(
-  test,
-  not(any(target_arch = "s390x", all(target_arch = "riscv64", feature = "portable-only")))
+#[cfg(all(
+  any(target_arch = "powerpc64", target_arch = "riscv64"),
+  not(feature = "portable-only")
 ))]
 const fn rot_word(w: u32) -> u32 {
   w.rotate_left(8)
@@ -1751,9 +1765,9 @@ const fn rot_word(w: u32) -> u32 {
 
 /// AES key schedule round constants (rcon).
 /// Only the high byte is nonzero: rcon[i] = (rc[i], 0, 0, 0).
-#[cfg(any(
-  test,
-  not(any(target_arch = "s390x", all(target_arch = "riscv64", feature = "portable-only")))
+#[cfg(all(
+  any(target_arch = "powerpc64", target_arch = "riscv64"),
+  not(feature = "portable-only")
 ))]
 const RCON: [u32; 10] = [
   0x0100_0000,
@@ -1772,10 +1786,7 @@ const RCON: [u32; 10] = [
 
 /// Portable AES-256 key expansion into 60 big-endian u32 words.
 #[inline]
-#[cfg(any(
-  test,
-  not(any(target_arch = "s390x", all(target_arch = "riscv64", feature = "portable-only")))
-))]
+#[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
 fn aes256_expand_key_portable(key: &[u8; KEY_SIZE]) -> [u32; EXPANDED_KEY_WORDS] {
   let mut rk = [0u32; EXPANDED_KEY_WORDS];
 
@@ -1828,10 +1839,7 @@ fn zeroize_expanded_key_words_128(rk: &mut [u32; EXPANDED_KEY_WORDS_128]) {
 
 /// Portable AES-128 key expansion into 44 big-endian u32 words.
 #[inline]
-#[cfg(any(
-  test,
-  not(any(target_arch = "s390x", all(target_arch = "riscv64", feature = "portable-only")))
-))]
+#[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
 pub(crate) fn aes128_expand_key_portable(key: &[u8; KEY_SIZE_128]) -> [u32; EXPANDED_KEY_WORDS_128] {
   let mut rk = [0u32; EXPANDED_KEY_WORDS_128];
 
@@ -1864,19 +1872,10 @@ pub(crate) fn aes128_expand_key_portable(key: &[u8; KEY_SIZE_128]) -> [u32; EXPA
   rk
 }
 
-#[cfg(all(target_arch = "riscv64", feature = "alloc"))]
 #[inline]
 fn fixslice64_key_inner(key: &[u8; KEY_SIZE]) -> KeyInner {
-  // Expand into the allocation: a schedule built on the stack and then moved leaves its copies there.
-  let mut round_keys = alloc::boxed::Box::new(fixslice64::FixsliceRoundKeys::ZERO);
-  round_keys.expand(key);
-  KeyInner::Fixslice(round_keys)
-}
-
-#[cfg(any(target_arch = "s390x", all(target_arch = "riscv64", not(feature = "alloc"))))]
-#[inline]
-fn fixslice64_key_inner(key: &[u8; KEY_SIZE]) -> KeyInner {
-  let mut round_keys = fixslice64::FixsliceRoundKeys::ZERO;
+  // Expand into the final storage: a schedule built on the stack and then moved leaves its copies there.
+  let mut round_keys = fixslice_slot(fixslice64::FixsliceRoundKeys::ZERO);
   round_keys.expand(key);
   KeyInner::Fixslice(round_keys)
 }
@@ -1884,7 +1883,7 @@ fn fixslice64_key_inner(key: &[u8; KEY_SIZE]) -> KeyInner {
 /// Expand a 256-bit AES key into round keys.
 ///
 /// On x86_64 with AES-NI or aarch64 with AES-CE, converts to hardware-native
-/// round key format at expansion time. Otherwise uses the portable path.
+/// round key format at expansion time. Otherwise uses the fixslice schedule.
 #[inline]
 pub(crate) fn aes256_expand_key(key: &[u8; KEY_SIZE]) -> Aes256EncKey {
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
@@ -1942,31 +1941,15 @@ pub(crate) fn aes256_expand_key(key: &[u8; KEY_SIZE]) -> Aes256EncKey {
       };
     }
   }
-  #[cfg(any(target_arch = "riscv64", target_arch = "s390x"))]
-  {
-    Aes256EncKey {
-      inner: fixslice64_key_inner(key),
-    }
-  }
-  #[cfg(not(any(target_arch = "riscv64", target_arch = "s390x")))]
   Aes256EncKey {
-    inner: KeyInner::PortableRoundKeys(aes256_expand_key_portable(key)),
+    inner: fixslice64_key_inner(key),
   }
 }
 
-#[cfg(all(target_arch = "riscv64", feature = "alloc"))]
 #[inline]
 fn fixslice64_key_inner_128(key: &[u8; KEY_SIZE_128]) -> Key128Inner {
-  // Expand into the allocation: a schedule built on the stack and then moved leaves its copies there.
-  let mut round_keys = alloc::boxed::Box::new(fixslice64::Fixslice128RoundKeys::ZERO);
-  round_keys.expand(key);
-  Key128Inner::Fixslice(round_keys)
-}
-
-#[cfg(any(target_arch = "s390x", all(target_arch = "riscv64", not(feature = "alloc"))))]
-#[inline]
-fn fixslice64_key_inner_128(key: &[u8; KEY_SIZE_128]) -> Key128Inner {
-  let mut round_keys = fixslice64::Fixslice128RoundKeys::ZERO;
+  // Expand into the final storage: a schedule built on the stack and then moved leaves its copies there.
+  let mut round_keys = fixslice_slot(fixslice64::Fixslice128RoundKeys::ZERO);
   round_keys.expand(key);
   Key128Inner::Fixslice(round_keys)
 }
@@ -1975,7 +1958,7 @@ fn fixslice64_key_inner_128(key: &[u8; KEY_SIZE_128]) -> Key128Inner {
 ///
 /// Mirrors [`aes256_expand_key`]: each backend converts to its native
 /// hardware round-key format at expansion time when its capability is
-/// detected; otherwise the table-free portable schedule is used.
+/// detected; otherwise the table-free fixslice schedule is used.
 #[inline]
 pub(crate) fn aes128_expand_key(key: &[u8; KEY_SIZE_128]) -> Aes128EncKey {
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
@@ -2032,15 +2015,8 @@ pub(crate) fn aes128_expand_key(key: &[u8; KEY_SIZE_128]) -> Aes128EncKey {
       };
     }
   }
-  #[cfg(any(target_arch = "riscv64", target_arch = "s390x"))]
-  {
-    Aes128EncKey {
-      inner: fixslice64_key_inner_128(key),
-    }
-  }
-  #[cfg(not(any(target_arch = "riscv64", target_arch = "s390x")))]
   Aes128EncKey {
-    inner: Key128Inner::PortableRoundKeys(aes128_expand_key_portable(key)),
+    inner: fixslice64_key_inner_128(key),
   }
 }
 
@@ -2988,8 +2964,6 @@ pub(super) unsafe fn s390x_encrypt_blocks_128_inline(key: &km::Km128Key, blocks:
 #[inline]
 pub(crate) fn aes256_encrypt_block(ek: &Aes256EncKey, block: &mut [u8; BLOCK_SIZE]) {
   match &ek.inner {
-    #[cfg(not(any(target_arch = "riscv64", target_arch = "s390x")))]
-    KeyInner::PortableRoundKeys(rk) => aes256_encrypt_block_portable(rk, block),
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     KeyInner::X86AesNi(ni_rk) => {
       // SAFETY: AesNi variant is only constructed after runtime detection confirms AES-NI.
@@ -3020,7 +2994,6 @@ pub(crate) fn aes256_encrypt_block(ek: &Aes256EncKey, block: &mut [u8; BLOCK_SIZ
       // SAFETY: RvAes variant is only constructed after runtime detection confirms Zvkned.
       unsafe { rv_aes::encrypt_block(rv_rk, block) }
     }
-    #[cfg(any(target_arch = "riscv64", target_arch = "s390x"))]
     KeyInner::Fixslice(rk) => fixslice64::encrypt_block(rk, block),
   }
 }
@@ -3034,8 +3007,6 @@ pub(crate) fn aes256_encrypt_block(ek: &Aes256EncKey, block: &mut [u8; BLOCK_SIZ
 #[inline]
 pub(crate) fn aes128_encrypt_block(ek: &Aes128EncKey, block: &mut [u8; BLOCK_SIZE]) {
   match &ek.inner {
-    #[cfg(not(any(target_arch = "riscv64", target_arch = "s390x")))]
-    Key128Inner::PortableRoundKeys(rk) => aes128_encrypt_block_portable(rk, block),
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     Key128Inner::X86AesNi(ni_rk) => {
       // SAFETY: X86AesNi variant is only constructed after runtime detection confirms AES-NI.
@@ -3066,7 +3037,6 @@ pub(crate) fn aes128_encrypt_block(ek: &Aes128EncKey, block: &mut [u8; BLOCK_SIZ
       // SAFETY: VectorCrypto is only constructed after runtime detection confirms Zvkned.
       unsafe { rv_aes::encrypt_block_128(rv_rk, block) }
     }
-    #[cfg(any(target_arch = "riscv64", target_arch = "s390x"))]
     Key128Inner::Fixslice(rk) => fixslice64::encrypt_block_128(rk, block),
   }
 }
@@ -3214,13 +3184,6 @@ pub(crate) fn aes128_xor_encrypt_blocks(ek: &Aes128EncKey, state: &mut [u8; BLOC
   }
 
   match &ek.inner {
-    #[cfg(not(any(target_arch = "riscv64", target_arch = "s390x")))]
-    Key128Inner::PortableRoundKeys(rk) => {
-      for block in blocks {
-        xor_block(state, block);
-        aes128_encrypt_block_portable(rk, state);
-      }
-    }
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     Key128Inner::X86AesNi(rk) => {
       // SAFETY: this key variant is constructed only after AES-NI runtime detection.
@@ -3263,7 +3226,6 @@ pub(crate) fn aes128_xor_encrypt_blocks(ek: &Aes128EncKey, state: &mut [u8; BLOC
         unsafe { rv_aes::encrypt_block_128(rk, state) }
       }
     }
-    #[cfg(any(target_arch = "riscv64", target_arch = "s390x"))]
     Key128Inner::Fixslice(rk) => {
       for block in blocks {
         xor_block(state, block);
@@ -3275,454 +3237,205 @@ pub(crate) fn aes128_xor_encrypt_blocks(ek: &Aes128EncKey, state: &mut [u8; BLOC
 
 /// Encrypt multiple independent 16-byte blocks with AES-128 ECB.
 ///
-/// Mirrors [`aes256_encrypt_blocks_ecb`]: routes to the available x86_64,
-/// AArch64, POWER, s390x, or RV64 batch kernel and otherwise uses the per-block
-/// dispatcher. Live callers are AES-SIV CTR, AES-GCM-SIV key derivation, target
+/// Mirrors [`aes256_encrypt_blocks_ecb`]: routes to the x86_64, AArch64, POWER, s390x, RV64, or
+/// fixslice batch kernel of the key. Live callers are AES-SIV CTR, AES-GCM-SIV key derivation, target
 /// batch CTR paths, and the differential tests below.
 #[cfg(any(test, feature = "aes-gcm", feature = "aes-gcm-siv", feature = "aes-siv"))]
 #[inline]
 pub(crate) fn aes128_encrypt_blocks_ecb(ek: &Aes128EncKey, blocks: &mut [[u8; BLOCK_SIZE]]) {
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  if let Key128Inner::X86AesNi(ni_rk) = &ek.inner {
-    if !blocks.is_empty() {
-      if blocks.len() >= 16 && crate::platform::caps().has(crate::platform::caps::x86::VAES_READY) {
-        // SAFETY: the key variant proves AES-NI availability, `VAES_READY` proves the required
-        // VAES/AVX-512 CPU and OS state, and `blocks` contains complete disjoint AES blocks.
-        unsafe { ni::encrypt_blocks_128_vaes512(ni_rk, blocks) };
-      } else {
-        // SAFETY: the key variant proves AES-NI availability, and `blocks` contains complete,
-        // disjoint, initialized AES blocks.
-        unsafe { ni::encrypt_blocks_128(ni_rk, blocks) };
+  match &ek.inner {
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    Key128Inner::X86AesNi(ni_rk) => {
+      if !blocks.is_empty() {
+        if blocks.len() >= 16 && crate::platform::caps().has(crate::platform::caps::x86::VAES_READY) {
+          // SAFETY: the key variant proves AES-NI availability, `VAES_READY` proves the required
+          // VAES/AVX-512 CPU and OS state, and `blocks` contains complete disjoint AES blocks.
+          unsafe { ni::encrypt_blocks_128_vaes512(ni_rk, blocks) };
+        } else {
+          // SAFETY: the key variant proves AES-NI availability, and `blocks` contains complete,
+          // disjoint, initialized AES blocks.
+          unsafe { ni::encrypt_blocks_128(ni_rk, blocks) };
+        }
       }
     }
-    return;
-  }
-  #[cfg(target_arch = "aarch64")]
-  if let Key128Inner::Aarch64Aes(ce_rk) = &ek.inner {
-    if !blocks.is_empty() {
-      // SAFETY: AES-CE AES-128 batch encryption because:
-      // 1. The `Aarch64Aes` key variant is only constructed after runtime detection confirms AES-CE.
-      // 2. `blocks` is a mutable slice of initialized 16-byte AES blocks.
-      unsafe { aarch64_encrypt_blocks_128_inline(ce_rk, blocks) };
-    }
-    return;
-  }
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
-  if let Key128Inner::Power8Crypto(ppc_rk) = &ek.inner {
-    if !blocks.is_empty() {
-      // SAFETY: POWER8 AES-128 batch encryption because:
-      // 1. The `Power8Crypto` key variant is only constructed after runtime detection confirms POWER8
-      //    crypto.
-      // 2. `blocks` is a mutable slice of initialized 16-byte AES blocks.
-      unsafe { ppc_encrypt_blocks_128_inline(ppc_rk, blocks) };
-    }
-    return;
-  }
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
-  if let Key128Inner::S390xMsa(km_key) = &ek.inner {
-    let count = blocks.len();
-    if count > 0 {
-      // SAFETY: `[[u8; 16]]` is layout-compatible with a contiguous `[u8]` of `count*16`.
-      // S390xMsa variant is only constructed after MSA is confirmed.
-      let flat =
-        unsafe { core::slice::from_raw_parts_mut(blocks.as_mut_ptr().cast::<u8>(), count.strict_mul(BLOCK_SIZE)) };
-      // SAFETY: MSA verified by the S390xMsa variant constructor. `flat` is valid for `count*16` bytes.
-      unsafe { s390x_encrypt_blocks_128_inline(km_key, flat, count) };
-    }
-    return;
-  }
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-  if let Key128Inner::VectorCrypto(rk) = &ek.inner {
-    let mut offset = 0usize;
-    while offset.strict_add(4) <= blocks.len() {
-      let batch_slice = &mut blocks[offset..offset.strict_add(4)];
-      debug_assert_eq!(batch_slice.len(), 4);
-      // SAFETY: exact four-block RISC-V Zvkned AES-128 batch because:
-      // 1. `batch_slice` is sliced to exactly four contiguous `[u8; 16]` elements.
-      // 2. `VectorCrypto` is only constructed after runtime detection confirms Zvkned.
-      // 3. The mutable borrow is scoped to this loop iteration.
-      let batch: &mut [[u8; BLOCK_SIZE]; 4] = unsafe { &mut *batch_slice.as_mut_ptr().cast::<[[u8; BLOCK_SIZE]; 4]>() };
-      // SAFETY: `VectorCrypto` proves Zvkned availability for this key.
-      unsafe { rv_aes::encrypt_4blocks_128(rk, batch) };
-      offset = offset.strict_add(4);
-    }
-    while offset < blocks.len() {
-      // SAFETY: same Zvkned availability guarantee as the wide path above.
-      unsafe { rv_aes::encrypt_block_128(rk, &mut blocks[offset]) };
-      offset = offset.strict_add(1);
-    }
-    return;
-  }
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-  if let Key128Inner::ScalarCrypto(rk) = &ek.inner {
-    let mut offset = 0usize;
-    while offset.strict_add(4) <= blocks.len() {
-      let batch_slice = &mut blocks[offset..offset.strict_add(4)];
-      debug_assert_eq!(batch_slice.len(), 4);
-      // SAFETY: exact four-block RISC-V Zkne AES-128 batch because:
-      // 1. `batch_slice` is sliced to exactly four contiguous `[u8; 16]` elements.
-      // 2. `ScalarCrypto` is only constructed after runtime detection confirms Zkne.
-      // 3. The mutable borrow is scoped to this loop iteration.
-      let batch: &mut [[u8; BLOCK_SIZE]; 4] = unsafe { &mut *batch_slice.as_mut_ptr().cast::<[[u8; BLOCK_SIZE]; 4]>() };
-      // SAFETY: `ScalarCrypto` proves Zkne availability for this key.
-      unsafe { rv_scalar_aes::encrypt_4blocks_128(rk, batch) };
-      offset = offset.strict_add(4);
-    }
-    while offset < blocks.len() {
-      // SAFETY: same Zkne availability guarantee as the wide path above.
-      unsafe { rv_scalar_aes::encrypt_block_128(rk, &mut blocks[offset]) };
-      offset = offset.strict_add(1);
-    }
-    return;
-  }
-  #[cfg(any(target_arch = "riscv64", target_arch = "s390x"))]
-  #[cfg_attr(
-    feature = "portable-only",
-    expect(
-      irrefutable_let_patterns,
-      reason = "only the fixslice key is compiled on this target"
-    )
-  )]
-  if let Key128Inner::Fixslice(rk) = &ek.inner {
-    let mut offset = 0usize;
-    while offset.strict_add(4) <= blocks.len() {
-      let batch_slice = &mut blocks[offset..offset.strict_add(4)];
-      debug_assert_eq!(batch_slice.len(), 4);
-      // SAFETY: `batch_slice` is exactly 4 contiguous `[u8; 16]` elements.
-      let batch: &mut [[u8; BLOCK_SIZE]; 4] = unsafe { &mut *batch_slice.as_mut_ptr().cast::<[[u8; BLOCK_SIZE]; 4]>() };
-      fixslice64::encrypt_4blocks_128(rk, batch);
-      offset = offset.strict_add(4);
-    }
-    if offset < blocks.len() {
-      let remaining = blocks.len().strict_sub(offset);
-      let mut tail = [[0u8; BLOCK_SIZE]; 4];
-      let mut i = 0usize;
-      while i < remaining {
-        tail[i] = blocks[offset.strict_add(i)];
-        i = i.strict_add(1);
-      }
-      fixslice64::encrypt_4blocks_128(rk, &mut tail);
-      i = 0;
-      while i < remaining {
-        blocks[offset.strict_add(i)] = tail[i];
-        i = i.strict_add(1);
+    #[cfg(target_arch = "aarch64")]
+    Key128Inner::Aarch64Aes(ce_rk) => {
+      if !blocks.is_empty() {
+        // SAFETY: AES-CE AES-128 batch encryption because:
+        // 1. The `Aarch64Aes` key variant is only constructed after runtime detection confirms AES-CE.
+        // 2. `blocks` is a mutable slice of initialized 16-byte AES blocks.
+        unsafe { aarch64_encrypt_blocks_128_inline(ce_rk, blocks) };
       }
     }
-    return;
+    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+    Key128Inner::Power8Crypto(ppc_rk) => {
+      if !blocks.is_empty() {
+        // SAFETY: POWER8 AES-128 batch encryption because:
+        // 1. The `Power8Crypto` key variant is only constructed after runtime detection confirms POWER8
+        //    crypto.
+        // 2. `blocks` is a mutable slice of initialized 16-byte AES blocks.
+        unsafe { ppc_encrypt_blocks_128_inline(ppc_rk, blocks) };
+      }
+    }
+    #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+    Key128Inner::S390xMsa(km_key) => {
+      let count = blocks.len();
+      if count > 0 {
+        // SAFETY: `[[u8; 16]]` is layout-compatible with a contiguous `[u8]` of `count*16`.
+        // S390xMsa variant is only constructed after MSA is confirmed.
+        let flat =
+          unsafe { core::slice::from_raw_parts_mut(blocks.as_mut_ptr().cast::<u8>(), count.strict_mul(BLOCK_SIZE)) };
+        // SAFETY: MSA verified by the S390xMsa variant constructor. `flat` is valid for `count*16` bytes.
+        unsafe { s390x_encrypt_blocks_128_inline(km_key, flat, count) };
+      }
+    }
+    #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+    Key128Inner::VectorCrypto(rk) => {
+      let mut offset = 0usize;
+      while offset.strict_add(4) <= blocks.len() {
+        let batch_slice = &mut blocks[offset..offset.strict_add(4)];
+        debug_assert_eq!(batch_slice.len(), 4);
+        // SAFETY: exact four-block RISC-V Zvkned AES-128 batch because:
+        // 1. `batch_slice` is sliced to exactly four contiguous `[u8; 16]` elements.
+        // 2. `VectorCrypto` is only constructed after runtime detection confirms Zvkned.
+        // 3. The mutable borrow is scoped to this loop iteration.
+        let batch: &mut [[u8; BLOCK_SIZE]; 4] =
+          unsafe { &mut *batch_slice.as_mut_ptr().cast::<[[u8; BLOCK_SIZE]; 4]>() };
+        // SAFETY: `VectorCrypto` proves Zvkned availability for this key.
+        unsafe { rv_aes::encrypt_4blocks_128(rk, batch) };
+        offset = offset.strict_add(4);
+      }
+      while offset < blocks.len() {
+        // SAFETY: same Zvkned availability guarantee as the wide path above.
+        unsafe { rv_aes::encrypt_block_128(rk, &mut blocks[offset]) };
+        offset = offset.strict_add(1);
+      }
+    }
+    #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+    Key128Inner::ScalarCrypto(rk) => {
+      let mut offset = 0usize;
+      while offset.strict_add(4) <= blocks.len() {
+        let batch_slice = &mut blocks[offset..offset.strict_add(4)];
+        debug_assert_eq!(batch_slice.len(), 4);
+        // SAFETY: exact four-block RISC-V Zkne AES-128 batch because:
+        // 1. `batch_slice` is sliced to exactly four contiguous `[u8; 16]` elements.
+        // 2. `ScalarCrypto` is only constructed after runtime detection confirms Zkne.
+        // 3. The mutable borrow is scoped to this loop iteration.
+        let batch: &mut [[u8; BLOCK_SIZE]; 4] =
+          unsafe { &mut *batch_slice.as_mut_ptr().cast::<[[u8; BLOCK_SIZE]; 4]>() };
+        // SAFETY: `ScalarCrypto` proves Zkne availability for this key.
+        unsafe { rv_scalar_aes::encrypt_4blocks_128(rk, batch) };
+        offset = offset.strict_add(4);
+      }
+      while offset < blocks.len() {
+        // SAFETY: same Zkne availability guarantee as the wide path above.
+        unsafe { rv_scalar_aes::encrypt_block_128(rk, &mut blocks[offset]) };
+        offset = offset.strict_add(1);
+      }
+    }
+    Key128Inner::Fixslice(rk) => fixslice64::encrypt_blocks_128(rk, blocks),
   }
-  for block in blocks {
-    aes128_encrypt_block(ek, block);
-  }
-}
-
-/// Portable AES-128 block encryption (10 rounds).
-#[inline]
-#[cfg(any(test, not(any(target_arch = "riscv64", target_arch = "s390x"))))]
-fn aes128_encrypt_block_portable(rk: &[u32; EXPANDED_KEY_WORDS_128], block: &mut [u8; BLOCK_SIZE]) {
-  // Load state as four big-endian u32 columns.
-  let mut s0 = u32::from_be_bytes([block[0], block[1], block[2], block[3]]);
-  let mut s1 = u32::from_be_bytes([block[4], block[5], block[6], block[7]]);
-  let mut s2 = u32::from_be_bytes([block[8], block[9], block[10], block[11]]);
-  let mut s3 = u32::from_be_bytes([block[12], block[13], block[14], block[15]]);
-
-  // Initial AddRoundKey.
-  s0 ^= rk[0];
-  s1 ^= rk[1];
-  s2 ^= rk[2];
-  s3 ^= rk[3];
-
-  // Rounds 1..9: SubBytes, ShiftRows, MixColumns, AddRoundKey.
-  let mut round = 1;
-  while round < ROUNDS_128 {
-    let (t0, t1, t2, t3) = aes_round(s0, s1, s2, s3);
-    let rk_off = round.strict_mul(4);
-    s0 = t0 ^ rk[rk_off];
-    s1 = t1 ^ rk[rk_off.strict_add(1)];
-    s2 = t2 ^ rk[rk_off.strict_add(2)];
-    s3 = t3 ^ rk[rk_off.strict_add(3)];
-    round = round.strict_add(1);
-  }
-
-  // Final round (no MixColumns).
-  let (t0, t1, t2, t3) = aes_final_round(s0, s1, s2, s3);
-  let rk_off = ROUNDS_128.strict_mul(4);
-  s0 = t0 ^ rk[rk_off];
-  s1 = t1 ^ rk[rk_off.strict_add(1)];
-  s2 = t2 ^ rk[rk_off.strict_add(2)];
-  s3 = t3 ^ rk[rk_off.strict_add(3)];
-
-  // Store back.
-  block[0..4].copy_from_slice(&s0.to_be_bytes());
-  block[4..8].copy_from_slice(&s1.to_be_bytes());
-  block[8..12].copy_from_slice(&s2.to_be_bytes());
-  block[12..16].copy_from_slice(&s3.to_be_bytes());
 }
 
 /// Encrypt multiple independent 16-byte blocks with AES-256 ECB.
 ///
-/// On s390x this issues a single KM instruction for all `blocks`,
-/// avoiding per-block parameter-block setup overhead. On other platforms
-/// falls back to per-block dispatch.
+/// Each backend takes its batch kernel: one KM instruction for all `blocks` on s390x, four blocks
+/// in each call on the fixslice and RV64 backends, and one block in each call on AES-NI.
 // Live callers are GCM-SIV key derivation (any arch), the batch CTR path on the
 // arches that have a block-batch kernel, and the unit tests below -- `mod aes`
 // is also compiled for `aegis256` under `cfg(test)`.
 #[cfg(any(test, feature = "aes-gcm", feature = "aes-gcm-siv"))]
 #[inline]
 pub(crate) fn aes256_encrypt_blocks_ecb(ek: &Aes256EncKey, blocks: &mut [[u8; BLOCK_SIZE]]) {
-  #[cfg(target_arch = "aarch64")]
-  if let KeyInner::Aarch64Aes(ce_rk) = &ek.inner {
-    if !blocks.is_empty() {
-      // SAFETY: AES-CE AES-256 batch encryption because:
-      // 1. The `Aarch64Aes` key variant is only constructed after runtime detection confirms AES-CE.
-      // 2. `blocks` is a mutable slice of initialized 16-byte AES blocks.
-      unsafe { aarch64_encrypt_blocks_inline(ce_rk, blocks) };
-    }
-    return;
-  }
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
-  if let KeyInner::Power8Crypto(ppc_rk) = &ek.inner {
-    if !blocks.is_empty() {
-      // SAFETY: POWER8 AES-256 batch encryption because:
-      // 1. The `Power8Crypto` key variant is only constructed after runtime detection confirms POWER8
-      //    crypto.
-      // 2. `blocks` is a mutable slice of initialized 16-byte AES blocks.
-      unsafe { ppc_encrypt_blocks_inline(ppc_rk, blocks) };
-    }
-    return;
-  }
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
-  if let KeyInner::S390xMsa(km_key) = &ek.inner {
-    let count = blocks.len();
-    if count > 0 {
-      // SAFETY: `[[u8; 16]]` is layout-compatible with a contiguous `[u8]` of `count*16`.
-      // S390xKm variant is only constructed after MSA is confirmed.
-      let flat =
-        unsafe { core::slice::from_raw_parts_mut(blocks.as_mut_ptr().cast::<u8>(), count.strict_mul(BLOCK_SIZE)) };
-      // SAFETY: MSA verified by the S390xKm variant constructor. `flat` is valid for `count*16` bytes.
-      unsafe { s390x_encrypt_blocks_inline(km_key, flat, count) };
-    }
-    return;
-  }
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-  if let KeyInner::VectorCrypto(rk) = &ek.inner {
-    let mut offset = 0usize;
-    while offset.strict_add(4) <= blocks.len() {
-      let batch_slice = &mut blocks[offset..offset.strict_add(4)];
-      debug_assert_eq!(batch_slice.len(), 4);
-      // SAFETY: exact four-block RISC-V Zvkned AES-256 batch because:
-      // 1. `batch_slice` is sliced to exactly four contiguous `[u8; 16]` elements.
-      // 2. `VectorCrypto` is only constructed after runtime detection confirms Zvkned.
-      // 3. The mutable borrow is scoped to this loop iteration.
-      let batch: &mut [[u8; BLOCK_SIZE]; 4] = unsafe { &mut *batch_slice.as_mut_ptr().cast::<[[u8; BLOCK_SIZE]; 4]>() };
-      // SAFETY: `VectorCrypto` proves Zvkned availability for this key.
-      unsafe { rv_aes::encrypt_4blocks(rk, batch) };
-      offset = offset.strict_add(4);
-    }
-    while offset < blocks.len() {
-      // SAFETY: Same Zvkned availability guarantee as the wide path above.
-      unsafe { rv_aes::encrypt_block(rk, &mut blocks[offset]) };
-      offset = offset.strict_add(1);
-    }
-    return;
-  }
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-  if let KeyInner::ScalarCrypto(rk) = &ek.inner {
-    let mut offset = 0usize;
-    while offset.strict_add(4) <= blocks.len() {
-      let batch_slice = &mut blocks[offset..offset.strict_add(4)];
-      debug_assert_eq!(batch_slice.len(), 4);
-      // SAFETY: exact four-block RISC-V Zkne AES-256 batch because:
-      // 1. `batch_slice` is sliced to exactly four contiguous `[u8; 16]` elements.
-      // 2. `ScalarCrypto` is only constructed after runtime detection confirms Zkne.
-      // 3. The mutable borrow is scoped to this loop iteration.
-      let batch: &mut [[u8; BLOCK_SIZE]; 4] = unsafe { &mut *batch_slice.as_mut_ptr().cast::<[[u8; BLOCK_SIZE]; 4]>() };
-      // SAFETY: `ScalarCrypto` proves Zkne availability for this key.
-      unsafe { rv_scalar_aes::encrypt_4blocks(rk, batch) };
-      offset = offset.strict_add(4);
-    }
-    while offset < blocks.len() {
-      // SAFETY: Same Zkne availability guarantee as the wide path above.
-      unsafe { rv_scalar_aes::encrypt_block(rk, &mut blocks[offset]) };
-      offset = offset.strict_add(1);
-    }
-    return;
-  }
-  #[cfg(any(target_arch = "riscv64", target_arch = "s390x"))]
-  #[cfg_attr(
-    feature = "portable-only",
-    expect(
-      irrefutable_let_patterns,
-      reason = "only the fixslice key is compiled on this target"
-    )
-  )]
-  if let KeyInner::Fixslice(rk) = &ek.inner {
-    let mut offset = 0usize;
-    while offset.strict_add(4) <= blocks.len() {
-      let batch_slice = &mut blocks[offset..offset.strict_add(4)];
-      debug_assert_eq!(batch_slice.len(), 4);
-      // SAFETY: `batch_slice` is exactly four contiguous `[u8; 16]` elements.
-      let batch: &mut [[u8; BLOCK_SIZE]; 4] = unsafe { &mut *batch_slice.as_mut_ptr().cast::<[[u8; BLOCK_SIZE]; 4]>() };
-      fixslice64::encrypt_4blocks(rk, batch);
-      offset = offset.strict_add(4);
-    }
-    if offset < blocks.len() {
-      let remaining = blocks.len().strict_sub(offset);
-      let mut tail = [[0u8; BLOCK_SIZE]; 4];
-      let mut i = 0usize;
-      while i < remaining {
-        tail[i] = blocks[offset.strict_add(i)];
-        i = i.strict_add(1);
-      }
-      fixslice64::encrypt_4blocks(rk, &mut tail);
-      i = 0;
-      while i < remaining {
-        blocks[offset.strict_add(i)] = tail[i];
-        i = i.strict_add(1);
+  match &ek.inner {
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    KeyInner::X86AesNi(ni_rk) => {
+      for block in blocks {
+        // SAFETY: this variant is constructed only after runtime detection confirms AES-NI.
+        unsafe { ni::encrypt_block(ni_rk, block) };
       }
     }
-    return;
+    #[cfg(target_arch = "aarch64")]
+    KeyInner::Aarch64Aes(ce_rk) => {
+      if !blocks.is_empty() {
+        // SAFETY: AES-CE AES-256 batch encryption because:
+        // 1. The `Aarch64Aes` key variant is only constructed after runtime detection confirms AES-CE.
+        // 2. `blocks` is a mutable slice of initialized 16-byte AES blocks.
+        unsafe { aarch64_encrypt_blocks_inline(ce_rk, blocks) };
+      }
+    }
+    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+    KeyInner::Power8Crypto(ppc_rk) => {
+      if !blocks.is_empty() {
+        // SAFETY: POWER8 AES-256 batch encryption because:
+        // 1. The `Power8Crypto` key variant is only constructed after runtime detection confirms POWER8
+        //    crypto.
+        // 2. `blocks` is a mutable slice of initialized 16-byte AES blocks.
+        unsafe { ppc_encrypt_blocks_inline(ppc_rk, blocks) };
+      }
+    }
+    #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+    KeyInner::S390xMsa(km_key) => {
+      let count = blocks.len();
+      if count > 0 {
+        // SAFETY: `[[u8; 16]]` is layout-compatible with a contiguous `[u8]` of `count*16`.
+        // S390xKm variant is only constructed after MSA is confirmed.
+        let flat =
+          unsafe { core::slice::from_raw_parts_mut(blocks.as_mut_ptr().cast::<u8>(), count.strict_mul(BLOCK_SIZE)) };
+        // SAFETY: MSA verified by the S390xKm variant constructor. `flat` is valid for `count*16` bytes.
+        unsafe { s390x_encrypt_blocks_inline(km_key, flat, count) };
+      }
+    }
+    #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+    KeyInner::VectorCrypto(rk) => {
+      let mut offset = 0usize;
+      while offset.strict_add(4) <= blocks.len() {
+        let batch_slice = &mut blocks[offset..offset.strict_add(4)];
+        debug_assert_eq!(batch_slice.len(), 4);
+        // SAFETY: exact four-block RISC-V Zvkned AES-256 batch because:
+        // 1. `batch_slice` is sliced to exactly four contiguous `[u8; 16]` elements.
+        // 2. `VectorCrypto` is only constructed after runtime detection confirms Zvkned.
+        // 3. The mutable borrow is scoped to this loop iteration.
+        let batch: &mut [[u8; BLOCK_SIZE]; 4] =
+          unsafe { &mut *batch_slice.as_mut_ptr().cast::<[[u8; BLOCK_SIZE]; 4]>() };
+        // SAFETY: `VectorCrypto` proves Zvkned availability for this key.
+        unsafe { rv_aes::encrypt_4blocks(rk, batch) };
+        offset = offset.strict_add(4);
+      }
+      while offset < blocks.len() {
+        // SAFETY: Same Zvkned availability guarantee as the wide path above.
+        unsafe { rv_aes::encrypt_block(rk, &mut blocks[offset]) };
+        offset = offset.strict_add(1);
+      }
+    }
+    #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+    KeyInner::ScalarCrypto(rk) => {
+      let mut offset = 0usize;
+      while offset.strict_add(4) <= blocks.len() {
+        let batch_slice = &mut blocks[offset..offset.strict_add(4)];
+        debug_assert_eq!(batch_slice.len(), 4);
+        // SAFETY: exact four-block RISC-V Zkne AES-256 batch because:
+        // 1. `batch_slice` is sliced to exactly four contiguous `[u8; 16]` elements.
+        // 2. `ScalarCrypto` is only constructed after runtime detection confirms Zkne.
+        // 3. The mutable borrow is scoped to this loop iteration.
+        let batch: &mut [[u8; BLOCK_SIZE]; 4] =
+          unsafe { &mut *batch_slice.as_mut_ptr().cast::<[[u8; BLOCK_SIZE]; 4]>() };
+        // SAFETY: `ScalarCrypto` proves Zkne availability for this key.
+        unsafe { rv_scalar_aes::encrypt_4blocks(rk, batch) };
+        offset = offset.strict_add(4);
+      }
+      while offset < blocks.len() {
+        // SAFETY: Same Zkne availability guarantee as the wide path above.
+        unsafe { rv_scalar_aes::encrypt_block(rk, &mut blocks[offset]) };
+        offset = offset.strict_add(1);
+      }
+    }
+    KeyInner::Fixslice(rk) => fixslice64::encrypt_blocks(rk, blocks),
   }
-  for block in blocks {
-    aes256_encrypt_block(ek, block);
-  }
-}
-
-/// Portable AES-256 block encryption.
-#[inline]
-#[cfg(any(test, not(any(target_arch = "riscv64", target_arch = "s390x"))))]
-fn aes256_encrypt_block_portable(rk: &[u32; EXPANDED_KEY_WORDS], block: &mut [u8; BLOCK_SIZE]) {
-  // Load state as four big-endian u32 columns.
-  let mut s0 = u32::from_be_bytes([block[0], block[1], block[2], block[3]]);
-  let mut s1 = u32::from_be_bytes([block[4], block[5], block[6], block[7]]);
-  let mut s2 = u32::from_be_bytes([block[8], block[9], block[10], block[11]]);
-  let mut s3 = u32::from_be_bytes([block[12], block[13], block[14], block[15]]);
-
-  // Initial AddRoundKey.
-  s0 ^= rk[0];
-  s1 ^= rk[1];
-  s2 ^= rk[2];
-  s3 ^= rk[3];
-
-  // Rounds 1..13: SubBytes, ShiftRows, MixColumns, AddRoundKey.
-  let mut round = 1;
-  while round < ROUNDS {
-    let (t0, t1, t2, t3) = aes_round(s0, s1, s2, s3);
-    let rk_off = round.strict_mul(4);
-    s0 = t0 ^ rk[rk_off];
-    s1 = t1 ^ rk[rk_off.strict_add(1)];
-    s2 = t2 ^ rk[rk_off.strict_add(2)];
-    s3 = t3 ^ rk[rk_off.strict_add(3)];
-    round = round.strict_add(1);
-  }
-
-  // Final round (no MixColumns).
-  let (t0, t1, t2, t3) = aes_final_round(s0, s1, s2, s3);
-  let rk_off = ROUNDS.strict_mul(4);
-  s0 = t0 ^ rk[rk_off];
-  s1 = t1 ^ rk[rk_off.strict_add(1)];
-  s2 = t2 ^ rk[rk_off.strict_add(2)];
-  s3 = t3 ^ rk[rk_off.strict_add(3)];
-
-  // Store back.
-  block[0..4].copy_from_slice(&s0.to_be_bytes());
-  block[4..8].copy_from_slice(&s1.to_be_bytes());
-  block[8..12].copy_from_slice(&s2.to_be_bytes());
-  block[12..16].copy_from_slice(&s3.to_be_bytes());
-}
-
-/// Extract byte `row` from a big-endian column word.
-#[inline(always)]
-#[cfg(any(test, not(any(target_arch = "riscv64", target_arch = "s390x"))))]
-const fn col_byte(col: u32, row: usize) -> u8 {
-  (col >> 24usize.strict_sub(row.strict_mul(8))).to_le_bytes()[0]
-}
-
-/// xtime: multiply by x in GF(2^8), i.e. x << 1 with conditional reduction.
-#[inline(always)]
-#[cfg(any(test, not(any(target_arch = "riscv64", target_arch = "s390x"))))]
-const fn xtime(x: u8) -> u8 {
-  let hi = (x >> 7) & 1;
-  (x << 1) ^ (hi.wrapping_mul(0x1b))
-}
-
-/// One AES round: SubBytes → ShiftRows → MixColumns.
-///
-/// Input/output: four column words in big-endian byte order.
-/// AddRoundKey is done by the caller.
-#[inline(always)]
-#[cfg(any(test, not(any(target_arch = "riscv64", target_arch = "s390x"))))]
-const fn aes_round(s0: u32, s1: u32, s2: u32, s3: u32) -> (u32, u32, u32, u32) {
-  // After SubBytes + ShiftRows, column j contains:
-  //   row 0 from column j, row 1 from (j+1)%4, row 2 from (j+2)%4, row 3 from (j+3)%4
-  let sr0 = [
-    sbox(col_byte(s0, 0)),
-    sbox(col_byte(s1, 1)),
-    sbox(col_byte(s2, 2)),
-    sbox(col_byte(s3, 3)),
-  ];
-  let sr1 = [
-    sbox(col_byte(s1, 0)),
-    sbox(col_byte(s2, 1)),
-    sbox(col_byte(s3, 2)),
-    sbox(col_byte(s0, 3)),
-  ];
-  let sr2 = [
-    sbox(col_byte(s2, 0)),
-    sbox(col_byte(s3, 1)),
-    sbox(col_byte(s0, 2)),
-    sbox(col_byte(s1, 3)),
-  ];
-  let sr3 = [
-    sbox(col_byte(s3, 0)),
-    sbox(col_byte(s0, 1)),
-    sbox(col_byte(s1, 2)),
-    sbox(col_byte(s2, 3)),
-  ];
-
-  (mix_column(sr0), mix_column(sr1), mix_column(sr2), mix_column(sr3))
-}
-
-/// Final AES round: SubBytes → ShiftRows (no MixColumns).
-#[inline(always)]
-#[cfg(any(test, not(any(target_arch = "riscv64", target_arch = "s390x"))))]
-const fn aes_final_round(s0: u32, s1: u32, s2: u32, s3: u32) -> (u32, u32, u32, u32) {
-  let t0 = (sbox(col_byte(s0, 0)) as u32) << 24
-    | (sbox(col_byte(s1, 1)) as u32) << 16
-    | (sbox(col_byte(s2, 2)) as u32) << 8
-    | sbox(col_byte(s3, 3)) as u32;
-  let t1 = (sbox(col_byte(s1, 0)) as u32) << 24
-    | (sbox(col_byte(s2, 1)) as u32) << 16
-    | (sbox(col_byte(s3, 2)) as u32) << 8
-    | sbox(col_byte(s0, 3)) as u32;
-  let t2 = (sbox(col_byte(s2, 0)) as u32) << 24
-    | (sbox(col_byte(s3, 1)) as u32) << 16
-    | (sbox(col_byte(s0, 2)) as u32) << 8
-    | sbox(col_byte(s1, 3)) as u32;
-  let t3 = (sbox(col_byte(s3, 0)) as u32) << 24
-    | (sbox(col_byte(s0, 1)) as u32) << 16
-    | (sbox(col_byte(s1, 2)) as u32) << 8
-    | sbox(col_byte(s2, 3)) as u32;
-
-  (t0, t1, t2, t3)
-}
-
-/// MixColumns on a single column [b0, b1, b2, b3].
-#[inline(always)]
-#[cfg(any(test, not(any(target_arch = "riscv64", target_arch = "s390x"))))]
-const fn mix_column(col: [u8; 4]) -> u32 {
-  let [b0, b1, b2, b3] = col;
-
-  // 2*a XOR 3*b XOR c XOR d
-  let r0 = xtime(b0) ^ xtime(b1) ^ b1 ^ b2 ^ b3;
-  let r1 = b0 ^ xtime(b1) ^ xtime(b2) ^ b2 ^ b3;
-  let r2 = b0 ^ b1 ^ xtime(b2) ^ xtime(b3) ^ b3;
-  let r3 = xtime(b0) ^ b0 ^ b1 ^ b2 ^ xtime(b3);
-
-  (r0 as u32) << 24 | (r1 as u32) << 16 | (r2 as u32) << 8 | r3 as u32
 }
 
 #[cfg(any(
-  all(feature = "aes-gcm", any(target_arch = "riscv64", target_arch = "s390x")),
+  feature = "aes-gcm",
   all(target_arch = "s390x", not(feature = "portable-only"), feature = "aes-gcm-siv")
 ))]
 #[inline]
@@ -3733,7 +3446,7 @@ pub(super) fn ctr_tail_block_count(remaining: usize) -> usize {
 }
 
 #[cfg(any(
-  all(feature = "aes-gcm", any(target_arch = "riscv64", target_arch = "s390x")),
+  feature = "aes-gcm",
   all(target_arch = "s390x", not(feature = "portable-only"), feature = "aes-gcm-siv")
 ))]
 #[inline]
@@ -3790,11 +3503,8 @@ pub(crate) fn aes256_ctr32_encrypt(ek: &Aes256EncKey, initial_counter: &[u8; BLO
     &ek.inner,
     KeyInner::VectorCrypto(_) | KeyInner::ScalarCrypto(_) | KeyInner::Fixslice(_)
   );
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+  #[cfg(not(all(target_arch = "riscv64", not(feature = "portable-only"))))]
   let use_four_block_backend = matches!(&ek.inner, KeyInner::Fixslice(_));
-  #[cfg(all(feature = "portable-only", any(target_arch = "riscv64", target_arch = "s390x")))]
-  let use_four_block_backend = true;
-  #[cfg(any(target_arch = "riscv64", target_arch = "s390x"))]
   if use_four_block_backend {
     let iv_suffix: [u8; 12] = {
       let mut buf = [0u8; 12];
@@ -3902,11 +3612,8 @@ pub(crate) fn aes128_ctr32_encrypt(ek: &Aes128EncKey, initial_counter: &[u8; BLO
     &ek.inner,
     Key128Inner::VectorCrypto(_) | Key128Inner::ScalarCrypto(_) | Key128Inner::Fixslice(_)
   );
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+  #[cfg(not(all(target_arch = "riscv64", not(feature = "portable-only"))))]
   let use_four_block_backend = matches!(&ek.inner, Key128Inner::Fixslice(_));
-  #[cfg(all(feature = "portable-only", any(target_arch = "riscv64", target_arch = "s390x")))]
-  let use_four_block_backend = true;
-  #[cfg(any(target_arch = "riscv64", target_arch = "s390x"))]
   if use_four_block_backend {
     let iv_suffix: [u8; 12] = {
       let mut buf = [0u8; 12];
@@ -3996,15 +3703,9 @@ pub(crate) fn aes128_ctr32_encrypt(ek: &Aes128EncKey, initial_counter: &[u8; BLO
 
 // AES-CTR for GCM (big-endian 32-bit counter in bytes 12..15)
 
-#[cfg(all(
-  feature = "aes-gcm",
-  any(
-    target_arch = "aarch64",
-    target_arch = "powerpc64",
-    target_arch = "riscv64",
-    target_arch = "s390x"
-  )
-))]
+/// Whether CTR runs four blocks in each call to the key's ECB kernel. Here an AES-NI key takes one
+/// block in each call; AES-GCM runs its own AES-NI CTR kernels.
+#[cfg(feature = "aes-gcm")]
 #[inline]
 fn aes256_ctr32_be_uses_block_batch(ek: &Aes256EncKey) -> bool {
   match &ek.inner {
@@ -4016,22 +3717,15 @@ fn aes256_ctr32_be_uses_block_batch(ek: &Aes256EncKey) -> bool {
     KeyInner::S390xMsa(_) => true,
     #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
     KeyInner::VectorCrypto(_) | KeyInner::ScalarCrypto(_) => true,
-    #[cfg(any(target_arch = "riscv64", target_arch = "s390x"))]
     KeyInner::Fixslice(_) => true,
-    #[cfg(not(any(target_arch = "riscv64", target_arch = "s390x")))]
-    _ => false,
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    KeyInner::X86AesNi(_) => false,
   }
 }
 
-#[cfg(all(
-  feature = "aes-gcm",
-  any(
-    target_arch = "aarch64",
-    target_arch = "powerpc64",
-    target_arch = "riscv64",
-    target_arch = "s390x"
-  )
-))]
+/// Whether CTR runs four blocks in each call to the key's ECB kernel. Here an AES-NI key takes one
+/// block in each call; AES-GCM runs its own AES-NI CTR kernels.
+#[cfg(feature = "aes-gcm")]
 #[inline]
 fn aes128_ctr32_be_uses_block_batch(ek: &Aes128EncKey) -> bool {
   match &ek.inner {
@@ -4043,10 +3737,9 @@ fn aes128_ctr32_be_uses_block_batch(ek: &Aes128EncKey) -> bool {
     Key128Inner::S390xMsa(_) => true,
     #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
     Key128Inner::VectorCrypto(_) | Key128Inner::ScalarCrypto(_) => true,
-    #[cfg(any(target_arch = "riscv64", target_arch = "s390x"))]
     Key128Inner::Fixslice(_) => true,
-    #[cfg(not(any(target_arch = "riscv64", target_arch = "s390x")))]
-    _ => false,
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    Key128Inner::X86AesNi(_) => false,
   }
 }
 
@@ -4106,12 +3799,6 @@ fn aes256_ctr32_encrypt_be_worker(ek: &Aes256EncKey, initial_counter: &[u8; BLOC
     }
   }
 
-  #[cfg(any(
-    target_arch = "aarch64",
-    target_arch = "powerpc64",
-    target_arch = "riscv64",
-    target_arch = "s390x"
-  ))]
   if aes256_ctr32_be_uses_block_batch(ek) {
     let iv_prefix: [u8; 12] = {
       let mut buf = [0u8; 12];
@@ -4156,7 +3843,6 @@ fn aes256_ctr32_encrypt_be_worker(ek: &Aes256EncKey, initial_counter: &[u8; BLOC
 
   // A fixslice call always computes four blocks, so the last one to three
   // blocks share one call instead of taking one call each.
-  #[cfg(any(target_arch = "riscv64", target_arch = "s390x"))]
   if matches!(&ek.inner, KeyInner::Fixslice(_)) && offset < data.len() {
     let block_count = ctr_tail_block_count(data.len().strict_sub(offset));
     let mut keystream_storage = crate::secret::ZeroizingBytes::<{ 4 * BLOCK_SIZE }>::zeroed();
@@ -4791,12 +4477,6 @@ fn aes128_ctr32_encrypt_be_worker(ek: &Aes128EncKey, initial_counter: &[u8; BLOC
     }
   }
 
-  #[cfg(any(
-    target_arch = "aarch64",
-    target_arch = "powerpc64",
-    target_arch = "riscv64",
-    target_arch = "s390x"
-  ))]
   if aes128_ctr32_be_uses_block_batch(ek) {
     let iv_prefix: [u8; 12] = {
       let mut buf = [0u8; 12];
@@ -4841,7 +4521,6 @@ fn aes128_ctr32_encrypt_be_worker(ek: &Aes128EncKey, initial_counter: &[u8; BLOC
 
   // A fixslice call always computes four blocks, so the last one to three
   // blocks share one call instead of taking one call each.
-  #[cfg(any(target_arch = "riscv64", target_arch = "s390x"))]
   if matches!(&ek.inner, Key128Inner::Fixslice(_)) && offset < data.len() {
     let block_count = ctr_tail_block_count(data.len().strict_sub(offset));
     let mut keystream_storage = crate::secret::ZeroizingBytes::<{ 4 * BLOCK_SIZE }>::zeroed();
@@ -5823,7 +5502,7 @@ mod tests {
 
   #[cfg(all(target_arch = "aarch64", feature = "aes-gcm-siv"))]
   #[test]
-  fn aarch64_gcmsiv_kdf_portable_fallback_matches_aes_ce() {
+  fn aarch64_gcmsiv_kdf_fixslice_fallback_matches_aes_ce() {
     if !crate::platform::caps().has(crate::platform::caps::aarch64::AES) {
       return;
     }
@@ -5834,21 +5513,21 @@ mod tests {
     let accelerated_128 = aes128_expand_key(&key_128);
     let accelerated_256 = aes256_expand_key(&key_256);
     let portable_128 = Aes128EncKey {
-      inner: Key128Inner::PortableRoundKeys(aes128_expand_key_portable(&key_128)),
+      inner: fixslice64_key_inner_128(&key_128),
     };
     let portable_256 = Aes256EncKey {
-      inner: KeyInner::PortableRoundKeys(aes256_expand_key_portable(&key_256)),
+      inner: fixslice64_key_inner(&key_256),
     };
 
     // SAFETY: runtime capabilities above confirm AES-CE before both target-feature calls.
     let expected_128 = unsafe { accelerated_128.aarch64_gcmsiv_derive_keys(&nonce) };
-    // SAFETY: runtime capabilities above confirm AES-CE; the portable key exercises the safe fallback.
+    // SAFETY: runtime capabilities above confirm AES-CE; the fixslice key exercises the safe fallback.
     let actual_128 = unsafe { portable_128.aarch64_gcmsiv_derive_keys(&nonce) };
     assert_eq!(actual_128, expected_128);
 
     // SAFETY: runtime capabilities above confirm AES-CE before both target-feature calls.
     let expected_256 = unsafe { accelerated_256.aarch64_gcmsiv_derive_keys(&nonce) };
-    // SAFETY: runtime capabilities above confirm AES-CE; the portable key exercises the safe fallback.
+    // SAFETY: runtime capabilities above confirm AES-CE; the fixslice key exercises the safe fallback.
     let actual_256 = unsafe { portable_256.aarch64_gcmsiv_derive_keys(&nonce) };
     assert_eq!(actual_256, expected_256);
   }
@@ -6083,7 +5762,7 @@ mod tests {
     let key = [0xA1u8; KEY_SIZE_128];
     let ek = aes128_expand_key(&key);
     let portable_ek = Aes128EncKey {
-      inner: Key128Inner::PortableRoundKeys(aes128_expand_key_portable(&key)),
+      inner: fixslice64_key_inner_128(&key),
     };
     let counter = aarch64_gcm_wrap_counter_block();
     let powers = aarch64_gcm_test_powers();
@@ -6122,7 +5801,7 @@ mod tests {
     let key = [0xB2u8; KEY_SIZE_128];
     let ek = aes128_expand_key(&key);
     let portable_ek = Aes128EncKey {
-      inner: Key128Inner::PortableRoundKeys(aes128_expand_key_portable(&key)),
+      inner: fixslice64_key_inner_128(&key),
     };
     let counter = aarch64_gcm_wrap_counter_block();
     let powers = aarch64_gcm_test_powers();
@@ -6161,7 +5840,7 @@ mod tests {
     let key = [0xC3u8; KEY_SIZE];
     let ek = aes256_expand_key(&key);
     let portable_ek = Aes256EncKey {
-      inner: KeyInner::PortableRoundKeys(aes256_expand_key_portable(&key)),
+      inner: fixslice64_key_inner(&key),
     };
     let counter = aarch64_gcm_wrap_counter_block();
     let powers = aarch64_gcm_test_powers();
@@ -6200,7 +5879,7 @@ mod tests {
     let key = [0xD4u8; KEY_SIZE];
     let ek = aes256_expand_key(&key);
     let portable_ek = Aes256EncKey {
-      inner: KeyInner::PortableRoundKeys(aes256_expand_key_portable(&key)),
+      inner: fixslice64_key_inner(&key),
     };
     let counter = aarch64_gcm_wrap_counter_block();
     let powers = aarch64_gcm_test_powers();
@@ -6778,27 +6457,56 @@ mod tests {
     assert_eq!(block, expected);
   }
 
-  #[test]
-  fn fixslice64_128_4blocks_matches_portable() {
-    let key = [0xC4u8; KEY_SIZE_128];
-    let portable = aes128_expand_key_portable(&key);
-    let mut fixslice = fixslice64::Fixslice128RoundKeys::ZERO;
-    fixslice.expand(&key);
-    let mut blocks = [[0u8; BLOCK_SIZE]; 4];
+  /// A deterministic stream of distinct bytes for keys and blocks.
+  fn generated<const N: usize>(state: &mut u64) -> [u8; N] {
+    core::array::from_fn(|_| {
+      *state ^= *state << 13;
+      *state ^= *state >> 7;
+      *state ^= *state << 17;
+      state.to_le_bytes()[0]
+    })
+  }
 
-    for (i, block) in (0u8..).zip(&mut blocks) {
-      for (j, byte) in (0u8..).zip(block) {
-        *byte = i.wrapping_mul(0x47) ^ j.wrapping_mul(0x6d) ^ 0x9c;
+  /// The fixslice key schedules and batch kernels match an independent AES on generated keys,
+  /// for every batch length from 0 to 9 blocks, so each count of tail blocks occurs.
+  #[test]
+  fn fixslice64_matches_independent_aes_on_generated_inputs() {
+    use aes::cipher::{Array, BlockCipherEncrypt as _, KeyInit as _};
+
+    let mut state = 0x6669_7873_6c69_6365u64;
+    for _ in 0..32 {
+      let key_128: [u8; KEY_SIZE_128] = generated(&mut state);
+      let key_256: [u8; KEY_SIZE] = generated(&mut state);
+      let oracle_128 = aes::Aes128::new(&Array::from(key_128));
+      let oracle_256 = aes::Aes256::new(&Array::from(key_256));
+      let mut fixslice_128 = fixslice64::Fixslice128RoundKeys::ZERO;
+      fixslice_128.expand(&key_128);
+      let mut fixslice_256 = fixslice64::FixsliceRoundKeys::ZERO;
+      fixslice_256.expand(&key_256);
+      for count in 0..10 {
+        let input: alloc::vec::Vec<[u8; BLOCK_SIZE]> = (0..count).map(|_| generated(&mut state)).collect();
+        let mut blocks_128 = input.clone();
+        fixslice64::encrypt_blocks_128(&fixslice_128, &mut blocks_128);
+        let mut blocks_256 = input.clone();
+        fixslice64::encrypt_blocks(&fixslice_256, &mut blocks_256);
+        for ((plaintext, actual_128), actual_256) in input.iter().zip(&blocks_128).zip(&blocks_256) {
+          let mut expected_128 = Array::from(*plaintext);
+          oracle_128.encrypt_block(&mut expected_128);
+          assert_eq!(
+            *actual_128,
+            <[u8; BLOCK_SIZE]>::from(expected_128),
+            "AES-128, {count} blocks"
+          );
+          let mut expected_256 = Array::from(*plaintext);
+          oracle_256.encrypt_block(&mut expected_256);
+          assert_eq!(
+            *actual_256,
+            <[u8; BLOCK_SIZE]>::from(expected_256),
+            "AES-256, {count} blocks"
+          );
+        }
       }
     }
-
-    let mut expected = blocks;
-    for block in &mut expected {
-      aes128_encrypt_block_portable(&portable, block);
-    }
-
-    fixslice64::encrypt_4blocks_128(&fixslice, &mut blocks);
-    assert_eq!(blocks, expected);
   }
 
   #[test]
@@ -6820,29 +6528,6 @@ mod tests {
     fixslice64::encrypt_block(&rk, &mut block);
     assert_eq!(block, expected);
   }
-
-  #[test]
-  fn fixslice64_4blocks_matches_portable() {
-    let key = [0x3cu8; KEY_SIZE];
-    let portable = aes256_expand_key_portable(&key);
-    let mut fixslice = fixslice64::FixsliceRoundKeys::ZERO;
-    fixslice.expand(&key);
-    let mut blocks = [[0u8; BLOCK_SIZE]; 4];
-
-    for (i, block) in (0u8..).zip(&mut blocks) {
-      for (j, byte) in (0u8..).zip(block) {
-        *byte = i.wrapping_mul(0x31) ^ j.wrapping_mul(0x57) ^ 0xa6;
-      }
-    }
-
-    let mut expected = blocks;
-    for block in &mut expected {
-      aes256_encrypt_block_portable(&portable, block);
-    }
-
-    fixslice64::encrypt_4blocks(&fixslice, &mut blocks);
-    assert_eq!(blocks, expected);
-  }
 }
 
 #[cfg(all(
@@ -6857,17 +6542,8 @@ pub(super) mod ct_tests {
   use super::*;
   #[inline]
   pub(in crate::aead) fn aes128_expand_key_forced_portable(key: &[u8; KEY_SIZE_128]) -> Aes128EncKey {
-    #[cfg(any(target_arch = "riscv64", target_arch = "s390x"))]
-    {
-      Aes128EncKey {
-        inner: fixslice64_key_inner_128(key),
-      }
-    }
-    #[cfg(not(any(target_arch = "riscv64", target_arch = "s390x")))]
-    {
-      Aes128EncKey {
-        inner: Key128Inner::PortableRoundKeys(aes128_expand_key_portable(key)),
-      }
+    Aes128EncKey {
+      inner: fixslice64_key_inner_128(key),
     }
   }
 }

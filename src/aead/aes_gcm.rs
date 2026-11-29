@@ -1276,12 +1276,12 @@ macro_rules! define_aes_gcm {
     ///
     /// # Security
     ///
-    /// On x86_64 (AES-NI), aarch64 (AES-CE), and s390x (CPACF), AES operations use
-    /// dedicated hardware instructions. On RISC-V without hardware AES extensions
-    /// (Zkne / Zvkned), encryption falls back to a fixed-work portable / fixslice
-    /// source implementation that avoids secret-indexed lookup tables. These
-    /// source and ISA properties are necessary, not sufficient: generated-code
-    /// timing claims are configuration- and release-evidence-bound; see `ct.toml`.
+    /// On x86_64 (AES-NI), aarch64 (AES-CE), s390x (CPACF), POWER8, and RISC-V
+    /// (Zkne / Zvkned), AES operations use dedicated hardware instructions. Without
+    /// them, encryption runs the bitsliced fixslice source implementation, which has
+    /// no secret-indexed lookup table and no multiplication. These source and ISA
+    /// properties are necessary, not sufficient: generated-code timing claims are
+    /// configuration- and release-evidence-bound; see `ct.toml`.
     pub struct $name {
       inner: Gcm<$aes>,
     }

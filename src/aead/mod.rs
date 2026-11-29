@@ -109,10 +109,9 @@ mod aegis256;
 )]
 mod aes;
 #[cfg(any(
-  all(
-    any(feature = "aes-gcm", feature = "aes-gcm-siv", feature = "aes-siv"),
-    any(test, target_arch = "riscv64", target_arch = "s390x")
-  ),
+  feature = "aes-gcm",
+  feature = "aes-gcm-siv",
+  feature = "aes-siv",
   all(feature = "aegis256", any(test, target_arch = "riscv64"))
 ))]
 #[path = "aes/fixslice64/round.rs"]

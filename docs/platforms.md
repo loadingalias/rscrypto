@@ -108,8 +108,10 @@ A restored virtual-machine snapshot or another copied memory image is not detect
   selects for ChaCha20-Poly1305 on the target.
 - **QUIC-LB** runs on the AES-128 backends. On AES-NI and AES-CE, all Feistel passes run in one target-feature
   scope with the round keys in registers. Single-pass decryption uses the AES-128 inverse cipher of each backend:
-  AES-NI, AES-CE, CPACF KM, POWER8, RISC-V Zvkned and Zknd, the portable cipher, and a bitsliced inverse
-  on RV64 and IBM Z without AES hardware.
+  AES-NI, AES-CE, CPACF KM, POWER8, RISC-V Zvkned and Zknd, or the bitsliced inverse cipher without AES hardware.
+- **AES** without AES hardware, and with `portable-only`, runs the table-free fixsliced cipher on every target.
+  It encrypts four blocks in each call, with bitwise operations only, so CTR, GCM, GCM-SIV, SIV, CMAC, and
+  header protection have no table lookup and no multiplication.
 - **Composite ML-DSA** has no backend or dispatch of its own. It runs the ML-DSA-65, Ed25519, ECDSA P-256,
   and SHA-512 backends that each target selects for those primitives.
 - **Scalar WebAssembly:** when `simd128` is disabled, hash, AEAD, and Argon2 dispatch exclude SIMD backends.

@@ -145,9 +145,27 @@ fn header_protection_mask_generation_does_not_allocate() {
   assert_eq!(allocations, 0, "header-protection mask generation must not allocate");
 }
 
-#[cfg(all(feature = "aes-gcm", feature = "chacha20poly1305", not(target_arch = "riscv64")))]
+/// The allocations that constructing contexts with `aes_keys` AES keys may make. With AES hardware
+/// and on WebAssembly, construction allocates nothing. Elsewhere the fixslice fallback can allocate
+/// its schedule once for each key, so a key that hardware serves stays small.
+#[cfg(any(feature = "aes-gcm", feature = "aes-siv"))]
+fn aes_construction_allowance(aes_keys: usize) -> usize {
+  let hardware = cfg_select! {
+    feature = "portable-only" => false,
+    target_arch = "x86_64" => std::arch::is_x86_feature_detected!("aes"),
+    target_arch = "aarch64" => std::arch::is_aarch64_feature_detected!("aes"),
+    _ => false,
+  };
+  if hardware || cfg!(target_family = "wasm") {
+    0
+  } else {
+    aes_keys
+  }
+}
+
+#[cfg(all(feature = "aes-gcm", feature = "chacha20poly1305"))]
 #[test]
-fn header_protection_context_construction_does_not_allocate_off_riscv64() {
+fn header_protection_context_construction_allocates_only_a_fallback_schedule() {
   use rscrypto::aead::expert::header_protection::{
     Aes128HeaderProtection, Aes128HeaderProtectionKey, Aes256HeaderProtection, Aes256HeaderProtectionKey,
     ChaCha20HeaderProtection, ChaCha20HeaderProtectionKey,
@@ -162,9 +180,9 @@ fn header_protection_context_construction_does_not_allocate_off_riscv64() {
     core::hint::black_box(ChaCha20HeaderProtection::new(&chacha_key));
   });
 
-  assert_eq!(
-    allocations, 0,
-    "header-protection context construction must not allocate off RISC-V"
+  assert!(
+    allocations <= aes_construction_allowance(2),
+    "header-protection context construction made {allocations} allocations"
   );
 }
 
@@ -176,13 +194,12 @@ fn aes_siv_in_place_operations_do_not_allocate() {
   let key = AesSivCmac256Key::from_bytes([0x53; 32]);
   let nonce = AesSivCmac256Nonce::try_from(&b"allocation nonce"[..]).expect("nonce is non-empty");
 
-  #[cfg(not(target_arch = "riscv64"))]
-  assert_eq!(
-    measure_allocations(|| {
-      drop(AesSivCmac256::new(&key));
-    }),
-    0,
-    "AES-SIV context construction must not allocate outside the RISC-V boxed schedule backend"
+  let construction = measure_allocations(|| {
+    drop(AesSivCmac256::new(&key));
+  });
+  assert!(
+    construction <= aes_construction_allowance(2),
+    "AES-SIV context construction made {construction} allocations"
   );
 
   let cipher = AesSivCmac256::new(&key);

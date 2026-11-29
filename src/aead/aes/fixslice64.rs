@@ -3,9 +3,9 @@
 //! This is a focused adaptation of the RustCrypto AES 0.8.4 64-bit fixslice
 //! backend, reduced to AES-128 and AES-256 encryption over four parallel blocks. The
 //! original code is MIT OR Apache-2.0 and derives from Alexandre Adomnicai's
-//! fixsliced AES implementation. It is the portable authority on RV64 and
-//! s390x, where the byte-oriented arithmetic S-box is not a reliable
-//! constant-time source representation after target-specific lowering.
+//! fixsliced AES implementation. It is the portable authority on every target, and the backend
+//! of every target without AES hardware. It uses only bitwise operations, with no table and no
+//! multiplication, and it evaluates the 64 S-boxes of four blocks at once.
 //!
 //! The AES-128 inverse cipher here is rscrypto's own. It runs plain (not
 //! fixsliced) bitsliced rounds and builds InvSubBytes from the forward S-box
@@ -36,7 +36,6 @@ impl FixsliceRoundKeys {
   }
 
   #[inline]
-  #[cfg(any(target_arch = "riscv64", target_arch = "s390x"))]
   pub(super) fn zeroize(&mut self) {
     // SAFETY: `[u64; 120]` is contiguous and valid to view as bytes for its
     // exact initialized size.
@@ -64,7 +63,6 @@ impl Fixslice128RoundKeys {
   }
 
   #[inline]
-  #[cfg(any(target_arch = "riscv64", target_arch = "s390x"))]
   pub(super) fn zeroize(&mut self) {
     // SAFETY: `[u64; 88]` is contiguous and valid to view as bytes for its
     // exact initialized size.
@@ -122,6 +120,22 @@ pub(super) fn encrypt_4blocks(rkeys: &FixsliceRoundKeys, blocks: &mut [[u8; BLOC
   *blocks = inv_bitslice(&state);
 }
 
+/// Encrypt each block of `blocks` in place, four in each bitsliced call.
+#[inline]
+pub(super) fn encrypt_blocks(rkeys: &FixsliceRoundKeys, blocks: &mut [[u8; BLOCK_SIZE]]) {
+  let (batches, tail) = blocks.as_chunks_mut::<4>();
+  for batch in batches {
+    encrypt_4blocks(rkeys, batch);
+  }
+  if !tail.is_empty() {
+    let mut last = [[0u8; BLOCK_SIZE]; 4];
+    last[..tail.len()].copy_from_slice(tail);
+    encrypt_4blocks(rkeys, &mut last);
+    tail.copy_from_slice(&last[..tail.len()]);
+    crate::traits::ct::zeroize(last.as_flattened_mut());
+  }
+}
+
 #[inline]
 pub(super) fn encrypt_block_128(rkeys: &Fixslice128RoundKeys, block: &mut [u8; BLOCK_SIZE]) {
   let mut blocks = [*block; 4];
@@ -168,6 +182,22 @@ pub(super) fn encrypt_4blocks_128(rkeys: &Fixslice128RoundKeys, blocks: &mut [[u
   add_round_key(&mut state, &rkeys.keys[80..]);
 
   *blocks = inv_bitslice(&state);
+}
+
+/// Encrypt each block of `blocks` in place, four in each bitsliced call.
+#[inline]
+pub(super) fn encrypt_blocks_128(rkeys: &Fixslice128RoundKeys, blocks: &mut [[u8; BLOCK_SIZE]]) {
+  let (batches, tail) = blocks.as_chunks_mut::<4>();
+  for batch in batches {
+    encrypt_4blocks_128(rkeys, batch);
+  }
+  if !tail.is_empty() {
+    let mut last = [[0u8; BLOCK_SIZE]; 4];
+    last[..tail.len()].copy_from_slice(tail);
+    encrypt_4blocks_128(rkeys, &mut last);
+    tail.copy_from_slice(&last[..tail.len()]);
+    crate::traits::ct::zeroize(last.as_flattened_mut());
+  }
 }
 
 fn aes128_key_schedule(key: &[u8; KEY_SIZE_128], rkeys: &mut [u64; 88]) {
@@ -247,7 +277,6 @@ impl Fixslice128InvRoundKeys {
   }
 
   #[inline]
-  #[cfg(any(target_arch = "riscv64", target_arch = "s390x"))]
   pub(super) fn zeroize(&mut self) {
     // SAFETY: `[u64; 88]` is contiguous and valid to view as bytes for its
     // exact initialized size.

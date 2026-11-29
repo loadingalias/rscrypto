@@ -66,8 +66,9 @@ impl Drop for QuicLbKey {
 /// four otherwise (section 5.5.2).
 ///
 /// The context owns expanded AES-128 schedules, which clear on drop. It is neither `Clone` nor
-/// `Copy`. On alloc-enabled RISC-V without a hardware AES backend, construction keeps the boxed
-/// fixslice schedules of the AES fallback. No-alloc builds store them inline.
+/// `Copy`. Without AES hardware, the schedules are the bitsliced fixslice schedules. Construction
+/// allocates them on the targets that have a hardware schedule, when `alloc` is enabled; other
+/// builds store them inline.
 pub struct QuicLbCipher {
   encrypt: aes::Aes128EncKey,
   /// The inverse cipher schedule, present only for the single-pass form.
