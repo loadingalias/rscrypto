@@ -231,6 +231,7 @@ the TLS/QUIC provider targets need OpenSSL, which CI does not provision.
 
 The guides and examples describe the source in this repository.
 For a published version, use the matching [API documentation](https://docs.rs/rscrypto).
+The [user promises](docs/specs/promises.md) state what each release keeps and which check measures each promise.
 
 [`CHANGELOG.md`](CHANGELOG.md) lists published changes.
 
