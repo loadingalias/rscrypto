@@ -73,7 +73,7 @@ mod aarch64_asm;
   target_arch = "x86_64",
   target_feature = "sse2",
   target_os = "linux",
-  all(any(test, not(debug_assertions)), not(feature = "portable-only"))
+  all(any(all(test, not(miri)), not(debug_assertions)), not(feature = "portable-only"))
 ))]
 #[path = "chacha20poly1305/x86_64_asm.rs"]
 mod x86_64_asm;
@@ -258,7 +258,7 @@ impl ChaCha20Poly1305 {
     target_feature = "sse2",
     target_os = "linux",
     not(feature = "portable-only"),
-    any(test, not(debug_assertions))
+    any(all(test, not(miri)), not(debug_assertions))
   ))]
   unsafe fn open_segments_avx2(
     &self,
