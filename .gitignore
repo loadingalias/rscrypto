@@ -54,3 +54,4 @@ proptest-regressions
 assets/distribution/
 .ruff_cache/
 .rumdl_cache/
+docs/specs/promises.md
