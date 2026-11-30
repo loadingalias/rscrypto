@@ -259,8 +259,20 @@ impl Tls12AeadAlgorithm for Tls12 {
   }
 }
 
+// rscrypto keeps the 704- and 960-byte fixslice AES schedules inline where no AES hardware
+// backend exists for the target, so the two AES variants then differ by 256 bytes.
 #[cfg_attr(
-  all(target_arch = "s390x", feature = "aes-gcm"),
+  all(
+    feature = "aes-gcm",
+    not(any(
+      all(target_arch = "x86_64", target_feature = "sse2"),
+      target_arch = "aarch64",
+      all(
+        any(target_arch = "powerpc64", target_arch = "riscv64", target_arch = "s390x"),
+        not(feature = "portable-only")
+      )
+    ))
+  ),
   expect(
     clippy::large_enum_variant,
     reason = "the enclosing rustls key is already boxed; boxing variants adds another allocation"
