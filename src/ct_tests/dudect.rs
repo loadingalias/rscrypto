@@ -1470,6 +1470,13 @@ mldsa_probe_transform!(
   mldsa_probe_random
 );
 
+mldsa_probe_transform!(
+  mldsa_inverse_ntt_portable_dense_fixed_vs_random,
+  crate::auth::mldsa::ct_tests::diag_mldsa_inverse_ntt_portable,
+  mldsa_probe_fixed,
+  mldsa_probe_random
+);
+
 fn mldsa_norm_first_vs_last(runner: &mut CtRunner, rng: &mut BenchRng) {
   let mut inputs = Vec::with_capacity(samples());
   for _ in 0..samples() {
@@ -3786,6 +3793,10 @@ fn measure() {
     (mldsa_montgomery_dense_fixed_vs_random, Some(0x6d6c647370720006)),
     (mldsa_ntt_dense_fixed_vs_random, Some(0x6d6c64737072000a)),
     (mldsa_inverse_ntt_dense_fixed_vs_random, Some(0x6d6c64737072000e)),
+    (
+      mldsa_inverse_ntt_portable_dense_fixed_vs_random,
+      Some(0x6d6c64737072000f)
+    ),
     (mldsa_accumulate_dense_fixed_vs_random, Some(0x6d6c647370720017)),
     (mldsa_row_product_dense_fixed_vs_random, Some(0x6d6c647370720018)),
     (mldsa_norm_first_vs_last, Some(0x6d6c64736100000f)),

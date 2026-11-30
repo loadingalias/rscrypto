@@ -6186,6 +6186,8 @@ right_class = "64 scalar inverse NTT executions on a random canonical polynomial
 samples = 20000
 smoke_samples = 512
 notes = "Calls the production scalar fallback even when an accelerated backend is eligible. No whole-operation CT claim."
+diagnostic_targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
+diagnostic_targets_reason = "On Intel Granite Rapids, the all-zero input runs slower only when the kernel and the buffer clear run together, and only in some code layouts: the panic=abort harness fails (t = 18 to 55), and a panic=unwind build of the same kernel instructions passes. A fixed dense input passes in the failing build (t <= 2.2), so mldsa_inverse_ntt_portable_dense_fixed_vs_random gates the production distribution."
 
 [[dudect_case]]
 name = "mldsa_noise_eta2_fixed_vs_random"
@@ -6396,6 +6398,18 @@ smoke_samples = 512
 notes = "Required on every target. Every production inverse NTT input is a dense NTT-domain polynomial."
 
 [[dudect_case]]
+name = "mldsa_inverse_ntt_portable_dense_fixed_vs_random"
+primitive = "signature.mldsa.secret_kernels"
+filter = "mldsa_inverse_ntt_portable_dense_fixed_vs_random"
+left_class = "64 scalar inverse NTTs of one fixed random canonical polynomial"
+right_class = "64 scalar inverse NTTs of independently random canonical polynomials"
+samples = 200000
+smoke_samples = 512
+timeout_seconds = 900
+timeout_reason = "Physical RISC-V runs 20,000 samples of this scalar kernel in about 23 seconds, so 200,000 samples take about 4 minutes."
+notes = "Required on every target. Calls the production scalar fallback even when an accelerated backend is eligible. Every production inverse NTT input is a dense NTT-domain polynomial."
+
+[[dudect_case]]
 name = "mldsa_norm_first_vs_last"
 primitive = "signature.mldsa.secret_kernels"
 filter = "mldsa_norm_first_vs_last"
@@ -6448,6 +6462,7 @@ dudect = [
   "mldsa_accumulate_fixed_vs_random",
   "mldsa_ntt_dense_fixed_vs_random",
   "mldsa_inverse_ntt_dense_fixed_vs_random",
+  "mldsa_inverse_ntt_portable_dense_fixed_vs_random",
   "mldsa_montgomery_dense_fixed_vs_random",
   "mldsa_product_dense_fixed_vs_random",
   "mldsa_accumulate_dense_fixed_vs_random",
@@ -6473,6 +6488,7 @@ dudect = [
   "mldsa_accumulate_fixed_vs_random",
   "mldsa_ntt_dense_fixed_vs_random",
   "mldsa_inverse_ntt_dense_fixed_vs_random",
+  "mldsa_inverse_ntt_portable_dense_fixed_vs_random",
   "mldsa_montgomery_dense_fixed_vs_random",
   "mldsa_product_dense_fixed_vs_random",
   "mldsa_accumulate_dense_fixed_vs_random",
@@ -6498,6 +6514,7 @@ dudect = [
   "mldsa_accumulate_fixed_vs_random",
   "mldsa_ntt_dense_fixed_vs_random",
   "mldsa_inverse_ntt_dense_fixed_vs_random",
+  "mldsa_inverse_ntt_portable_dense_fixed_vs_random",
   "mldsa_montgomery_dense_fixed_vs_random",
   "mldsa_product_dense_fixed_vs_random",
   "mldsa_accumulate_dense_fixed_vs_random",

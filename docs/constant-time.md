@@ -1995,7 +1995,12 @@ and accumulation.
   production never gives those kernels zero or small repeated secrets on POWER.
   Products, accumulations, and inverse NTTs take NTT-domain operands.
   Small secrets reach the vector NTT only blinded, and the required `mldsa_prepare*` cases measure that.
-- The zero scalar Montgomery and scalar inverse NTT cases are required on every target.
+- The zero scalar Montgomery case is required on every target.
+- The required `mldsa_inverse_ntt_portable_dense_fixed_vs_random` case gates the scalar inverse NTT on every target.
+  The zero scalar inverse NTT case is required on every target except x86-64 Linux and Windows.
+  There it is a diagnostic: on Intel Granite Rapids, the all-zero input runs slower when the kernel and
+  the buffer clear run together, and only in some code layouts of the harness.
+  A fixed dense input passes in the same build.
 
 ML-KEM decapsulation follows FIPS 203.
 It decompresses the ciphertext polynomial before its NTT,
