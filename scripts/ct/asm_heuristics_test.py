@@ -1,6 +1,7 @@
 #!/usr/bin/env -S uv run python
 """Regression tests for target-specific CT disassembly parsing."""
 
+import struct
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -32,7 +33,16 @@ from asm_heuristics import (
   unreachable_symbol_errors,
   validate_public_inputs,
 )
-from linked_image import MERGED, LinkedImage, Section, Slot, assembly_merge_units, merge_unit_members
+from linked_image import (
+  MERGED,
+  LinkedImage,
+  Section,
+  Slot,
+  assembly_merge_units,
+  load_elf,
+  merge_unit_members,
+  msvc_link_map_starts,
+)
 
 
 def branch_kinds(target: str, symbol: str, lines: list[str], primitive_ids: list[str]) -> list[tuple[str, str]]:
@@ -694,6 +704,21 @@ def placement_regressions() -> None:
   # entry (a placement-dependent RVA whose high bytes are zero) and the padding after it are free.
   assert fixture_hash(pe, padded(0x10000, 0x30000, (0x1234).to_bytes(8, "little"), 0, slot=True)) == fixture_hash(
     pe, padded(0x50000, 0x91000, (0x5678).to_bytes(8, "little"), 8, slot=True))
+
+  # The MSVC map lists LLVM's private constants bare, numbered in creation order (CT 46353114758 renumbered a
+  # SHA-512 dispatch switch table from .10099 to .10102). The number is placement; a named static still binds.
+  def mapped(name: str) -> str | None:
+    with TemporaryDirectory() as directory:
+      path = Path(directory) / "map.txt"
+      path.write_text(f" 0002:00000000       {name} 0000000140001000     rscrypto.rcgu.o\n")
+      starts = msvc_link_map_starts(path, {})
+    image = LinkedImage(bytes(range(16)), [Section(".rdata", 0x140001000, 16, 0, False, False)], True,
+                        starts=starts, bounded_by_starts=True)
+    return image.describe(0x140001000)
+
+  assert mapped("switch.table._RNvCs1_8rscrypto6active.10099") == mapped("switch.table._RNvCs1_8rscrypto6active.10102")
+  assert mapped("vtable.3") == mapped("vtable.20")
+  assert mapped("_RNvCs1_8rscrypto5TABLE") != mapped("_RNvCs1_8rscrypto6TABLES")
   ld64_atom_regressions()
 
   # A small extent that starts inside a larger one (a TLS template offset) does not hide the larger one.
@@ -1162,6 +1187,26 @@ def merge_table_regressions() -> None:
     except ValueError:
       continue
     raise AssertionError(text)
+
+  # The evidence binary is the `rscrypto` library test, so its object takes the crate's name, not the binary's.
+  # Its unit splits into the objects of the assembly's codegen unit; a unit of another object stays whole.
+  names, contents = b"\0.shstrtab\0.rodata\0", b"abcdabcd"
+  header = bytearray(64)
+  header[:6] = b"\x7fELF\x02\x01"
+  struct.pack_into("<Q", header, 0x28, 64 + len(names) + len(contents))
+  struct.pack_into("<HHHHH", header, 0x36, 56, 0, 64, 3, 1)
+  headers = [bytes(64), struct.pack("<IIQQQQIIQQ", 1, 3, 0, 0, 64, len(names), 0, 0, 1, 0),
+             struct.pack("<IIQQQQIIQQ", 11, 1, 0x2, 0x1000, 64 + len(names), len(contents), 0, 0, 1, 0)]
+  with TemporaryDirectory() as directory:
+    artifacts = Path(directory)
+    (artifacts / "rscrypto_ct_evidence.s").write_text('\t.file\t"rscrypto.1f-cgu.0"\n' + merged_assembly(4, objects))
+    (artifacts / "rscrypto-ct-evidence.link-map.txt").write_text(
+      " .rodata..L_MergedGlobals.1 0x0000000000001000 0x4 /build/rscrypto-0a.rscrypto.1f-cgu.0.rcgu.o\n"
+      " .rodata..L_MergedGlobals 0x0000000000001004 0x4 /usr/lib/libunwind.a(UnwindLevel1.o)\n")
+    linked = load_elf(bytes(header) + names + contents + b"".join(headers), artifacts,
+                      artifacts / "rscrypto-ct-evidence")
+  assert linked.region(0x1001) == (0x1000, 0x1002, None)
+  assert linked.region(0x1005) == (0x1004, 0x1008, None)
 
 
 def riscv_live_high_part_regression() -> None:

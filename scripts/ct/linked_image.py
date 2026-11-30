@@ -58,10 +58,11 @@ EXTENT_SEARCH = 16
 ELF_RELATIVE = {62: {8, 37}, 183: {1027, 1032}, 243: {3, 58}, 21: {22, 248}, 22: {12, 61}}
 ELF_SYMBOLIC = {62: {1, 6, 7}, 183: {257, 1025, 1026}, 243: {2, 5}, 21: {20, 21, 38}, 22: {10, 11, 22}}
 
-# Names whose numbering or address encoding changes with unrelated code.
+# Names whose numbering or address encoding changes with unrelated code. ELF gives LLVM's private constants a `.L`
+# name; the MSVC map lists them bare (`switch.table.<function>.10099`, `vtable.3`), numbered in creation order.
 ANONYMOUS_NAME = re.compile(
   r"^(?:\.L|L_|L\d|l_|ltmp|anon\.|\.Lanon|alloc_|\.L_MergedGlobals|_MergedGlobals|GCC_except_table|__unnamed|"
-  r"\.rodata|\.data|\.rdata|\.bss|\.tbss|\.tdata|\$)"
+  r"switch\.table\.|vtable\.\d|\.rodata|\.data|\.rdata|\.bss|\.tbss|\.tdata|\$)"
 )
 
 
@@ -521,18 +522,22 @@ def merge_unit_members(image: LinkedImage, units: list[AssemblyUnit]) -> list[tu
   return members
 
 
-def evidence_crate(binary: Path) -> str:
-  """The crate name of the linked binary, which names its objects and its assembly."""
-  return binary.name.split(".")[0].replace("-", "_")
-
-
 def evidence_assembly(artifact_dir: Path, binary: Path) -> Path:
-  """The assembly that the compilation of the linked binary's own crate emitted."""
-  crate = evidence_crate(binary)
-  paths = sorted(path for path in artifact_dir.glob("*.s") if re.split(r"[.-]", path.name)[0] == crate)
+  """The assembly that the compilation of the linked binary emitted, named for the binary (`rscrypto_ct_evidence.s`)."""
+  stem = binary.name.split(".")[0].replace("-", "_")
+  paths = sorted(path for path in artifact_dir.glob("*.s") if re.split(r"[.-]", path.name)[0] == stem)
   if len(paths) != 1:
-    raise ValueError(f"expected one assembly file of crate {crate} in {artifact_dir}, found {len(paths)}")
+    raise ValueError(f"expected one assembly file {stem}.s in {artifact_dir}, found {len(paths)}")
   return paths[0]
+
+
+def codegen_unit(assembly: Path) -> str:
+  """The codegen unit that `assembly` describes. Rustc names its linked object `<crate>-<hash>.<unit>.rcgu.o`."""
+  with assembly.open(errors="replace") as lines:
+    for line in lines:
+      if match := re.match(r'\s*\.file\s+"([^"]+)"\s*$', line):
+        return match.group(1)
+  raise ValueError(f"{assembly} names no codegen unit")
 
 
 def link_map_extents(path: Path) -> list[tuple[int, int, str, str]]:
@@ -653,7 +658,8 @@ def load_elf(data: bytes, artifact_dir: Path, binary: Path) -> LinkedImage:
         continue
       name = stable_name(demangled.get(value, [])) if not is_anonymous(raw) else None
       starts[value] = starts.get(value) or name
-  crate = evidence_crate(binary)
+  assembly = evidence_assembly(artifact_dir, binary)
+  evidence_object = f".{codegen_unit(assembly)}.rcgu.o"
   for start, size, input_section, input_file in link_map_extents(artifact_dir / f"{binary.name}.link-map.txt"):
     # Thread-local templates use offsets that overlap ordinary data, and relocation input sections
     # take the names of the sections they relocate; neither is an object that code addresses.
@@ -665,9 +671,9 @@ def load_elf(data: bytes, artifact_dir: Path, binary: Path) -> LinkedImage:
     starts.setdefault(start, None)
     element = merged_element(input_section)
     # Writable data binds its symbol, not its contents, so only read-only merge units split into members. Only the
-    # evidence crate's assembly holds member tables: a unit of another object, such as the libunwind that zig links
-    # for POWER, is one allocation.
-    owned = re.split(r"[.-]", Path(input_file).name)[0] == crate
+    # object of the evidence assembly's codegen unit has member tables: a unit of another object, such as the
+    # libunwind that zig links for POWER, is one allocation.
+    owned = Path(input_file).name.endswith(evidence_object)
     extents.append((start, start + size, None if element == MERGED and (section.writable or not owned) else element))
 
   slots: dict[int, Slot] = {}
@@ -686,7 +692,7 @@ def load_elf(data: bytes, artifact_dir: Path, binary: Path) -> LinkedImage:
         slots[r_offset] = Slot(address=value + addend) if shndx else Slot(symbol=raw.split("@")[0], addend=addend)
   image = LinkedImage(data, sections, little, starts=starts, extents=extents, slots=slots, toc_base=toc_base)
   if image.merged_unit_count():
-    text = evidence_assembly(artifact_dir, binary).read_text(errors="replace")
+    text = assembly.read_text(errors="replace")
     image.set_members(merge_unit_members(image, assembly_merge_units(text, little)))
   return image
 

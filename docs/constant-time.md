@@ -166,6 +166,9 @@ Each keeps its length, mnemonic, and registers, and replaces the displacement wi
 - other read-only data: the stable name, if any, the offset, the size, and a digest of the allocation unit;
 - a slot that the loader fills, such as a GOT, TOC, or import-table entry: the imported symbol or the described target.
 
+A name that numbers compiler-made objects in creation order is not stable. ELF gives LLVM's private
+constants a `.L` name. The MSVC map lists them bare, as `switch.table.<function>.10099` and `vtable.3`.
+
 A location is a pointer to a `.rs` path, that path's length, a line, and a column.
 Only the panic it is passed to reads it, so moving source lines or building in another checkout
 changes no behavior of the reviewed code. The panic call and its condition stay bound.
@@ -191,8 +194,8 @@ A read-only LLVM global-merge unit (`_MergedGlobals`, on POWER) holds many objec
 The assembly that the same compilation emits gives each object as an alias with a size:
 `.Lanon.1 = .L_MergedGlobals.2+411` and `.size .Lanon.1, 7`.
 Each linked unit must match exactly one assembly unit by its bytes, except the bytes that relocations give.
-Only the evidence crate's assembly holds member tables. A unit of another object, such as the libunwind that zig
-links on POWER, is one allocation.
+Only the linked object of the assembly's codegen unit (`.file "rscrypto.<hash>-cgu.0"`) has member tables.
+A unit of another object, such as the libunwind that zig links on POWER, is one allocation.
 A reference then binds the object that it designates, so other functions and other objects do not change it.
 A unit without exactly one match, or an assembly unit that matches two units, stops the scanner with status 2.
 An address in alignment padding, or an access past the end of its object, binds the whole unit.
