@@ -2,14 +2,13 @@
 
 A pure-Rust cryptographic provider for [rustls](https://crates.io/crates/rustls), backed by
 [rscrypto](https://crates.io/crates/rscrypto). It gives rustls TLS 1.3, opt-in TLS 1.2, and the
-QUIC v1 endpoint cryptography, with hybrid post-quantum key exchange by default.
+QUIC v1 endpoint cryptography.
 
 ## Why use it
 
 - **No C toolchain.** Cargo builds it with no C compiler or C build tool. Its normal and build
   dependency graph has no ring, AWS-LC, OpenSSL, or BoringSSL.
-- **Post-quantum by default.** The default provider prefers X25519MLKEM768. Opt-in features add
-  three more ML-KEM groups, ML-DSA certificates, and composite ML-DSA.
+- **Hybrid key exchange preferred.** See [Quick start](#quick-start) to require it.
 - **Measured primitives.** rscrypto selects SIMD and assembly kernels for the CPU, with portable
   Rust as the reference. Its [benchmark record](https://github.com/loadingalias/rscrypto/blob/main/benchmark_results/OVERVIEW.md)
   compares each primitive with the fastest external library on nine platforms.
@@ -37,6 +36,9 @@ Use the same rustls version as the provider, so that the configuration types mat
 
 ## Quick start
 
+Use `default_provider()` to prefer `X25519MLKEM768`. This group combines X25519 with ML-KEM-768.
+The default provider can also use a classical group.
+
 ```rust
 use std::sync::Arc;
 
@@ -49,6 +51,9 @@ let config = rustls::ClientConfig::builder(provider)
 # let _ = config;
 # Ok::<(), rustls::Error>(())
 ```
+
+To require hybrid key exchange, replace `default_provider()` with `post_quantum_required_provider()`.
+The handshake fails if the peer cannot use `X25519MLKEM768`. Both providers use the same certificate checks.
 
 ## Connect with Encrypted Client Hello
 
