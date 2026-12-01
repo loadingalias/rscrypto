@@ -240,9 +240,9 @@ fn verify_message<S: Suite<N>, const N: usize>(
   }
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn os_random(out: &mut [u8]) -> Result<(), SlhDsaError> {
-  getrandom::fill(out).map_err(|_| SlhDsaError::RandomGenerationFailed)
+  crate::entropy::fill(out).map_err(|_| SlhDsaError::RandomGenerationFailed)
 }
 
 /// Signing methods of a pure secret key.
@@ -300,7 +300,7 @@ macro_rules! pure_signing {
     }
 
     /// Hedged pure SLH-DSA using OS entropy, as by [`Self::sign_with`].
-    #[cfg(feature = "getrandom")]
+    #[cfg(feature = "os-entropy")]
     pub fn try_sign(&self, message: &[u8], context: &[u8], signature: &mut [u8; $sig]) -> Result<(), SlhDsaError> {
       self.sign_with(message, context, os_random, signature)
     }
@@ -371,7 +371,7 @@ macro_rules! prehash_signing {
     }
 
     /// Hedged HashSLH-DSA using OS entropy, as by [`Self::sign_with`].
-    #[cfg(feature = "getrandom")]
+    #[cfg(feature = "os-entropy")]
     pub fn try_sign(&self, message: &[u8], context: &[u8], signature: &mut [u8; $sig]) -> Result<(), SlhDsaError> {
       self.sign_with(message, context, os_random, signature)
     }
@@ -529,7 +529,7 @@ macro_rules! profile {
       }
 
       /// Generate a key pair using OS entropy.
-      #[cfg(feature = "getrandom")]
+      #[cfg(feature = "os-entropy")]
       pub fn try_generate_keypair() -> Result<($public, $secret), SlhDsaError> {
         Self::generate_keypair(os_random)
       }

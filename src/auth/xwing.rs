@@ -301,8 +301,8 @@ impl XWing {
   /// # Errors
   ///
   /// Returns [`XWingError::RandomGenerationFailed`] if the entropy source is unavailable.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   pub fn try_generate_keypair() -> Result<(XWingEncapsulationKey, XWingDecapsulationKey), XWingError> {
     <Self as Kem>::generate_keypair(os_random)
   }
@@ -313,8 +313,8 @@ impl XWing {
   ///
   /// As [`Kem::encapsulate`], and [`XWingError::RandomGenerationFailed`] if
   /// the entropy source is unavailable.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   pub fn try_encapsulate(
     encapsulation_key: &XWingEncapsulationKey,
   ) -> Result<(XWingCiphertext, XWingSharedSecret), XWingError> {
@@ -461,8 +461,8 @@ impl XWingDecapsulationKey {
   /// # Errors
   ///
   /// Returns [`XWingError::RandomGenerationFailed`] if the entropy source is unavailable.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   pub fn try_generate() -> Result<Self, XWingError> {
     Self::generate(os_random)
   }
@@ -759,9 +759,9 @@ fn combine(
   );
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn os_random(out: &mut [u8]) -> Result<(), XWingError> {
-  getrandom::fill(out).map_err(|_| XWingError::RandomGenerationFailed)
+  crate::entropy::fill(out).map_err(|_| XWingError::RandomGenerationFailed)
 }
 
 #[cfg(test)]

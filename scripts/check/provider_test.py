@@ -30,15 +30,15 @@ class Provider(unittest.TestCase):
             valid = ('[package]\nrust-version="1.100.0"\n'
                      '[features]\ndefault=["hkdf"]\nhkdf=["rscrypto/hkdf"]\nportable-only=["rscrypto/portable-only"]\n')
             with (root / 'Cargo.toml').open('a') as output:
-                output.write('portable-only=[]\ngetrandom=[]\nhpke=[]\nx25519=[]\naes-gcm=[]\n')
-            valid += 'getrandom=["rscrypto/getrandom", "dep:getrandom"]\n'
+                output.write('portable-only=[]\nos-entropy=[]\nhpke=[]\nx25519=[]\naes-gcm=[]\n')
+            valid += 'os-entropy=["rscrypto/os-entropy"]\n'
             valid += 'ech=["rscrypto/hpke", "rscrypto/x25519", "rscrypto/aes-gcm"]\n'
             manifest.write_text(valid)
             self.assertIn(('hkdf', ['hkdf']), provider.feature_matrix(root))
             for invalid in (valid.replace('1.100.0', '1.99.0'),
                             valid.replace('["rscrypto/hkdf"]', '["rscrypto/hkdf", "rscrypto/full"]'),
-                            valid.replace('"rscrypto/x25519"', '"rscrypto/getrandom"'),
-                            valid.replace('"dep:getrandom"', '"dep:other-rng"')):
+                            valid.replace('"rscrypto/x25519"', '"rscrypto/os-entropy"'),
+                            valid.replace('["rscrypto/os-entropy"]', '["rscrypto/os-entropy", "dep:getrandom"]')):
                 manifest.write_text(invalid)
                 with self.assertRaises(ValueError):
                     provider.feature_matrix(root)
@@ -59,7 +59,7 @@ class Provider(unittest.TestCase):
                 output.write('[dependencies]\nbackend={package="ring",path="../ring"}\n')
             with (root / 'rscrypto-rustls/Cargo.toml').open('a') as output:
                 output.write('[features]\ncrypto=["dep:relay"]\nbuilder=["dep:compiler"]\n'
-                             'getrandom=["dep:getrandom"]\nentropy=["dep:getrandom"]\n'
+                             'entropy=["dep:getrandom"]\n'
                              '[dependencies]\nrelay={path="../relay",optional=true}\n'
                              'getrandom={path="../getrandom",optional=true}\n'
                              '[target.\'cfg(target_os="windows")\'.build-dependencies]\n'
@@ -71,7 +71,6 @@ class Provider(unittest.TestCase):
             # empty feature graph. Only normal/build reachability decides the gate.
             with contextlib.redirect_stdout(io.StringIO()):
                 provider.no_c([], root)
-                provider.no_c(['getrandom'], root)
                 for features, name in ((['crypto'], 'ring'), (['builder'], 'cc'), (['entropy'], 'getrandom')):
                     with self.subTest(features=features), self.assertRaisesRegex(ValueError, name):
                         provider.no_c(features, root)

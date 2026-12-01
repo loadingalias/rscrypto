@@ -8,7 +8,7 @@ edition = "2024"
 cargo-fuzz = true
 
 [dependencies]
-rscrypto-rustls = { path = "../rscrypto-rustls", default-features = false, features = ["aes-gcm", "hkdf", "x25519", "ecdsa-p256", "getrandom", "chacha20-rng"] }
+rscrypto-rustls = { path = "../rscrypto-rustls", default-features = false, features = ["aes-gcm", "hkdf", "x25519", "ecdsa-p256", "os-entropy", "chacha20-rng"] }
 rustls = { version = "=0.24.0-dev.3", default-features = false, features = ["std"] }
 libfuzzer-sys = "0.4.13"
 rscrypto_fuzz = { package = "rscrypto-fuzz-support", path = "support", features = [

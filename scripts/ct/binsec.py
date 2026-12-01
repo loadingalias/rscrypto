@@ -26,7 +26,7 @@ HARNESS_MANIFEST = ROOT / "tools" / "ct-binsec-harness" / "Cargo.toml"
 HARNESS_BIN = "rscrypto-ct-binsec-harness"
 
 
-LEAF_FEATURES = ["std", "full", "getrandom", "portable-only"]
+LEAF_FEATURES = ["std", "full", "os-entropy", "portable-only"]
 
 
 @lru_cache(maxsize=2)

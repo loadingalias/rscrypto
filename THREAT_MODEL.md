@@ -23,7 +23,8 @@ The protected assets are:
 
 The crate touches the system in these ways only:
 
-- With `getrandom`, some APIs get entropy from the operating system.
+- With `os-entropy`, some APIs get entropy from the operating system: `getrandom` on Linux and Android,
+  `getentropy` on Apple targets, `ProcessPrng` on Windows, and `random_get` on WASI preview 1.
 - With `std`, runtime dispatch reads CPU and operating-system capability data.
 - With `std` on Unix targets, fork detection reads the process ID. On 64-bit Linux and Android, it maps
   one page that the kernel clears in a fork child. On Apple targets, it registers one fork handler that

@@ -15,11 +15,11 @@
 //! - `caller-entropy`: a caller fill closure, or a RustCrypto RNG, writes
 //!   fixed bytes.
 //! - `fresh-entropy`: every operation draws a new salt, seed, or blinding
-//!   factor. rscrypto calls `getrandom`, and RustCrypto rows receive a
-//!   `getrandom` RNG. aws-lc-rs takes no RNG and draws from AWS-LC's OS-seeded
+//!   factor. rscrypto reads `rscrypto::entropy`, and RustCrypto rows receive an
+//!   RNG over that same source. aws-lc-rs takes no RNG and draws from AWS-LC's OS-seeded
 //!   DRBG.
 //! - `cached-blinding`: rscrypto signs through a reused `RsaSigningWorkspace`,
-//!   which draws a new blinding factor from `getrandom` every 32 signatures
+//!   which draws a new blinding factor from `rscrypto::entropy` every 32 signatures
 //!   and squares its pair in between. PSS still draws a new salt in every
 //!   call.
 //!
@@ -51,7 +51,7 @@ aws_lc_bench! {
 use bench_config::{checked, checked_routine, checked_with};
 use criterion::{Bencher, Criterion};
 use ring::signature as ring_signature;
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 use rsa::{
   Pkcs1v15Encrypt as RustCryptoPkcs1v15Encrypt,
   oaep::DecryptingKey as RustCryptoOaepDecryptingKey,
@@ -74,7 +74,7 @@ use rsa::{
   signature::{RandomizedSigner as _, SignatureEncoding as _, Signer as _, Verifier as _},
   traits::RandomizedEncryptor as _,
 };
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 use rscrypto::auth::rsa::expert::RsaPkcs1v15Decrypt as _;
 
 use rscrypto::{
@@ -118,12 +118,12 @@ const DECRYPTION_VECTOR_TC_ID: u64 = 7;
 const DECRYPTION_MESSAGE_LEN: usize = 32;
 const OAEP_LABEL: &[u8] = b"";
 
-#[cfg(feature = "getrandom")]
-struct GetrandomRng;
+#[cfg(feature = "os-entropy")]
+struct OsEntropyRng;
 
-#[cfg(feature = "getrandom")]
-impl RustCryptoTryRng for GetrandomRng {
-  type Error = getrandom::Error;
+#[cfg(feature = "os-entropy")]
+impl RustCryptoTryRng for OsEntropyRng {
+  type Error = rscrypto::EntropyError;
 
   fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
     next_word_via_fill(self)
@@ -134,12 +134,12 @@ impl RustCryptoTryRng for GetrandomRng {
   }
 
   fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Self::Error> {
-    getrandom::fill(dest)
+    rscrypto::entropy::fill(dest)
   }
 }
 
-#[cfg(feature = "getrandom")]
-impl RustCryptoTryCryptoRng for GetrandomRng {}
+#[cfg(feature = "os-entropy")]
+impl RustCryptoTryCryptoRng for OsEntropyRng {}
 
 /// RustCrypto RNG that repeats one byte. RustCrypto PSS draws its salt and
 /// its blinding factor from the RNG, and RustCrypto OAEP draws only its seed.
@@ -455,7 +455,7 @@ fn rsa_private_signing(c: &mut Criterion) {
 
 /// Verify a PSS-SHA256 signature over [`PRIVATE_SIGNING_MESSAGE`] with rscrypto
 /// and RustCrypto.
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn assert_private_pss_signature(key: &RsaPrivateKey, rustcrypto: &RustCryptoRsaPublicKey, signature: &[u8]) {
   key
     .public_key()
@@ -487,7 +487,7 @@ fn rsa_private_signing_for_size(c: &mut Criterion, bits: usize, load_key: impl F
       .expect("RustCrypto must precompute the RSA private benchmark fixture");
     private_key
   };
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   let rustcrypto_public_key = rustcrypto_private_key.to_public_key();
   let rustcrypto_pkcs1v15_key = RustCryptoPkcs1v15SigningKey::<sha2::Sha256>::new(rustcrypto_private_key.clone());
   let rustcrypto_pss_key = RustCryptoPssSigningKey::<sha2::Sha256>::new(rustcrypto_private_key);
@@ -666,8 +666,8 @@ fn rsa_private_signing_for_size(c: &mut Criterion, bits: usize, load_key: impl F
 
   // PSS-SHA256 with a fresh salt per call. Every library imports its key pair
   // outside timing.
-  // - rscrypto draws the salt and blinding factor from `getrandom`.
-  // - RustCrypto's `SigningKey` draws both from a `getrandom` RNG,
+  // - rscrypto draws the salt and blinding factor from `rscrypto::entropy`.
+  // - RustCrypto's `SigningKey` draws both from an RNG over the same source,
   //   uses its precomputed CRT values, and returns a new signature allocation
   //   inside timing.
   // - aws-lc-rs `RsaKeyPair::sign` ignores its RNG argument: AWS-LC draws the
@@ -677,7 +677,7 @@ fn rsa_private_signing_for_size(c: &mut Criterion, bits: usize, load_key: impl F
   //   blind; ring relies on its constant-time arithmetic instead, so it does
   //   less work per call.
   // rscrypto and RustCrypto must both verify every signature.
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   {
     aws_lc_bench! {
       let aws_key_pair = aws_signature::RsaKeyPair::from_der(&private_key_der)
@@ -727,7 +727,7 @@ fn rsa_private_signing_for_size(c: &mut Criterion, bits: usize, load_key: impl F
       checked(
         || {
           black_box(&rustcrypto_pss_key)
-            .try_sign_with_rng(&mut GetrandomRng, black_box(PRIVATE_SIGNING_MESSAGE))
+            .try_sign_with_rng(&mut OsEntropyRng, black_box(PRIVATE_SIGNING_MESSAGE))
             .expect("valid RustCrypto RSA-PSS benchmark signing must succeed")
         },
         |signature| assert_private_pss_signature(&key, &rustcrypto_public_key, &signature.to_vec()),
@@ -773,8 +773,8 @@ fn rsa_private_signing_for_size(c: &mut Criterion, bits: usize, load_key: impl F
 
     // PKCS #1 v1.5-SHA256 with fresh blinding per call. Every library imports
     // its key pair outside timing. rscrypto draws and inverts a blinding factor
-    // from `getrandom`; RustCrypto's `RandomizedSigner` blinds with a
-    // `getrandom` RNG and returns a new signature allocation inside timing.
+    // from `rscrypto::entropy`; RustCrypto's `RandomizedSigner` blinds with an
+    // RNG over the same source and returns a new signature allocation inside timing.
     // AWS-LC blinds with its cached blinding pair, and ring does not blind. The
     // padding is deterministic, so every signature must equal RustCrypto's
     // deterministic signature; the RustCrypto row must equal ring's.
@@ -829,7 +829,7 @@ fn rsa_private_signing_for_size(c: &mut Criterion, bits: usize, load_key: impl F
       checked(
         || {
           black_box(&rustcrypto_pkcs1v15_key)
-            .try_sign_with_rng(&mut GetrandomRng, black_box(PRIVATE_SIGNING_MESSAGE))
+            .try_sign_with_rng(&mut OsEntropyRng, black_box(PRIVATE_SIGNING_MESSAGE))
             .expect("valid RustCrypto RSA-PKCS1-v1_5 benchmark signing must succeed")
         },
         |signature| assert_eq!(signature.to_vec(), ring_pkcs1v15),
@@ -874,8 +874,8 @@ fn rsa_private_signing_for_size(c: &mut Criterion, bits: usize, load_key: impl F
     group.finish();
 
     // PSS-SHA256 and PKCS #1 v1.5-SHA256 through one reused
-    // `RsaSigningWorkspace` per row. PSS draws a fresh salt from `getrandom` in
-    // every call. The workspace draws a new blinding factor from `getrandom` every
+    // `RsaSigningWorkspace` per row. PSS draws a fresh salt from `rscrypto::entropy` in
+    // every call. The workspace draws a new blinding factor from `rscrypto::entropy` every
     // 32 signatures and squares its pair in between, so the time per call
     // includes one refresh amortized over each epoch. AWS-LC caches and
     // squares its blinding pair on the same schedule in the `fresh-entropy`
@@ -973,9 +973,9 @@ fn rsa_oaep_for_size(c: &mut Criterion, bits: usize, document: &str) {
     .expect("RustCrypto must import the Wycheproof RSA private key");
   let rustcrypto_encrypting_key =
     RustCryptoOaepEncryptingKey::<sha2::Sha256>::new(rustcrypto_private_key.to_public_key());
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   let rustcrypto_decrypting_key = RustCryptoOaepDecryptingKey::<sha2::Sha256>::new(rustcrypto_private_key);
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   let rustcrypto_decrypts = |ciphertext: &[u8]| {
     assert_eq!(
       rustcrypto_decrypting_key
@@ -1061,7 +1061,7 @@ fn rsa_oaep_for_size(c: &mut Criterion, bits: usize, document: &str) {
   // APIs. `rscrypto` reuses scratch; `rscrypto-oneshot` allocates it per call.
   // ring has no RSA encryption.
   let mut group = c.benchmark_group(format!("{name}/encrypt/fresh-entropy"));
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   group.bench_function(
     "rscrypto",
     checked_with(
@@ -1080,7 +1080,7 @@ fn rsa_oaep_for_size(c: &mut Criterion, bits: usize, document: &str) {
       |(), (ciphertext, _)| rustcrypto_decrypts(ciphertext),
     ),
   );
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   group.bench_function(
     "rscrypto-oneshot",
     checked_with(
@@ -1098,13 +1098,13 @@ fn rsa_oaep_for_size(c: &mut Criterion, bits: usize, document: &str) {
       |(), ciphertext| rustcrypto_decrypts(ciphertext),
     ),
   );
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   group.bench_function(
     "rustcrypto-rsa",
     checked(
       || {
         black_box(&rustcrypto_encrypting_key)
-          .encrypt_with_rng(&mut GetrandomRng, black_box(message))
+          .encrypt_with_rng(&mut OsEntropyRng, black_box(message))
           .expect("valid RustCrypto RSA-OAEP benchmark encryption must succeed")
       },
       |ciphertext| {
@@ -1179,7 +1179,7 @@ fn rsa_oaep_for_size(c: &mut Criterion, bits: usize, document: &str) {
   // `rscrypto` reuses scratch; `rscrypto-oneshot` allocates it per call. ring
   // has no RSA decryption.
   let mut group = c.benchmark_group(format!("{name}/decrypt/fresh-entropy"));
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   group.bench_function(
     "rscrypto",
     checked_with(
@@ -1198,7 +1198,7 @@ fn rsa_oaep_for_size(c: &mut Criterion, bits: usize, document: &str) {
       |len, (plaintext, _)| assert_eq!(&plaintext[..len], message),
     ),
   );
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   group.bench_function(
     "rscrypto-oneshot",
     checked_with(
@@ -1216,13 +1216,13 @@ fn rsa_oaep_for_size(c: &mut Criterion, bits: usize, document: &str) {
       |len, plaintext| assert_eq!(&plaintext[..len], message),
     ),
   );
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   group.bench_function(
     "rustcrypto-rsa-blinded",
     checked(
       || {
         black_box(&rustcrypto_decrypting_key)
-          .decrypt_with_rng(&mut GetrandomRng, black_box(&fixture.ciphertext))
+          .decrypt_with_rng(&mut OsEntropyRng, black_box(&fixture.ciphertext))
           .expect("valid RustCrypto RSA-OAEP benchmark decryption must succeed")
       },
       |plaintext| assert_eq!(plaintext, message),
@@ -1251,7 +1251,7 @@ fn rsa_oaep_for_size(c: &mut Criterion, bits: usize, document: &str) {
   group.finish();
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn rsa_pkcs1v15_decryption(c: &mut Criterion) {
   rsa_pkcs1v15_decryption_for_size(c, 2048, RSA2048_PKCS1V15_DECRYPT);
   rsa_pkcs1v15_decryption_for_size(c, 3072, RSA3072_PKCS1V15_DECRYPT);
@@ -1275,7 +1275,7 @@ fn rsa_pkcs1v15_decryption(c: &mut Criterion) {
 /// 0.9 and AWS-LC return an error instead.
 ///
 /// Untimed check: every row recovers the Wycheproof message.
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn rsa_pkcs1v15_decryption_for_size(c: &mut Criterion, bits: usize, document: &str) {
   let name = format!("rsa-{bits}-pkcs1v15-encryption");
   if !bench_config::selected(&format!("{name}/")) {
@@ -1319,7 +1319,7 @@ fn rsa_pkcs1v15_decryption_for_size(c: &mut Criterion, bits: usize, document: &s
       || {
         black_box(&rustcrypto_private_key)
           .decrypt_blinded(
-            &mut GetrandomRng,
+            &mut OsEntropyRng,
             RustCryptoPkcs1v15Encrypt,
             black_box(&fixture.ciphertext),
           )
@@ -2096,7 +2096,7 @@ fn main() {
     rsa_public_exponents,
     rsa_hash_components,
     rsa_oaep,
-    #[cfg(feature = "getrandom")]
+    #[cfg(feature = "os-entropy")]
     rsa_pkcs1v15_decryption,
   ]);
 }

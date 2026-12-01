@@ -83,9 +83,9 @@ impl SipHashKey {
   /// # Errors
   ///
   /// Returns the entropy source's error.
-  #[cfg(feature = "getrandom")]
-  pub fn try_generate() -> Result<Self, getrandom::Error> {
-    Self::try_generate_with(getrandom::fill)
+  #[cfg(feature = "os-entropy")]
+  pub fn try_generate() -> Result<Self, crate::EntropyError> {
+    Self::try_generate_with(crate::entropy::fill)
   }
 
   #[inline(always)]
@@ -530,8 +530,8 @@ impl SipRandomState {
   /// # Errors
   ///
   /// Returns the entropy source's error.
-  #[cfg(feature = "getrandom")]
-  pub fn try_new() -> Result<Self, getrandom::Error> {
+  #[cfg(feature = "os-entropy")]
+  pub fn try_new() -> Result<Self, crate::EntropyError> {
     SipHashKey::try_generate().map(Self::new)
   }
 }

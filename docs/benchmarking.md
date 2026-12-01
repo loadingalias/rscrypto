@@ -801,7 +801,7 @@ the default Bench workflow does not provision them and excludes this optional ta
 - RSA signing and OAEP name their entropy: `fixed` is a caller blinding pair,
   `caller-entropy` is a fill closure or RNG that writes fixed bytes,
   and `fresh-entropy` is new randomness in every call.
-  `rscrypto` and RustCrypto use `getrandom`. aws-lc-rs uses AWS-LC's DRBG and a cached blinding pair.
+  `rscrypto` and RustCrypto read `rscrypto::entropy`. aws-lc-rs uses AWS-LC's DRBG and a cached blinding pair.
   ring signs without blinding. RustCrypto and aws-lc-rs allocate their outputs inside timing.
   PKCS #1 v1.5 signing pads deterministically, so its `fresh-entropy` group draws only blinding randomness,
   and every row must produce RustCrypto's unblinded signature.

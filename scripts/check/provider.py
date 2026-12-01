@@ -19,21 +19,21 @@ PIN_KEYS = ('version', 'git', 'rev', 'branch', 'tag', 'path', 'registry')
 
 def runtime_matrix():
     return [
-        ('tls-x25519-p256-aes', ['getrandom', 'hkdf', 'aes-gcm', 'x25519', 'ecdsa-p256']),
-        ('tls-p256-rsa-aes', ['getrandom', 'hkdf', 'aes-gcm', 'p256-ecdh', 'rsa']),
-        ('tls-p384-p384-aes', ['getrandom', 'hkdf', 'aes-gcm', 'p384-ecdh', 'ecdsa-p384']),
-        ('tls-x25519-ed25519-chacha', ['getrandom', 'hkdf', 'chacha20poly1305', 'x25519', 'ed25519']),
-        ('tls-hybrid-p256-aes', ['getrandom', 'hkdf', 'aes-gcm', 'x25519', 'ml-kem', 'ecdsa-p256']),
-        ('tls-hybrid-ed25519-chacha', ['getrandom', 'hkdf', 'chacha20poly1305', 'x25519', 'ml-kem', 'ed25519']),
-        ('tls-hybrid-mldsa-aes', ['getrandom', 'hkdf', 'aes-gcm', 'x25519', 'ml-kem', 'ml-dsa']),
-        ('tls-x25519-mldsa-chacha', ['getrandom', 'hkdf', 'chacha20poly1305', 'x25519', 'ml-dsa']),
+        ('tls-x25519-p256-aes', ['os-entropy', 'hkdf', 'aes-gcm', 'x25519', 'ecdsa-p256']),
+        ('tls-p256-rsa-aes', ['os-entropy', 'hkdf', 'aes-gcm', 'p256-ecdh', 'rsa']),
+        ('tls-p384-p384-aes', ['os-entropy', 'hkdf', 'aes-gcm', 'p384-ecdh', 'ecdsa-p384']),
+        ('tls-x25519-ed25519-chacha', ['os-entropy', 'hkdf', 'chacha20poly1305', 'x25519', 'ed25519']),
+        ('tls-hybrid-p256-aes', ['os-entropy', 'hkdf', 'aes-gcm', 'x25519', 'ml-kem', 'ecdsa-p256']),
+        ('tls-hybrid-ed25519-chacha', ['os-entropy', 'hkdf', 'chacha20poly1305', 'x25519', 'ml-kem', 'ed25519']),
+        ('tls-hybrid-mldsa-aes', ['os-entropy', 'hkdf', 'aes-gcm', 'x25519', 'ml-kem', 'ml-dsa']),
+        ('tls-x25519-mldsa-chacha', ['os-entropy', 'hkdf', 'chacha20poly1305', 'x25519', 'ml-dsa']),
         # Composite ML-DSA alone, without stand-alone ML-DSA or a traditional signature feature.
-        ('tls-hybrid-composite-aes', ['getrandom', 'hkdf', 'aes-gcm', 'x25519', 'ml-kem', 'mldsa65-ed25519',
+        ('tls-hybrid-composite-aes', ['os-entropy', 'hkdf', 'aes-gcm', 'x25519', 'ml-kem', 'mldsa65-ed25519',
                                       'mldsa65-ecdsa-p256']),
-        # The top-secret client: caller entropy, so no getrandom.
+        # The top-secret client: caller entropy, so no os-entropy.
         ('tls-caller-entropy', ['sha2', 'hmac', 'hkdf', 'aes-gcm', 'chacha20poly1305', 'x25519', 'ml-kem',
                                 'p256-ecdh', 'p384-ecdh', 'ecdsa-p256', 'ecdsa-p384', 'ed25519', 'rsa']),
-        # Transport-neutral QUIC endpoint keys alone: no TLS bundle or getrandom.
+        # Transport-neutral QUIC endpoint keys alone: no TLS bundle or os-entropy.
         ('quic-endpoint', ['aes-gcm', 'hkdf']),
         ('ech-scoped-entropy', ['ech', 'chacha20-rng']),
     ]
@@ -49,23 +49,20 @@ def feature_matrix(root=ROOT):
         if feature == 'default':
             continue
         primitives = ['hpke', 'x25519', 'aes-gcm'] if feature == 'ech' else [feature]
-        # OS entropy is delegated to the same getrandom crate as rscrypto.
         expected = ['rscrypto/' + name for name in primitives]
-        if feature == 'getrandom':
-            expected.append('dep:getrandom')
         if edges != expected or any(name not in core['features'] for name in primitives):
             raise ValueError(f'provider feature {feature} must enable {expected}')
     native = sorted(set(graph) - {'default', 'portable-only'})
     return [('empty', []), ('default', ['default']), ('native', native),
             ('all', sorted(graph)),
-            *[('kx-' + feature, ['getrandom', feature])
+            *[('kx-' + feature, ['os-entropy', feature])
               for feature in ('x25519', 'p256-ecdh', 'p384-ecdh')],
-            ('kx-hybrid', ['getrandom', 'x25519', 'ml-kem']),
+            ('kx-hybrid', ['os-entropy', 'x25519', 'ml-kem']),
             # Opt-in groups: each NIST-curve hybrid and pure ML-KEM alone.
-            ('kx-p256-hybrid', ['getrandom', 'p256-ecdh', 'ml-kem']),
-            ('kx-p384-hybrid', ['getrandom', 'p384-ecdh', 'ml-kem']),
-            ('kx-mlkem', ['getrandom', 'ml-kem']),
-            *[('sign-' + feature, ['getrandom', feature])
+            ('kx-p256-hybrid', ['os-entropy', 'p256-ecdh', 'ml-kem']),
+            ('kx-p384-hybrid', ['os-entropy', 'p384-ecdh', 'ml-kem']),
+            ('kx-mlkem', ['os-entropy', 'ml-kem']),
+            *[('sign-' + feature, ['os-entropy', feature])
               for feature in ('ecdsa-p256', 'ecdsa-p384', 'ed25519', 'rsa', 'ml-dsa', 'mldsa65-ed25519',
                               'mldsa65-ecdsa-p256')],
             *runtime_matrix(),
@@ -129,9 +126,9 @@ def no_c(features, root=ROOT):
                  or name.startswith('aws-lc-')}
     if forbidden:
         raise ValueError('provider normal/build graph contains forbidden packages: ' + ', '.join(sorted(forbidden)))
-    # OS entropy enters only through the getrandom feature.
-    if 'getrandom' in packages and not {'default', 'getrandom'} & set(features):
-        raise ValueError('provider normal/build graph links getrandom without the getrandom feature: '
+    # Operating-system entropy comes from rscrypto itself, so no entropy crate enters any graph.
+    if 'getrandom' in packages:
+        raise ValueError('provider normal/build graph links getrandom through: '
                          + ', '.join(sorted(getrandom_dependents(features, root))))
 
 

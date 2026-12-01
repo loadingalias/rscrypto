@@ -5,7 +5,7 @@
 //! classical curve feature and `ml-kem`; the pure ML-KEM groups need `ml-kem`.
 //! Construct a group with `new` to use a caller-supplied
 //! [`rustls::crypto::SecureRandom`] for all its entropy requests. The constants
-//! and [`ALL_KX_GROUPS`] use OS entropy and also require `getrandom`.
+//! and [`ALL_KX_GROUPS`] use OS entropy and also require `os-entropy`.
 //!
 //! [`ALL_KX_GROUPS`] offers `X25519MLKEM768` first, then the classical curves.
 //! The other hybrids and the pure ML-KEM groups are opt-in: add them to a
@@ -16,7 +16,7 @@
 ///
 /// `SECP256R1MLKEM768`, `SECP384R1MLKEM1024`, `MLKEM768`, and `MLKEM1024` are
 /// not included; add them explicitly.
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 pub static ALL_KX_GROUPS: &[&dyn rustls::crypto::kx::SupportedKxGroup] = &[
   #[cfg(all(feature = "x25519", feature = "ml-kem"))]
   X25519MLKEM768,
@@ -36,23 +36,23 @@ pub use implementation::P256MlKem768Group;
 pub use implementation::P384Group;
 #[cfg(all(feature = "p384-ecdh", feature = "ml-kem"))]
 pub use implementation::P384MlKem1024Group;
-#[cfg(all(feature = "getrandom", feature = "p256-ecdh"))]
+#[cfg(all(feature = "os-entropy", feature = "p256-ecdh"))]
 pub use implementation::SECP256R1;
-#[cfg(all(feature = "getrandom", feature = "p256-ecdh", feature = "ml-kem"))]
+#[cfg(all(feature = "os-entropy", feature = "p256-ecdh", feature = "ml-kem"))]
 pub use implementation::SECP256R1MLKEM768;
-#[cfg(all(feature = "getrandom", feature = "p384-ecdh"))]
+#[cfg(all(feature = "os-entropy", feature = "p384-ecdh"))]
 pub use implementation::SECP384R1;
-#[cfg(all(feature = "getrandom", feature = "p384-ecdh", feature = "ml-kem"))]
+#[cfg(all(feature = "os-entropy", feature = "p384-ecdh", feature = "ml-kem"))]
 pub use implementation::SECP384R1MLKEM1024;
-#[cfg(all(feature = "getrandom", feature = "x25519"))]
+#[cfg(all(feature = "os-entropy", feature = "x25519"))]
 pub use implementation::X25519;
 #[cfg(feature = "x25519")]
 pub use implementation::X25519Group;
-#[cfg(all(feature = "getrandom", feature = "x25519", feature = "ml-kem"))]
+#[cfg(all(feature = "os-entropy", feature = "x25519", feature = "ml-kem"))]
 pub use implementation::X25519MLKEM768;
 #[cfg(all(feature = "x25519", feature = "ml-kem"))]
 pub use implementation::X25519MlKem768Group;
-#[cfg(all(feature = "getrandom", feature = "ml-kem"))]
+#[cfg(all(feature = "os-entropy", feature = "ml-kem"))]
 pub use implementation::{MLKEM768, MLKEM1024};
 #[cfg(feature = "ml-kem")]
 pub use implementation::{MlKem768Group, MlKem1024Group};
@@ -72,7 +72,7 @@ mod implementation {
   use rustls::crypto::kx::ffdhe::FfdheGroup;
   use rustls::crypto::kx::{ActiveKeyExchange, SharedSecret, StartedKeyExchange, SupportedKxGroup};
   use rustls::error::PeerMisbehaved;
-  #[cfg(all(feature = "getrandom", feature = "x25519"))]
+  #[cfg(all(feature = "os-entropy", feature = "x25519"))]
   /// X25519 key agreement for TLS 1.3.
   pub static X25519: &dyn SupportedKxGroup = &X25519Group {
     random: crate::random::SECURE_RANDOM,
@@ -158,7 +158,7 @@ mod implementation {
   macro_rules! nist_curve {
     ($group:ident, $static:ident, $exchange:ident, $secret:ident, $public:ident, $shared:ident, $name:ident) => {
       #[doc = concat!(stringify!($name), " key agreement for TLS 1.3.")]
-      #[cfg(feature = "getrandom")]
+      #[cfg(feature = "os-entropy")]
       pub static $static: &dyn SupportedKxGroup = &$group {
         random: crate::random::SECURE_RANDOM,
       };
@@ -315,7 +315,7 @@ mod implementation {
         }
 
         #[doc = concat!($doc, ", as specified by RFC 10024.")]
-        #[cfg(feature = "getrandom")]
+        #[cfg(feature = "os-entropy")]
         pub static $static: &dyn SupportedKxGroup = &$group {
           random: crate::random::SECURE_RANDOM,
         };
@@ -474,7 +474,7 @@ mod implementation {
         use rustls::crypto::kx::CompletedKeyExchange;
 
         #[doc = concat!($doc, ", as specified by draft-ietf-tls-mlkem-11. Opt-in only.")]
-        #[cfg(feature = "getrandom")]
+        #[cfg(feature = "os-entropy")]
         pub static $static: &dyn SupportedKxGroup = &$group {
           random: crate::random::SECURE_RANDOM,
         };
@@ -576,7 +576,7 @@ mod implementation {
     kem: MlKem768 / MlKem768EncapsulationKey / MlKem768Ciphertext / MlKem768PreparedDecapsulationKey,
     post_quantum_first: true,
   );
-  #[cfg(all(feature = "getrandom", feature = "ml-kem", feature = "x25519"))]
+  #[cfg(all(feature = "os-entropy", feature = "ml-kem", feature = "x25519"))]
   pub use x25519_mlkem768::X25519MLKEM768;
   #[cfg(all(feature = "ml-kem", feature = "x25519"))]
   pub use x25519_mlkem768::X25519MlKem768Group;
@@ -594,7 +594,7 @@ mod implementation {
   );
   #[cfg(all(feature = "ml-kem", feature = "p256-ecdh"))]
   pub use secp256r1_mlkem768::P256MlKem768Group;
-  #[cfg(all(feature = "getrandom", feature = "ml-kem", feature = "p256-ecdh"))]
+  #[cfg(all(feature = "os-entropy", feature = "ml-kem", feature = "p256-ecdh"))]
   pub use secp256r1_mlkem768::SECP256R1MLKEM768;
 
   #[cfg(all(feature = "ml-kem", feature = "p384-ecdh"))]
@@ -610,7 +610,7 @@ mod implementation {
   );
   #[cfg(all(feature = "ml-kem", feature = "p384-ecdh"))]
   pub use secp384r1_mlkem1024::P384MlKem1024Group;
-  #[cfg(all(feature = "getrandom", feature = "ml-kem", feature = "p384-ecdh"))]
+  #[cfg(all(feature = "os-entropy", feature = "ml-kem", feature = "p384-ecdh"))]
   pub use secp384r1_mlkem1024::SECP384R1MLKEM1024;
 
   #[cfg(feature = "ml-kem")]
@@ -622,7 +622,7 @@ mod implementation {
     doc: "Pure ML-KEM-768",
     kem: MlKem768 / MlKem768EncapsulationKey / MlKem768Ciphertext / MlKem768PreparedDecapsulationKey,
   );
-  #[cfg(all(feature = "getrandom", feature = "ml-kem"))]
+  #[cfg(all(feature = "os-entropy", feature = "ml-kem"))]
   pub use mlkem768::MLKEM768;
   #[cfg(feature = "ml-kem")]
   pub use mlkem768::MlKem768Group;
@@ -636,7 +636,7 @@ mod implementation {
     doc: "Pure ML-KEM-1024",
     kem: MlKem1024 / MlKem1024EncapsulationKey / MlKem1024Ciphertext / MlKem1024PreparedDecapsulationKey,
   );
-  #[cfg(all(feature = "getrandom", feature = "ml-kem"))]
+  #[cfg(all(feature = "os-entropy", feature = "ml-kem"))]
   pub use mlkem1024::MLKEM1024;
   #[cfg(feature = "ml-kem")]
   pub use mlkem1024::MlKem1024Group;

@@ -413,10 +413,10 @@ fn reused_scratch_rsa_operations_do_not_allocate() {
   assert_one_shot_protocol_rejects_fail_before_scratch_allocation();
   let private_key = private_key();
   assert_private_caller_random_rejects_fail_before_scratch_allocation(&private_key);
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   assert_private_protocol_signing_rejects_fail_before_entropy_allocation(&private_key);
   assert_private_scratch_operations_do_not_allocate(&private_key);
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   assert_rng_private_scratch_operations_do_not_allocate(&private_key);
 }
 
@@ -443,7 +443,7 @@ fn assert_private_caller_random_rejects_fail_before_scratch_allocation(key: &Rsa
   assert!(signature.iter().all(|&byte| byte == 0));
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn assert_private_protocol_signing_rejects_fail_before_entropy_allocation(key: &RsaPrivateKey) {
   let mut scratch = key.private_scratch();
   let mut signature = vec![0xa5; key.signature_len()];
@@ -680,7 +680,7 @@ fn assert_private_scratch_operations_do_not_allocate(key: &RsaPrivateKey) {
   assert_eq!(measurement.finish(), 0);
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn assert_rng_private_scratch_operations_do_not_allocate(key: &RsaPrivateKey) {
   let mut scratch = key.private_scratch();
   let mut signature = vec![0u8; key.signature_len()];

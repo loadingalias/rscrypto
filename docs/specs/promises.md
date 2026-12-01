@@ -16,7 +16,7 @@ A promise changes only through this document. A release that misses a promise na
    the host and on the POWER, IBM Z, and RISC-V targets. It builds the complete set on each catalog target.
 
 2. **Rust only.** No C or C++ code compiles into a shipped crate. The normal dependencies of `rscrypto` are only
-   the optional `getrandom`, `rand_core`, `rayon`, and `serde`.
+   the optional `rand_core`, `rayon`, and `serde`.
    *Check:* [`dependencies.sh`](../../scripts/check/dependencies.sh) and `provider.py no-c`.
 
 3. **Stable Rust, except named nightly backends.** Stable Rust is the goal. Each build compiles on the stable

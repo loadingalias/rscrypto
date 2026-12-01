@@ -17,11 +17,11 @@ use rustls::crypto::hpke::{
 };
 
 /// DHKEM(X25519, HKDF-SHA256) with HKDF-SHA256 and AES-128-GCM, using operating-system randomness.
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 pub static X25519_HKDF_SHA256_AES_128_GCM: &dyn Hpke = &X25519HkdfSha256Aes128Gcm::new(crate::random::SECURE_RANDOM);
 
 /// The ECH suites available with operating-system randomness.
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 pub static ALL_SUPPORTED_SUITES: &[&dyn Hpke] = &[X25519_HKDF_SHA256_AES_128_GCM];
 
 /// The RFC 9849 X25519 suite with a caller-supplied entropy source.

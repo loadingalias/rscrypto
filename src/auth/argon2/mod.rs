@@ -253,7 +253,7 @@ pub enum Argon2Error {
   /// Optional associated-data length exceeds 2^32-1 bytes.
   AssociatedDataTooLong,
   /// The platform entropy source failed while generating a PHC salt.
-  #[cfg(all(feature = "phc-strings", feature = "getrandom"))]
+  #[cfg(all(feature = "phc-strings", feature = "os-entropy"))]
   EntropyUnavailable,
   /// The requested memory matrix exceeds the target's address space.
   ResourceOverflow,
@@ -284,7 +284,7 @@ impl fmt::Display for Argon2Error {
       Self::AllocationFailed => "Argon2 memory-matrix allocation failed",
       Self::MemoryTooSmall => "Argon2 work memory has fewer blocks than the parameters require",
 
-      #[cfg(all(feature = "phc-strings", feature = "getrandom"))]
+      #[cfg(all(feature = "phc-strings", feature = "os-entropy"))]
       Self::EntropyUnavailable => "Argon2 entropy source unavailable",
       #[cfg(feature = "phc-strings")]
       Self::VerificationLimitTooLow => "Argon2 verification limits do not admit the generation parameters",
@@ -1575,20 +1575,20 @@ impl Argon2idPassword {
   }
 
   /// Hash a password with an OS-generated salt and canonical Argon2id PHC encoding.
-  #[cfg(all(feature = "phc-strings", feature = "getrandom"))]
+  #[cfg(all(feature = "phc-strings", feature = "os-entropy"))]
   pub fn hash_password(&self, password: &[u8]) -> Result<alloc::string::String, Argon2Error> {
     self.hash_password_with_context(password, Argon2Context::default())
   }
 
   /// Hash a password with borrowed pepper and associated data.
-  #[cfg(all(feature = "phc-strings", feature = "getrandom"))]
+  #[cfg(all(feature = "phc-strings", feature = "os-entropy"))]
   pub fn hash_password_with_context(
     &self,
     password: &[u8],
     context: Argon2Context<'_>,
   ) -> Result<alloc::string::String, Argon2Error> {
     let mut salt = [0u8; PASSWORD_SALT_LEN];
-    getrandom::fill(&mut salt).map_err(|_| Argon2Error::EntropyUnavailable)?;
+    crate::entropy::fill(&mut salt).map_err(|_| Argon2Error::EntropyUnavailable)?;
     self.hash_password_with_salt(password, context, &salt)
   }
 
@@ -2343,7 +2343,7 @@ mod tests {
       }
     }
 
-    #[cfg(feature = "getrandom")]
+    #[cfg(feature = "os-entropy")]
     #[test]
     fn generated_records_use_fresh_salts() {
       let password = Argon2idPassword::new(small_params()).expect("test verification profile must be admissible");

@@ -7,7 +7,7 @@
 //! offers PKCS#1 v1.5 in TLS 1.3. Each ECDSA key signs with one scheme in every
 //! TLS version: P-256 with SHA-256, and P-384 with SHA-384. [`Provider::new`]
 //! takes the entropy source for key validation and signing; [`KEY_PROVIDER`]
-//! uses OS entropy and requires `getrandom`. With `chacha20-rng`,
+//! uses OS entropy and requires `os-entropy`. With `chacha20-rng`,
 //! `Provider::scoped` loads keys for replayable runs.
 
 use alloc::boxed::Box;
@@ -72,7 +72,7 @@ mod mldsa;
 /// rejected. Successful keys return SPKI for `rustls::crypto::Credentials::new`.
 /// Owned input DER is cleared on every return path. This provider uses OS entropy
 /// and prepares ML-DSA keys for repeated signing; see [`Provider::compact`].
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 pub static KEY_PROVIDER: &dyn KeyProvider = &Provider::new(crate::random::SECURE_RANDOM);
 
 /// Private-key loader with a caller-selected entropy source.

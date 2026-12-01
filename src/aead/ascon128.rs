@@ -96,7 +96,7 @@ define_aead_tag_type!(AsconAead128Tag, TAG_SIZE, "Ascon-AEAD128 128-bit authenti
 /// # Examples
 ///
 /// ```
-/// # #[cfg(feature = "getrandom")]
+/// # #[cfg(feature = "os-entropy")]
 /// # {
 /// use rscrypto::{Aead, AsconAead128, AsconAead128Key};
 ///
@@ -114,7 +114,7 @@ define_aead_tag_type!(AsconAead128Tag, TAG_SIZE, "Ascon-AEAD128 128-bit authenti
 /// Tampering is reported as an opaque verification failure.
 ///
 /// ```
-/// # #[cfg(feature = "getrandom")]
+/// # #[cfg(feature = "os-entropy")]
 /// # {
 /// use rscrypto::{Aead, AsconAead128, AsconAead128Key, aead::OpenError};
 ///

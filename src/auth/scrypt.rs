@@ -125,7 +125,7 @@ pub enum ScryptError {
   /// [`ScryptParams::memory_blocks`].
   MemoryTooSmall,
   /// The platform entropy source failed while generating a PHC salt.
-  #[cfg(all(feature = "phc-strings", feature = "getrandom"))]
+  #[cfg(all(feature = "phc-strings", feature = "os-entropy"))]
   EntropyUnavailable,
   /// Password generation parameters exceed the verifier's resource limits.
   #[cfg(feature = "phc-strings")]
@@ -142,7 +142,7 @@ impl fmt::Display for ScryptError {
       Self::ResourceOverflow => "scrypt parameters exceed the target's address space",
       Self::AllocationFailed => "scrypt working-set allocation failed",
       Self::MemoryTooSmall => "scrypt work memory has fewer blocks than the parameters require",
-      #[cfg(all(feature = "phc-strings", feature = "getrandom"))]
+      #[cfg(all(feature = "phc-strings", feature = "os-entropy"))]
       Self::EntropyUnavailable => "scrypt entropy source unavailable",
       #[cfg(feature = "phc-strings")]
       Self::VerificationLimitTooLow => "scrypt verification limits do not admit the generation parameters",
@@ -1138,10 +1138,10 @@ impl ScryptPassword {
   }
 
   /// Hash a password with an OS-generated salt and canonical scrypt PHC encoding.
-  #[cfg(all(feature = "phc-strings", feature = "getrandom"))]
+  #[cfg(all(feature = "phc-strings", feature = "os-entropy"))]
   pub fn hash_password(&self, password: &[u8]) -> Result<alloc::string::String, ScryptError> {
     let mut salt = [0u8; PASSWORD_SALT_LEN];
-    getrandom::fill(&mut salt).map_err(|_| ScryptError::EntropyUnavailable)?;
+    crate::entropy::fill(&mut salt).map_err(|_| ScryptError::EntropyUnavailable)?;
     self.hash_password_with_salt(password, &salt)
   }
 
@@ -1573,7 +1573,7 @@ mod tests {
       ScryptError::InvalidOutputLen,
       ScryptError::ResourceOverflow,
       ScryptError::AllocationFailed,
-      #[cfg(all(feature = "phc-strings", feature = "getrandom"))]
+      #[cfg(all(feature = "phc-strings", feature = "os-entropy"))]
       ScryptError::EntropyUnavailable,
       #[cfg(feature = "phc-strings")]
       ScryptError::VerificationLimitTooLow,
@@ -1776,7 +1776,7 @@ mod tests {
       }
     }
 
-    #[cfg(feature = "getrandom")]
+    #[cfg(feature = "os-entropy")]
     #[test]
     fn generated_records_use_fresh_salts() {
       let password = ScryptPassword::new(small_params()).expect("small scrypt password profile must be valid");

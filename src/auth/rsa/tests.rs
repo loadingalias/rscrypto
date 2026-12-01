@@ -4,7 +4,7 @@ pub(super) use alloc::format;
 pub(super) use num_bigint::BigUint;
 use proptest::prelude::*;
 pub(super) use rsa::traits::{PrivateKeyParts, PublicKeyParts};
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 pub(super) use serde_json::Value;
 
 impl SecretI31 {
@@ -68,7 +68,7 @@ const fn hex_value(byte: u8) -> Option<u8> {
   }
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 pub(super) fn json_field<'a>(value: &'a Value, name: &'static str) -> &'a str {
   value
     .get(name)
@@ -76,7 +76,7 @@ pub(super) fn json_field<'a>(value: &'a Value, name: &'static str) -> &'a str {
     .expect("the CAVP fixture field must be a string")
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 pub(super) fn test_keygen_drbg(label: &'static [u8]) -> RsaKeygenDrbg {
   let mut seed = [0u8; RSA_KEYGEN_DRBG_ENTROPY_BYTES.strict_add(RSA_KEYGEN_DRBG_NONCE_BYTES)];
   for (index, byte) in seed.iter_mut().enumerate() {

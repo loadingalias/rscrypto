@@ -22,7 +22,7 @@ EMBED_CHANNEL = '1.85'
 # no primitive. Every other feature runs its own tests alone.
 UMBRELLAS = {'aead', 'auth', 'checksums', 'crypto-hashes', 'default', 'ecdsa', 'fast-hashes', 'full', 'hashes',
              'kdfs', 'key-exchange', 'macs', 'password-hashing', 'signatures'}
-NOT_PRIMITIVES = {'alloc', 'getrandom', 'portable-only', 'rand_core', 'serde', 'serde-secrets', 'std'}
+NOT_PRIMITIVES = {'alloc', 'os-entropy', 'portable-only', 'rand_core', 'serde', 'serde-secrets', 'std'}
 
 
 def read(path):
@@ -64,7 +64,7 @@ def features_without(graph, forbidden):
 
 def boundary_features(graph, boundary):
     """Maximal feature set that respects the core-only or alloc boundary."""
-    return features_without(graph, {'std', 'getrandom'} | ({'alloc'} if boundary == 'core' else set()))
+    return features_without(graph, {'std', 'os-entropy'} | ({'alloc'} if boundary == 'core' else set()))
 
 
 def nightly_features(target):
@@ -121,7 +121,7 @@ def cases():
         selected = boundary_features(graph, 'alloc') if '-none' in target else sorted(graph)
         yield f'{target}-portable-build', [check(msrv, target, selected, 'build')], {}
         # The features without a nightly backend for the target compile on the MSRV without `portable-only`.
-        forbidden = nightly_features(target) | {'portable-only'} | ({'std', 'getrandom'} if '-none' in target else set())
+        forbidden = nightly_features(target) | {'portable-only'} | ({'std', 'os-entropy'} if '-none' in target else set())
         yield f'{target}-stable', [check(msrv, target, features_without(graph, forbidden))], {}
         # Each feature alone builds its nightly backends for the target, as the host loop checks above.
         for feature in sorted(selected):
@@ -130,7 +130,7 @@ def cases():
     for target in targets():
         features = ['full', 'rand_core', 'serde', 'serde-secrets', 'websocket-sha1']
         if target == 'wasm32-wasip1':
-            features += ['std', 'getrandom']
+            features += ['std', 'os-entropy']
         yield target, [check(canonical, target, features, 'build')], {}
 
     # Embedders build the exported portable BLAKE3 text alone: no cfg, crate, unsafe code, or warning.

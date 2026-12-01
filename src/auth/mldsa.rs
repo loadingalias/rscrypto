@@ -389,10 +389,10 @@ macro_rules! signing_methods {
     }
 
     /// Pure hedged ML-DSA using OS entropy.
-    #[cfg(feature = "getrandom")]
+    #[cfg(feature = "os-entropy")]
     pub fn try_sign(&self, message: &[u8], context: &[u8]) -> Result<$signature, MlDsaError> {
       self.sign_with(message, context, |out| {
-        getrandom::fill(out).map_err(|_| MlDsaError::RandomGenerationFailed)
+        crate::entropy::fill(out).map_err(|_| MlDsaError::RandomGenerationFailed)
       })
     }
   };
@@ -459,9 +459,9 @@ macro_rules! parameter_set {
       }
 
       /// Generate a key pair using OS entropy.
-      #[cfg(feature = "getrandom")]
+      #[cfg(feature = "os-entropy")]
       pub fn try_generate_keypair() -> Result<($public, $secret), MlDsaError> {
-        Self::generate_keypair(|out| getrandom::fill(out).map_err(|_| MlDsaError::RandomGenerationFailed))
+        Self::generate_keypair(|out| crate::entropy::fill(out).map_err(|_| MlDsaError::RandomGenerationFailed))
       }
 
       /// Like [`Self::keypair_from_seed`], with the secret key in memory from `alloc`.
@@ -493,10 +493,10 @@ macro_rules! parameter_set {
       }
 
       /// Like [`Self::try_generate_keypair`], with the secret key in memory from `alloc`.
-      #[cfg(all(feature = "alloc", feature = "getrandom"))]
+      #[cfg(all(feature = "alloc", feature = "os-entropy"))]
       pub fn try_generate_keypair_in<A: Allocator>(alloc: A) -> Result<($public, Box<$secret, A>), MlDsaError> {
         Self::generate_keypair_in(
-          |out| getrandom::fill(out).map_err(|_| MlDsaError::RandomGenerationFailed),
+          |out| crate::entropy::fill(out).map_err(|_| MlDsaError::RandomGenerationFailed),
           alloc,
         )
       }
@@ -875,9 +875,9 @@ macro_rules! parameter_set {
       }
 
       /// Generate a seed using OS entropy.
-      #[cfg(feature = "getrandom")]
+      #[cfg(feature = "os-entropy")]
       pub fn try_generate() -> Result<Self, MlDsaError> {
-        Self::generate(|out| getrandom::fill(out).map_err(|_| MlDsaError::RandomGenerationFailed))
+        Self::generate(|out| crate::entropy::fill(out).map_err(|_| MlDsaError::RandomGenerationFailed))
       }
 
       #[doc = concat!("Expand the seed into its key pair, as by [`", stringify!($profile), "::keypair_from_seed`].")]
@@ -1237,7 +1237,7 @@ impl<S: DerefMut<Target = MlDsa65PreparedSecretKeyStorage>> MlDsa65PreparedSecre
   test,
   feature = "full",
   feature = "parallel",
-  feature = "getrandom",
+  feature = "os-entropy",
   any(unix, windows),
   not(miri)
 ))]

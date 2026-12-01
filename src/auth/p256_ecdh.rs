@@ -142,10 +142,10 @@ impl P256EphemeralSecret {
   }
 
   /// Generate an ephemeral scalar from the platform entropy source.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
-  pub fn try_generate() -> Result<Self, P256KeyGenerationError<getrandom::Error>> {
-    Self::try_generate_with(|candidate| getrandom::fill(candidate))
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
+  pub fn try_generate() -> Result<Self, P256KeyGenerationError<crate::EntropyError>> {
+    Self::try_generate_with(|candidate| crate::entropy::fill(candidate))
   }
 
   /// Derive the matching canonical uncompressed public key.

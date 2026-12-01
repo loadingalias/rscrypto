@@ -263,10 +263,10 @@ if name == 'cargo' and args[0] == 'deny':
           if target == 'aarch64-apple-darwin':
             assert selected - {'portable-only'} == features - {'portable-only'}
           if '-none' in target or target == 'wasm32-unknown-unknown':
-            assert not expanded_features(selected) & {'std', 'parallel', 'getrandom', 'default'}, command
+            assert not expanded_features(selected) & {'std', 'parallel', 'os-entropy', 'default'}, command
             assert 'full' in selected
           if target == 'wasm32-wasip1':
-            assert {'std', 'getrandom', 'full'} <= selected and 'parallel' not in selected
+            assert {'std', 'os-entropy', 'full'} <= selected and 'parallel' not in selected
       fmt = [c for c in commands if c[:3] == ['cargo', '+' + channel, 'fmt']]
       check = [['cargo', '+' + channel, 'fmt', '-p', 'rscrypto', '-p', 'rscrypto-rustls', '--', '--check']]
       assert fmt == ([['cargo', '+' + channel, 'fmt', '-p', 'rscrypto', '-p', 'rscrypto-rustls']] * 2 + check if mode == 'check' else check)

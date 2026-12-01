@@ -1,5 +1,5 @@
 #!/usr/bin/env -S uv run python
-"""Extract provider vectors from the pinned RFC 8448 and RFC 9001 text files."""
+"""Extract provider vectors from the pinned RFC 8448, RFC 9001, and RFC 9369 text files."""
 
 import argparse
 import hashlib
@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCE_HASHES = {
     8448: '6564d1376d1ec744fc7a9993da15ebc1b9be361908b166091f47ef605c537fba',
     9001: '3bbaecdf5afd278052a2c48348ce118c4ff8d0cf6b9915549858171b3f98a591',
+    9369: '3d5db815157c4a83778775ff3d123dc94565429c5858bb28a7275372c531b239',
 }
 
 
@@ -60,14 +61,17 @@ def quic_packets(source, start, end):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('sources', type=Path, help='directory containing rfc8448.txt and rfc9001.txt')
+    parser.add_argument('sources', type=Path, help='directory containing rfc8448.txt, rfc9001.txt, and rfc9369.txt')
     parser.add_argument('--output', type=Path, default=ROOT / 'rscrypto-rustls/tests/vectors')
     args = parser.parse_args()
     quic = read_source(args.sources, 9001)
+    quic_v2 = read_source(args.sources, 9369)
     payloads = {
         'rfc8448.txt': tls_trace(read_source(args.sources, 8448)),
         'rfc9001-client.txt': quic_packets(quic, 'A.2.  Client Initial', 'A.3.  Server Initial'),
         'rfc9001-server.txt': quic_packets(quic, 'A.3.  Server Initial', 'A.4.  Retry'),
+        'rfc9369-client.txt': quic_packets(quic_v2, 'A.2.  Client Initial', 'A.3.  Server Initial'),
+        'rfc9369-server.txt': quic_packets(quic_v2, 'A.3.  Server Initial', 'A.4.  Retry'),
     }
     args.output.mkdir(parents=True, exist_ok=True)
     for name, text in payloads.items():

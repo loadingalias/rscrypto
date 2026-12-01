@@ -18,10 +18,10 @@ use crate::aead::{Nonce96, NonceCounterSealError, expert::AeadWithNonce, nonce_s
 /// The sequence stops permanently after `u64::MAX` attempts.
 /// Store or send the returned nonce with the ciphertext.
 ///
-/// This example uses `getrandom` to generate the key.
+/// This example generates the key from operating-system entropy (`os-entropy`).
 ///
 /// ```
-/// # #[cfg(feature = "getrandom")]
+/// # #[cfg(feature = "os-entropy")]
 /// # {
 /// use rscrypto::{ChaCha20Poly1305, ChaCha20Poly1305Key, ChaCha20Poly1305SealingKey};
 ///

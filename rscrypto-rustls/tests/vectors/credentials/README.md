@@ -33,6 +33,15 @@ independent composite evidence is the draft's own certificates
 ([provenance](../composite_mldsa/draft19/README.md)), which that test verifies and uses for client
 authentication.
 
+The `crl-*` fixtures were added on 2026-11-30 with the same OpenSSL version and validity interval.
+A P-256 root signs an intermediate, and the intermediate signs two `localhost` leaves with one key.
+The root's two lists revoke nothing and the intermediate.
+The intermediate's two lists revoke the second leaf; one list's next update is 2026-06-01.
+Each list was last updated on 2026-01-01, and each revocation dates from 2026-01-01.
+The generator requires OpenSSL to accept the first leaf and to refuse the revoked leaf, the revoked intermediate,
+a missing root list, and the expired list at the tests' time.
+Only the leaf private key is retained.
+
 The private keys are intentionally public and must never protect real traffic.
 `SHA256SUMS` pins every payload.
 Root private keys are not shipped.
@@ -56,6 +65,7 @@ scripts/lib/python.sh scripts/test/provider_credentials.py /tmp/provider-credent
 scripts/lib/python.sh scripts/test/provider_credentials.py /tmp/provider-mldsa-new --profile mldsa
 scripts/lib/python.sh scripts/test/provider_credentials.py /tmp/provider-rsa2048-new --profile rsa2048
 scripts/lib/python.sh scripts/test/provider_credentials.py /tmp/provider-tls-bench-new --profile tls-bench
+scripts/lib/python.sh scripts/test/provider_credentials.py /tmp/provider-crl-new --profile crl
 ```
 
 The generator runs the OpenSSL 4.0.3 that `scripts/lib/openssl_peer.py` builds unless `--openssl` names one.

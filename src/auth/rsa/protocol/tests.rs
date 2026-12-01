@@ -1,7 +1,7 @@
 use super::*;
 use crate::auth::rsa::tests::*;
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn private_key_protocol_signing_helpers_roundtrip_and_reject_confusion() {
   let key = prevalidated_test_private_key();

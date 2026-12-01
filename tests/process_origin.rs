@@ -407,7 +407,7 @@ fn a_child_generator_keeps_its_root_origin() {
   assert!(root.child(b"worker\0\0", 0).origin().is_current());
 }
 
-#[cfg(all(feature = "rsa", feature = "getrandom"))]
+#[cfg(all(feature = "rsa", feature = "os-entropy"))]
 #[test]
 fn a_forked_signing_workspace_refreshes_from_its_blinding_source() {
   use rscrypto::{RsaPkcs1v15Profile, RsaPrivateKey, RsaPublicKeyPolicy, RsaSignatureProfile};
@@ -427,7 +427,7 @@ fn a_forked_signing_workspace_refreshes_from_its_blinding_source() {
       |_| Ok::<(), !>(()),
       |blinding| {
         requests.fetch_add(1, Ordering::Relaxed);
-        getrandom::fill(blinding)
+        rscrypto::entropy::fill(blinding)
       },
     );
     (result, requests.load(Ordering::Relaxed))

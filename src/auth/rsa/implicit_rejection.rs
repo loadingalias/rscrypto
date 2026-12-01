@@ -30,7 +30,7 @@ impl RsaPrivateKeyComponents {
     clear_decryption_output_on_error(result, out)
   }
 
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   pub(super) fn decrypt_pkcs1v15_with_stored_blinding_and_scratch(
     &self,
     ciphertext: &[u8],

@@ -118,7 +118,7 @@ fn assert_generated_public_key(bits: usize, public_key_pkcs1: &[u8], signature: 
 /// Prime search makes the cost of each key vary widely. Flat sampling runs the
 /// same number of generations in every sample, so each estimate is a mean over
 /// at least `sample_size` keys; read its spread before comparing rows. The
-/// rscrypto and aws-lc-rs APIs take no RNG: rscrypto draws from `getrandom`
+/// rscrypto and aws-lc-rs APIs take no RNG: rscrypto draws from `rscrypto::entropy`
 /// and aws-lc-rs from AWS-LC's DRBG, so their keys differ between runs.
 /// RustCrypto draws from one [`SeededRng`] stream, so runs with the same
 /// iteration counts generate the same keys. Timing includes each library's key

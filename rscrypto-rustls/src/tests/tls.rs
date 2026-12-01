@@ -103,13 +103,13 @@ pub(crate) fn credentials(kind: Credential) -> (&'static [u8], &'static [u8], &'
   }
 }
 
-/// The provider under test: [`crate::default_provider`] with `getrandom`;
+/// The provider under test: [`crate::default_provider`] with `os-entropy`;
 /// otherwise [`crate::ClientProvider`] over test entropy, with keys loaded by
 /// [`super::key_provider`] so it can also serve.
 pub(crate) fn provider() -> CryptoProvider {
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   let mut provider = crate::default_provider();
-  #[cfg(not(feature = "getrandom"))]
+  #[cfg(not(feature = "os-entropy"))]
   let mut provider = {
     static CLIENT: crate::ClientProvider = crate::ClientProvider::new(&super::RANDOM);
     CLIENT.provider()

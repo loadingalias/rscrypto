@@ -43,7 +43,7 @@
 //! [`expert::RsaPkcs1v15Decrypt`]. Private operations
 //! are blinded and fault-checked. Callers can provide signing entropy with the
 //! `rsa` feature alone; OS-backed convenience APIs and key generation require
-//! the `getrandom` feature.
+//! the `os-entropy` feature.
 
 mod arithmetic;
 mod exponentiation;
@@ -175,10 +175,10 @@ const MIN_RSA_MODULUS_BITS: usize = 2048;
 
 const PRIVATE_FIXED_WINDOW_TABLE_ENTRIES: usize = 16;
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 const RSA_KEYGEN_PUBLIC_EXPONENT: u64 = 65_537;
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 const RSA_KEYGEN_MILLER_RABIN_ROUNDS: usize = 32;
 
 const RSA_IMPORT_MILLER_RABIN_BASES: [u16; 32] = [
@@ -186,13 +186,13 @@ const RSA_IMPORT_MILLER_RABIN_BASES: [u16; 32] = [
   113, 127, 131,
 ];
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 const RSA_KEYGEN_PAIR_ATTEMPTS: usize = 64;
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 const RSA_KEYGEN_MIN_PRIME_DISTANCE_SECURITY_MARGIN_BITS: usize = 100;
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 const RSA_KEYGEN_DRBG_ENTROPY_BYTES: usize = 32;
 
 const HMAC_SHA256_OUT_BYTES: usize = 32;
@@ -202,19 +202,19 @@ const HMAC_SHA256_BLOCK_BYTES: usize = 64;
 /// draft-irtf-cfrg-rsa-guidance-10 section 7.2: 128 two-octet candidate lengths.
 const IMPLICIT_REJECTION_CANDIDATE_BYTES: usize = 256;
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 const RSA_KEYGEN_DRBG_NONCE_BYTES: usize = 16;
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 const RSA_KEYGEN_DRBG_OUT_BYTES: usize = 32;
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 const RSA_KEYGEN_DRBG_KEY_BYTES: usize = 32;
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 const RSA_KEYGEN_DRBG_PERSONALIZATION: &[u8] = b"rscrypto RSA FIPS 186-5 A.1.3 HMAC_DRBG";
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 const RSA_KEYGEN_SQRT2_HALF_TOP64: [u8; 8] = [0xb5, 0x04, 0xf3, 0x33, 0xf9, 0xde, 0x64, 0x84];
 
 const RSA_SMALL_PRIMES: &[u16] = &[
@@ -344,7 +344,7 @@ impl core::error::Error for RsaKeyGenerationError {}
 pub enum RsaKeyGenerationContract {
   /// Probable-prime generation following FIPS 186-5 Appendix A.1.3 in code.
   ///
-  /// The implementation uses an internal HMAC_DRBG seeded from `getrandom`,
+  /// The implementation uses an internal HMAC_DRBG seeded from operating-system entropy,
   /// applies the FIPS A.1.1/A.1.3 prime constraints, and derives `d` modulo
   /// `lcm(p - 1, q - 1)`. This is an algorithmic conformance statement only;
   /// this crate is not a CMVP-validated FIPS 140-3 cryptographic module.
@@ -729,7 +729,7 @@ pub struct RsaPublicKey {
 /// a mathematical proof of primality.
 ///
 /// Private operations use caller-provided entropy, OS-backed entropy through
-/// the `getrandom` feature, or an explicit caller-supplied blinding factor and
+/// the `os-entropy` feature, or an explicit caller-supplied blinding factor and
 /// modular inverse for deterministic tests and constrained integrations.
 pub struct RsaPrivateKey {
   components: RsaPrivateKeyComponents,
@@ -829,7 +829,7 @@ impl fmt::Debug for RsaPrivateKeyParts<'_> {
 pub mod expert;
 
 impl expert::RsaPkcs1v15Decrypt for RsaPrivateKey {
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   fn decrypt_pkcs1v15(&self, ciphertext: &[u8], out: &mut [u8]) -> Result<usize, RsaPrivateOpError> {
     crate::traits::ct::with_data_independent_timing(|| {
       self.reject_short_decryption_output(RSAES_PKCS1V15_OVERHEAD, out)?;
@@ -844,7 +844,7 @@ impl expert::RsaPkcs1v15Decrypt for RsaPrivateKey {
     })
   }
 
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   fn decrypt_pkcs1v15_with_scratch(
     &self,
     ciphertext: &[u8],
@@ -960,7 +960,7 @@ const RSA_SIGNING_WORKSPACE_EPOCH_USES: u8 = 32;
 ///
 /// Create a workspace with [`RsaPrivateKey::signing_workspace`], and pass it to
 /// [`RsaPrivateKey::sign_signature_with_random_fill_and_workspace`] or, with
-/// `getrandom`, `RsaPrivateKey::sign_signature_with_workspace`. A signature
+/// `os-entropy`, `RsaPrivateKey::sign_signature_with_workspace`. A signature
 /// through the workspace equals the signature of the uncached API for the same
 /// key, message, and salt. A workspace belongs to the key that created it:
 /// signing with another key returns [`RsaPrivateOpError::InvalidScratch`].
@@ -1026,7 +1026,7 @@ impl SecretBigEndianInteger {
     })
   }
 
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   fn from_vec(mut bytes: Vec<u8>) -> Result<Self, RsaKeyError> {
     if is_zero_unsigned_be(&bytes) {
       ct::zeroize(&mut bytes);
@@ -1075,7 +1075,7 @@ struct SecretBigEndianBuffer {
 }
 
 impl SecretBigEndianBuffer {
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   fn new(bytes: Vec<u8>) -> Self {
     Self { bytes }
   }
@@ -1094,7 +1094,7 @@ impl SecretBigEndianBuffer {
     &mut self.bytes
   }
 
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   fn into_vec(mut self) -> Vec<u8> {
     core::mem::take(&mut self.bytes)
   }
@@ -1106,7 +1106,7 @@ impl Drop for SecretBigEndianBuffer {
   }
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 struct RsaBlindingFactor {
   factor: SecretBigEndianBuffer,
   inverse: SecretBigEndianBuffer,
@@ -1140,7 +1140,7 @@ impl SecretLimbs {
     Self { limbs: vec![0; len] }
   }
 
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   fn from_limbs(limbs: &[u64]) -> Self {
     Self { limbs: limbs.to_vec() }
   }
@@ -1611,7 +1611,7 @@ struct RsaPrivateKeyDerComponents<'a> {
   coefficient: &'a [u8],
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 struct RsaKeygenDrbg {
   key: [u8; RSA_KEYGEN_DRBG_KEY_BYTES],
   value: [u8; RSA_KEYGEN_DRBG_OUT_BYTES],
@@ -1721,7 +1721,7 @@ mod binsec {
   test,
   feature = "full",
   feature = "parallel",
-  feature = "getrandom",
+  feature = "os-entropy",
   any(unix, windows),
   not(miri)
 ))]
@@ -1734,7 +1734,7 @@ pub(crate) mod ct_tests;
     all(
       feature = "full",
       feature = "parallel",
-      feature = "getrandom",
+      feature = "os-entropy",
       any(unix, windows),
       not(miri)
     )

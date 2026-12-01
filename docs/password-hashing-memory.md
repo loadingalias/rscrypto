@@ -182,7 +182,7 @@ Passed checks:
   proof leaves staying outside the guard. For the current build, omit `diag`. [Feature migration](api-compatibility.md#checksum-dispatch-changes-since-v013)
 - `cargo +1.100.0-beta.1 test --release --locked --no-default-features --features argon2,phc-strings --test phc_external_entropy`,
   repeated with `scrypt,phc-strings`: 2 tests passed per selection. The library
-  selections enable neither `std` nor `getrandom`; the host test harness uses
+  selections enable neither `std` nor `os-entropy`; the host test harness uses
   `std` to exercise `Vec<Block, System>`.
 - `cargo check --lib --locked --no-default-features --features argon2,scrypt,phc-strings`
   with `--target` for every entry in the [target catalog](../.config/target-matrix.json):

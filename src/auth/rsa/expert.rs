@@ -37,8 +37,8 @@ pub trait RsaPkcs1v15Decrypt {
   /// Returns [`RsaPrivateOpError`] if entropy is unavailable, a length is
   /// invalid, or the ciphertext representative is out of range. Invalid
   /// padding is not an error.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[must_use = "RSA decryption failure must be checked; a dropped Result silently discards plaintext"]
   fn decrypt_pkcs1v15(&self, ciphertext: &[u8], out: &mut [u8]) -> Result<usize, RsaPrivateOpError>;
 
@@ -55,8 +55,8 @@ pub trait RsaPkcs1v15Decrypt {
   /// allocated for a different modulus width, a length is invalid, or the
   /// ciphertext representative is out of range. Invalid padding is not an
   /// error.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[must_use = "RSA decryption failure must be checked; a dropped Result silently discards plaintext"]
   fn decrypt_pkcs1v15_with_scratch(
     &self,

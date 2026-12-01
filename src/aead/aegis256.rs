@@ -262,7 +262,7 @@ define_aead_tag_type!(Aegis256Tag, TAG_SIZE, "AEGIS-256 128-bit authentication t
 /// # Examples
 ///
 /// ```
-/// # #[cfg(feature = "getrandom")]
+/// # #[cfg(feature = "os-entropy")]
 /// # {
 /// use rscrypto::{Aead, Aegis256, Aegis256Key};
 ///
@@ -280,7 +280,7 @@ define_aead_tag_type!(Aegis256Tag, TAG_SIZE, "AEGIS-256 128-bit authentication t
 /// Tampering is reported as an opaque verification failure.
 ///
 /// ```
-/// # #[cfg(feature = "getrandom")]
+/// # #[cfg(feature = "os-entropy")]
 /// # {
 /// use rscrypto::{Aead, Aegis256, Aegis256Key, aead::OpenError};
 ///

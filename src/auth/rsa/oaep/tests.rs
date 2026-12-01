@@ -105,7 +105,7 @@ fn decrypt_rejects_output_below_public_capacity_before_decryption() {
     results.push(decrypt_into_canary(out, |out| {
       key.decrypt_oaep_with_blinding_factor_and_scratch(profile, label, ciphertext, blinding, out, &mut scratch)
     }));
-    #[cfg(feature = "getrandom")]
+    #[cfg(feature = "os-entropy")]
     {
       results.push(decrypt_into_canary(out, |out| {
         key.decrypt_oaep(profile, label, ciphertext, out)
@@ -139,7 +139,7 @@ fn decrypt_rejects_output_below_public_capacity_before_decryption() {
     results.push(decrypt_into_canary(out, |out| {
       key.decrypt_pkcs1v15_with_blinding_factor_and_scratch(ciphertext, blinding, out, &mut scratch)
     }));
-    #[cfg(feature = "getrandom")]
+    #[cfg(feature = "os-entropy")]
     {
       results.push(decrypt_into_canary(out, |out| key.decrypt_pkcs1v15(ciphertext, out)));
       results.push(decrypt_into_canary(out, |out| {
@@ -204,7 +204,7 @@ fn oaep_decrypt_api_rejects_same_width_oracle_classes_opaquely() {
         .unwrap();
       assert_eq!(&out[..len], plaintext);
 
-      #[cfg(feature = "getrandom")]
+      #[cfg(feature = "os-entropy")]
       {
         let len = key.decrypt_oaep($profile, label, &ciphertext, &mut out).unwrap();
         assert_eq!(&out[..len], plaintext);
@@ -241,7 +241,7 @@ fn oaep_decrypt_api_rejects_same_width_oracle_classes_opaquely() {
       );
       assert!(is_zero_unsigned_be(&out));
 
-      #[cfg(feature = "getrandom")]
+      #[cfg(feature = "os-entropy")]
       {
         out.fill(0xa5);
         assert_eq!(
@@ -285,7 +285,7 @@ fn oaep_decrypt_api_rejects_same_width_oracle_classes_opaquely() {
       );
       assert!(is_zero_unsigned_be(&out));
 
-      #[cfg(feature = "getrandom")]
+      #[cfg(feature = "os-entropy")]
       {
         out.fill(0xa5);
         assert_eq!(
@@ -328,7 +328,7 @@ fn oaep_decrypt_api_rejects_same_width_oracle_classes_opaquely() {
       );
       assert!(is_zero_unsigned_be(&out));
 
-      #[cfg(feature = "getrandom")]
+      #[cfg(feature = "os-entropy")]
       {
         out.fill(0xa5);
         assert_eq!(

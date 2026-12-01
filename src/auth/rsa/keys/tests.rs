@@ -1,7 +1,7 @@
 use super::*;
 use crate::auth::rsa::tests::*;
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 const CAVP_KEYGEN_186_3_PROBABLE_PRIME: &str = include_str!(concat!(
   env!("CARGO_MANIFEST_DIR"),
   "/testdata/rsa/nist_cavp/rsa_keygen_186_3_probable_prime_subset.json"
@@ -360,7 +360,7 @@ fn private_key_components_debug_redacts_secret_material() {
 
   // The signing workspace shows only its public width and use count, also
   // while it holds a blinding pair.
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   {
     let mut workspace = key.signing_workspace();
     assert_eq!(
@@ -629,7 +629,7 @@ fn raw_private_components_reject_noncanonical_leading_zeroes() {
   );
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn keygen_contract_is_explicitly_fips_186_5_a1_3_probable_prime() {
   assert_eq!(
@@ -638,7 +638,7 @@ fn keygen_contract_is_explicitly_fips_186_5_a1_3_probable_prime() {
   );
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn keygen_random_candidate_has_fips_a1_3_raw_shape() {
   let mut drbg = test_keygen_drbg(b"candidate-shape");
@@ -650,7 +650,7 @@ fn keygen_random_candidate_has_fips_a1_3_raw_shape() {
   }
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn keygen_fips_a1_3_lower_bound_matches_square_test_at_boundary() {
   let below = [0xb5, 0x04, 0xf3, 0x33, 0xf9, 0xde, 0x64, 0x83];
@@ -667,7 +667,7 @@ fn keygen_fips_a1_3_lower_bound_matches_square_test_at_boundary() {
   assert!(keygen_probable_prime_meets_fips_lower_bound(&above, 64));
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn keygen_generated_prime_satisfies_fips_a1_3_prime_constraints() {
   let mut drbg = test_keygen_drbg(b"generated-prime-constraints");
@@ -681,7 +681,7 @@ fn keygen_generated_prime_satisfies_fips_a1_3_prime_constraints() {
   assert!(keygen_is_probable_prime(&mut drbg, &prime).expect("generated prime must pass a valid primality test"));
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn keygen_private_exponent_matches_euclid_and_bigint_inverse() {
   // Oracle: Euclid's algorithm for the LCM and num-bigint for the modular inverse.
@@ -739,7 +739,7 @@ fn keygen_private_exponent_matches_euclid_and_bigint_inverse() {
   }
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn keygen_candidate_shape_helper_tracks_fips_search_acceptance_shape() {
   let mut drbg = test_keygen_drbg(b"accepted-candidate-shape");
@@ -759,14 +759,14 @@ fn keygen_candidate_shape_helper_tracks_fips_search_acceptance_shape() {
   assert_eq!(candidate.last().copied().unwrap_or_default() & 1, 1);
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn keygen_prefilter_rejects_small_prime_factors_without_rejecting_larger_prime() {
   assert!(has_small_prime_factor(&999u16.to_be_bytes()));
   assert!(!has_small_prime_factor(&1009u16.to_be_bytes()));
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn keygen_public_exponent_conflict_detects_p_minus_one_not_coprime_to_e() {
   let conflicting = RSA_KEYGEN_PUBLIC_EXPONENT.strict_add(1).to_be_bytes();
@@ -776,7 +776,7 @@ fn keygen_public_exponent_conflict_detects_p_minus_one_not_coprime_to_e() {
   ));
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn keygen_miller_rabin_uses_fixed_round_count_above_fips_table_minimums() {
   assert_eq!(keygen_miller_rabin_rounds(1024), 32);
@@ -788,7 +788,7 @@ fn keygen_miller_rabin_uses_fixed_round_count_above_fips_table_minimums() {
   assert!(keygen_miller_rabin_rounds(2048) >= 4);
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn keygen_miller_rabin_accepts_prime_and_rejects_composite_for_fixed_bases() {
   let prime = 1009u16.to_be_bytes();
@@ -809,7 +809,7 @@ fn keygen_miller_rabin_accepts_prime_and_rejects_composite_for_fixed_bases() {
   );
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn keygen_derives_private_components_from_fixture_primes_end_to_end() {
   let modulus = rsa_private_modulus();
@@ -890,7 +890,7 @@ fn keygen_derives_private_components_from_fixture_primes_end_to_end() {
 
 /// Probable primes from a key generation run whose `d` is below `2^(2048 - 8)`, so its
 /// modulus-width encoding starts with a zero byte. About 1 key in 20 has such a `d`.
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn keygen_accepts_a_private_exponent_shorter_than_the_modulus() {
   let prime_p = hex_to_vec(
@@ -953,7 +953,7 @@ fn keygen_accepts_a_private_exponent_shorter_than_the_modulus() {
     .expect("the signature verifies");
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn keygen_derives_private_components_from_nist_cavp_probable_primes() {
   let suite: Value = serde_json::from_str(CAVP_KEYGEN_186_3_PROBABLE_PRIME).expect("CAVP keygen JSON must parse");
@@ -1071,7 +1071,7 @@ fn keygen_derives_private_components_from_nist_cavp_probable_primes() {
   assert_eq!(covered, [2048, 3072]);
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn keygen_generate_with_policy_produces_usable_private_key_end_to_end() {
   let key = RsaPrivateKey::generate_with_policy(2048, &RsaPublicKeyPolicy::modulus_2048_to_8192())
@@ -1157,7 +1157,7 @@ fn keygen_generate_with_policy_produces_usable_private_key_end_to_end() {
   );
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn keygen_generate_default_modern_key_produces_usable_private_key_end_to_end() {
   let key = RsaPrivateKey::generate(3072).expect("default policy must generate a 3072-bit key");
@@ -1233,7 +1233,7 @@ fn keygen_generate_default_modern_key_produces_usable_private_key_end_to_end() {
   assert_eq!(&decrypted[..decrypted_len], pkcs1v15_plaintext);
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn keygen_generate_rejects_policy_disallowed_sizes_before_entropy() {
   assert_eq!(
@@ -1264,7 +1264,7 @@ fn keygen_generate_rejects_policy_disallowed_sizes_before_entropy() {
   );
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn keygen_build_private_key_from_primes_rejects_duplicate_and_wrong_width_candidates() {
   let modulus_bits = unsigned_be_bit_len(&rsa_private_modulus());
@@ -1340,7 +1340,7 @@ fn keygen_build_private_key_from_primes_rejects_duplicate_and_wrong_width_candid
   );
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn keygen_random_prime_search_returns_probable_prime() {
   let mut drbg = test_keygen_drbg(b"random-prime-search");

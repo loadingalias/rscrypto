@@ -45,12 +45,12 @@ run_gate() {
   fi
 
   for profile in debug release; do
-    local args=(test --locked --features "rsa,getrandom" --lib)
+    local args=(test --locked --features "rsa,os-entropy" --lib)
     [[ "$profile" == debug ]] || args+=(--release)
     run_named_test "$test_name" cargo "${args[@]}" --
   done
 
-  build_output=$(cargo test --locked --release --no-default-features --features std,full,parallel,getrandom --test rsa_public_key --no-run --message-format=json)
+  build_output=$(cargo test --locked --release --no-default-features --features std,full,parallel,os-entropy --test rsa_public_key --no-run --message-format=json)
   binary=$(jq -ers '[.[] | select(.reason == "compiler-artifact" and .target.name == "rsa_public_key" and .profile.test and .executable != null) | .executable]
     | if length == 1 then .[0] else error("expected one RSA test executable") end' <<<"$build_output")
   [[ -n "$binary" && -x "$binary" ]] || fail "could not resolve optimized RSA test binary"

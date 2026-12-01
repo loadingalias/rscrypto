@@ -602,11 +602,11 @@ impl EcdsaP256SecretKey {
   ///
   /// Returns an ECDSA key-generation error if entropy is unavailable or scalar
   /// rejection exhausts its bounded retry budget.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[inline]
-  pub fn try_generate() -> Result<Self, EcdsaKeyGenerationError<getrandom::Error>> {
-    Self::try_generate_with(getrandom::fill)
+  pub fn try_generate() -> Result<Self, EcdsaKeyGenerationError<crate::EntropyError>> {
+    Self::try_generate_with(crate::entropy::fill)
   }
 
   /// Construct a P-256 secret key by filling bytes from the provided closure.
@@ -859,11 +859,11 @@ impl EcdsaP384SecretKey {
   ///
   /// Returns an ECDSA key-generation error if entropy is unavailable or scalar
   /// rejection exhausts its bounded retry budget.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[inline]
-  pub fn try_generate() -> Result<Self, EcdsaKeyGenerationError<getrandom::Error>> {
-    Self::try_generate_with(getrandom::fill)
+  pub fn try_generate() -> Result<Self, EcdsaKeyGenerationError<crate::EntropyError>> {
+    Self::try_generate_with(crate::entropy::fill)
   }
 
   /// Construct a P-384 secret key by filling bytes from the provided closure.
@@ -1050,10 +1050,10 @@ macro_rules! impl_ecdsa_keypair {
       ///
       /// Returns an ECDSA key-generation error if entropy is unavailable or scalar
       /// rejection exhausts its bounded retry budget.
-      #[cfg(feature = "getrandom")]
-      #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+      #[cfg(feature = "os-entropy")]
+      #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
       #[inline]
-      pub fn try_generate() -> Result<Self, EcdsaKeyGenerationError<getrandom::Error>> {
+      pub fn try_generate() -> Result<Self, EcdsaKeyGenerationError<crate::EntropyError>> {
         $secret::try_generate().map(Self::from_secret_key)
       }
 
@@ -5675,7 +5675,7 @@ mod binsec {
   test,
   feature = "full",
   feature = "parallel",
-  feature = "getrandom",
+  feature = "os-entropy",
   any(unix, windows),
   not(miri)
 ))]

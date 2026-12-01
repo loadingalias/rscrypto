@@ -84,7 +84,7 @@ fn profile_matrix(credential: Credential) {
       for suite in crate::cipher_suite::ALL_CIPHER_SUITES {
         for ours_client in [true, false] {
           for stateless in [false, true] {
-            if stateless && !ours_client && !cfg!(all(feature = "aes-gcm", feature = "getrandom")) {
+            if stateless && !ours_client && !cfg!(all(feature = "aes-gcm", feature = "os-entropy")) {
               continue;
             }
             let ours = select(tls::provider(), group.name(), suite.common.suite);
@@ -97,11 +97,11 @@ fn profile_matrix(credential: Credential) {
               server.ticketer = Some(if ours_client {
                 peer_ticketer().expect("independent ticketer")
               } else {
-                #[cfg(all(feature = "aes-gcm", feature = "getrandom"))]
+                #[cfg(all(feature = "aes-gcm", feature = "os-entropy"))]
                 {
                   crate::ticket::ticketer().expect("rscrypto ticketer")
                 }
-                #[cfg(not(all(feature = "aes-gcm", feature = "getrandom")))]
+                #[cfg(not(all(feature = "aes-gcm", feature = "os-entropy")))]
                 {
                   continue;
                 }

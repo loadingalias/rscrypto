@@ -28,8 +28,8 @@ impl RsaPrivateKey {
   /// The contract is intentionally explicit: generated keys use probable-prime
   /// RSA generation following FIPS 186-5 Appendix A.1.3 in code. This is not a
   /// CMVP/FIPS 140-3 validation claim.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   pub const GENERATION_CONTRACT: RsaKeyGenerationContract = RsaKeyGenerationContract::Fips1865A13ProbablePrime;
 
   /// Allocate reusable scratch space for private operations.
@@ -136,12 +136,12 @@ impl Drop for RsaPrivateScratch {
 }
 
 impl RsaPrivateKeyComponents {
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   pub(super) fn random_blinding_factor(&self) -> Result<RsaBlindingFactor, RsaPrivateOpError> {
-    self.random_blinding_factor_with(getrandom::fill)
+    self.random_blinding_factor_with(crate::entropy::fill)
   }
 
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   fn random_blinding_factor_with<E>(
     &self,
     mut fill_random: impl FnMut(&mut [u8]) -> Result<(), E>,
@@ -191,12 +191,12 @@ impl RsaPrivateKeyComponents {
     Err(RsaPrivateOpError::InvalidBlindingFactor)
   }
 
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   pub(super) fn random_blinding_factor_into_scratch(
     &self,
     scratch: &mut RsaPrivateScratch,
   ) -> Result<(), RsaPrivateOpError> {
-    self.random_blinding_factor_into_scratch_with(scratch, getrandom::fill)
+    self.random_blinding_factor_into_scratch_with(scratch, crate::entropy::fill)
   }
 
   pub(super) fn random_blinding_factor_into_scratch_with<E>(
@@ -254,7 +254,7 @@ impl RsaPrivateKeyComponents {
     Err(RsaPrivateOpError::InvalidBlindingFactor)
   }
 
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   pub(super) fn blinding_factor_inverse_with<E>(
     &self,
     factor: &[u8],
@@ -798,13 +798,13 @@ impl RsaPrivateKey {
   /// signing workspace.
   ///
   /// This is [`Self::sign_signature_with_random_fill_and_workspace`] with
-  /// `getrandom` as both entropy sources.
+  /// [`crate::entropy::fill`] as both entropy sources.
   ///
   /// # Errors
   ///
   /// The same as [`Self::sign_signature_with_random_fill_and_workspace`].
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[must_use = "RSA signing failure must be checked; a dropped Result silently discards a failed signature"]
   pub fn sign_signature_with_workspace(
     &self,
@@ -818,8 +818,8 @@ impl RsaPrivateKey {
       message,
       out,
       workspace,
-      getrandom::fill,
-      getrandom::fill,
+      crate::entropy::fill,
+      crate::entropy::fill,
     )
   }
 
@@ -993,7 +993,7 @@ impl RsaPrivateKeyComponents {
   }
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 impl RsaBlindingFactor {
   #[inline]
   pub(super) fn factor(&self) -> &[u8] {
@@ -1030,7 +1030,7 @@ impl<'a> RsaBlindingPair<'a> {
     }
   }
 
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   #[inline]
   pub(super) const fn trusted(factor: &'a [u8], inverse: &'a [u8]) -> Self {
     Self {

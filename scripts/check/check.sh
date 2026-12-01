@@ -88,7 +88,7 @@ run_checks() {
         features=full,rand_core,serde,serde-secrets,websocket-sha1
         ;;
       wasm32-wasip1)
-        features=std,full,rand_core,serde,serde-secrets,websocket-sha1,getrandom
+        features=std,full,rand_core,serde,serde-secrets,websocket-sha1,os-entropy
         ;;
     esac
     args=(-p rscrypto --locked --target "$target" "${scope[@]}" --no-default-features)

@@ -117,7 +117,7 @@ The seed itself is 32 bytes for every parameter set.
 
 - `sign_deterministic` uses the standard's all-zero randomness.
 - `sign_with` asks the caller for exactly 32 bytes of cryptographic randomness.
-- `try_sign` and `try_generate_keypair` use operating-system entropy, and only with `getrandom`.
+- `try_sign` and `try_generate_keypair` use operating-system entropy, and only with `os-entropy`.
 - Context validation happens before entropy acquisition.
 - If a callback fails, no signature or key is published, and existing keys stay usable.
 - Callback buffers have zeroizing owners before the callback starts.

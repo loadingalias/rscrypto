@@ -497,7 +497,7 @@ fn authenticated_handshakes_use_each_credential_in_both_roles() {
   }
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn required_pq_refuses_classical_peers_in_both_roles() {
   for (client, server) in [

@@ -313,12 +313,12 @@ impl Ed25519SecretKey {
   ///
   /// # Errors
   ///
-  /// Returns a getrandom error if the platform entropy source is unavailable.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  /// Returns [`EntropyError`](crate::EntropyError) if the operating system supplies no entropy.
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[inline]
-  pub fn try_generate() -> Result<Self, getrandom::Error> {
-    Self::try_generate_with(getrandom::fill)
+  pub fn try_generate() -> Result<Self, crate::EntropyError> {
+    Self::try_generate_with(crate::entropy::fill)
   }
 
   /// Construct a secret key by filling bytes from the provided closure.
@@ -340,7 +340,7 @@ impl Ed25519SecretKey {
     Self(*bytes.as_array())
   }
 
-  impl_getrandom!();
+  impl_try_random!();
 }
 
 impl_hex_fmt_secret!(Ed25519SecretKey);
@@ -587,11 +587,11 @@ impl Ed25519Keypair {
   ///
   /// # Errors
   ///
-  /// Returns a getrandom error if the platform entropy source is unavailable.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  /// Returns [`EntropyError`](crate::EntropyError) if the operating system supplies no entropy.
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[inline]
-  pub fn try_generate() -> Result<Self, getrandom::Error> {
+  pub fn try_generate() -> Result<Self, crate::EntropyError> {
     Ed25519SecretKey::try_generate().map(Self::from_secret_key)
   }
 

@@ -20,8 +20,8 @@ impl RsaPrivateKey {
   ///
   /// Returns [`RsaPrivateOpError`] if entropy is unavailable, the ciphertext is
   /// malformed, or OAEP decoding fails.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[must_use = "RSA decryption failure must be checked; a dropped Result silently discards plaintext"]
   pub fn decrypt_oaep(
     &self,
@@ -59,8 +59,8 @@ impl RsaPrivateKey {
   /// Returns [`RsaPrivateOpError`] if entropy is unavailable, `scratch` was
   /// allocated for a different modulus width, the ciphertext is malformed, or
   /// OAEP decoding fails.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[must_use = "RSA decryption failure must be checked; a dropped Result silently discards plaintext"]
   pub fn decrypt_oaep_with_scratch(
     &self,
@@ -171,7 +171,7 @@ impl RsaPrivateKeyComponents {
     clear_decryption_output_on_error(result, out)
   }
 
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   fn decrypt_oaep_with_stored_blinding_and_scratch(
     &self,
     profile: RsaOaepProfile,
@@ -284,8 +284,8 @@ impl RsaPublicKey {
   /// Returns [`RsaEncryptionError`] if entropy is unavailable, the message is
   /// too long for this key/profile, `out` has the wrong length, or the RSA
   /// public operation fails.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[must_use = "RSA encryption failure must be checked; a dropped Result silently discards ciphertext"]
   pub fn encrypt_oaep(
     &self,
@@ -295,7 +295,7 @@ impl RsaPublicKey {
     out: &mut [u8],
   ) -> Result<(), RsaEncryptionError> {
     self.encrypt_oaep_with_random_fill(profile, label, message, out, |random| {
-      getrandom::fill(random).map_err(|_| RsaEncryptionError::EntropyUnavailable)
+      crate::entropy::fill(random).map_err(|_| RsaEncryptionError::EntropyUnavailable)
     })
   }
 
@@ -309,8 +309,8 @@ impl RsaPublicKey {
   /// Returns [`RsaEncryptionError`] if entropy is unavailable, the message is
   /// too long for this key/profile, `out` has the wrong length, `scratch` was
   /// allocated for a different modulus width, or the RSA public operation fails.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[must_use = "RSA encryption failure must be checked; a dropped Result silently discards ciphertext"]
   pub fn encrypt_oaep_with_scratch(
     &self,
@@ -321,7 +321,7 @@ impl RsaPublicKey {
     scratch: &mut RsaPublicScratch,
   ) -> Result<(), RsaEncryptionError> {
     self.encrypt_oaep_with_random_fill_and_scratch(profile, label, message, out, scratch, |random| {
-      getrandom::fill(random).map_err(|_| RsaEncryptionError::EntropyUnavailable)
+      crate::entropy::fill(random).map_err(|_| RsaEncryptionError::EntropyUnavailable)
     })
   }
 

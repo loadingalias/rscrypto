@@ -15,7 +15,7 @@
   unix,
   not(miri),
   feature = "aes-gcm",
-  any(feature = "chacha20-rng", feature = "getrandom")
+  any(feature = "chacha20-rng", feature = "os-entropy")
 ))]
 
 extern crate alloc;
@@ -170,7 +170,7 @@ fn a_generator_ticketer_seals_nothing_in_a_fork_child() {
 }
 
 /// A ticketer over operating-system entropy replaces a copied key at its first use in a fork child.
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn an_os_ticketer_rotates_in_a_fork_child() {
   let ticketer = rscrypto_rustls::ticket::ticketer().expect("ticketer");
@@ -183,14 +183,10 @@ fn an_os_ticketer_rotates_in_a_fork_child() {
   // it. Only this thread took its key lock, at construction and in the seal above, and released it
   // before the fork. The child takes it for writing to rotate and for reading to seal and open.
   //
-  // Entropy: the rotation draws 32 bytes from the operating system, through getrandom 0.4.3. On
-  // Apple, `src/backends.rs:52-59` selects `src/backends/getentropy.rs:23-37`, which calls
-  // `getentropy(2)` with no lock. On Linux, `src/backends.rs:76-107` selects
-  // `src/backends/linux_android_with_fallback.rs:70-86`, which reads the function pointer that an
-  // atomic caches and calls the C library's `getrandom`; on riscv64, `src/backends/getrandom.rs:26-31`
-  // calls it directly. The parent filled that cache when it drew the first key. musl's `getrandom`
-  // is a plain system call. In glibc 2.39, `getrandom` is a plain system call. In glibc 2.41 and later, this
-  // thread reuses its vDSO state with one atomic load
+  // Entropy: the rotation draws 32 bytes from the operating system through `rscrypto::entropy::fill`.
+  // On Apple, it calls `getentropy(2)`, which takes no lock. On Linux, it calls the C library's
+  // `getrandom`. musl's `getrandom` is a plain system call. In glibc 2.39, `getrandom` is a plain
+  // system call. In glibc 2.41 and later, this thread reuses its vDSO state with one atomic load
   // (`sysdeps/unix/sysv/linux/getrandom.c:186-202` in glibc 2.42), and the fork child resets the
   // state allocator's lock (`sysdeps/nptl/fork.h:50`, `getrandom.c:330-335`).
   //

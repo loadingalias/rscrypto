@@ -16,9 +16,9 @@ type Independent = (&'static str, fn() -> CryptoProvider, Ticketer);
 type Stack = (&'static str, fn() -> CryptoProvider);
 
 // This crate's stateless ticketer needs OS entropy.
-#[cfg(all(feature = "aes-gcm", feature = "getrandom"))]
+#[cfg(all(feature = "aes-gcm", feature = "os-entropy"))]
 const OURS_TICKETER: Option<Ticketer> = Some(crate::ticket::ticketer);
-#[cfg(not(all(feature = "aes-gcm", feature = "getrandom")))]
+#[cfg(not(all(feature = "aes-gcm", feature = "os-entropy")))]
 const OURS_TICKETER: Option<Ticketer> = None;
 
 const PEERS: [Independent; 2] = [
@@ -425,7 +425,7 @@ fn hybrid_groups_never_negotiate_tls12() {
   }
 }
 
-#[cfg(all(feature = "ml-kem", feature = "getrandom"))]
+#[cfg(all(feature = "ml-kem", feature = "os-entropy"))]
 #[test]
 fn required_hybrid_refuses_tls12_even_with_tls12_suites() {
   for (peer_name, peer_provider, _) in PEERS {

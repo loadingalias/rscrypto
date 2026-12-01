@@ -33,7 +33,7 @@ default = [
   "ecdsa-p384",
   "ed25519",
   "rsa",
-  "getrandom",
+  "os-entropy",
 ]
 sha2 = ["rscrypto/sha2"]
 hmac = ["rscrypto/hmac"]
@@ -54,7 +54,7 @@ ml-dsa = ["rscrypto/ml-dsa"]
 # IANA-unassigned SignatureScheme codepoints; see `verify::MLDSA65_ED25519_SHA512`.
 mldsa65-ed25519 = ["rscrypto/mldsa65-ed25519"]
 mldsa65-ecdsa-p256 = ["rscrypto/mldsa65-ecdsa-p256"]
-getrandom = ["rscrypto/getrandom", "dep:getrandom"]
+os-entropy = ["rscrypto/os-entropy"]
 chacha20-rng = ["rscrypto/chacha20-rng"]
 portable-only = ["rscrypto/portable-only"]
 
@@ -63,7 +63,6 @@ rscrypto = { version = "0.13.0", path = "..", default-features = false, features
 rustls = { version = "=0.24.0-dev.3", default-features = false, features = ["webpki"] }
 rustls-webpki = { version = "=0.104.0-alpha.8", default-features = false, features = ["alloc", "std"] }
 rustls-pki-types = { version = "=1.16.0", default-features = false, features = ["std"] }
-getrandom = { version = "0.4.3", optional = true }
 zeroize = { version = "1.9.1", default-features = false }
 
 [dev-dependencies]
@@ -73,8 +72,8 @@ rustls-ring = "=0.24.0-dev.3"
 
 [[example]]
 name = "interop"
-required-features = ["getrandom", "hkdf", "aes-gcm"]
+required-features = ["os-entropy", "hkdf", "aes-gcm"]
 
 [[example]]
 name = "ech-client"
-required-features = ["ech", "getrandom", "hkdf", "aes-gcm", "x25519", "ecdsa-p256"]
+required-features = ["ech", "os-entropy", "hkdf", "aes-gcm", "x25519", "ecdsa-p256"]

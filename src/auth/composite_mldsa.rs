@@ -332,9 +332,9 @@ macro_rules! composite {
       }
 
       /// Generate a fresh key pair using OS entropy.
-      #[cfg(feature = "getrandom")]
+      #[cfg(feature = "os-entropy")]
       pub fn try_generate_keypair() -> Result<($public, $secret), CompositeMlDsaError> {
-        Self::generate_keypair(|out| getrandom::fill(out).map_err(|_| CompositeMlDsaError::RandomGenerationFailed))
+        Self::generate_keypair(|out| crate::entropy::fill(out).map_err(|_| CompositeMlDsaError::RandomGenerationFailed))
       }
 
       /// Like [`Self::generate_keypair`], with the secret key in memory from `alloc`.
@@ -354,12 +354,12 @@ macro_rules! composite {
       }
 
       /// Like [`Self::try_generate_keypair`], with the secret key in memory from `alloc`.
-      #[cfg(all(feature = "alloc", feature = "getrandom"))]
+      #[cfg(all(feature = "alloc", feature = "os-entropy"))]
       pub fn try_generate_keypair_in<A: Allocator>(
         alloc: A,
       ) -> Result<($public, Box<$secret, A>), CompositeMlDsaError> {
         Self::generate_keypair_in(
-          |out| getrandom::fill(out).map_err(|_| CompositeMlDsaError::RandomGenerationFailed),
+          |out| crate::entropy::fill(out).map_err(|_| CompositeMlDsaError::RandomGenerationFailed),
           alloc,
         )
       }
@@ -885,10 +885,10 @@ macro_rules! composite_signing_methods {
     }
 
     /// Hedged signing with OS entropy.
-    #[cfg(feature = "getrandom")]
+    #[cfg(feature = "os-entropy")]
     pub fn try_sign(&self, message: &[u8], context: &[u8]) -> Result<$signature, CompositeMlDsaError> {
       self.sign_with(message, context, |out| {
-        getrandom::fill(out).map_err(|_| CompositeMlDsaError::RandomGenerationFailed)
+        crate::entropy::fill(out).map_err(|_| CompositeMlDsaError::RandomGenerationFailed)
       })
     }
 

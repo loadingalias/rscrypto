@@ -1,7 +1,7 @@
 use super::*;
 use crate::auth::rsa::tests::*;
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn private_key_sign_signature_profile_and_explicit_pss_salt_len_roundtrip() {
   let key = prevalidated_test_private_key();

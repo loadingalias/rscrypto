@@ -557,7 +557,7 @@ macro_rules! impl_serde_secret_bytes {
 }
 
 /// Generate a fallible constructor that fills `Self::LENGTH` bytes from the
-/// operating system CSPRNG via `getrandom`.
+/// operating system through [`crate::entropy::fill`].
 #[cfg(any(
   feature = "aegis256",
   feature = "aes-gcm",
@@ -569,19 +569,19 @@ macro_rules! impl_serde_secret_bytes {
   feature = "x25519",
   feature = "xchacha20poly1305"
 ))]
-macro_rules! impl_getrandom {
+macro_rules! impl_try_random {
   () => {
     /// Try to generate a random instance from the platform entropy source.
     ///
     /// # Errors
     ///
-    /// Returns a getrandom error if the platform entropy source is unavailable.
-    #[cfg(feature = "getrandom")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+    /// Returns [`EntropyError`](crate::EntropyError) if the operating system supplies no entropy.
+    #[cfg(feature = "os-entropy")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
     #[inline]
-    pub fn try_random() -> Result<Self, getrandom::Error> {
+    pub fn try_random() -> Result<Self, crate::EntropyError> {
       let mut bytes = crate::secret::ZeroizingBytes::<{ Self::LENGTH }>::zeroed();
-      getrandom::fill(bytes.as_mut_array())?;
+      crate::entropy::fill(bytes.as_mut_array())?;
       Ok(Self(*bytes.as_array()))
     }
   };

@@ -5,7 +5,7 @@ use core::fmt;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::RwLock;
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 use std::time::Instant;
 
 use rscrypto::aead::{Nonce96, expert::AeadWithNonce};
@@ -31,7 +31,7 @@ const AAD: &[u8] = b"rscrypto-rustls ticket v1";
 /// # Errors
 ///
 /// Returns an error if OS entropy fails to produce the first key.
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 pub fn ticketer() -> Result<Arc<dyn TicketProducer>, rustls::Error> {
   Rotator::new(
     Source::Caller(crate::random::SECURE_RANDOM),
@@ -120,7 +120,7 @@ impl Source {
 
 /// The rotation clock, as a duration since a fixed origin.
 enum Clock {
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   Monotonic(Instant),
   Caller(Arc<dyn TimeProvider>),
 }
@@ -128,7 +128,7 @@ enum Clock {
 impl Clock {
   fn now(&self) -> Option<Duration> {
     match self {
-      #[cfg(feature = "getrandom")]
+      #[cfg(feature = "os-entropy")]
       Self::Monotonic(origin) => Some(origin.elapsed()),
       Self::Caller(time) => time.current_time().map(|now| Duration::from_secs(now.as_secs())),
     }

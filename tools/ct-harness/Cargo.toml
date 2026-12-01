@@ -15,5 +15,5 @@ rscrypto = { path = "../..", default-features = false, features = [
   "std",
   "full",
   "parallel",
-  "getrandom",
+  "os-entropy",
 ] }

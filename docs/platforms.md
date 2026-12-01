@@ -231,6 +231,10 @@ and focused portable-versus-accelerated tests.
 Windows AArch64 has compile-only evidence.
 Windows x86-64 has native runtime evidence.
 
+`os-entropy` reads the operating system on each catalog target that has one: Linux, Apple, Windows, and `wasm32-wasip1`.
+It does not compile for the bare-metal targets or `wasm32-unknown-unknown`.
+On those targets, the `*_with` constructors take entropy from the caller.
+
 Apple Silicon is the only supported macOS architecture.
 `x86_64-apple-darwin` is not in the catalog, and it is not tested or maintained.
 It can compile by chance, but that does not make it a supported target.

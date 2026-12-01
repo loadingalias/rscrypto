@@ -39,10 +39,10 @@ use rsa::{
   signature::{SignatureEncoding as _, Signer as _, Verifier as _},
   traits::{PrivateKeyParts as _, PublicKeyParts as _},
 };
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 use rscrypto::RsaEncryptionError;
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 use rscrypto::auth::rsa::expert::RsaPkcs1v15Decrypt;
 
 use rscrypto::{
@@ -118,7 +118,7 @@ fn sequence(value: &[u8]) -> Vec<u8> {
   tlv(0x30, value)
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn fill_rsa_random_with(byte: u8) -> impl FnMut(&mut [u8]) -> Result<(), RsaEncryptionError> {
   move |out| {
     out.fill(byte);
@@ -126,7 +126,7 @@ fn fill_rsa_random_with(byte: u8) -> impl FnMut(&mut [u8]) -> Result<(), RsaEncr
   }
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn fill_rsa_random_from(bytes: &[u8]) -> impl FnMut(&mut [u8]) -> Result<(), RsaEncryptionError> + '_ {
   let mut offset = 0usize;
   move |out| {
@@ -910,7 +910,7 @@ fn assert_rustcrypto_pss_sha256(pkcs1: &[u8], message: &[u8], signature: &[u8], 
   assert_eq!(key.verify(message, &signature).is_ok(), expected);
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn assert_rustcrypto_pss_sha384(pkcs1: &[u8], message: &[u8], signature: &[u8], expected: bool) {
   let key = RustCryptoRsaPublicKey::from_pkcs1_der(pkcs1).expect("the PKCS#1 public-key fixture must parse");
   let key = RustCryptoPssVerifyingKey::<sha2::Sha384>::new(key);
@@ -919,7 +919,7 @@ fn assert_rustcrypto_pss_sha384(pkcs1: &[u8], message: &[u8], signature: &[u8], 
   assert_eq!(key.verify(message, &signature).is_ok(), expected);
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn assert_rustcrypto_pss_sha512(pkcs1: &[u8], message: &[u8], signature: &[u8], expected: bool) {
   let key = RustCryptoRsaPublicKey::from_pkcs1_der(pkcs1).expect("the PKCS#1 public-key fixture must parse");
   let key = RustCryptoPssVerifyingKey::<sha2::Sha512>::new(key);
@@ -937,7 +937,7 @@ fn assert_rustcrypto_pkcs1v15_sha256(pkcs1: &[u8], message: &[u8], signature: &[
   assert_eq!(key.verify(message, &signature).is_ok(), expected);
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn assert_rustcrypto_pkcs1v15_sha384(pkcs1: &[u8], message: &[u8], signature: &[u8], expected: bool) {
   let key = RustCryptoRsaPublicKey::from_pkcs1_der(pkcs1).expect("the PKCS#1 public-key fixture must parse");
   let key = RustCryptoPkcs1v15VerifyingKey::<sha2::Sha384>::new(key);
@@ -947,7 +947,7 @@ fn assert_rustcrypto_pkcs1v15_sha384(pkcs1: &[u8], message: &[u8], signature: &[
   assert_eq!(key.verify(message, &signature).is_ok(), expected);
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn assert_rustcrypto_pkcs1v15_sha512(pkcs1: &[u8], message: &[u8], signature: &[u8], expected: bool) {
   let key = RustCryptoRsaPublicKey::from_pkcs1_der(pkcs1).expect("the PKCS#1 public-key fixture must parse");
   let key = RustCryptoPkcs1v15VerifyingKey::<sha2::Sha512>::new(key);
@@ -1056,7 +1056,7 @@ fn openssl_verify(
   Some(false)
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn openssl_oaep_crypt(
   operation: &'static str,
   key_der: &[u8],
@@ -1103,17 +1103,17 @@ fn openssl_oaep_crypt(
   Some(output.stdout)
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn openssl_oaep_encrypt(spki: &[u8], plaintext: &[u8], digest: &'static str) -> Option<Vec<u8>> {
   openssl_oaep_crypt("-encrypt", spki, plaintext, digest, true)
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn openssl_oaep_decrypt(pkcs1_private_key: &[u8], ciphertext: &[u8], digest: &'static str) -> Option<Vec<u8>> {
   openssl_oaep_crypt("-decrypt", pkcs1_private_key, ciphertext, digest, false)
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn openssl_pkcs1v15_crypt(operation: &'static str, key_der: &[u8], input: &[u8], public_key: bool) -> Option<Vec<u8>> {
   let id = openssl_temp_id();
   let key_path = openssl_temp_path(&id, "pkcs1v15-key.der");
@@ -1151,17 +1151,17 @@ fn openssl_pkcs1v15_crypt(operation: &'static str, key_der: &[u8], input: &[u8],
   Some(output.stdout)
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn openssl_pkcs1v15_encrypt(spki: &[u8], plaintext: &[u8]) -> Option<Vec<u8>> {
   openssl_pkcs1v15_crypt("-encrypt", spki, plaintext, true)
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn openssl_pkcs1v15_decrypt(pkcs1_private_key: &[u8], ciphertext: &[u8]) -> Option<Vec<u8>> {
   openssl_pkcs1v15_crypt("-decrypt", pkcs1_private_key, ciphertext, false)
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn assert_generated_pkcs1v15_encryption_external_oracles(
   key: &RsaPrivateKey,
   rustcrypto_private_key: &RustCryptoRsaPrivateKey,
@@ -1422,7 +1422,7 @@ fn private_key_der_exports_roundtrip_with_rustcrypto_rsa() {
 }
 
 #[test]
-fn caller_random_signatures_verify_with_independent_implementations_without_getrandom() {
+fn caller_random_signatures_verify_with_independent_implementations_without_os_entropy() {
   #[derive(Debug)]
   struct ExternalEntropyError;
 
@@ -1492,7 +1492,7 @@ fn caller_random_signatures_verify_with_independent_implementations_without_getr
   assert_openssl_signature("-sha256", &public_spki, message, &signature, &[], true);
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn private_key_outputs_verify_and_decrypt_with_rustcrypto_rsa() {
   use rsa::{
@@ -1721,7 +1721,7 @@ fn private_key_outputs_verify_and_decrypt_with_rustcrypto_rsa() {
 }
 
 /// The RSA-3072 private key of the Wycheproof RSAES-OAEP-SHA256 document, as PKCS #8 DER.
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn wycheproof_rsa3072_private_key_pkcs8() -> Vec<u8> {
   let document: serde_json::Value = serde_json::from_str(include_str!(
     "../testdata/rsa/wycheproof/rsa_oaep_3072_sha256_mgf1sha256_test.json"
@@ -1736,7 +1736,7 @@ fn wycheproof_rsa3072_private_key_pkcs8() -> Vec<u8> {
   )
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn signing_workspace_signatures_match_rustcrypto_across_refreshes() {
   let rustcrypto_key = rustcrypto_fixture_private_key();
@@ -1784,7 +1784,7 @@ fn signing_workspace_signatures_match_rustcrypto_across_refreshes() {
   }
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn a_workspace_from_another_key_signs_nothing() {
   let owner = RsaPrivateKey::from_pkcs1_der_with_policy(
@@ -1858,7 +1858,7 @@ fn a_workspace_from_another_key_signs_nothing() {
   }
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn generated_private_key_outputs_verify_and_decrypt_with_external_oracles() {
   use rsa::{oaep::DecryptingKey as RustCryptoOaepDecryptingKey, traits::Decryptor as _};
@@ -2029,7 +2029,7 @@ fn generated_private_key_outputs_verify_and_decrypt_with_external_oracles() {
   );
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn generated_modern_private_key_outputs_verify_and_decrypt_with_external_oracles() {
   use rsa::{oaep::DecryptingKey as RustCryptoOaepDecryptingKey, traits::Decryptor as _};

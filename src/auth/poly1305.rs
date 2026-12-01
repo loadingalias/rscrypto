@@ -51,11 +51,11 @@ impl Poly1305OneTimeKey {
   }
 
   /// Generate a one-time key from the platform entropy source.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[inline]
-  pub fn try_generate() -> Result<Self, getrandom::Error> {
-    Self::try_generate_with(getrandom::fill)
+  pub fn try_generate() -> Result<Self, crate::EntropyError> {
+    Self::try_generate_with(crate::entropy::fill)
   }
 }
 

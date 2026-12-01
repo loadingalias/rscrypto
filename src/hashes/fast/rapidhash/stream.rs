@@ -417,9 +417,9 @@ impl RapidRandomState {
   }
 
   /// Create a randomized state from the platform entropy source.
-  #[cfg(feature = "getrandom")]
-  pub fn try_new() -> Result<Self, getrandom::Error> {
-    Self::try_new_with(getrandom::fill)
+  #[cfg(feature = "os-entropy")]
+  pub fn try_new() -> Result<Self, crate::EntropyError> {
+    Self::try_new_with(crate::entropy::fill)
   }
 }
 

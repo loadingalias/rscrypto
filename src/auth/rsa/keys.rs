@@ -18,8 +18,8 @@ impl RsaPrivateKey {
   /// `modulus_bits` is even and in `3072..=8192`. Returns another
   /// [`RsaKeyGenerationError`] if entropy is unavailable or bounded prime
   /// search fails.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   pub fn generate(modulus_bits: usize) -> Result<Self, RsaKeyGenerationError> {
     Self::generate_with_policy(modulus_bits, &RsaPublicKeyPolicy::modulus_3072_to_8192())
   }
@@ -38,8 +38,8 @@ impl RsaPrivateKey {
   ///
   /// Returns [`RsaKeyGenerationError`] if the requested size is outside policy,
   /// entropy is unavailable, or bounded prime search fails.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   pub fn generate_with_policy(modulus_bits: usize, policy: &RsaPublicKeyPolicy) -> Result<Self, RsaKeyGenerationError> {
     generate_rsa_private_key(modulus_bits, policy).map(|components| Self { components })
   }
@@ -709,11 +709,11 @@ fn validate_private_crt_component(component: &[u8], upper_bound: &[u8]) -> Resul
   Ok(())
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 impl RsaKeygenDrbg {
   fn from_os_entropy() -> Result<Self, RsaKeyGenerationError> {
     let mut seed = [0u8; RSA_KEYGEN_DRBG_ENTROPY_BYTES + RSA_KEYGEN_DRBG_NONCE_BYTES];
-    if getrandom::fill(&mut seed).is_err() {
+    if crate::entropy::fill(&mut seed).is_err() {
       ct::zeroize(&mut seed);
       return Err(RsaKeyGenerationError::EntropyUnavailable);
     }
@@ -753,7 +753,7 @@ impl RsaKeygenDrbg {
   }
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 impl Drop for RsaKeygenDrbg {
   fn drop(&mut self) {
     ct::zeroize(&mut self.key);
@@ -761,7 +761,7 @@ impl Drop for RsaKeygenDrbg {
   }
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn keygen_drbg_update_key(
   key: &[u8; RSA_KEYGEN_DRBG_KEY_BYTES],
   value: &[u8; RSA_KEYGEN_DRBG_OUT_BYTES],
@@ -777,7 +777,7 @@ fn keygen_drbg_update_key(
   )
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn generate_rsa_private_key(
   modulus_bits: usize,
   policy: &RsaPublicKeyPolicy,
@@ -820,12 +820,12 @@ fn generate_rsa_private_key(
   Err(RsaKeyGenerationError::PrimeSearchFailed)
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 const fn keygen_public_exponent_is_fips_valid(exponent: u64) -> bool {
   exponent > (1u64 << 16) && exponent % 2 == 1
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn keygen_build_private_key_from_primes(
   modulus_bits: usize,
   policy: &RsaPublicKeyPolicy,
@@ -910,7 +910,7 @@ fn keygen_build_private_key_from_primes(
   }))
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn keygen_generate_prime(
   drbg: &mut RsaKeygenDrbg,
   bits: usize,
@@ -957,12 +957,12 @@ fn keygen_generate_prime(
   Err(RsaKeyGenerationError::PrimeSearchFailed)
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 const fn keygen_miller_rabin_rounds(_candidate_bits: usize) -> usize {
   RSA_KEYGEN_MILLER_RABIN_ROUNDS
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn keygen_random_odd_candidate(drbg: &mut RsaKeygenDrbg, bits: usize) -> Vec<u8> {
   let len = bits.strict_add(7) / 8;
   let mut candidate = vec![0u8; len];
@@ -974,7 +974,7 @@ fn keygen_random_odd_candidate(drbg: &mut RsaKeygenDrbg, bits: usize) -> Vec<u8>
   candidate
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn keygen_probable_prime_meets_fips_lower_bound(candidate: &[u8], bits: usize) -> bool {
   if bits.is_multiple_of(8)
     && let Some(prefix) = candidate.get(..RSA_KEYGEN_SQRT2_HALF_TOP64.len())
@@ -991,7 +991,7 @@ fn keygen_probable_prime_meets_fips_lower_bound(candidate: &[u8], bits: usize) -
     .is_some_and(|square| unsigned_be_bit_len(square.as_slice()) >= bits.strict_mul(2))
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn keygen_mask_unused_top_bits(bytes: &mut [u8], bits: usize) {
   let used_top_bits = bits % 8;
   if used_top_bits == 0 {
@@ -1008,12 +1008,12 @@ fn has_small_prime_factor(candidate: &[u8]) -> bool {
     .any(|&prime| unsigned_be_mod_u64(candidate, u64::from(prime)) == 0)
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn keygen_conflicts_with_public_exponent(candidate: &[u8]) -> bool {
   unsigned_be_mod_u64(candidate, RSA_KEYGEN_PUBLIC_EXPONENT) == 1
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn keygen_prime_distance_is_sufficient(prime_p: &[u8], prime_q: &[u8], modulus_bits: usize) -> bool {
   let Some(min_distance_bits) = (modulus_bits / 2).checked_sub(RSA_KEYGEN_MIN_PRIME_DISTANCE_SECURITY_MARGIN_BITS)
   else {
@@ -1031,7 +1031,7 @@ fn keygen_prime_distance_is_sufficient(prime_p: &[u8], prime_q: &[u8], modulus_b
   unsigned_be_bit_len(distance.as_slice()) > min_distance_bits
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn keygen_is_probable_prime(drbg: &mut RsaKeygenDrbg, candidate: &[u8]) -> Result<bool, RsaKeyGenerationError> {
   let n_minus_one =
     private_import_decrement_unsigned_be(candidate).map_err(|_| RsaKeyGenerationError::ArithmeticFailure)?;
@@ -1078,7 +1078,7 @@ fn keygen_is_probable_prime(drbg: &mut RsaKeygenDrbg, candidate: &[u8]) -> Resul
   result
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn keygen_random_miller_rabin_base(
   drbg: &mut RsaKeygenDrbg,
   candidate: &[u8],
@@ -1110,7 +1110,7 @@ fn keygen_random_miller_rabin_base(
   Err(RsaKeyGenerationError::PrimeSearchFailed)
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn keygen_miller_rabin_accepts_base(
   modulus: &RsaPublicModulus,
   odd_part: &[u8],
@@ -1155,7 +1155,7 @@ fn miller_rabin_accepts_base(
   Ok(accepted)
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn keygen_prime_mod_inverse(value: &[u8], prime_modulus: &[u8]) -> Result<Vec<u8>, RsaKeyGenerationError> {
   let modulus = private_component_modulus(prime_modulus).map_err(|_| RsaKeyGenerationError::ArithmeticFailure)?;
   let value_mod = private_import_unsigned_be_mod(value, prime_modulus);
@@ -1184,7 +1184,7 @@ fn keygen_prime_mod_inverse(value: &[u8], prime_modulus: &[u8]) -> Result<Vec<u8
 /// big-endian value, or `None` when `d ≤ 2^(modulus_bits / 2)`.
 ///
 /// The work depends only on the public widths of `p - 1` and `q - 1`.
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn keygen_private_exponent(
   p_minus_one: &[u8],
   q_minus_one: &[u8],
@@ -1213,7 +1213,7 @@ fn keygen_private_exponent(
 ///
 /// Write `gcd(a, b) = 2^s·h` with `h` odd, and `a = 2^s·a'`. Then `lcm(a, b) = (a' / h)·b`.
 /// Loop counts and indices depend only on `L`, and each choice is a mask.
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn keygen_lcm(a: &[u64], b: &[u64]) -> SecretLimbs {
   let limbs = a.len();
   let bits = limbs.strict_mul(64);
@@ -1276,7 +1276,7 @@ fn keygen_lcm(a: &[u64], b: &[u64]) -> SecretLimbs {
 /// Write `lambda = e·Q + r`. The `k < e` with `k·r ≡ -1 (mod e)` gives
 /// `e⁻¹ mod lambda = (1 + k·lambda) / e = k·Q + (1 + k·r) / e`. A masked scan over each `k`
 /// finds `k` and `(1 + k·r) / e`, so no step divides by a secret value.
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn keygen_invert_public_exponent(lambda: &mut [u64]) {
   const E: u64 = RSA_KEYGEN_PUBLIC_EXPONENT;
   let mut remainder = 0u64;
@@ -1311,14 +1311,14 @@ fn keygen_invert_public_exponent(lambda: &mut [u64]) {
   }
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn keygen_ct_mask(choice: u64) -> u64 {
   // SECURITY: An opaque mask keeps LLVM from turning a secret selection into a branch.
   core::hint::black_box(0u64.wrapping_sub(choice & 1))
 }
 
 /// Swap `left` and `right` when `choice` is 1.
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn keygen_ct_swap(left: &mut [u64], right: &mut [u64], choice: u64) {
   let mask = keygen_ct_mask(choice);
   for (left, right) in left.iter_mut().zip(right) {
@@ -1329,7 +1329,7 @@ fn keygen_ct_swap(left: &mut [u64], right: &mut [u64], choice: u64) {
 }
 
 /// Halve `value` when `choice` is 1.
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn keygen_ct_halve(value: &mut [u64], choice: u64) {
   let mask = keygen_ct_mask(choice);
   let mut above = 0u64;
@@ -1340,7 +1340,7 @@ fn keygen_ct_halve(value: &mut [u64], choice: u64) {
   }
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn keygen_sub_one_fixed(bytes: &mut [u8]) -> Result<(), RsaKeyGenerationError> {
   for byte in bytes.iter_mut().rev() {
     if *byte == 0 {
@@ -1360,7 +1360,7 @@ fn is_one_fixed(bytes: &[u8]) -> bool {
       .is_some_and(|prefix| prefix.iter().all(|&byte| byte == 0))
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn keygen_left_pad(src: &[u8], out: &mut [u8]) -> Result<(), RsaKeyGenerationError> {
   if src.len() > out.len() {
     return Err(RsaKeyGenerationError::ArithmeticFailure);
@@ -1374,7 +1374,7 @@ fn keygen_left_pad(src: &[u8], out: &mut [u8]) -> Result<(), RsaKeyGenerationErr
   Ok(())
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn keygen_canonical_vec(bytes: Vec<u8>) -> Vec<u8> {
   let canonical = private_import_canonical_unsigned_be(bytes);
   canonical.as_slice().to_vec()
@@ -1530,7 +1530,7 @@ fn ct_eq_left_padded_unsigned_be(value: &[u8], expected: &[u8]) -> bool {
   eq.declassify()
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn private_import_product_unsigned_be(left: &[u8], right: &[u8]) -> Option<SecretBigEndianBuffer> {
   let left = SecretLimbs::from_be(left);
   let right = SecretLimbs::from_be(right);
@@ -1626,7 +1626,7 @@ fn private_import_product_unsigned_be_to_fixed(left: &[u8], right: &[u8], out: &
   Ok(())
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn private_import_decrement_unsigned_be(bytes: &[u8]) -> Result<SecretBigEndianBuffer, RsaKeyError> {
   let mut out = vec![0u8; bytes.len()];
   private_import_decrement_unsigned_be_to_fixed(bytes, &mut out)?;
@@ -1653,7 +1653,7 @@ fn private_import_decrement_unsigned_be_to_fixed(bytes: &[u8], out: &mut [u8]) -
   }
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn private_import_unsigned_be_mod(value: &[u8], modulus: &[u8]) -> SecretBigEndianBuffer {
   if is_zero_unsigned_be(modulus) {
     return SecretBigEndianBuffer::new(vec![0]);
@@ -1718,14 +1718,14 @@ pub(super) fn private_import_unsigned_be_mod_to_fixed(
   Ok(())
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn private_import_limbs_to_canonical_be(limbs: &[u64]) -> SecretBigEndianBuffer {
   let mut bytes = vec![0u8; limbs.len().strict_mul(8)];
   limbs_to_be(limbs, &mut bytes);
   private_import_canonical_unsigned_be(bytes)
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 pub(super) fn private_import_canonical_unsigned_be(mut bytes: Vec<u8>) -> SecretBigEndianBuffer {
   let first_nonzero = bytes.iter().position(|&byte| byte != 0);
   let canonical = match first_nonzero {

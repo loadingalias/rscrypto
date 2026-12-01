@@ -2668,7 +2668,6 @@ dependencies = [
  "ed25519-dalek",
  "fips203",
  "fips205",
- "getrandom 0.4.3",
  "gungraun",
  "hkdf",
  "hmac",
@@ -2716,7 +2715,6 @@ name = "rscrypto-rustls"
 version = "0.1.0"
 dependencies = [
  "aes",
- "getrandom 0.4.3",
  "rscrypto",
  "rustls",
  "rustls-aws-lc-rs",

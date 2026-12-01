@@ -392,7 +392,7 @@ pub(super) fn is_canonical_positive_unsigned_be(bytes: &[u8]) -> bool {
   matches!(bytes.first(), Some(&first) if first != 0)
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 pub(super) fn unsigned_be_cmp(left: &[u8], right: &[u8]) -> core::cmp::Ordering {
   match left.len().cmp(&right.len()) {
     core::cmp::Ordering::Equal => left.cmp(right),
@@ -497,7 +497,7 @@ pub(super) fn private_sub_mod_unsigned_be_to_fixed(
   Ok(())
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 pub(super) fn private_sub_unsigned_be_to_len(
   left: &[u8],
   right: &[u8],

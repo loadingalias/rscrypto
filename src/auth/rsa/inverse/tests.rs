@@ -1,7 +1,7 @@
 use super::*;
 use crate::auth::rsa::tests::*;
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn private_key_random_blinding_factor_has_valid_crt_inverse() {
   let key = prevalidated_test_private_key();
@@ -261,7 +261,7 @@ fn private_modular_inverse_matches_biguint_for_full_width_inputs() {
   assert!(scratch.is_cleared());
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn private_key_blinding_inverse_rejects_non_invertible_factor() {
   let key = prevalidated_test_private_key();
@@ -272,7 +272,7 @@ fn private_key_blinding_inverse_rejects_non_invertible_factor() {
   assert_eq!(
     key
       .components
-      .blinding_factor_inverse_with(&factor, &mut inverse, getrandom::fill),
+      .blinding_factor_inverse_with(&factor, &mut inverse, crate::entropy::fill),
     Err(RsaPrivateOpError::InvalidBlindingFactor)
   );
 }

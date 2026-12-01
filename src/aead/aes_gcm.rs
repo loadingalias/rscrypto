@@ -1238,7 +1238,7 @@ macro_rules! define_aes_gcm {
     ///
     #[doc = concat!(
       "```\n",
-      "# #[cfg(feature = \"getrandom\")]\n",
+      "# #[cfg(feature = \"os-entropy\")]\n",
       "# {\n",
       "use rscrypto::{Aead, ", stringify!($name), ", ", stringify!($key), "};\n\n",
       "let key = ", stringify!($key), "::from_bytes([0x42; ", stringify!($key_len), "]);\n",
@@ -1256,7 +1256,7 @@ macro_rules! define_aes_gcm {
     ///
     #[doc = concat!(
       "```\n",
-      "# #[cfg(feature = \"getrandom\")]\n",
+      "# #[cfg(feature = \"os-entropy\")]\n",
       "# {\n",
       "use rscrypto::{Aead, ", stringify!($name), ", ", stringify!($key), ", aead::OpenError};\n\n",
       "let key = ", stringify!($key), "::from_bytes([0x42; ", stringify!($key_len), "]);\n",
@@ -1584,7 +1584,7 @@ mod tests {
   test,
   feature = "full",
   feature = "parallel",
-  feature = "getrandom",
+  feature = "os-entropy",
   any(unix, windows),
   not(miri)
 ))]

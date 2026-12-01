@@ -1,7 +1,7 @@
 core::cfg_select! {
   // The users of the test entropy source: the RSA, ML-DSA, and composite signing tests, the
   // hybrid key-exchange tests, and the client provider tests. The features of each other user,
-  // such as the TLS test provider without `getrandom`, include the features of one of these.
+  // such as the TLS test provider without `os-entropy`, include the features of one of these.
   any(
     feature = "rsa",
     feature = "ml-dsa",
@@ -18,7 +18,7 @@ core::cfg_select! {
     use rustls::crypto::{GetRandomFailed, SecureRandom};
 
     /// Caller entropy for tests: an independent source behind this crate's
-    /// caller-entropy constructors, so the suite runs without `getrandom`.
+    /// caller-entropy constructors, so the suite runs without `os-entropy`.
     #[derive(Debug)]
     pub(crate) struct Random;
 
@@ -46,7 +46,7 @@ impl rustls::crypto::SecureRandom for Fixed {
   }
 }
 
-/// The key provider under test: [`crate::sign::KEY_PROVIDER`] with `getrandom`,
+/// The key provider under test: [`crate::sign::KEY_PROVIDER`] with `os-entropy`,
 /// otherwise the same loader over [`RANDOM`].
 #[cfg(any(
   feature = "ml-dsa",
@@ -58,11 +58,11 @@ impl rustls::crypto::SecureRandom for Fixed {
   )
 ))]
 pub(crate) fn key_provider() -> &'static dyn rustls::crypto::KeyProvider {
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   {
     crate::sign::KEY_PROVIDER
   }
-  #[cfg(not(feature = "getrandom"))]
+  #[cfg(not(feature = "os-entropy"))]
   {
     static KEYS: crate::sign::Provider = crate::sign::Provider::new(&RANDOM);
     &KEYS

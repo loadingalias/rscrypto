@@ -62,11 +62,11 @@ impl RsaPrivateKey {
   /// Returns [`RsaPrivateOpError`] if entropy is unavailable, the key is too
   /// small for the selected profile, or the post-signing public fault check
   /// fails.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[must_use = "RSA signing failure must be checked; a dropped Result silently discards a failed signature"]
   pub fn sign_pss(&self, profile: RsaPssProfile, message: &[u8], out: &mut [u8]) -> Result<(), RsaPrivateOpError> {
-    self.sign_pss_with_random_fill(profile, message, out, getrandom::fill)
+    self.sign_pss_with_random_fill(profile, message, out, crate::entropy::fill)
   }
 
   /// Sign a message using RSASSA-PSS, OS-backed random salt/blinding, and caller-owned scratch.
@@ -78,8 +78,8 @@ impl RsaPrivateKey {
   /// Returns [`RsaPrivateOpError`] if entropy is unavailable, `scratch` was
   /// allocated for a different modulus width, the key is too small for the
   /// selected profile, or the post-signing public fault check fails.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[must_use = "RSA signing failure must be checked; a dropped Result silently discards a failed signature"]
   pub fn sign_pss_with_scratch(
     &self,
@@ -88,7 +88,7 @@ impl RsaPrivateKey {
     out: &mut [u8],
     scratch: &mut RsaPrivateScratch,
   ) -> Result<(), RsaPrivateOpError> {
-    self.sign_pss_with_random_fill_and_scratch(profile, message, out, scratch, getrandom::fill)
+    self.sign_pss_with_random_fill_and_scratch(profile, message, out, scratch, crate::entropy::fill)
   }
 
   /// Sign a message using RSASSA-PSS with an explicit random salt length.
@@ -102,8 +102,8 @@ impl RsaPrivateKey {
   /// Returns [`RsaPrivateOpError`] if entropy is unavailable, the key is too
   /// small for the requested salt length, or the post-signing public fault
   /// check fails.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[must_use = "RSA signing failure must be checked; a dropped Result silently discards a failed signature"]
   pub fn sign_pss_with_salt_len(
     &self,
@@ -116,7 +116,7 @@ impl RsaPrivateKey {
       RsaSignatureProfile::pss_with_salt_len(profile, salt_len),
       message,
       out,
-      getrandom::fill,
+      crate::entropy::fill,
     )
   }
 
@@ -131,8 +131,8 @@ impl RsaPrivateKey {
   /// Returns [`RsaPrivateOpError`] if entropy is unavailable, `scratch` was
   /// allocated for a different modulus width, the key is too small for the
   /// requested salt length, or the post-signing public fault check fails.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[must_use = "RSA signing failure must be checked; a dropped Result silently discards a failed signature"]
   pub fn sign_pss_with_salt_len_and_scratch(
     &self,
@@ -147,7 +147,7 @@ impl RsaPrivateKey {
       message,
       out,
       scratch,
-      getrandom::fill,
+      crate::entropy::fill,
     )
   }
 

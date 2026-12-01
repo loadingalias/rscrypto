@@ -225,7 +225,7 @@ fn rotation_entropy_failure_suppresses_new_tickets_but_keeps_the_previous_key() 
   }
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn os_ticketer_round_trips_with_a_six_hour_lifetime() {
   let tickets = ticketer().expect("OS ticketer");

@@ -120,7 +120,7 @@ fn decrypt_everywhere(key: &RsaPrivateKey, ciphertext: &[u8], check: impl FnOnce
   out.fill(0xa5);
   let result = key.decrypt_pkcs1v15_with_blinding_factor_and_scratch(ciphertext, blinding, &mut out, &mut scratch);
   record(&out, result);
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   {
     out.fill(0xa5);
     let result = key.decrypt_pkcs1v15(ciphertext, &mut out);

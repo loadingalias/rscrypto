@@ -29,7 +29,7 @@ define_aead_tag_type!(
 /// # Examples
 ///
 /// ```
-/// # #[cfg(feature = "getrandom")]
+/// # #[cfg(feature = "os-entropy")]
 /// # {
 /// use rscrypto::{Aead, XChaCha20Poly1305, XChaCha20Poly1305Key};
 ///
@@ -47,7 +47,7 @@ define_aead_tag_type!(
 /// Tampering is reported as an opaque verification failure.
 ///
 /// ```
-/// # #[cfg(feature = "getrandom")]
+/// # #[cfg(feature = "os-entropy")]
 /// # {
 /// use rscrypto::{Aead, XChaCha20Poly1305, XChaCha20Poly1305Key, aead::OpenError};
 ///

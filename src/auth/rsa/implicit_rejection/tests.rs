@@ -167,7 +167,7 @@ fn pkcs1v15_encrypt_decrypt_hides_padding_failures_behind_implicit_rejection() {
     .expect("valid PKCS#1 v1.5 ciphertext must decrypt with caller scratch");
   assert_eq!(&out[..decrypted_len], plaintext);
 
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   {
     let decrypted_len = key
       .decrypt_pkcs1v15(&ciphertext, &mut out)
@@ -179,7 +179,7 @@ fn pkcs1v15_encrypt_decrypt_hides_padding_failures_behind_implicit_rejection() {
     assert_eq!(&out[..decrypted_len], plaintext);
   }
 
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   {
     let oversized_plaintext = vec![0x5a; key.signature_len().strict_sub(10)];
     ciphertext.fill(0xa5);
@@ -229,7 +229,7 @@ fn pkcs1v15_encrypt_decrypt_hides_padding_failures_behind_implicit_rejection() {
       )
       .expect("invalid padding must decrypt to the synthetic message with caller scratch");
     assert_eq!((len, out.clone()), expected);
-    #[cfg(feature = "getrandom")]
+    #[cfg(feature = "os-entropy")]
     {
       out.fill(0xa5);
       let len = key

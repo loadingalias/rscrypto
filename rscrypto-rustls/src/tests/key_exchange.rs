@@ -2,12 +2,12 @@ use rustls::Error;
 use rustls::crypto::kx::NamedGroup;
 use rustls::error::PeerMisbehaved;
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 use super::{
   ALL_KX_GROUPS, MLKEM768, MLKEM1024, SECP256R1, SECP256R1MLKEM768, SECP384R1, SECP384R1MLKEM1024, X25519,
   X25519MLKEM768,
 };
-#[cfg(not(feature = "getrandom"))]
+#[cfg(not(feature = "os-entropy"))]
 use caller::{
   ALL_KX_GROUPS, MLKEM768, MLKEM1024, SECP256R1, SECP256R1MLKEM768, SECP384R1, SECP384R1MLKEM1024, X25519,
   X25519MLKEM768,
@@ -552,7 +552,7 @@ fn opt_in_groups_negotiate_tls13_with_independent_peers() {
 }
 
 /// The groups of [`super::ALL_KX_GROUPS`] and the opt-in groups over test entropy.
-#[cfg(not(feature = "getrandom"))]
+#[cfg(not(feature = "os-entropy"))]
 mod caller {
   use super::super::{
     MlKem768Group, MlKem1024Group, P256Group, P256MlKem768Group, P384Group, P384MlKem1024Group, X25519Group,

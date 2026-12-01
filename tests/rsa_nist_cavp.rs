@@ -419,7 +419,7 @@ fn nist_cavp_same_width_private_scratch_rebinds_between_keys() {
   assert_eq!(signature, expected_signature);
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn nist_cavp_sha2_siggen_profile_signing_matches_expected_results() {
   let suite: Value = serde_json::from_str(CAVP_SIGGEN_186_3_PRIVATE).expect("CAVP SigGen JSON must parse");

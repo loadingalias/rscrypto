@@ -216,14 +216,14 @@
       "kind": "criterion",
       "family": "auth",
       "required": true,
-      "features": ["std", "argon2", "scrypt", "phc-strings", "getrandom", "parallel"]
+      "features": ["std", "argon2", "scrypt", "phc-strings", "os-entropy", "parallel"]
     },
     "rsa": {
       "binary": "rsa",
       "kind": "criterion",
       "family": "auth",
       "required": true,
-      "features": ["std", "rsa", "getrandom"]
+      "features": ["std", "rsa", "os-entropy"]
     },
     "rsa_keygen": {
       "binary": "rsa_keygen",
@@ -231,7 +231,7 @@
       "family": "auth",
       "split": "algorithms",
       "required": true,
-      "features": ["std", "rsa", "getrandom"]
+      "features": ["std", "rsa", "os-entropy"]
     },
     "slhdsa": {
       "binary": "slhdsa",

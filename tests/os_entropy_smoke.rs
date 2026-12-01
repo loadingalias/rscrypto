@@ -1,9 +1,9 @@
-//! Smoke tests for `getrandom`-backed fallible constructors.
+//! Smoke tests for the fallible constructors that read operating-system entropy.
 //!
 //! Validates that the OS entropy source is reachable and that successive calls
 //! produce distinct output (ruling out an all-zero or constant return).
 
-#![cfg(feature = "getrandom")]
+#![cfg(feature = "os-entropy")]
 
 #[cfg(any(
   feature = "chacha20poly1305",

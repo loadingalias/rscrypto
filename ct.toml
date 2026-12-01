@@ -29,7 +29,7 @@ name = "rscrypto-ct-evidence"
 kind = "library-test"
 profile = "release"
 backend = "llvm"
-features = ["std", "full", "parallel", "getrandom"]
+features = ["std", "full", "parallel", "os-entropy"]
 default_features = false
 owner_widths = [16, 28, 32, 48, 64, 1632, 2400, 3168]
 owner_symbols = [
@@ -3641,7 +3641,7 @@ backend = "llvm"
 linker = "none-or-platform-default-unpinned"
 claim = "ct-intended"
 physical_timing = "unsupported"
-physical_timing_reason = "No CT evidence runs for this target. The CT harness needs std, full, parallel, and getrandom, so the artifact scan cannot build it, and no native DudeCT environment exists."
+physical_timing_reason = "No CT evidence runs for this target. The CT harness needs std, full, parallel, and os-entropy, so the artifact scan cannot build it, and no native DudeCT environment exists."
 binsec = "unsupported"
 binsec_reason = "Bare-metal targets do not run the native Linux BINSEC executable harness."
 
@@ -3652,7 +3652,7 @@ backend = "llvm"
 linker = "none-or-platform-default-unpinned"
 claim = "ct-intended"
 physical_timing = "unsupported"
-physical_timing_reason = "No CT evidence runs for this target. The CT harness needs std, full, parallel, and getrandom, so the artifact scan cannot build it, and no native DudeCT environment exists."
+physical_timing_reason = "No CT evidence runs for this target. The CT harness needs std, full, parallel, and os-entropy, so the artifact scan cannot build it, and no native DudeCT environment exists."
 binsec = "unsupported"
 binsec_reason = "Bare-metal targets do not run the native Linux BINSEC executable harness."
 
@@ -3663,7 +3663,7 @@ backend = "llvm"
 linker = "none-or-platform-default-unpinned"
 claim = "ct-intended"
 physical_timing = "unsupported"
-physical_timing_reason = "No CT evidence runs for this target. The CT harness needs std, full, parallel, and getrandom, so the artifact scan cannot build it, and no native DudeCT environment exists."
+physical_timing_reason = "No CT evidence runs for this target. The CT harness needs std, full, parallel, and os-entropy, so the artifact scan cannot build it, and no native DudeCT environment exists."
 binsec = "unsupported"
 binsec_reason = "Bare-metal targets do not run the native Linux BINSEC executable harness."
 
@@ -3674,7 +3674,7 @@ backend = "llvm"
 linker = "none-or-platform-default-unpinned"
 claim = "ct-intended"
 physical_timing = "unsupported"
-physical_timing_reason = "No CT evidence runs for this target. The CT harness needs std, full, parallel, and getrandom, so the artifact scan cannot build it, and no native DudeCT environment exists."
+physical_timing_reason = "No CT evidence runs for this target. The CT harness needs std, full, parallel, and os-entropy, so the artifact scan cannot build it, and no native DudeCT environment exists."
 binsec = "unsupported"
 binsec_reason = "Bare-metal targets do not run the native Linux BINSEC executable harness."
 
@@ -3760,7 +3760,7 @@ api = [
   "rscrypto::MlKem*DecapsulationKey::{from_bytes,try_from_slice,duplicate_secret,as_bytes,expose_secret,display_secret}",
   "rscrypto::Poly1305OneTimeKey::{from_bytes,try_generate,try_generate_with,as_bytes,expose_secret}",
 ]
-features = ["algorithm owner feature", "getrandom", "serde-secrets"]
+features = ["algorithm owner feature", "os-entropy", "serde-secrets"]
 targets = ["all-supported"]
 secret_inputs = ["raw secret bytes", "generated entropy", "serialized secret material"]
 public_inputs = ["concrete owner type", "fixed owner size", "parse success", "exposure request"]
@@ -3792,7 +3792,7 @@ api = [
 features = [
   "aead algorithm feature",
   "alloc/std for allocating helpers",
-  "getrandom for random nonces",
+  "os-entropy for random nonces",
 ]
 targets = ["all-supported", "backend selected by public target capabilities"]
 secret_inputs = ["key", "plaintext", "derived authentication/encryption subkeys", "cipher state"]
@@ -3822,7 +3822,7 @@ api = [
   "rscrypto::aead::NonceCounter::{encrypt_gather}",
   "rscrypto::ChaCha20Poly1305SealingKey::seal_gather",
 ]
-features = ["aes-gcm or chacha20poly1305", "alloc for vector append", "aes-gcm and getrandom for random gather nonces"]
+features = ["aes-gcm or chacha20poly1305", "alloc for vector append", "aes-gcm and os-entropy for random gather nonces"]
 targets = ["all-supported", "backend selected by public target capabilities"]
 secret_inputs = ["key", "plaintext", "keystream", "authentication subkeys and state"]
 public_inputs = ["nonce", "AAD", "slice boundaries and lengths", "declared plaintext length", "output capacity", "backend capabilities"]
@@ -3885,7 +3885,7 @@ api = [
   "rscrypto::ChaCha20Rng::{from_seed,try_generate_with,try_generate,child,origin,fill_bytes,next_u32,next_u64}",
   "<rscrypto::ChaCha20Rng as rand_core::{TryRng,SeedableRng}>::{try_next_u32,try_next_u64,try_fill_bytes,from_seed,seed_from_u64,from_rng,try_from_rng}",
 ]
-features = ["chacha20-rng", "getrandom for try_generate", "rand_core for the rand_core traits"]
+features = ["chacha20-rng", "os-entropy for try_generate", "rand_core for the rand_core traits"]
 targets = ["all-supported", "ChaCha20 kernel selected by public target capabilities"]
 secret_inputs = ["seed", "generator key", "branch key", "unread output", "keystream chunk"]
 public_inputs = ["request lengths", "call sequence", "child label and index", "backend capabilities", "process origin"]
@@ -4290,7 +4290,7 @@ api = [
   "rscrypto::{Argon2d,Argon2id}::{derive,derive_with_context,derive_with_memory,derive_with_context_and_memory,verify,verify_with_memory}",
   "rscrypto::Argon2idPassword::{hash_password,verify_password,verify_password_with_context,verify_password_with_memory,verify_password_with_context_and_memory}",
 ]
-features = ["argon2", "alloc", "parallel", "phc-strings", "getrandom"]
+features = ["argon2", "alloc", "parallel", "phc-strings", "os-entropy"]
 targets = ["all-supported", "backend selected by public target capabilities"]
 secret_inputs = ["password", "secret/pepper", "computed output", "working memory"]
 public_inputs = [
@@ -4318,7 +4318,7 @@ api = [
   "rscrypto::ScryptPassword::{hash_password,verify_password,verify_password_with_memory}",
   "rscrypto::ScryptParams::*",
 ]
-features = ["scrypt", "alloc", "parallel", "phc-strings", "getrandom"]
+features = ["scrypt", "alloc", "parallel", "phc-strings", "os-entropy"]
 targets = ["all-supported"]
 secret_inputs = ["password", "computed output", "ROMix working memory"]
 public_inputs = ["salt", "resource parameters", "output length", "PHC string/policy"]
@@ -4340,7 +4340,7 @@ api = [
   "rscrypto::X25519SharedSecret::diffie_hellman",
   "rscrypto::X25519PublicKey::{from_bytes,basepoint,to_bytes,as_bytes}",
 ]
-features = ["x25519", "getrandom", "serde-secrets"]
+features = ["x25519", "os-entropy", "serde-secrets"]
 targets = ["all-supported", "aarch64/x86_64 assembly where selected", "portable fallback"]
 secret_inputs = ["secret scalar", "shared secret", "clamped scalar scratch"]
 public_inputs = ["peer public key", "backend capabilities"]
@@ -4368,7 +4368,7 @@ api = [
   "rscrypto::P256PublicKey::{from_sec1_bytes,to_sec1_bytes,as_sec1_bytes}",
   "rscrypto::P256SharedSecret::{as_bytes,ct_eq,expose_secret}",
 ]
-features = ["p256-ecdh", "getrandom"]
+features = ["p256-ecdh", "os-entropy"]
 targets = [
   "all-supported",
   "portable implementation",
@@ -4408,7 +4408,7 @@ api = [
   "rscrypto::P384PublicKey::{from_sec1_bytes,to_sec1_bytes,as_sec1_bytes}",
   "rscrypto::P384SharedSecret::{as_bytes,ct_eq,expose_secret}",
 ]
-features = ["p384-ecdh", "getrandom"]
+features = ["p384-ecdh", "os-entropy"]
 targets = ["all-supported", "portable implementation", "AArch64 inline assembly where selected", "x86-64 inline assembly where selected"]
 secret_inputs = ["ephemeral scalar", "recoded window digits", "projective scalar-multiplication state", "shared secret"]
 public_inputs = ["canonical uncompressed peer SEC1 point", "entropy source outcome", "sampling attempt count"]
@@ -4445,7 +4445,7 @@ api = [
   "rscrypto::MlKem512{DecapsulationKey,PreparedDecapsulationKey,SharedSecret}::ct_eq",
   "rscrypto::MlKem512{EncapsulationKey,PreparedEncapsulationKey,Ciphertext}::eq",
 ]
-features = ["ml-kem", "getrandom", "serde", "serde-secrets"]
+features = ["ml-kem", "os-entropy", "serde", "serde-secrets"]
 targets = ["all-supported", "portable implementation"]
 secret_inputs = [
   "key-generation secret seed",
@@ -4495,7 +4495,7 @@ api = [
   "rscrypto::MlKem768{DecapsulationKey,PreparedDecapsulationKey,SharedSecret}::ct_eq",
   "rscrypto::MlKem768{EncapsulationKey,PreparedEncapsulationKey,Ciphertext}::eq",
 ]
-features = ["ml-kem", "getrandom", "serde", "serde-secrets"]
+features = ["ml-kem", "os-entropy", "serde", "serde-secrets"]
 targets = ["all-supported", "portable implementation"]
 secret_inputs = [
   "key-generation secret seed",
@@ -4545,7 +4545,7 @@ api = [
   "rscrypto::MlKem1024{DecapsulationKey,PreparedDecapsulationKey,SharedSecret}::ct_eq",
   "rscrypto::MlKem1024{EncapsulationKey,PreparedEncapsulationKey,Ciphertext}::eq",
 ]
-features = ["ml-kem", "getrandom", "serde", "serde-secrets"]
+features = ["ml-kem", "os-entropy", "serde", "serde-secrets"]
 targets = ["all-supported", "portable implementation"]
 secret_inputs = [
   "key-generation secret seed",
@@ -4596,7 +4596,7 @@ api = [
   "rscrypto::XWing{DecapsulationKey,SharedSecret}::ct_eq",
   "rscrypto::XWing{EncapsulationKey,Ciphertext}::eq",
 ]
-features = ["x-wing", "getrandom", "serde", "serde-secrets"]
+features = ["x-wing", "os-entropy", "serde", "serde-secrets"]
 targets = ["all-supported", "portable implementation"]
 secret_inputs = [
   "decapsulation key seed",
@@ -4676,7 +4676,7 @@ api = [
   "rscrypto::Ed25519SecretKey::{public_key,sign}",
   "rscrypto::Ed25519Keypair::{from_secret_key,sign,try_sign}",
 ]
-features = ["ed25519", "getrandom", "serde-secrets"]
+features = ["ed25519", "os-entropy", "serde-secrets"]
 targets = ["all-supported", "target-selected fixed-base backend"]
 secret_inputs = [
   "secret seed",
@@ -4724,7 +4724,7 @@ api = [
   "rscrypto::EcdsaP{256,384}SecretKey::{try_sign,try_sign_blinded_with}",
   "rscrypto::EcdsaP{256,384}Keypair::{try_sign,try_sign_blinded_with}",
 ]
-features = ["ecdsa-p256", "ecdsa-p384", "getrandom", "serde-secrets"]
+features = ["ecdsa-p256", "ecdsa-p384", "os-entropy", "serde-secrets"]
 targets = ["all-supported", "target-selected arithmetic backend"]
 secret_inputs = ["private scalar", "deterministic nonce", "blinding input", "signing intermediates"]
 public_inputs = ["message", "public key", "backend capabilities"]
@@ -4806,7 +4806,7 @@ api = [
   "rscrypto::RsaPrivateKey::{from_components,from_pkcs1_der*,from_pkcs8_der*,to_pkcs1_der,to_pkcs8_der,generate*}",
   "rscrypto::RsaPrivateKey::{modulus_bits,public_key}",
 ]
-features = ["rsa", "alloc", "getrandom for generation"]
+features = ["rsa", "alloc", "os-entropy for generation"]
 targets = ["all-supported"]
 secret_inputs = [
   "private components",
@@ -4843,7 +4843,7 @@ api = [
   "rscrypto::RsaPrivateKey::{signing_workspace,sign_signature_with_workspace,sign_signature_with_random_fill_and_workspace}",
   "rscrypto::auth::rsa::expert::RsaPkcs1v15Decrypt::decrypt_pkcs1v15*",
 ]
-features = ["rsa", "alloc", "getrandom only for OS-backed convenience APIs"]
+features = ["rsa", "alloc", "os-entropy only for OS-backed convenience APIs"]
 targets = ["all-supported"]
 secret_inputs = [
   "private exponent/components",
@@ -4892,7 +4892,7 @@ api = [
   "rscrypto::Rsa*Profile::*",
   "rscrypto::RsaPublicKeyPolicy::*",
 ]
-features = ["rsa", "alloc", "getrandom for randomized encryption"]
+features = ["rsa", "alloc", "os-entropy for randomized encryption"]
 targets = ["all-supported"]
 secret_inputs = ["plaintext passed to encryption"]
 public_inputs = [
@@ -4918,7 +4918,7 @@ api = [
   "rscrypto::{SipHash13,SipHash24}::*",
   "rscrypto::SipRandomState::*",
 ]
-features = ["siphash", "getrandom"]
+features = ["siphash", "os-entropy"]
 targets = ["all-supported"]
 secret_inputs = ["key"]
 public_inputs = ["data", "data length"]
@@ -6607,7 +6607,7 @@ api = [
   "rscrypto::MlDsa*::{Serialize,Deserialize,Debug,Clone,Default,PartialEq,AsRef,Verifier,Drop}",
   "rscrypto::MlDsa{Error,KeyError,PrehashAlgorithm}",
 ]
-features = ["ml-dsa", "getrandom", "serde", "serde-secrets"]
+features = ["ml-dsa", "os-entropy", "serde", "serde-secrets"]
 targets = ["all-supported", "portable implementation"]
 secret_inputs = ["seed", "expanded secret key", "PKCS #8 private-key contents", "signing randomness", "unpublished candidates"]
 public_inputs = ["parameter set", "message and context lengths", "public key", "signature", "PKCS #8 container structure and private-key form"]
@@ -6628,7 +6628,7 @@ api = [
   "rscrypto::{SlhDsa,HashSlhDsa}*::{Debug,Clone,Default,PartialEq,AsRef,Verifier}",
   "rscrypto::SlhDsa{Error,KeyError}",
 ]
-features = ["slh-dsa", "getrandom", "alloc"]
+features = ["slh-dsa", "os-entropy", "alloc"]
 targets = ["all-supported", "portable implementation"]
 secret_inputs = ["SK.seed", "SK.prf", "PKCS #8 private-key contents", "signing randomness", "WOTS+ chain values and FORS leaf secrets"]
 public_inputs = ["parameter set and profile", "message and context lengths", "public key", "signature", "PKCS #8 container structure"]
@@ -6668,7 +6668,7 @@ api = [
   "rscrypto::MlDsa65{Ed25519,EcdsaP256}*::{Debug,Clone,Default,PartialEq,AsRef,Verifier,Drop}",
   "rscrypto::CompositeMlDsa{Error,KeyError}",
 ]
-features = ["mldsa65-ed25519", "mldsa65-ecdsa-p256", "getrandom"]
+features = ["mldsa65-ed25519", "mldsa65-ecdsa-p256", "os-entropy"]
 targets = ["all-supported", "portable implementation"]
 secret_inputs = ["ML-DSA-65 seed and expanded secret key", "Ed25519 seed or P-256 scalar", "raw and PKCS #8 private-key contents", "signing randomness"]
 public_inputs = ["algorithm", "message and context lengths", "message representative", "public key", "signature", "PKCS #8 container structure"]

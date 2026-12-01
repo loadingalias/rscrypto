@@ -29,7 +29,7 @@ pub mod hpke;
 pub mod kx_group;
 #[cfg(any(feature = "aes-gcm", feature = "chacha20poly1305"))]
 pub mod quic;
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 pub mod random;
 #[cfg(feature = "chacha20-rng")]
 pub mod replay;
@@ -55,9 +55,9 @@ pub use client::ClientProvider;
 /// exchange preferred and classical fallback. Use this constant when a builder
 /// accepts a provider reference. Use [`default_provider`] for an owned provider
 /// that can be customized through its copy-on-write algorithm lists.
-/// Requires `getrandom` and at least one signature-verification feature.
+/// Requires `os-entropy` and at least one signature-verification feature.
 #[cfg(all(
-  feature = "getrandom",
+  feature = "os-entropy",
   any(
     feature = "ecdsa-p256",
     feature = "ecdsa-p384",
@@ -82,9 +82,9 @@ pub const DEFAULT_PROVIDER: rustls::crypto::CryptoProvider = rustls::crypto::Cry
 ///
 /// The enabled Cargo features determine the suite, group, and signature lists.
 /// Pass this provider explicitly to rustls's configuration builder. This
-/// constructor requires `getrandom` and at least one signature-verification
+/// constructor requires `os-entropy` and at least one signature-verification
 /// feature; rustls rejects an empty signature-verification catalog. For a client
-/// over caller entropy, without `getrandom`, use [`ClientProvider`].
+/// over caller entropy, without `os-entropy`, use [`ClientProvider`].
 ///
 /// ```
 /// # #[cfg(feature = "default")]
@@ -100,7 +100,7 @@ pub const DEFAULT_PROVIDER: rustls::crypto::CryptoProvider = rustls::crypto::Cry
 /// # Ok::<(), rustls::Error>(())
 /// ```
 #[cfg(all(
-  feature = "getrandom",
+  feature = "os-entropy",
   any(
     feature = "ecdsa-p256",
     feature = "ecdsa-p384",
@@ -121,7 +121,7 @@ pub fn default_provider() -> rustls::crypto::CryptoProvider {
 /// Classical-only peers fail negotiation. This selects key exchange; it does
 /// not require a post-quantum certificate chain or add fresh entropy at KeyUpdate.
 #[cfg(all(
-  feature = "getrandom",
+  feature = "os-entropy",
   feature = "x25519",
   feature = "ml-kem",
   any(
@@ -145,7 +145,7 @@ pub fn post_quantum_required_provider() -> rustls::crypto::CryptoProvider {
 }
 
 #[cfg(all(
-  feature = "getrandom",
+  feature = "os-entropy",
   any(
     feature = "ecdsa-p256",
     feature = "ecdsa-p384",
@@ -160,7 +160,7 @@ pub fn post_quantum_required_provider() -> rustls::crypto::CryptoProvider {
 struct TicketerFactory;
 
 #[cfg(all(
-  feature = "getrandom",
+  feature = "os-entropy",
   any(
     feature = "ecdsa-p256",
     feature = "ecdsa-p384",

@@ -2,7 +2,7 @@ use super::*;
 use crate::auth::rsa::tests::*;
 
 /// Request counts of one signature through a workspace.
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Requests {
   salt: usize,
@@ -13,7 +13,7 @@ struct Requests {
 /// blinding source that gives the factor 2 for every request (blinding
 /// candidate and inverse mask). Returns the result and the requests of each
 /// source.
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn sign_with_workspace_and_factor_two(
   key: &RsaPrivateKey,
   profile: RsaSignatureProfile,
@@ -45,7 +45,7 @@ fn sign_with_workspace_and_factor_two(
 /// The pair that the `use_in_epoch`-th signature of an epoch uses when its
 /// refresh drew the factor 2: `(2^(2^(k-1)))ᵉ mod n` and `(2⁻¹)^(2^(k-1)) mod n`,
 /// computed with num-bigint.
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn factor_two_epoch_pair(key: &RsaPrivateKey, use_in_epoch: usize) -> (Vec<u8>, Vec<u8>) {
   let modulus = BigUint::from_bytes_be(key.public_key().modulus());
   let squarings = u32::try_from(use_in_epoch.strict_sub(1)).expect("an epoch has at most 32 signatures");
@@ -61,7 +61,7 @@ fn factor_two_epoch_pair(key: &RsaPrivateKey, use_in_epoch: usize) -> (Vec<u8>, 
   (power_bytes, inverse_bytes)
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 fn assert_workspace_pair_is_clear(workspace: &RsaSigningWorkspace) {
   assert_eq!(workspace.remaining, 0);
   assert!(workspace.blinding_power.as_slice().iter().all(|&byte| byte == 0));
@@ -711,11 +711,11 @@ fn private_key_invalid_blinding_clears_signing_and_decryption_outputs() {
   assert!(is_zero_unsigned_be(&pkcs1v15_decrypted));
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
-fn private_key_getrandom_signs_and_decrypts_end_to_end() {
+fn private_key_os_entropy_signs_and_decrypts_end_to_end() {
   let key = prevalidated_test_private_key();
-  let message = b"rscrypto RSA getrandom signing roundtrip";
+  let message = b"rscrypto RSA OS-entropy signing roundtrip";
   let mut scratch = key.private_scratch();
 
   let mut pkcs1v15_signature = vec![0u8; key.signature_len()];
@@ -763,7 +763,7 @@ fn private_key_getrandom_signs_and_decrypts_end_to_end() {
     .verify_signature(pss_zero_salt, message, &pss_signature)
     .expect("zero-salt PSS signature must verify");
 
-  let label = b"rscrypto-getrandom-oaep";
+  let label = b"rscrypto-os-entropy-oaep";
   let plaintext = b"normal oaep api";
   let mut ciphertext = vec![0u8; key.signature_len()];
   key
@@ -795,7 +795,7 @@ fn private_key_getrandom_signs_and_decrypts_end_to_end() {
   assert_eq!(&decrypted[..decrypted_len], pkcs1v15_plaintext);
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn signing_workspace_squares_its_pair_and_refreshes_from_its_blinding_source_every_32_signatures() {
   let key = prevalidated_test_private_key();
@@ -835,7 +835,7 @@ fn signing_workspace_squares_its_pair_and_refreshes_from_its_blinding_source_eve
   }
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 #[test]
 fn signing_workspace_failures_clear_its_pair() {
   let key = prevalidated_test_private_key();

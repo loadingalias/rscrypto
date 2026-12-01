@@ -9435,7 +9435,7 @@ mod tests {
   test,
   feature = "full",
   feature = "parallel",
-  feature = "getrandom",
+  feature = "os-entropy",
   any(unix, windows),
   not(miri)
 ))]

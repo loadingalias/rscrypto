@@ -64,7 +64,9 @@ pub const COMPOSITE_ALGORITHMS: rustls::crypto::WebPkiSupportedAlgorithms = impl
   feature = "mldsa65-ed25519",
   feature = "mldsa65-ecdsa-p256"
 ))]
-pub use verifiers::{PreparedClientVerifier, PreparedServerVerifier};
+pub use verifiers::{
+  PreparedClientVerifier, PreparedClientVerifierBuilder, PreparedServerVerifier, PreparedServerVerifierBuilder,
+};
 
 #[cfg(any(
   feature = "ecdsa-p256",
@@ -78,29 +80,37 @@ pub use verifiers::{PreparedClientVerifier, PreparedServerVerifier};
 mod verifiers {
   //! Certificate verifiers that prepare operator-configured trust anchors once.
   //!
-  //! Each verifier wraps rustls's WebPKI verifier for the same roots and algorithm catalog, without revocation lists.
+  //! Each verifier wraps rustls's WebPKI verifier for the same roots and algorithm catalog. A verifier with prepared
+  //! anchors builds each chain through webpki with those keys and checks its own revocation lists, which it parses
+  //! once. The wrapped verifier then holds no lists: it checks handshake signatures and supplies rustls's exact error
+  //! for a rejected chain.
   //! Anchor preparation uses the exact public key bytes that webpki supplies for each trust anchor.
   //! Verifiers import peer keys per signature.
 
   use alloc::{borrow::Cow, sync::Arc, vec::Vec};
-  use core::hash::Hasher;
+  use core::hash::{Hash, Hasher};
 
+  use rustls::client::WebPkiServerVerifier;
   use rustls::client::danger::{HandshakeSignatureValid, ServerIdentity, ServerVerifier, SignatureVerificationInput};
-  use rustls::client::{WebPkiServerVerifier, verify_identity_signed_by_trust_anchor, verify_server_name};
   use rustls::crypto::{
     CryptoProvider, GetRandomFailed, Identity, SignatureScheme, VerifiedIdentity, WebPkiSupportedAlgorithms,
   };
   use rustls::enums::CertificateType;
-  use rustls::pki_types::SignatureVerificationAlgorithm;
+  use rustls::error::{CertRevocationListError, CertificateError, OtherError};
+  use rustls::pki_types::{CertificateDer, CertificateRevocationListDer, SignatureVerificationAlgorithm, UnixTime};
   use rustls::server::danger::{ClientIdentity, ClientVerifier};
-  use rustls::server::{ParsedCertificate, VerifierBuilderError, WebPkiClientVerifier};
+  use rustls::server::{VerifierBuilderError, WebPkiClientVerifier};
   use rustls::{DistinguishedName, Error, RootCertStore};
+  use webpki::{
+    CertRevocationList, EndEntityCert, ExpirationPolicy, ExtendedKeyUsage, OwnedCertRevocationList, PathBuilder,
+    RevocationCheckDepth, RevocationOptionsBuilder, UnknownStatusPolicy,
+  };
 
   use super::implementation::{Anchors, PreparedAlgorithm, prepared_algorithms};
 
   // Both peer roles must bind the same catalog to chain and handshake verification.
   macro_rules! verifier_constructors {
-    ($stock:ident) => {
+    ($builder:ident) => {
       /// Prepare P-256, P-384 and ML-DSA trust anchors for the default algorithm catalog.
       ///
       /// # Errors
@@ -108,56 +118,12 @@ mod verifiers {
       /// Returns [`VerifierBuilderError::NoRootAnchors`] for an empty store, as
       /// the wrapped builder does.
       pub fn new(roots: Arc<RootCertStore>) -> Result<Self, VerifierBuilderError> {
-        Self::prepare(roots, super::SUPPORTED_ALGORITHMS)
+        Self::builder(roots).build()
       }
 
-      /// Prepare anchors for [`ALL_ALGORITHMS`](super::ALL_ALGORITHMS) and use `mapping` for TLS handshake signatures.
-      ///
-      /// # Errors
-      ///
-      /// Rustls rejects an empty mapping or an entry without algorithms with [`Error::ApiMisuse`].
-      /// An empty root store returns [`Error::Other`] containing [`VerifierBuilderError::NoRootAnchors`].
-      pub fn with_tls_signature_mapping(
-        roots: Arc<RootCertStore>,
-        mapping: &'static [(
-          SignatureScheme,
-          &'static [&'static dyn SignatureVerificationAlgorithm],
-        )],
-      ) -> Result<Self, Error> {
-        let supported = WebPkiSupportedAlgorithms::new(super::ALL_ALGORITHMS, mapping)?;
-        Self::prepare(roots, supported).map_err(|error| Error::Other(rustls::error::OtherError::new(error)))
-      }
-
-      fn prepare(
-        roots: Arc<RootCertStore>,
-        supported: WebPkiSupportedAlgorithms,
-      ) -> Result<Self, VerifierBuilderError> {
-        let stock = $stock::builder(Arc::clone(&roots), &verification_provider(supported)).build()?;
-        let keys = Anchors::new(&roots);
-        Ok(Self {
-          stock,
-          prepared: Some(PreparedAnchors { roots, keys }),
-        })
-      }
-
-      /// Use the certificate algorithms and TLS signature schemes in `supported`.
-      ///
-      /// Rustls verifies the chain with the supplied catalog. This constructor retains no prepared anchor keys.
-      /// Use [`Self::new`] for the default catalog or [`Self::with_tls_signature_mapping`] to restrict only handshake signatures.
-      ///
-      /// # Errors
-      ///
-      /// As [`Self::new`].
-      pub fn with_algorithms(
-        roots: Arc<RootCertStore>,
-        supported: WebPkiSupportedAlgorithms,
-      ) -> Result<Self, VerifierBuilderError> {
-        // Rustls exposes the TLS mapping but keeps the certificate algorithms private.
-        let stock = $stock::builder(roots, &verification_provider(supported)).build()?;
-        Ok(Self {
-          stock,
-          prepared: None,
-        })
+      /// Start a verifier for `roots` with prepared anchors, the default algorithm catalog, and no revocation lists.
+      pub fn builder(roots: Arc<RootCertStore>) -> $builder {
+        $builder::new(roots)
       }
 
       /// Bytes retained by prepared anchor keys and their lookup keys, excluding map overhead.
@@ -174,10 +140,125 @@ mod verifiers {
     };
   }
 
+  // The options that both builders share, named as rustls's builders name them.
+  macro_rules! builder_options {
+    () => {
+      /// Prepare anchors for [`ALL_ALGORITHMS`](super::ALL_ALGORITHMS) and use `mapping` for TLS handshake signatures.
+      ///
+      /// # Errors
+      ///
+      /// Rustls rejects an empty mapping or an entry without algorithms with [`Error::ApiMisuse`].
+      pub fn with_tls_signature_mapping(
+        mut self,
+        mapping: &'static [(
+          SignatureScheme,
+          &'static [&'static dyn SignatureVerificationAlgorithm],
+        )],
+      ) -> Result<Self, Error> {
+        self.common.supported = WebPkiSupportedAlgorithms::new(super::ALL_ALGORITHMS, mapping)?;
+        self.common.prepare = true;
+        Ok(self)
+      }
+
+      /// Use the certificate algorithms and TLS signature schemes in `supported`.
+      ///
+      /// Rustls verifies each chain with the supplied catalog and checks the revocation lists. The verifier retains
+      /// no prepared anchor keys. Use [`Self::with_tls_signature_mapping`] to restrict only handshake signatures.
+      pub fn with_algorithms(mut self, supported: WebPkiSupportedAlgorithms) -> Self {
+        self.common.supported = supported;
+        self.common.prepare = false;
+        self
+      }
+
+      /// Check the revocation status of each chain against `crls`. Each call appends lists.
+      ///
+      /// By default, each certificate except the trust anchor needs a status, a certificate with no known status is
+      /// rejected, and a list past its next update still applies.
+      pub fn with_crls(mut self, crls: impl IntoIterator<Item = CertificateRevocationListDer<'static>>) -> Self {
+        self.common.revocation.crls.extend(crls);
+        self
+      }
+
+      /// Check the revocation status of the end-entity certificate only.
+      pub fn only_check_end_entity_revocation(mut self) -> Self {
+        self.common.revocation.end_entity_only = true;
+        self
+      }
+
+      /// Accept a certificate whose revocation status no list gives.
+      pub fn allow_unknown_revocation_status(mut self) -> Self {
+        self.common.revocation.allow_unknown = true;
+        self
+      }
+
+      /// Reject a chain when a list that gives a status is past its next update.
+      pub fn enforce_revocation_expiration(mut self) -> Self {
+        self.common.revocation.enforce_expiration = true;
+        self
+      }
+    };
+  }
+
+  // Build the wrapped verifier and, when anchors are prepared, the anchors and the parsed lists.
+  macro_rules! build {
+    ($verifier:ident, $common:expr, $stock:ident, |$builder:ident| $configure:expr) => {{
+      let Common {
+        roots,
+        supported,
+        prepare,
+        revocation,
+      } = $common;
+      let provider = verification_provider(supported);
+      let $builder = $stock::builder(Arc::clone(&roots), &provider);
+      let builder = $configure;
+      if !prepare {
+        let RevocationConfig {
+          crls,
+          end_entity_only,
+          allow_unknown,
+          enforce_expiration,
+        } = revocation;
+        let mut builder = builder.with_crls(crls);
+        if end_entity_only {
+          builder = builder.only_check_end_entity_revocation();
+        }
+        if allow_unknown {
+          builder = builder.allow_unknown_revocation_status();
+        }
+        if enforce_expiration {
+          builder = builder.enforce_revocation_expiration();
+        }
+        return Ok($verifier {
+          stock: builder.build()?,
+          prepared: None,
+        });
+      }
+      let stock = builder.build()?;
+      // Rustls parses each list with the same webpki call. For a list that webpki rejects, rustls's builder
+      // supplies the exact error.
+      let revocation = revocation.parse(|crl, error| {
+        match $stock::builder(Arc::clone(&roots), &provider).with_crls([crl]).build() {
+          Err(rejected) => rejected,
+          Ok(_) => VerifierBuilderError::InvalidCrl(CertRevocationListError::Other(OtherError::new(error))),
+        }
+      })?;
+      Ok($verifier {
+        stock,
+        prepared: Some(PreparedAnchors {
+          keys: Anchors::new(&roots),
+          roots,
+          revocation,
+        }),
+      })
+    }};
+  }
+
   /// Verifies server certificates and can prepare trusted P-256, P-384 and ML-DSA keys.
   ///
-  /// Validation, name checks, errors, signature schemes and configuration hashing match [`WebPkiServerVerifier`]
-  /// with the same roots, algorithm catalog and no revocation lists.
+  /// Validation, name checks, revocation checks, errors and signature schemes match [`WebPkiServerVerifier`] with the
+  /// same roots, algorithm catalog and revocation configuration. Configuration hashing covers the same settings.
+  /// One error differs: when revocation rejects the only path that is otherwise valid, and webpki reports the error
+  /// of another path, this verifier returns [`CertificateError::Other`] with that webpki error.
   /// Install it with `ClientConfig::builder(..).dangerous().with_custom_certificate_verifier`.
   #[derive(Debug)]
   pub struct PreparedServerVerifier {
@@ -186,7 +267,35 @@ mod verifiers {
   }
 
   impl PreparedServerVerifier {
-    verifier_constructors!(WebPkiServerVerifier);
+    verifier_constructors!(PreparedServerVerifierBuilder);
+  }
+
+  /// Builds a [`PreparedServerVerifier`]. Start with [`PreparedServerVerifier::builder`].
+  #[derive(Debug)]
+  #[must_use]
+  pub struct PreparedServerVerifierBuilder {
+    common: Common,
+  }
+
+  impl PreparedServerVerifierBuilder {
+    fn new(roots: Arc<RootCertStore>) -> Self {
+      Self {
+        common: Common::new(roots),
+      }
+    }
+
+    builder_options!();
+
+    /// Build the verifier.
+    ///
+    /// # Errors
+    ///
+    /// Returns rustls's [`VerifierBuilderError`] for an empty root store or a revocation list that does not parse.
+    pub fn build(self) -> Result<PreparedServerVerifier, VerifierBuilderError> {
+      build!(PreparedServerVerifier, self.common, WebPkiServerVerifier, |builder| {
+        builder
+      })
+    }
   }
 
   impl ServerVerifier for PreparedServerVerifier {
@@ -194,17 +303,18 @@ mod verifiers {
       let (Some(anchors), Identity::X509(certificates)) = (&self.prepared, identity.identity) else {
         return self.stock.verify_identity(identity);
       };
-      // The same public rustls checks the wrapped verifier runs without CRLs.
-      let cert = ParsedCertificate::try_from(&certificates.end_entity)?;
-      let algorithms = prepared_algorithms(&anchors.keys);
-      verify_identity_signed_by_trust_anchor(
-        &cert,
-        &anchors.roots,
-        &certificates.intermediates,
-        identity.now,
-        &references(&algorithms),
-      )?;
-      verify_server_name(&cert, identity.server_name)?;
+      let Ok(cert) = EndEntityCert::try_from(&certificates.end_entity) else {
+        return self.stock.verify_identity(identity);
+      };
+      anchors
+        .verify(
+          &cert,
+          &certificates.intermediates,
+          &ExtendedKeyUsage::SERVER_AUTH,
+          identity.now,
+        )
+        .and_then(|()| cert.verify_is_valid_for_subject_name(identity.server_name))
+        .map_err(|error| rejection(error, || self.stock.verify_identity(identity).map(|_| ())))?;
       Ok(VerifiedIdentity::assertion(identity.identity.clone()))
     }
 
@@ -232,16 +342,20 @@ mod verifiers {
       self.stock.root_hint_subjects()
     }
 
-    fn hash_config(&self, h: &mut dyn Hasher) {
+    fn hash_config(&self, mut h: &mut dyn Hasher) {
       self.stock.hash_config(h);
+      // The wrapped verifier holds no lists when anchors are prepared.
+      if let Some(anchors) = &self.prepared {
+        anchors.revocation.hash(&mut h);
+      }
     }
   }
 
-  /// Requires client certificates and can prepare trusted P-256, P-384 and ML-DSA keys.
+  /// Verifies client certificates and can prepare trusted P-256, P-384 and ML-DSA keys.
   ///
-  /// Results, errors, root hints and signature schemes are those of
-  /// [`WebPkiClientVerifier`] with the same roots, algorithm catalog, mandatory client authentication and no revocation lists.
-  /// If prepared verification rejects a chain, the stock verifier supplies the exact rustls error.
+  /// Results, errors, revocation checks, root hints, signature schemes and the client-authentication policy are those
+  /// of [`WebPkiClientVerifier`] with the same configuration, with the one error difference that
+  /// [`PreparedServerVerifier`] states. Client authentication is mandatory unless the builder allows anonymous clients.
   /// Install it with `ServerConfig::builder(..).with_client_cert_verifier`.
   #[derive(Debug)]
   pub struct PreparedClientVerifier {
@@ -250,38 +364,97 @@ mod verifiers {
   }
 
   impl PreparedClientVerifier {
-    verifier_constructors!(WebPkiClientVerifier);
+    verifier_constructors!(PreparedClientVerifierBuilder);
+  }
+
+  /// Builds a [`PreparedClientVerifier`]. Start with [`PreparedClientVerifier::builder`].
+  #[derive(Debug)]
+  #[must_use]
+  pub struct PreparedClientVerifierBuilder {
+    common: Common,
+    anonymous: bool,
+    clear_hints: bool,
+    hints: Vec<DistinguishedName>,
+  }
+
+  impl PreparedClientVerifierBuilder {
+    fn new(roots: Arc<RootCertStore>) -> Self {
+      Self {
+        common: Common::new(roots),
+        anonymous: false,
+        clear_hints: false,
+        hints: Vec::new(),
+      }
+    }
+
+    builder_options!();
+
+    /// Accept clients that present no certificate. A presented certificate must still verify.
+    pub fn allow_unauthenticated(mut self) -> Self {
+      self.anonymous = true;
+      self
+    }
+
+    /// Send no trust-anchor subjects to clients, so that each client chooses its certificate freely.
+    ///
+    /// By default, the verifier sends the subject of each root.
+    pub fn clear_root_hint_subjects(mut self) -> Self {
+      self.clear_hints = true;
+      self.hints.clear();
+      self
+    }
+
+    /// Add `subjects` to the trust-anchor subjects that the verifier sends to clients.
+    pub fn add_root_hint_subjects(mut self, subjects: impl IntoIterator<Item = DistinguishedName>) -> Self {
+      self.hints.extend(subjects);
+      self
+    }
+
+    /// Build the verifier.
+    ///
+    /// # Errors
+    ///
+    /// Returns rustls's [`VerifierBuilderError`] for an empty root store or a revocation list that does not parse.
+    pub fn build(self) -> Result<PreparedClientVerifier, VerifierBuilderError> {
+      let Self {
+        common,
+        anonymous,
+        clear_hints,
+        hints,
+      } = self;
+      build!(PreparedClientVerifier, common, WebPkiClientVerifier, |builder| {
+        let mut builder = if clear_hints {
+          builder.clear_root_hint_subjects()
+        } else {
+          builder
+        };
+        builder = builder.add_root_hint_subjects(hints);
+        if anonymous {
+          builder.allow_unauthenticated()
+        } else {
+          builder
+        }
+      })
+    }
   }
 
   impl ClientVerifier for PreparedClientVerifier {
     fn verify_identity<'a>(&self, identity: &ClientIdentity<'a, '_>) -> Result<VerifiedIdentity<'a>, Error> {
-      let Some(anchors) = &self.prepared else {
+      let (Some(anchors), Identity::X509(certificates)) = (&self.prepared, identity.identity) else {
         return self.stock.verify_identity(identity);
       };
-      // The wrapped verifier's own checks: client-auth EKU, no revocation.
-      if let Identity::X509(certificates) = identity.identity
-        && let Ok(cert) = webpki::EndEntityCert::try_from(&certificates.end_entity)
-      {
-        let algorithms = prepared_algorithms(&anchors.keys);
-        let algorithms = references(&algorithms);
-        if webpki::PathBuilder::new(
+      let Ok(cert) = EndEntityCert::try_from(&certificates.end_entity) else {
+        return self.stock.verify_identity(identity);
+      };
+      anchors
+        .verify(
+          &cert,
           &certificates.intermediates,
-          None,
-          &webpki::ExtendedKeyUsage::CLIENT_AUTH,
-          &algorithms,
-          &anchors.roots.roots,
+          &ExtendedKeyUsage::CLIENT_AUTH,
+          identity.now,
         )
-        .build(&cert, identity.now)
-        .is_ok()
-        {
-          return Ok(VerifiedIdentity::assertion(identity.identity.clone()));
-        }
-      }
-      // Rustls maps webpki errors privately; its verifier supplies the exact one.
-      match self.stock.verify_identity(identity) {
-        Err(error) => Err(error),
-        Ok(_) => Err(Error::General("certificate verification failed".into())),
-      }
+        .map_err(|error| rejection(error, || self.stock.verify_identity(identity).map(|_| ())))?;
+      Ok(VerifiedIdentity::assertion(identity.identity.clone()))
     }
 
     fn verify_tls12_signature(&self, input: &SignatureVerificationInput<'_>) -> Result<HandshakeSignatureValid, Error> {
@@ -313,10 +486,143 @@ mod verifiers {
     }
   }
 
+  /// The configuration that both builders share.
+  #[derive(Debug)]
+  struct Common {
+    roots: Arc<RootCertStore>,
+    supported: WebPkiSupportedAlgorithms,
+    prepare: bool,
+    revocation: RevocationConfig,
+  }
+
+  impl Common {
+    fn new(roots: Arc<RootCertStore>) -> Self {
+      Self {
+        roots,
+        supported: super::SUPPORTED_ALGORITHMS,
+        prepare: true,
+        revocation: RevocationConfig::default(),
+      }
+    }
+  }
+
+  /// Revocation lists and policies as the builder options set them. The defaults are rustls's.
+  #[derive(Debug, Default)]
+  struct RevocationConfig {
+    crls: Vec<CertificateRevocationListDer<'static>>,
+    end_entity_only: bool,
+    allow_unknown: bool,
+    enforce_expiration: bool,
+  }
+
+  impl RevocationConfig {
+    fn parse(
+      self,
+      reject: impl Fn(CertificateRevocationListDer<'static>, webpki::Error) -> VerifierBuilderError,
+    ) -> Result<Revocation, VerifierBuilderError> {
+      let crls = self
+        .crls
+        .into_iter()
+        .map(|crl| match OwnedCertRevocationList::from_der(crl.as_ref()) {
+          Ok(parsed) => Ok(parsed.into()),
+          Err(error) => Err(reject(crl, error)),
+        })
+        .collect::<Result<_, _>>()?;
+      Ok(Revocation {
+        crls,
+        depth: if self.end_entity_only {
+          RevocationCheckDepth::EndEntity
+        } else {
+          RevocationCheckDepth::Chain
+        },
+        status: if self.allow_unknown {
+          UnknownStatusPolicy::Allow
+        } else {
+          UnknownStatusPolicy::Deny
+        },
+        expiration: if self.enforce_expiration {
+          ExpirationPolicy::Enforce
+        } else {
+          ExpirationPolicy::Ignore
+        },
+      })
+    }
+  }
+
+  /// Parsed revocation lists and the policies that apply them.
+  #[derive(Debug, Hash)]
+  struct Revocation {
+    crls: Vec<CertRevocationList<'static>>,
+    depth: RevocationCheckDepth,
+    status: UnknownStatusPolicy,
+    expiration: ExpirationPolicy,
+  }
+
   #[derive(Debug)]
   struct PreparedAnchors {
     roots: Arc<RootCertStore>,
     keys: Anchors,
+    revocation: Revocation,
+  }
+
+  impl PreparedAnchors {
+    /// Build a path from `cert` to a root through the prepared keys, and check the revocation lists along it.
+    fn verify(
+      &self,
+      cert: &EndEntityCert<'_>,
+      intermediates: &[CertificateDer<'_>],
+      usage: &ExtendedKeyUsage,
+      now: UnixTime,
+    ) -> Result<(), webpki::Error> {
+      let algorithms = prepared_algorithms(&self.keys);
+      let algorithms = references(&algorithms);
+      let crls = self.revocation.crls.iter().collect::<Vec<_>>();
+      // Webpki refuses an empty list set, so no lists means no revocation check.
+      let revocation = RevocationOptionsBuilder::new(&crls).ok().map(|options| {
+        options
+          .with_depth(self.revocation.depth)
+          .with_status_policy(self.revocation.status)
+          .with_expiration_policy(self.revocation.expiration)
+          .build()
+      });
+      PathBuilder::new(intermediates, revocation, usage, &algorithms, &self.roots.roots)
+        .build(cert, now)
+        .map(|_| ())
+    }
+  }
+
+  /// Rustls's error for a chain that the prepared path rejects with `error`.
+  ///
+  /// Rustls maps webpki errors privately. It maps each revocation error to one value, which this function repeats.
+  /// The wrapped verifier holds no revocation lists, so `stock` supplies every other error exactly. If it accepts the
+  /// chain, revocation rejected the only path that is otherwise valid, and `error` belongs to another path.
+  fn rejection(error: webpki::Error, stock: impl FnOnce() -> Result<(), Error>) -> Error {
+    use webpki::Error as Webpki;
+    match error {
+      Webpki::CertRevoked => CertificateError::Revoked.into(),
+      Webpki::UnknownRevocationStatus => CertificateError::UnknownRevocationStatus.into(),
+      Webpki::CrlExpired { time, next_update } => {
+        CertificateError::ExpiredRevocationListContext { time, next_update }.into()
+      }
+      Webpki::IssuerNotCrlSigner => CertRevocationListError::IssuerInvalidForCrl.into(),
+      Webpki::InvalidCrlSignatureForPublicKey => CertRevocationListError::BadSignature.into(),
+      Webpki::UnsupportedCrlSignatureAlgorithm(context) => CertRevocationListError::UnsupportedSignatureAlgorithm {
+        signature_algorithm_id: context.signature_algorithm_id,
+        supported_algorithms: context.supported_algorithms,
+      }
+      .into(),
+      Webpki::UnsupportedCrlSignatureAlgorithmForPublicKey(context) => {
+        CertRevocationListError::UnsupportedSignatureAlgorithmForPublicKey {
+          signature_algorithm_id: context.signature_algorithm_id,
+          public_key_algorithm_id: context.public_key_algorithm_id,
+        }
+        .into()
+      }
+      error => match stock() {
+        Err(rejected) => rejected,
+        Ok(()) => CertificateError::Other(OtherError::new(error)).into(),
+      },
+    }
   }
 
   fn references<'a, const N: usize>(

@@ -2,7 +2,7 @@
 
 A pure-Rust cryptographic provider for [rustls](https://crates.io/crates/rustls), backed by
 [rscrypto](https://crates.io/crates/rscrypto). It gives rustls TLS 1.3, opt-in TLS 1.2, and the
-QUIC v1 endpoint cryptography.
+QUIC v1 and v2 endpoint cryptography.
 
 ## Why use it
 
@@ -102,7 +102,7 @@ After the handshake, `connection.side().ech_status()` reports `EchStatus::Accept
 A rejection ends the connection. If rustls returns `Error::RejectedEch(rejection)` with retry configurations,
 use `EchConfig::for_retry(rejection, ALL_SUPPORTED_SUITES)` for a fresh connection. Keep ECH required on that connection.
 
-For a build with custom features, enable `ech` for the adapter and `getrandom` for the suite list.
+For a build with custom features, enable `ech` for the adapter and `os-entropy` for the suite list.
 For caller-supplied randomness, construct `hpke::X25519HkdfSha256Aes128Gcm::new(random)` and pass a static reference in your suite list.
 
 ## Choose a provider
@@ -114,12 +114,12 @@ For caller-supplied randomness, construct `hpke::X25519HkdfSha256Aes128Gcm::new(
 | `post_quantum_required_provider()` | Connections that must use X25519MLKEM768 |
 | `ClientProvider::new(random)` | A TLS 1.3 client over your own `SecureRandom`, with no OS entropy |
 
-The first three use OS entropy and need the `getrandom` feature. No constructor installs a global
+The first three use OS entropy and need the `os-entropy` feature. No constructor installs a global
 provider.
 
 ## Features
 
-The default features enable the TLS 1.3 suites, client ECH support, the default key-exchange groups, classical signatures, and `getrandom`.
+The default features enable the TLS 1.3 suites, client ECH support, the default key-exchange groups, classical signatures, and `os-entropy`.
 The `ech` feature selects rscrypto's `hpke`, `x25519`, and `aes-gcm` features.
 
 | Opt-in feature | Adds |
@@ -138,7 +138,7 @@ The `ech` feature selects rscrypto's `hpke`, `x25519`, and `aes-gcm` features.
 | Key exchange | X25519MLKEM768, X25519, P-256, P-384 | SecP256r1MLKEM768, SecP384r1MLKEM1024, MLKEM768, MLKEM1024 |
 | Signatures | ECDSA P-256 and P-384, Ed25519, RSA-PSS, RSA PKCS#1 v1.5 | ML-DSA; composite ML-DSA-65 with Ed25519 or ECDSA P-256 |
 | TLS 1.2 | — | Six ECDHE suites with AES-GCM or ChaCha20-Poly1305 |
-| QUIC v1 | Initial keys, Retry tags, QUIC-LB IDs, reset and address tokens | — |
+| QUIC v1 and v2 | Initial keys, Retry tags, QUIC-LB IDs, reset and address tokens | — |
 | Session tickets | Stateless tickets; their keys rotate every six hours | `ticket::ticketer_with` for your own entropy and clock |
 
 - To offer an opt-in group, add it to the provider's `kx_groups`.
@@ -149,7 +149,9 @@ The `ech` feature selects rscrypto's `hpke`, `x25519`, and `aes-gcm` features.
   uses less memory and signs more slowly.
 - `with_root_certificates` builds rustls's verifier, which suits a short-lived client.
   `verify::PreparedServerVerifier::new` and `verify::PreparedClientVerifier::new` prepare EC and ML-DSA roots once for repeated handshakes.
-- `with_algorithms` applies the catalog's certificate algorithms to each chain link and its TLS mapping to handshake signatures.
+  Their `builder` takes rustls's verifier options: revocation lists and their policies, and for clients,
+  anonymous clients and root hints. A prepared verifier parses each revocation list once.
+- The builder's `with_algorithms` applies the catalog's certificate algorithms to each chain link and its TLS mapping to handshake signatures.
   Rustls checks these chains directly.
   Use `with_tls_signature_mapping` to restrict only handshake signatures and keep prepared roots.
 
@@ -162,8 +164,6 @@ The `ech` feature selects rscrypto's `hpke`, `x25519`, and `aes-gcm` features.
   code points. Bouncy Castle 1.87 and this provider validate each other's RFC 10073 certificate chains for both pairs.
   Independent TLS handshake qualification still requires a peer for the assigned schemes.
   [Certificate fixtures and checks](tests/vectors/composite_mldsa/bc-1.87/README.md).
-- The prepared verifiers support no revocation lists, no optional client authentication, and no
-  custom root hints. Use rustls's verifiers for these.
 - The provider is not FIPS validated. Neither rscrypto nor this crate has had a third-party security
   audit.
 
@@ -181,7 +181,7 @@ limits.
 | [`sign`](https://docs.rs/rscrypto-rustls/latest/rscrypto_rustls/sign/) | Key loading, signing, and memory use |
 | [`ticket`](https://docs.rs/rscrypto-rustls/latest/rscrypto_rustls/ticket/) | Session tickets and key rotation |
 | [`replay`](https://docs.rs/rscrypto-rustls/latest/rscrypto_rustls/replay/) | Replayable entropy for each connection |
-| [`quic`](https://docs.rs/rscrypto-rustls/latest/rscrypto_rustls/quic/) | QUIC v1 endpoint cryptography |
+| [`quic`](https://docs.rs/rscrypto-rustls/latest/rscrypto_rustls/quic/) | QUIC v1 and v2 endpoint cryptography |
 
 The [secret ownership](https://github.com/loadingalias/rscrypto/blob/main/docs/secret-ownership.md#rustls-symmetric-adapters)
 and [secret lifecycle](https://github.com/loadingalias/rscrypto/blob/main/docs/secret-lifecycle.md#rustls-symmetric-adapters)

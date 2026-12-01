@@ -1,8 +1,8 @@
 //! Prepared-anchor verifiers against rustls's WebPKI verifiers for the same roots.
 //!
-//! Rustls's verifiers, configured with this crate's algorithms and no
-//! revocation lists, are the oracle: every accepted and rejected chain must
-//! give the same result and the same error.
+//! Rustls's verifiers, configured with this crate's algorithms and the same
+//! revocation lists and policies, are the oracle: every accepted and rejected
+//! chain must give the same result and the same error.
 
 use alloc::{format, sync::Arc, vec::Vec};
 use core::time::Duration;
@@ -122,20 +122,37 @@ fn client_authentication(
   client_leaf: &[u8],
   server_time: UnixTime,
 ) -> Result<(), rustls::Error> {
+  let (_, _, key) = credentials(kind);
+  client_chain_authentication(kind, verifier, Some((&[client_leaf][..], key)), server_time)
+}
+
+/// Run one mutual handshake with `kind`'s server credential, whose server verifies `client` with `verifier`.
+/// A client with no credential presents no certificate.
+fn client_chain_authentication(
+  kind: Credential,
+  verifier: Arc<dyn ClientVerifier>,
+  client: Option<(&[&[u8]], &[u8])>,
+  server_time: UnixTime,
+) -> Result<(), rustls::Error> {
   let (_, leaf, key) = credentials(kind);
-  let key = || rustls::pki_types::PrivateKeyDer::try_from(key.to_vec()).expect("key fixture");
-  let chain = |certificate: &[u8]| {
-    Arc::new(
-      rustls::crypto::Identity::from_cert_chain(vec![CertificateDer::from(certificate.to_vec())]).expect("identity"),
-    )
+  let private = |key: &[u8]| rustls::pki_types::PrivateKeyDer::try_from(key.to_vec()).expect("key fixture");
+  let chain = |certificates: &[&[u8]]| {
+    let chain = certificates
+      .iter()
+      .map(|certificate| CertificateDer::from(certificate.to_vec()))
+      .collect();
+    Arc::new(rustls::crypto::Identity::from_cert_chain(chain).expect("identity"))
   };
-  let client = ClientConfig::builder_with_details(Arc::new(super::tls::provider()), Arc::new(At(VALID)))
-    .with_root_certificates(roots(kind))
-    .with_client_auth_cert(chain(client_leaf), key())
-    .expect("client configuration");
+  let builder = ClientConfig::builder_with_details(Arc::new(super::tls::provider()), Arc::new(At(VALID)))
+    .with_root_certificates(roots(kind));
+  let client = match client {
+    Some((certificates, client_key)) => builder.with_client_auth_cert(chain(certificates), private(client_key)),
+    None => builder.with_no_client_auth(),
+  }
+  .expect("client configuration");
   let server = ServerConfig::builder_with_details(Arc::new(super::tls::provider()), Arc::new(At(server_time)))
     .with_client_cert_verifier(verifier)
-    .with_single_cert(chain(leaf), key())
+    .with_single_cert(chain(&[leaf]), private(key))
     .expect("server configuration");
   let (mut client, mut server) = connections_from_configs(Arc::new(client), Arc::new(server));
   drive(&mut client, &mut server)
@@ -208,7 +225,10 @@ fn supplied_catalog_controls_both_certificate_chains_independently_of_tls_scheme
     let stock_server = WebPkiServerVerifier::builder(roots(kind), &provider)
       .build()
       .expect("stock server verifier");
-    let server = PreparedServerVerifier::with_algorithms(roots(kind), catalog).expect("server verifier");
+    let server = PreparedServerVerifier::builder(roots(kind))
+      .with_algorithms(catalog)
+      .build()
+      .expect("server verifier");
     let expected = stock_server.verify_identity(&server_input).map(|_| ());
     assert_eq!(expected.is_ok(), accepts);
     assert_eq!(server.verify_identity(&server_input).map(|_| ()), expected);
@@ -216,7 +236,10 @@ fn supplied_catalog_controls_both_certificate_chains_independently_of_tls_scheme
     let stock_client = WebPkiClientVerifier::builder(roots(kind), &provider)
       .build()
       .expect("stock client verifier");
-    let client = PreparedClientVerifier::with_algorithms(roots(kind), catalog).expect("client verifier");
+    let client = PreparedClientVerifier::builder(roots(kind))
+      .with_algorithms(catalog)
+      .build()
+      .expect("client verifier");
     let expected = client_authentication(kind, Arc::new(stock_client), leaf, VALID);
     assert_eq!(expected.is_ok(), accepts);
     assert_eq!(client_authentication(kind, Arc::new(client), leaf, VALID), expected);
@@ -232,10 +255,16 @@ fn handshake_only_mapping_keeps_prepared_p256_roots() {
     .position(|entry| entry.0 == Credential::Ed25519.scheme())
     .expect("Ed25519 scheme");
   let ed25519 = &mapping[index..=index];
-  let server =
-    PreparedServerVerifier::with_tls_signature_mapping(roots(Credential::P256), ed25519).expect("server verifier");
-  let client =
-    PreparedClientVerifier::with_tls_signature_mapping(roots(Credential::P256), ed25519).expect("client verifier");
+  let server = PreparedServerVerifier::builder(roots(Credential::P256))
+    .with_tls_signature_mapping(ed25519)
+    .expect("valid mapping")
+    .build()
+    .expect("server verifier");
+  let client = PreparedClientVerifier::builder(roots(Credential::P256))
+    .with_tls_signature_mapping(ed25519)
+    .expect("valid mapping")
+    .build()
+    .expect("client verifier");
   assert!(server.retained_anchor_bytes() > 0 && client.retained_anchor_bytes() > 0);
   assert_eq!(server.supported_verify_schemes(), [Credential::Ed25519.scheme()]);
   assert_eq!(client.supported_verify_schemes(), [Credential::Ed25519.scheme()]);
@@ -309,4 +338,328 @@ fn mutual_handshakes_complete_through_prepared_verifiers() {
     assert_eq!(format!("{:?}", drive(&mut client, &mut server)), "Ok(())", "{kind:?}");
     application_exchange(&mut client, &mut server);
   }
+}
+
+/// One OpenSSL revocation fixture: a certificate, a list, or the leaves' key.
+#[cfg(feature = "ecdsa-p256")]
+macro_rules! crl_fixture {
+  ($name:literal) => {
+    &include_bytes!(concat!("../../tests/vectors/credentials/crl-", $name, ".der"))[..]
+  };
+}
+
+#[cfg(feature = "ecdsa-p256")]
+fn crl_roots() -> Arc<RootCertStore> {
+  let mut roots = RootCertStore::empty();
+  roots
+    .add(CertificateDer::from(crl_fixture!("root").to_vec()))
+    .expect("root fixture");
+  Arc::new(roots)
+}
+
+/// Revocation options, set identically on rustls's builders and this crate's.
+#[cfg(feature = "ecdsa-p256")]
+#[derive(Clone, Copy, Debug, Default)]
+struct Policy {
+  end_entity_only: bool,
+  allow_unknown: bool,
+  enforce_expiration: bool,
+}
+
+#[cfg(feature = "ecdsa-p256")]
+macro_rules! configure {
+  ($builder:expr, $lists:expr, $policy:expr) => {{
+    let mut builder = $builder.with_crls(
+      $lists
+        .iter()
+        .map(|list| rustls::pki_types::CertificateRevocationListDer::from(list.to_vec())),
+    );
+    if $policy.end_entity_only {
+      builder = builder.only_check_end_entity_revocation();
+    }
+    if $policy.allow_unknown {
+      builder = builder.allow_unknown_revocation_status();
+    }
+    if $policy.enforce_expiration {
+      builder = builder.enforce_revocation_expiration();
+    }
+    builder
+  }};
+}
+
+#[cfg(feature = "ecdsa-p256")]
+#[test]
+fn prepared_verifiers_match_webpki_revocation_results_and_errors() {
+  use rustls::error::{CertRevocationListError, CertificateError};
+
+  let provider = super::tls::provider();
+  let at = |seconds| UnixTime::since_unix_epoch(Duration::from_secs(seconds));
+  let (leaf, revoked) = (crl_fixture!("leaf"), crl_fixture!("revoked-leaf"));
+  let (root, revoking_root) = (crl_fixture!("root.crl"), crl_fixture!("root-revokes-intermediate.crl"));
+  let (intermediate, expired) = (
+    crl_fixture!("intermediate.crl"),
+    crl_fixture!("intermediate-expired.crl"),
+  );
+  let mut forged = intermediate.to_vec();
+  // The list's last byte belongs to its signature value.
+  *forged.last_mut().expect("nonempty list") ^= 0x01;
+  let default = Policy::default();
+  let end_entity = Policy {
+    end_entity_only: true,
+    ..default
+  };
+  let unknown = Policy {
+    allow_unknown: true,
+    ..default
+  };
+  let enforced = Policy {
+    enforce_expiration: true,
+    ..default
+  };
+  // The expected outcomes come from the fixtures, which OpenSSL checked when it issued them.
+  let cases = [
+    ("not revoked", leaf, vec![root, intermediate], default, VALID, Ok(())),
+    (
+      "revoked leaf",
+      revoked,
+      vec![root, intermediate],
+      default,
+      VALID,
+      Err(CertificateError::Revoked.into()),
+    ),
+    (
+      "revoked intermediate",
+      leaf,
+      vec![revoking_root, intermediate],
+      default,
+      VALID,
+      Err(CertificateError::Revoked.into()),
+    ),
+    (
+      "revoked intermediate, end entity only",
+      leaf,
+      vec![revoking_root, intermediate],
+      end_entity,
+      VALID,
+      Ok(()),
+    ),
+    (
+      "no root list",
+      leaf,
+      vec![intermediate],
+      default,
+      VALID,
+      Err(CertificateError::UnknownRevocationStatus.into()),
+    ),
+    (
+      "no root list, unknown allowed",
+      leaf,
+      vec![intermediate],
+      unknown,
+      VALID,
+      Ok(()),
+    ),
+    (
+      "no root list, end entity only",
+      leaf,
+      vec![intermediate],
+      end_entity,
+      VALID,
+      Ok(()),
+    ),
+    ("expired list", leaf, vec![root, expired], default, VALID, Ok(())),
+    (
+      "expired list, enforced",
+      leaf,
+      vec![root, expired],
+      enforced,
+      VALID,
+      Err(
+        CertificateError::ExpiredRevocationListContext {
+          time: VALID,
+          next_update: at(1_780_272_000),
+        }
+        .into(),
+      ),
+    ),
+    (
+      "forged list",
+      leaf,
+      vec![root, forged.as_slice()],
+      default,
+      VALID,
+      Err(CertRevocationListError::BadSignature.into()),
+    ),
+    ("revoked leaf, no lists", revoked, vec![], default, VALID, Ok(())),
+    (
+      "expired leaf",
+      leaf,
+      vec![root, intermediate],
+      default,
+      EXPIRED,
+      Err(
+        CertificateError::ExpiredContext {
+          time: EXPIRED,
+          not_after: at(2_082_758_400),
+        }
+        .into(),
+      ),
+    ),
+  ];
+  let name = ServerName::try_from("localhost").expect("fixture name");
+  let intermediate_certificate = crl_fixture!("intermediate");
+  for (case, client_leaf, lists, policy, now, expected) in cases {
+    let identity = Identity::X509(CertificateIdentity::new(
+      CertificateDer::from(client_leaf.to_vec()),
+      vec![CertificateDer::from(intermediate_certificate.to_vec())],
+    ));
+    let input = ServerIdentity::new(&identity, &name, now);
+    let stock = configure!(WebPkiServerVerifier::builder(crl_roots(), &provider), lists, policy)
+      .build()
+      .expect("stock server verifier");
+    assert_eq!(stock.verify_identity(&input).map(|_| ()), expected, "{case}");
+    let stock_client = configure!(WebPkiClientVerifier::builder(crl_roots(), &provider), lists, policy)
+      .build()
+      .expect("stock client verifier");
+    let chain = [client_leaf, intermediate_certificate];
+    let client = Some((&chain[..], crl_fixture!("leaf-key")));
+    let handshake = client_chain_authentication(Credential::P256, Arc::new(stock_client), client, now);
+    assert_eq!(handshake.is_ok(), expected.is_ok(), "{case}");
+
+    // Prepared anchors, and rustls's own chain checks through `with_algorithms`.
+    for prepare in [true, false] {
+      let server = PreparedServerVerifier::builder(crl_roots());
+      let server = if prepare {
+        server
+      } else {
+        server.with_algorithms(crate::verify::SUPPORTED_ALGORITHMS)
+      };
+      let server = configure!(server, lists, policy).build().expect("server verifier");
+      assert_eq!(
+        format!("{:?}", server.verify_identity(&input)),
+        format!("{:?}", stock.verify_identity(&input)),
+        "{case} {prepare}"
+      );
+      let verifier = PreparedClientVerifier::builder(crl_roots());
+      let verifier = if prepare {
+        verifier
+      } else {
+        verifier.with_algorithms(crate::verify::SUPPORTED_ALGORITHMS)
+      };
+      let verifier = configure!(verifier, lists, policy).build().expect("client verifier");
+      let actual = client_chain_authentication(Credential::P256, Arc::new(verifier), client, now);
+      assert_eq!(format!("{actual:?}"), format!("{handshake:?}"), "{case} {prepare}");
+    }
+  }
+
+  // A list that does not parse fails each builder with rustls's error.
+  let malformed = [rustls::pki_types::CertificateRevocationListDer::from(vec![0x30, 0x00])];
+  let expected = WebPkiServerVerifier::builder(crl_roots(), &provider)
+    .with_crls(malformed.clone())
+    .build()
+    .map(|_| ());
+  assert!(matches!(
+    expected,
+    Err(rustls::client::VerifierBuilderError::InvalidCrl(
+      CertRevocationListError::ParseError
+    ))
+  ));
+  for prepare in [true, false] {
+    let server = PreparedServerVerifier::builder(crl_roots());
+    let server = if prepare {
+      server
+    } else {
+      server.with_algorithms(crate::verify::SUPPORTED_ALGORITHMS)
+    };
+    let client = PreparedClientVerifier::builder(crl_roots());
+    let client = if prepare {
+      client
+    } else {
+      client.with_algorithms(crate::verify::SUPPORTED_ALGORITHMS)
+    };
+    let server = server.with_crls(malformed.clone()).build().map(|_| ());
+    let client = client.with_crls(malformed.clone()).build().map(|_| ());
+    assert_eq!(format!("{server:?}"), format!("{expected:?}"), "{prepare}");
+    assert_eq!(format!("{client:?}"), format!("{expected:?}"), "{prepare}");
+  }
+}
+
+#[cfg(feature = "ecdsa-p256")]
+#[test]
+fn revocation_configuration_separates_resumption_domains() {
+  use core::hash::Hasher;
+
+  let lists = [crl_fixture!("root.crl"), crl_fixture!("intermediate.crl")];
+  let hash = |builder: crate::verify::PreparedServerVerifierBuilder| {
+    let mut hasher = std::hash::DefaultHasher::new();
+    builder.build().expect("server verifier").hash_config(&mut hasher);
+    hasher.finish()
+  };
+  let listed = hash(configure!(
+    PreparedServerVerifier::builder(crl_roots()),
+    lists,
+    Policy::default()
+  ));
+  assert_eq!(
+    listed,
+    hash(configure!(
+      PreparedServerVerifier::builder(crl_roots()),
+      lists,
+      Policy::default()
+    ))
+  );
+  for other in [
+    PreparedServerVerifier::builder(crl_roots()),
+    configure!(
+      PreparedServerVerifier::builder(crl_roots()),
+      lists[..1],
+      Policy::default()
+    ),
+    configure!(
+      PreparedServerVerifier::builder(crl_roots()),
+      lists,
+      Policy {
+        enforce_expiration: true,
+        ..Policy::default()
+      }
+    ),
+  ] {
+    assert_ne!(hash(other), listed);
+  }
+}
+
+#[cfg(feature = "ecdsa-p256")]
+#[test]
+fn prepared_client_verifier_admits_anonymous_clients_and_sends_chosen_hints() {
+  let provider = super::tls::provider();
+  let roots = || roots(Credential::P256);
+  // Another root's subject, so the hint differs from the default.
+  let hint = crl_roots().subjects().remove(0);
+  let stock = WebPkiClientVerifier::builder(roots(), &provider)
+    .allow_unauthenticated()
+    .clear_root_hint_subjects()
+    .add_root_hint_subjects([hint.clone()])
+    .build()
+    .expect("stock verifier");
+  let prepared = PreparedClientVerifier::builder(roots())
+    .allow_unauthenticated()
+    .clear_root_hint_subjects()
+    .add_root_hint_subjects([hint.clone()])
+    .build()
+    .expect("prepared verifier");
+  assert_eq!(*prepared.root_hint_subjects(), [hint]);
+  assert_eq!(prepared.root_hint_subjects(), stock.root_hint_subjects());
+  assert!(!prepared.client_auth_mandatory());
+  client_chain_authentication(Credential::P256, Arc::new(prepared), None, VALID).expect("anonymous client");
+
+  // By default each root is a hint, and a client must authenticate.
+  let mandatory = PreparedClientVerifier::new(roots()).expect("prepared verifier");
+  let stock = WebPkiClientVerifier::builder(roots(), &provider)
+    .build()
+    .expect("stock verifier");
+  assert_eq!(mandatory.root_hint_subjects(), stock.root_hint_subjects());
+  let expected = client_chain_authentication(Credential::P256, Arc::new(stock), None, VALID);
+  let actual = client_chain_authentication(Credential::P256, Arc::new(mandatory), None, VALID);
+  assert!(actual.is_err());
+  assert_eq!(format!("{actual:?}"), format!("{expected:?}"));
 }

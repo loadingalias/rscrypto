@@ -1,6 +1,6 @@
 #[cfg(feature = "aead")]
 use rscrypto::aead::expert::AeadWithNonce;
-#[cfg(all(feature = "aead", feature = "getrandom"))]
+#[cfg(all(feature = "aead", feature = "os-entropy"))]
 use rscrypto::aead::{RandomSealError, SealError};
 #[cfg(feature = "aead")]
 use rscrypto::{
@@ -16,7 +16,7 @@ fn fixture_cipher() -> ChaCha20Poly1305 {
   ChaCha20Poly1305::new(&ChaCha20Poly1305Key::from_bytes([0x11; ChaCha20Poly1305::KEY_SIZE]))
 }
 
-#[cfg(all(feature = "aead", feature = "getrandom"))]
+#[cfg(all(feature = "aead", feature = "os-entropy"))]
 fn random_nonce_cipher() -> XChaCha20Poly1305 {
   XChaCha20Poly1305::new(&XChaCha20Poly1305Key::from_bytes([0x11; XChaCha20Poly1305::KEY_SIZE]))
 }
@@ -204,7 +204,7 @@ fn gather_append_rejects_an_external_implementation_that_does_not_initialize_its
 }
 
 #[test]
-#[cfg(all(feature = "aead", feature = "getrandom"))]
+#[cfg(all(feature = "aead", feature = "os-entropy"))]
 fn aead_seal_random_issues_fresh_nonces_and_round_trips() {
   let aad = b"header";
   let aead = random_nonce_cipher();
@@ -229,7 +229,7 @@ fn aead_seal_random_issues_fresh_nonces_and_round_trips() {
 }
 
 #[test]
-#[cfg(all(feature = "aead", feature = "getrandom"))]
+#[cfg(all(feature = "aead", feature = "os-entropy"))]
 fn aead_seal_random_in_place_returns_nonce_and_tag_for_open() {
   let aad = b"header";
   let aead = random_nonce_cipher();
@@ -247,7 +247,7 @@ fn aead_seal_random_in_place_returns_nonce_and_tag_for_open() {
 }
 
 #[test]
-#[cfg(all(feature = "aead", feature = "getrandom"))]
+#[cfg(all(feature = "aead", feature = "os-entropy"))]
 fn aead_seal_random_maps_buffer_errors_without_mutating_output() {
   let aead = random_nonce_cipher();
   let mut out = [0xA5; 3];

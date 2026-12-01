@@ -9,10 +9,10 @@ use rscrypto::Mac;
   feature = "ecdsa-p256",
   feature = "ecdsa-p384",
   feature = "ed25519",
-  all(feature = "rsa", feature = "getrandom")
+  all(feature = "rsa", feature = "os-entropy")
 ))]
 use rscrypto::TrySigner;
-#[cfg(all(feature = "rsa", feature = "getrandom"))]
+#[cfg(all(feature = "rsa", feature = "os-entropy"))]
 use rscrypto::TrySignerInto;
 use rscrypto::VerificationError;
 #[cfg(any(feature = "ecdsa-p256", feature = "ecdsa-p384", feature = "ed25519", feature = "rsa"))]
@@ -492,7 +492,7 @@ fn rsa_signature_verifier_requires_a_bound_profile() {
 }
 
 #[test]
-#[cfg(all(feature = "rsa", feature = "getrandom"))]
+#[cfg(all(feature = "rsa", feature = "os-entropy"))]
 fn rsa_signature_signer_shape_is_profile_bound() {
   fn assert_signer<T>()
   where
@@ -602,7 +602,7 @@ fn all_aeads_follow_new_encrypt_decrypt_and_detached_aliases() {
 }
 
 #[test]
-#[cfg(all(feature = "aead", feature = "getrandom", feature = "alloc"))]
+#[cfg(all(feature = "aead", feature = "os-entropy", feature = "alloc"))]
 fn aead_random_to_vec_seals_and_opens() {
   let cipher = XChaCha20Poly1305::new(&XChaCha20Poly1305Key::from_bytes([0x33; XChaCha20Poly1305::KEY_SIZE]));
   let (nonce, sealed) = cipher

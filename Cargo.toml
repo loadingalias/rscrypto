@@ -220,7 +220,8 @@ key-exchange = ["x25519", "p256-ecdh", "p384-ecdh", "ml-kem", "x-wing", "hpke"]
 auth = ["macs", "kdfs", "password-hashing", "signatures", "key-exchange"]
 aead = ["aes-gcm", "aes-gcm-siv", "aes-siv", "chacha20poly1305", "xchacha20poly1305", "aegis256", "ascon-aead"]
 full = ["checksums", "hashes", "auth", "aead", "chacha20-rng"]
-getrandom = ["dep:getrandom"]
+# Operating-system entropy for keys, nonces, salts, seeds, and hedged signatures; adds no dependency.
+os-entropy = []
 # rand_core 0.10 generator traits for ChaCha20Rng; adds no other dependency.
 rand_core = ["chacha20-rng", "dep:rand_core"]
 serde = ["dep:serde"]
@@ -234,7 +235,6 @@ parallel = ["std", "blake3", "argon2", "dep:rayon"]
 portable-only = []
 
 [dependencies]
-getrandom = { version = "0.4.3", optional = true }
 rand_core = { version = "0.10.1", optional = true, default-features = false }
 rayon = { version = "1.12.0", optional = true }
 serde = { version = "1.0.229", optional = true, default-features = false }
@@ -398,15 +398,15 @@ required-features = ["crc32", "sha2", "chacha20poly1305"]
 [[example]]
 name = "argon2id_password_hashing"
 path = "examples/password_hashing.rs"
-required-features = ["argon2", "phc-strings", "getrandom"]
+required-features = ["argon2", "phc-strings", "os-entropy"]
 
 [[example]]
 name = "aead_seal_open"
-required-features = ["alloc", "xchacha20poly1305", "getrandom"]
+required-features = ["alloc", "xchacha20poly1305", "os-entropy"]
 
 [[example]]
 name = "ed25519_sign_verify"
-required-features = ["ed25519", "getrandom"]
+required-features = ["ed25519", "os-entropy"]
 
 [[example]]
 name = "rsa_pss_verify"
@@ -414,27 +414,27 @@ required-features = ["rsa"]
 
 [[example]]
 name = "mldsa_sign_verify"
-required-features = ["ml-dsa", "getrandom"]
+required-features = ["ml-dsa", "os-entropy"]
 
 [[example]]
 name = "slhdsa_update_verify"
-required-features = ["slh-dsa", "getrandom"]
+required-features = ["slh-dsa", "os-entropy"]
 
 [[example]]
 name = "mlkem_encapsulation"
-required-features = ["ml-kem", "getrandom"]
+required-features = ["ml-kem", "os-entropy"]
 
 [[example]]
 name = "x25519_key_agreement"
-required-features = ["x25519", "getrandom"]
+required-features = ["x25519", "os-entropy"]
 
 [[example]]
 name = "p256_ecdh"
-required-features = ["p256-ecdh", "getrandom"]
+required-features = ["p256-ecdh", "os-entropy"]
 
 [[example]]
 name = "p384_ecdh"
-required-features = ["p384-ecdh", "getrandom"]
+required-features = ["p384-ecdh", "os-entropy"]
 
 [[test]]
 name = "websocket_accept_digest"
@@ -542,12 +542,12 @@ required-features = ["rsa"]
 [[bench]]
 name = "rsa_keygen"
 harness = false
-required-features = ["std", "rsa", "getrandom"]
+required-features = ["std", "rsa", "os-entropy"]
 
 [[bench]]
 name = "password_hashing"
 harness = false
-required-features = ["argon2", "scrypt", "phc-strings", "getrandom"]
+required-features = ["argon2", "scrypt", "phc-strings", "os-entropy"]
 
 [[bench]]
 name = "xxh3"

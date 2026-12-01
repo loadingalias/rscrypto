@@ -10,8 +10,8 @@ impl RsaPrivateKey {
   /// Returns [`RsaPrivateOpError`] if entropy is unavailable, the key is too
   /// small for the selected profile, or the post-signing public fault check
   /// fails.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[must_use = "RSA signing failure must be checked; a dropped Result silently discards a failed signature"]
   pub fn sign_pkcs1v15(
     &self,
@@ -32,8 +32,8 @@ impl RsaPrivateKey {
   /// Returns [`RsaPrivateOpError`] if entropy is unavailable, `scratch` was
   /// allocated for a different modulus width, the key is too small for the
   /// selected profile, or the post-signing public fault check fails.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[must_use = "RSA signing failure must be checked; a dropped Result silently discards a failed signature"]
   pub fn sign_pkcs1v15_with_scratch(
     &self,
@@ -181,12 +181,12 @@ impl RsaPublicKey {
   /// Returns [`RsaEncryptionError`] if entropy is unavailable, the message is
   /// too long for this key, `out` has the wrong length, or the RSA public
   /// operation fails.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[must_use = "RSA encryption failure must be checked; a dropped Result silently discards ciphertext"]
   pub fn encrypt_pkcs1v15(&self, message: &[u8], out: &mut [u8]) -> Result<(), RsaEncryptionError> {
     self.encrypt_pkcs1v15_with_random_fill(message, out, |random| {
-      getrandom::fill(random).map_err(|_| RsaEncryptionError::EntropyUnavailable)
+      crate::entropy::fill(random).map_err(|_| RsaEncryptionError::EntropyUnavailable)
     })
   }
 
@@ -199,8 +199,8 @@ impl RsaPublicKey {
   ///
   /// Returns [`RsaEncryptionError`] if entropy is unavailable, lengths are
   /// invalid, the message is too long, or the RSA public operation fails.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[must_use = "RSA encryption failure must be checked; a dropped Result silently discards ciphertext"]
   pub fn encrypt_pkcs1v15_with_scratch(
     &self,
@@ -209,7 +209,7 @@ impl RsaPublicKey {
     scratch: &mut RsaPublicScratch,
   ) -> Result<(), RsaEncryptionError> {
     self.encrypt_pkcs1v15_with_random_fill_and_scratch(message, out, scratch, |random| {
-      getrandom::fill(random).map_err(|_| RsaEncryptionError::EntropyUnavailable)
+      crate::entropy::fill(random).map_err(|_| RsaEncryptionError::EntropyUnavailable)
     })
   }
 

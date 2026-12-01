@@ -81,7 +81,7 @@ if os.path.basename(sys.argv[1]) in ('provenance.py', 'library_harness.py'):
           lockfile = root / path
           lockfile.parent.mkdir(parents=True, exist_ok=True)
           lockfile.touch()
-        (root / "ct.toml").write_text('[equality_evidence.release_binary]\nfeatures = ["std", "full", "parallel", "getrandom"]\n')
+        (root / "ct.toml").write_text('[equality_evidence.release_binary]\nfeatures = ["std", "full", "parallel", "os-entropy"]\n')
         executable(commands / "cargo", f"#!{sys.executable}\n" + '''
 import json, os, sys
 from pathlib import Path

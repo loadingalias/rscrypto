@@ -4,7 +4,7 @@
   feature = "argon2",
   feature = "scrypt",
   feature = "phc-strings",
-  feature = "getrandom"
+  feature = "os-entropy"
 ))]
 
 use core::{

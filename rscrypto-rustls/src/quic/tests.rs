@@ -5,7 +5,7 @@ use rustls::Error;
 use rustls::crypto::cipher::{AeadKey as RustlsAeadKey, Iv};
 use rustls::crypto::tls13::OkmBlock;
 use rustls::crypto::{GetRandomFailed, SecureRandom};
-use rustls::quic::Side;
+use rustls::quic::{Side, Version};
 use std::sync::Mutex;
 
 /// Counts bytes 0, 1, 2, ... across requests, records each request, and fails request `fail_at`.
@@ -65,109 +65,137 @@ fn header_protection(key: &dyn rustls::quic::HeaderProtectionKey, packet: &mut [
 }
 
 #[test]
-fn rfc9001_initial_packets_through_initial_keys_for_each_side() {
+fn rfc9001_rfc9369_initial_packets_through_initial_keys_for_each_version_and_side() {
   let cid = hex("8394c8f03e515708");
-  for (fixture, side, peer, number, length) in [
+  for (version, other, client, server) in [
     (
+      Version::V1,
+      Version::V2,
       include_str!("../../tests/vectors/rfc9001-client.txt"),
-      Side::Client,
-      Side::Server,
-      2,
-      1162,
+      include_str!("../../tests/vectors/rfc9001-server.txt"),
     ),
     (
-      include_str!("../../tests/vectors/rfc9001-server.txt"),
-      Side::Server,
-      Side::Client,
-      1,
-      99,
+      Version::V2,
+      Version::V1,
+      include_str!("../../tests/vectors/rfc9369-client.txt"),
+      include_str!("../../tests/vectors/rfc9369-server.txt"),
     ),
   ] {
-    let vector = fields(fixture);
-    let header = &vector["header"];
-    let offset = header.len().strict_sub(usize::from(header[0] & 3).strict_add(1));
-    let mut plaintext = vector["frame"].clone();
-    plaintext.resize(length, 0);
+    for (fixture, side, peer, number, length) in [
+      (client, Side::Client, Side::Server, 2, 1162),
+      (server, Side::Server, Side::Client, 1, 99),
+    ] {
+      let vector = fields(fixture);
+      let header = &vector["header"];
+      let offset = header.len().strict_sub(usize::from(header[0] & 3).strict_add(1));
+      let mut plaintext = vector["frame"].clone();
+      plaintext.resize(length, 0);
 
-    let local = initial_keys(&cid, side).local;
-    let mut packet = [header.as_slice(), plaintext.as_slice()].concat();
-    let tag = local
-      .packet
-      .encrypt_in_place(number, header, &mut packet[header.len()..], None)
-      .expect("RFC Initial");
-    packet.extend_from_slice(tag.as_ref());
-    header_protection(&*local.header, &mut packet, offset, true);
-    assert_eq!(packet, vector["packet"], "RFC 9001 Appendix A protected packet");
+      let local = initial_keys(version, &cid, side).local;
+      let mut packet = [header.as_slice(), plaintext.as_slice()].concat();
+      let tag = local
+        .packet
+        .encrypt_in_place(number, header, &mut packet[header.len()..], None)
+        .expect("RFC Initial");
+      packet.extend_from_slice(tag.as_ref());
+      header_protection(&*local.header, &mut packet, offset, true);
+      assert_eq!(packet, vector["packet"], "{version:?} Appendix A protected packet");
 
-    // The peer's remote keys open what this side's local keys sealed.
-    let remote = initial_keys(&cid, peer).remote;
-    header_protection(&*remote.header, &mut packet, offset, false);
-    assert_eq!(&packet[..header.len()], header.as_slice());
-    let opened = remote
-      .packet
-      .decrypt_in_place(number, header, &mut packet[header.len()..], None)
-      .expect("peer opens the RFC Initial");
-    assert_eq!(opened, plaintext.as_slice());
-    assert_eq!(remote.packet.confidentiality_limit(), 1 << 23);
-    assert_eq!(remote.packet.integrity_limit(), 1 << 52);
+      // The peer's remote keys open what this side's local keys sealed.
+      let remote = initial_keys(version, &cid, peer).remote;
+      header_protection(&*remote.header, &mut packet, offset, false);
+      assert_eq!(&packet[..header.len()], header.as_slice());
+      let opened = remote
+        .packet
+        .decrypt_in_place(number, header, &mut packet[header.len()..], None)
+        .expect("peer opens the RFC Initial");
+      assert_eq!(opened, plaintext.as_slice());
+      assert_eq!(remote.packet.confidentiality_limit(), 1 << 23);
+      assert_eq!(remote.packet.integrity_limit(), 1 << 52);
 
-    // The same side's remote keys belong to the other direction.
-    let mut packet = vector["packet"].clone();
-    let wrong = initial_keys(&cid, side).remote;
-    header_protection(&*wrong.header, &mut packet, offset, false);
-    assert_ne!(&packet[..header.len()], header.as_slice());
+      // The same side's remote keys belong to the other direction, and the
+      // other version's keys belong to another salt and other labels.
+      for wrong in [
+        initial_keys(version, &cid, side).remote,
+        initial_keys(other, &cid, peer).remote,
+      ] {
+        let mut packet = vector["packet"].clone();
+        header_protection(&*wrong.header, &mut packet, offset, false);
+        assert_ne!(&packet[..header.len()], header.as_slice());
+      }
+    }
   }
 }
 
 #[test]
-fn rfc9001_retry_integrity_and_independent_tags_for_every_connection_id_length() {
+fn rfc9001_rfc9369_retry_integrity_and_independent_tags_for_every_connection_id_length() {
   let cid = hex("8394c8f03e515708");
-  let packet = hex("ff000000010008f067a5502a4262b5746f6b656e04a265ba2eff4d829058fb3f0f2496ba");
-  let split = packet.len().strict_sub(RETRY_INTEGRITY_TAG_LEN);
-  assert_eq!(
-    retry_integrity_tag(&cid, &packet[..split])
-      .expect("8-byte ID")
-      .as_slice(),
-    &packet[split..]
-  );
-  assert!(is_valid_retry(&cid, &packet));
-  for index in 0..packet.len() {
-    let mut corrupted = packet.clone();
-    corrupted[index] ^= 1;
-    assert!(!is_valid_retry(&cid, &corrupted));
-  }
-  assert!(!is_valid_retry(&[0; 8], &packet));
-  assert!(!is_valid_retry(&cid[..7], &packet));
-  for length in 0..RETRY_INTEGRITY_TAG_LEN {
-    assert!(!is_valid_retry(&cid, &packet[..length]));
-  }
-
-  // AWS-LC computes the RFC 9001 section 5.8 tag over the pseudo-packet
-  // independently, with the published key and nonce at packet number zero.
-  let oracle = rustls_aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256
-    .quic
-    .expect("QUIC AEAD")
-    .packet_key(
-      RustlsAeadKey::from(<[u8; 16]>::try_from(hex("be0c690b9f66575a1d766b54e368c84e")).expect("key")),
-      Iv::from(<[u8; 12]>::try_from(hex("461599d35d632bf2239825bb")).expect("nonce")),
+  for (version, other, packet, key, nonce) in [
+    (
+      Version::V1,
+      Version::V2,
+      // RFC 9001, Appendix A.4.
+      "ff000000010008f067a5502a4262b5746f6b656e04a265ba2eff4d829058fb3f0f2496ba",
+      "be0c690b9f66575a1d766b54e368c84e",
+      "461599d35d632bf2239825bb",
+    ),
+    (
+      Version::V2,
+      Version::V1,
+      // RFC 9369, Appendix A.4 and section 3.3.3.
+      "cf6b3343cf0008f067a5502a4262b5746f6b656ec8646ce8bfe33952d955543665dcc7b6",
+      "8fb4b01b56ac48e260fbcbcead7ccc92",
+      "d86969bc2d7c6d9990efb04a",
+    ),
+  ] {
+    let packet = hex(packet);
+    let split = packet.len().strict_sub(RETRY_INTEGRITY_TAG_LEN);
+    assert_eq!(
+      retry_integrity_tag(version, &cid, &packet[..split])
+        .expect("8-byte ID")
+        .as_slice(),
+      &packet[split..]
     );
-  let retry = &packet[..split];
-  for length in 0..=MAX_CONNECTION_ID_LEN {
-    let original: Vec<u8> = (0..length)
-      .map(|byte| u8::try_from(byte).expect("short").wrapping_mul(37))
-      .collect();
-    let pseudo = [&[u8::try_from(length).expect("short")], original.as_slice(), retry].concat();
-    let expected = oracle
-      .encrypt_in_place(0, &pseudo, &mut [], None)
-      .expect("independent tag");
-    let tag = retry_integrity_tag(&original, retry).expect("valid ID length");
-    assert_eq!(tag.as_slice(), expected.as_ref());
-    assert!(is_valid_retry(&original, &[retry, &tag].concat()));
+    assert!(is_valid_retry(version, &cid, &packet));
+    assert!(!is_valid_retry(other, &cid, &packet));
+    for index in 0..packet.len() {
+      let mut corrupted = packet.clone();
+      corrupted[index] ^= 1;
+      assert!(!is_valid_retry(version, &cid, &corrupted));
+    }
+    assert!(!is_valid_retry(version, &[0; 8], &packet));
+    assert!(!is_valid_retry(version, &cid[..7], &packet));
+    for length in 0..RETRY_INTEGRITY_TAG_LEN {
+      assert!(!is_valid_retry(version, &cid, &packet[..length]));
+    }
+
+    // AWS-LC computes the section 5.8 tag over the pseudo-packet
+    // independently, with the published key and nonce at packet number zero.
+    let oracle = rustls_aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256
+      .quic
+      .expect("QUIC AEAD")
+      .packet_key(
+        RustlsAeadKey::from(<[u8; 16]>::try_from(hex(key)).expect("key")),
+        Iv::from(<[u8; 12]>::try_from(hex(nonce)).expect("nonce")),
+      );
+    let retry = &packet[..split];
+    for length in 0..=MAX_CONNECTION_ID_LEN {
+      let original: Vec<u8> = (0..length)
+        .map(|byte| u8::try_from(byte).expect("short").wrapping_mul(37))
+        .collect();
+      let pseudo = [&[u8::try_from(length).expect("short")], original.as_slice(), retry].concat();
+      let expected = oracle
+        .encrypt_in_place(0, &pseudo, &mut [], None)
+        .expect("independent tag");
+      let tag = retry_integrity_tag(version, &original, retry).expect("valid ID length");
+      assert_eq!(tag.as_slice(), expected.as_ref());
+      assert!(is_valid_retry(version, &original, &[retry, &tag].concat()));
+    }
+    let long = [0; MAX_CONNECTION_ID_LEN + 1];
+    assert!(retry_integrity_tag(version, &long, retry).is_none());
+    let tag = retry_integrity_tag(version, &long[..MAX_CONNECTION_ID_LEN], retry).expect("20 bytes");
+    assert!(!is_valid_retry(version, &long, &[retry, &tag].concat()));
   }
-  let long = [0; MAX_CONNECTION_ID_LEN + 1];
-  assert!(retry_integrity_tag(&long, retry).is_none());
-  let tag = retry_integrity_tag(&long[..MAX_CONNECTION_ID_LEN], retry).expect("20 bytes");
-  assert!(!is_valid_retry(&long, &[retry, &tag].concat()));
 }
 
 #[test]

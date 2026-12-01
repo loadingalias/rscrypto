@@ -10,7 +10,7 @@ use alloc::{vec, vec::Vec};
 use core::mem::DropGuard;
 use core::{fmt::Debug, mem::MaybeUninit};
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 use crate::aead::RandomSealError;
 use crate::aead::{AeadBufferError, AeadNonce, OpenError, SealError};
 
@@ -29,7 +29,7 @@ impl SealToken {
 /// An AEAD whose nonce policy permits independent, uniformly random nonces.
 ///
 /// Implement this trait only if the algorithm permits random nonces within its documented per-key limits.
-/// The `getrandom` feature enables the random sealing methods.
+/// The `os-entropy` feature enables the random sealing methods.
 #[diagnostic::on_unimplemented(
   message = "`{Self}` does not support random-nonce sealing",
   note = "Use `ChaCha20Poly1305SealingKey` for ChaCha20-Poly1305 or `XChaCha20Poly1305` for random nonces."
@@ -46,7 +46,7 @@ pub trait RandomNonceAead: Aead {}
 /// # Examples
 ///
 /// ```
-/// # #[cfg(all(feature = "xchacha20poly1305", feature = "getrandom"))]
+/// # #[cfg(all(feature = "xchacha20poly1305", feature = "os-entropy"))]
 /// # {
 /// use rscrypto::{Aead, XChaCha20Poly1305, XChaCha20Poly1305Key};
 ///
@@ -130,8 +130,8 @@ pub trait Aead {
   /// Returns [`RandomSealError`] if the operating-system entropy source fails,
   /// `out.len()` does not match `plaintext.len() + TAG_SIZE`, that addition
   /// overflows, or the input exceeds the algorithm's supported length bound.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[inline]
   fn seal_random(&self, aad: &[u8], plaintext: &[u8], out: &mut [u8]) -> Result<Self::Nonce, RandomSealError>
   where
@@ -153,8 +153,8 @@ pub trait Aead {
   ///
   /// Returns [`RandomSealError`] if nonce generation fails, the output length
   /// exceeds `isize::MAX`, or sealing fails.
-  #[cfg(all(feature = "alloc", feature = "getrandom"))]
-  #[cfg_attr(docsrs, doc(cfg(all(feature = "alloc", feature = "getrandom"))))]
+  #[cfg(all(feature = "alloc", feature = "os-entropy"))]
+  #[cfg_attr(docsrs, doc(cfg(all(feature = "alloc", feature = "os-entropy"))))]
   #[inline]
   fn seal_random_to_vec(&self, aad: &[u8], plaintext: &[u8]) -> Result<(Self::Nonce, Vec<u8>), RandomSealError>
   where
@@ -175,8 +175,8 @@ pub trait Aead {
   ///
   /// Returns [`RandomSealError`] if the operating-system entropy source fails
   /// or the input exceeds the algorithm's supported length bound.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[inline]
   fn seal_random_in_place(&self, aad: &[u8], buffer: &mut [u8]) -> Result<(Self::Nonce, Self::Tag), RandomSealError>
   where
@@ -374,8 +374,8 @@ pub trait AeadGather: Aead {
   /// unsupported, or the output length differs from the plaintext length.
   /// Entropy or input-limit rejection leaves `out` unchanged. A slice-length
   /// mismatch clears `out`, including any ciphertext already written.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[inline]
   fn seal_random_gather<'input>(
     &self,

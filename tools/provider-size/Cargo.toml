@@ -8,10 +8,10 @@ license = "Apache-2.0"
 
 [features]
 # Link `default_provider()` and OS entropy instead of `ClientProvider` over caller entropy.
-default-provider = ["rscrypto-rustls/getrandom"]
+default-provider = ["rscrypto-rustls/os-entropy"]
 
 [dependencies]
-# The provider features that top-secret reaches; `getrandom` stays off.
+# The provider features that top-secret reaches; `os-entropy` stays off.
 rscrypto-rustls = { path = "../../rscrypto-rustls", default-features = false, features = [
   "sha2",
   "hmac",

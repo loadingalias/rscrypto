@@ -372,7 +372,7 @@ def validate_manifest(root: Path, selected_target: str, errors: list[str], warni
     "kind": "library-test",
     "profile": "release",
     "backend": "llvm",
-    "features": ["std", "full", "parallel", "getrandom"],
+    "features": ["std", "full", "parallel", "os-entropy"],
     "default_features": False,
   }
   for field, expected in expected_release_binary.items():

@@ -1,5 +1,5 @@
 use rscrypto_rustls::quic::initial_keys;
-use rustls::quic::Side;
+use rustls::quic::{Side, Version};
 
 /// Apply and remove production header protection with arbitrary sample and
 /// packet-number lengths. A rejected input is left unchanged, and an accepted
@@ -19,7 +19,8 @@ pub(super) fn run(data: &[u8]) {
   let (sample, rest) = rest.split_at(sample_len);
   let pn_len = usize::from(lengths & 7).min(rest.len());
   let pn = &rest[..pn_len];
-  let keys = initial_keys(&[1; 8], Side::Client);
+  let version = if first & 0x40 == 0 { Version::V1 } else { Version::V2 };
+  let keys = initial_keys(version, &[1; 8], Side::Client);
   for key in [&*keys.remote.header, &*keys.local.header] {
     let (mut masked_first, mut masked_pn) = (first, pn.to_vec());
     match key.decrypt_in_place(sample, &mut masked_first, &mut masked_pn) {

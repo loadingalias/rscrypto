@@ -1094,13 +1094,13 @@ macro_rules! impl_mlkem_profile_ops {
       /// # Errors
       ///
       /// Returns [`MlKemError::RandomGenerationFailed`] if the entropy source is unavailable.
-      #[cfg(all(feature = "alloc", feature = "getrandom"))]
-      #[cfg_attr(docsrs, doc(cfg(all(feature = "alloc", feature = "getrandom"))))]
+      #[cfg(all(feature = "alloc", feature = "os-entropy"))]
+      #[cfg_attr(docsrs, doc(cfg(all(feature = "alloc", feature = "os-entropy"))))]
       pub fn try_generate_keypair_in<A: Allocator>(
         alloc: A,
       ) -> Result<($encapsulation_key, Box<$decapsulation_key, A>), MlKemError> {
         Self::generate_keypair_in(
-          |out| getrandom::fill(out).map_err(|_| MlKemError::RandomGenerationFailed),
+          |out| crate::entropy::fill(out).map_err(|_| MlKemError::RandomGenerationFailed),
           alloc,
         )
       }
@@ -1109,25 +1109,25 @@ macro_rules! impl_mlkem_profile_ops {
       /// # Errors
       ///
       /// Returns [`MlKemError::RandomGenerationFailed`] if the entropy source is unavailable.
-      #[cfg(feature = "getrandom")]
-      #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+      #[cfg(feature = "os-entropy")]
+      #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
       #[inline]
       pub fn try_generate_keypair() -> Result<($encapsulation_key, $decapsulation_key), MlKemError> {
-        Self::generate_keypair(|out| getrandom::fill(out).map_err(|_| MlKemError::RandomGenerationFailed))
+        Self::generate_keypair(|out| crate::entropy::fill(out).map_err(|_| MlKemError::RandomGenerationFailed))
       }
 
       #[doc = concat!("Encapsulate to an ", $doc_name, " key with platform entropy.")]
       /// # Errors
       ///
       /// Returns [`MlKemError::RandomGenerationFailed`] if the entropy source is unavailable.
-      #[cfg(feature = "getrandom")]
-      #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+      #[cfg(feature = "os-entropy")]
+      #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
       #[inline]
       pub fn try_encapsulate(
         encapsulation_key: &$encapsulation_key,
       ) -> Result<($ciphertext, $shared_secret), MlKemError> {
         Self::encapsulate(encapsulation_key, |out| {
-          getrandom::fill(out).map_err(|_| MlKemError::RandomGenerationFailed)
+          crate::entropy::fill(out).map_err(|_| MlKemError::RandomGenerationFailed)
         })
       }
 
@@ -1312,10 +1312,10 @@ macro_rules! impl_mlkem_profile_ops {
       }
 
       /// Generate a seed using OS entropy.
-      #[cfg(feature = "getrandom")]
-      #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+      #[cfg(feature = "os-entropy")]
+      #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
       pub fn try_generate() -> Result<Self, MlKemError> {
-        Self::generate(|out| getrandom::fill(out).map_err(|_| MlKemError::RandomGenerationFailed))
+        Self::generate(|out| crate::entropy::fill(out).map_err(|_| MlKemError::RandomGenerationFailed))
       }
 
       /// Expand the seed into its key pair with FIPS 203 ML-KEM.KeyGen_internal.
@@ -1523,7 +1523,7 @@ impl_mlkem_profile_ops!(
   test,
   feature = "full",
   feature = "parallel",
-  feature = "getrandom",
+  feature = "os-entropy",
   any(unix, windows),
   not(miri)
 ))]

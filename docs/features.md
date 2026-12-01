@@ -13,7 +13,7 @@ For `no_std`, disable the default features, then name each primitive you need:
 rscrypto = { version = "0.13", default-features = false, features = ["sha2"] }
 
 # All primitives, with operating-system randomness
-rscrypto = { version = "0.13", features = ["full", "getrandom"] }
+rscrypto = { version = "0.13", features = ["full", "os-entropy"] }
 ```
 
 Umbrella features are convenient, but they make the build larger:
@@ -40,7 +40,7 @@ caller. It reads no operating-system entropy, works without `alloc`, and its
 output stream is a stable function of the seed. `ChaCha20Rng::child` derives a
 generator from the seed, an 8-byte label, and an index, so one recorded root
 seed replays every owner's stream. `ChaCha20Rng::try_generate` seeds it from the
-operating system and also needs `getrandom`. Without `getrandom`,
+operating system and also needs `os-entropy`. Without `os-entropy`,
 `try_generate_with` takes the caller's own operating-system read as its seed
 source. With `rand_core`, it implements the `rand_core` 0.10 generator traits,
 so `rand` and other `rand_core` consumers can use it directly.
@@ -69,7 +69,7 @@ Both are portable Rust and need neither `alloc` nor `std`.
 `SipHash13` and `SipHash24` hash one byte string or act as a `core::hash::Hasher`.
 `SipRandomState` is a `BuildHasher` for `HashMap` and `HashSet` that keys SipHash-1-3.
 Use it for tables whose keys an attacker can choose, such as QUIC connection IDs.
-`try_new_with` takes the key from caller entropy, and `try_new` also needs `getrandom`.
+`try_new_with` takes the key from caller entropy, and `try_new` also needs `os-entropy`.
 A 64-bit SipHash output is neither a collision-resistant hash nor a message authentication tag;
 use HMAC or KMAC to authenticate messages.
 The feature needs neither `alloc` nor `std`.
@@ -84,7 +84,7 @@ Enable it by name.
 | --------------- | ------ |
 | `alloc`         | Enables APIs that own heap memory, including `SecretVec` and `SecretString`. |
 | `std`           | Enables runtime CPU detection and standard-library integration. Enables `alloc`. |
-| `getrandom`     | Enables fallible helpers that get randomness from the operating system, such as keys, nonces, salts, seeds, hedged signatures, ML-KEM and X-Wing encapsulation, and RSA blinding. |
+| `os-entropy`    | Enables `entropy::fill` and the fallible helpers that get randomness from the operating system, such as keys, nonces, salts, seeds, hedged signatures, ML-KEM and X-Wing encapsulation, and RSA blinding. Adds no dependency. Linux and Android need glibc 2.25, musl 1.1.20, or Android API 28. Apple, Windows 10, and WASI preview 1 targets are supported. Another target fails to compile; use the `*_with` constructors there. |
 | `parallel`      | Enables Rayon-based BLAKE3 and Argon2 work. Enables `std`, `blake3`, and `argon2`. |
 | `rand_core`     | Implements `rand_core` 0.10's `TryRng`, `TryCryptoRng`, and `SeedableRng` for `ChaCha20Rng`. Enables `chacha20-rng`, adds only the `rand_core` dependency, and works without `alloc`. `SeedableRng::seed_from_u64` panics, because a 64-bit value is not a 256-bit seed. |
 | `serde`         | Serializes public types. |
@@ -96,10 +96,10 @@ Checksum reports use the production selector for the requested input length. [Ch
 
 With `chacha20poly1305`, move a fresh key into `ChaCha20Poly1305SealingKey::new(key)`.
 Keep one sealing key per sender. Its `seal` methods return a unique 12-byte nonce with each ciphertext.
-They work without `getrandom`. Use a fresh key when migrating from random nonces or restarting a sender.
+They work without `os-entropy`. Use a fresh key when migrating from random nonces or restarting a sender.
 Receivers open messages with `ChaCha20Poly1305`.
 
-For random nonces, use `xchacha20poly1305` with `getrandom`. Both peers must support its 24-byte nonce.
+For random nonces, use `xchacha20poly1305` with `os-entropy`. Both peers must support its 24-byte nonce.
 Generic code that calls `seal_random*` needs the `RandomNonceAead` bound.
 
 The `aes-gcm` and `chacha20poly1305` leaves implement `AeadGather`. It encrypts ordered plaintext
@@ -149,7 +149,7 @@ function that rscrypto compiles, for code that builds with Rust 1.85 and cannot 
 The [BLAKE3 performance matrix](blake3-performance.md) records qualified
 results and the remaining target and workload gaps.
 
-`getrandom` changes how `rscrypto` gets entropy.
+`os-entropy` changes how `rscrypto` gets entropy.
 It does not change which algorithms are available.
 APIs that accept entropy from the caller work without it.
 

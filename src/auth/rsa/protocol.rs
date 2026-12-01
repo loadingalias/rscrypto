@@ -393,8 +393,8 @@ impl RsaPrivateKey {
   /// Returns [`RsaPrivateOpError`] if entropy is unavailable, the key is too
   /// small for the selected profile, or the post-signing public fault check
   /// fails.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[must_use = "RSA signing failure must be checked; a dropped Result silently discards a failed signature"]
   pub fn sign_signature(
     &self,
@@ -402,7 +402,7 @@ impl RsaPrivateKey {
     message: &[u8],
     out: &mut [u8],
   ) -> Result<(), RsaPrivateOpError> {
-    self.sign_signature_with_random_fill(profile, message, out, getrandom::fill)
+    self.sign_signature_with_random_fill(profile, message, out, crate::entropy::fill)
   }
 
   /// Sign a message using a typed RSA signature profile, OS-backed randomness,
@@ -418,8 +418,8 @@ impl RsaPrivateKey {
   /// Returns [`RsaPrivateOpError`] if entropy is unavailable, `scratch` was
   /// allocated for a different modulus width, the key is too small for the
   /// selected profile, or the post-signing public fault check fails.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[must_use = "RSA signing failure must be checked; a dropped Result silently discards a failed signature"]
   pub fn sign_signature_with_scratch(
     &self,
@@ -428,7 +428,7 @@ impl RsaPrivateKey {
     out: &mut [u8],
     scratch: &mut RsaPrivateScratch,
   ) -> Result<(), RsaPrivateOpError> {
-    self.sign_signature_with_random_fill_and_scratch(profile, message, out, scratch, getrandom::fill)
+    self.sign_signature_with_random_fill_and_scratch(profile, message, out, scratch, crate::entropy::fill)
   }
 
   /// Sign using an X.509 signature `AlgorithmIdentifier` DER value.
@@ -442,8 +442,8 @@ impl RsaPrivateKey {
   /// Returns [`RsaPrivateOpError::UnsupportedAlgorithm`] if `der` is malformed
   /// or not an accepted RSA SHA-2 signing algorithm. Other errors match
   /// [`Self::sign_signature`].
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[must_use = "RSA signing failure must be checked; a dropped Result silently discards a failed signature"]
   pub fn sign_x509_signature_algorithm_der(
     &self,
@@ -468,8 +468,8 @@ impl RsaPrivateKey {
   /// Returns [`RsaPrivateOpError::UnsupportedAlgorithm`] if `der` is malformed
   /// or not an accepted RSA SHA-2 signing algorithm. Other errors match
   /// [`Self::sign_signature_with_scratch`].
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[must_use = "RSA signing failure must be checked; a dropped Result silently discards a failed signature"]
   pub fn sign_x509_signature_algorithm_der_with_scratch(
     &self,
@@ -549,8 +549,8 @@ impl RsaPrivateKey {
   /// Returns [`RsaPrivateOpError::UnsupportedAlgorithm`] if `scheme` is not an
   /// accepted TLS 1.3 RSA signing scheme. Other errors match
   /// [`Self::sign_signature`].
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[must_use = "RSA signing failure must be checked; a dropped Result silently discards a failed signature"]
   pub fn sign_tls13_signature_scheme(
     &self,
@@ -558,7 +558,7 @@ impl RsaPrivateKey {
     message: &[u8],
     out: &mut [u8],
   ) -> Result<(), RsaPrivateOpError> {
-    self.sign_tls13_signature_scheme_with_random_fill(scheme, message, out, getrandom::fill)
+    self.sign_tls13_signature_scheme_with_random_fill(scheme, message, out, crate::entropy::fill)
   }
 
   /// Sign a TLS 1.3 `CertificateVerify` message using a parsed signature scheme and caller-owned
@@ -573,8 +573,8 @@ impl RsaPrivateKey {
   /// Returns [`RsaPrivateOpError::UnsupportedAlgorithm`] if `scheme` is not an
   /// accepted TLS 1.3 RSA signing scheme. Other errors match
   /// [`Self::sign_signature_with_scratch`].
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[must_use = "RSA signing failure must be checked; a dropped Result silently discards a failed signature"]
   pub fn sign_tls13_signature_scheme_with_scratch(
     &self,
@@ -583,7 +583,7 @@ impl RsaPrivateKey {
     out: &mut [u8],
     scratch: &mut RsaPrivateScratch,
   ) -> Result<(), RsaPrivateOpError> {
-    self.sign_tls13_signature_scheme_with_random_fill_and_scratch(scheme, message, out, scratch, getrandom::fill)
+    self.sign_tls13_signature_scheme_with_random_fill_and_scratch(scheme, message, out, scratch, crate::entropy::fill)
   }
 
   /// Sign using a TLS certificate signature scheme and caller-provided entropy.
@@ -651,8 +651,8 @@ impl RsaPrivateKey {
   /// Returns [`RsaPrivateOpError::UnsupportedAlgorithm`] if `scheme` is not an
   /// accepted RSA certificate signing scheme. Other errors match
   /// [`Self::sign_signature`].
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[must_use = "RSA signing failure must be checked; a dropped Result silently discards a failed signature"]
   pub fn sign_tls_certificate_signature_scheme(
     &self,
@@ -660,7 +660,7 @@ impl RsaPrivateKey {
     message: &[u8],
     out: &mut [u8],
   ) -> Result<(), RsaPrivateOpError> {
-    self.sign_tls_certificate_signature_scheme_with_random_fill(scheme, message, out, getrandom::fill)
+    self.sign_tls_certificate_signature_scheme_with_random_fill(scheme, message, out, crate::entropy::fill)
   }
 
   /// Sign using a TLS certificate signature scheme ID and caller-owned scratch.
@@ -674,8 +674,8 @@ impl RsaPrivateKey {
   /// Returns [`RsaPrivateOpError::UnsupportedAlgorithm`] if `scheme` is not an
   /// accepted RSA certificate signing scheme. Other errors match
   /// [`Self::sign_signature_with_scratch`].
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[must_use = "RSA signing failure must be checked; a dropped Result silently discards a failed signature"]
   pub fn sign_tls_certificate_signature_scheme_with_scratch(
     &self,
@@ -689,7 +689,7 @@ impl RsaPrivateKey {
       message,
       out,
       scratch,
-      getrandom::fill,
+      crate::entropy::fill,
     )
   }
 
@@ -703,8 +703,8 @@ impl RsaPrivateKey {
   /// Returns [`RsaPrivateOpError::UnsupportedAlgorithm`] if `algorithm` is not
   /// an accepted RSA SHA-2 COSE algorithm. Other errors match
   /// [`Self::sign_signature`].
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[must_use = "RSA signing failure must be checked; a dropped Result silently discards a failed signature"]
   pub fn sign_cose_algorithm_id(
     &self,
@@ -728,8 +728,8 @@ impl RsaPrivateKey {
   /// Returns [`RsaPrivateOpError::UnsupportedAlgorithm`] if `algorithm` is not
   /// an accepted RSA SHA-2 COSE algorithm. Other errors match
   /// [`Self::sign_signature_with_scratch`].
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[must_use = "RSA signing failure must be checked; a dropped Result silently discards a failed signature"]
   pub fn sign_cose_algorithm_id_with_scratch(
     &self,
@@ -781,8 +781,8 @@ impl RsaSignatureSigner<'_> {
   /// Returns [`RsaPrivateOpError`] if entropy is unavailable, the key is too
   /// small for the selected profile, `out` has the wrong length, or the
   /// post-signing public fault check fails.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[inline]
   pub fn try_sign_into(&self, message: &[u8], out: &mut [u8]) -> Result<(), RsaPrivateOpError> {
     self.key.sign_signature(self.profile, message, out)
@@ -794,8 +794,8 @@ impl RsaSignatureSigner<'_> {
   ///
   /// Returns [`RsaPrivateOpError`] if signing fails. The temporary output buffer
   /// is cleared before returning an error.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[inline]
   pub fn try_sign_to_vec(&self, message: &[u8]) -> Result<Vec<u8>, RsaPrivateOpError> {
     <Self as crate::traits::TrySignerInto>::try_sign_to_vec(self, message)
@@ -810,7 +810,7 @@ impl fmt::Debug for RsaSignatureSigner<'_> {
   }
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 impl crate::traits::TrySignerInto for RsaSignatureSigner<'_> {
   type Error = RsaPrivateOpError;
 
@@ -825,7 +825,7 @@ impl crate::traits::TrySignerInto for RsaSignatureSigner<'_> {
   }
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 impl crate::traits::TrySigner for RsaSignatureSigner<'_> {
   type Signature = Vec<u8>;
   type Error = RsaPrivateOpError;

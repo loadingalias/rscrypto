@@ -2,7 +2,7 @@
 use rscrypto::Aead;
 #[cfg(feature = "hmac")]
 use rscrypto::Mac;
-#[cfg(all(feature = "rsa", feature = "getrandom"))]
+#[cfg(all(feature = "rsa", feature = "os-entropy"))]
 use rscrypto::RsaJwtAlgorithm;
 #[cfg(feature = "hashes")]
 use rscrypto::Sha256;
@@ -21,7 +21,7 @@ use rscrypto::aead::{
 };
 #[cfg(feature = "hkdf")]
 use rscrypto::auth::HkdfOutputLengthError;
-#[cfg(all(feature = "rsa", feature = "getrandom"))]
+#[cfg(all(feature = "rsa", feature = "os-entropy"))]
 use rscrypto::auth::rsa::expert::RsaPkcs1v15Decrypt;
 #[cfg(all(feature = "checksums", feature = "alloc"))]
 use rscrypto::checksum::buffered::BufferedCrc32C;
@@ -88,7 +88,7 @@ use rscrypto::{VerificationError, ct};
 #[cfg(feature = "x25519")]
 use rscrypto::{X25519Error, X25519PublicKey, X25519SecretKey, X25519SharedSecret};
 
-#[cfg(all(feature = "rsa", feature = "getrandom"))]
+#[cfg(all(feature = "rsa", feature = "os-entropy"))]
 fn fill_rsa_random_with(byte: u8) -> impl FnMut(&mut [u8]) -> Result<(), RsaEncryptionError> {
   move |out| {
     out.fill(byte);
@@ -96,7 +96,7 @@ fn fill_rsa_random_with(byte: u8) -> impl FnMut(&mut [u8]) -> Result<(), RsaEncr
   }
 }
 
-#[cfg(all(feature = "rsa", feature = "getrandom"))]
+#[cfg(all(feature = "rsa", feature = "os-entropy"))]
 fn fill_rsa_random_from(bytes: &[u8]) -> impl FnMut(&mut [u8]) -> Result<(), RsaEncryptionError> + '_ {
   let mut offset = 0usize;
   move |out| {
@@ -454,7 +454,7 @@ fn root_surface_rsa_exports_compile() {
 }
 
 #[test]
-#[cfg(all(feature = "rsa", feature = "getrandom"))]
+#[cfg(all(feature = "rsa", feature = "os-entropy"))]
 fn root_surface_rsa_generated_key_end_to_end() {
   const X509_SHA256_WITH_RSA_ENCRYPTION: &[u8] = &[
     0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b, 0x05, 0x00,
@@ -764,7 +764,7 @@ fn root_surface_rsa_generated_key_end_to_end() {
 }
 
 #[test]
-#[cfg(all(feature = "rsa", feature = "getrandom"))]
+#[cfg(all(feature = "rsa", feature = "os-entropy"))]
 fn root_surface_rsa_default_generated_key_end_to_end() {
   let key = RsaPrivateKey::generate(3072).expect("the default policy must generate a 3072-bit RSA key");
   assert_eq!(key.public_key().modulus_bits(), 3072);

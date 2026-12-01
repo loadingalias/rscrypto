@@ -240,7 +240,7 @@ pub use xchacha20poly1305::{XChaCha20Poly1305, XChaCha20Poly1305Key, XChaCha20Po
 /// AEAD nonce wrapper behavior shared by the typed nonce sizes.
 ///
 /// Use `ChaCha20Poly1305SealingKey` for ChaCha20-Poly1305 and `NonceCounter` for deterministic AES-GCM streams.
-/// Algorithms that implement [`RandomNonceAead`] also support random sealing with the `getrandom` feature.
+/// Algorithms that implement [`RandomNonceAead`] also support random sealing with the `os-entropy` feature.
 /// Protocols that derive unique nonces can seal through [`expert::AeadWithNonce`].
 pub trait AeadNonce: Copy + Eq + fmt::Debug + AsRef<[u8]> {
   /// Nonce length in bytes.
@@ -254,10 +254,10 @@ pub trait AeadNonce: Copy + Eq + fmt::Debug + AsRef<[u8]> {
   ///
   /// # Errors
   ///
-  /// Returns a getrandom error if the platform entropy source is unavailable.
-  #[cfg(feature = "getrandom")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
-  fn try_random() -> Result<Self, getrandom::Error>;
+  /// Returns [`EntropyError`](crate::EntropyError) if the operating system supplies no entropy.
+  #[cfg(feature = "os-entropy")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
+  fn try_random() -> Result<Self, crate::EntropyError>;
 }
 
 macro_rules! define_nonce_type {
@@ -334,13 +334,13 @@ macro_rules! define_nonce_type {
       ///
       /// # Errors
       ///
-      /// Returns a getrandom error if the platform entropy source is unavailable.
-      #[cfg(feature = "getrandom")]
-      #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+      /// Returns [`EntropyError`](crate::EntropyError) if the operating system supplies no entropy.
+      #[cfg(feature = "os-entropy")]
+      #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
       #[inline]
-      pub fn try_random() -> Result<Self, getrandom::Error> {
+      pub fn try_random() -> Result<Self, crate::EntropyError> {
         let mut bytes = [0u8; $len];
-        getrandom::fill(&mut bytes).map(|()| Self(bytes))
+        crate::entropy::fill(&mut bytes).map(|()| Self(bytes))
       }
     }
 
@@ -354,10 +354,10 @@ macro_rules! define_nonce_type {
         Self(bytes)
       }
 
-      #[cfg(feature = "getrandom")]
-      #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+      #[cfg(feature = "os-entropy")]
+      #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
       #[inline]
-      fn try_random() -> Result<Self, getrandom::Error> {
+      fn try_random() -> Result<Self, crate::EntropyError> {
         $name::try_random()
       }
     }
@@ -468,24 +468,24 @@ impl From<AeadBufferError> for SealError {
 }
 
 /// AEAD sealing failure from OS random nonce generation or encryption.
-#[cfg(feature = "getrandom")]
-#[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+#[cfg(feature = "os-entropy")]
+#[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RandomSealError {
   /// Random nonce generation failed.
-  Random(getrandom::Error),
+  Random(crate::EntropyError),
   /// AEAD sealing itself failed.
   Seal(SealError),
 }
 
-#[cfg(feature = "getrandom")]
-#[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
+#[cfg(feature = "os-entropy")]
+#[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
 impl RandomSealError {
   /// Construct a random-source error.
   #[inline]
   #[must_use]
-  pub const fn random(err: getrandom::Error) -> Self {
+  pub const fn random(err: crate::EntropyError) -> Self {
     Self::Random(err)
   }
 
@@ -497,7 +497,7 @@ impl RandomSealError {
   }
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 impl fmt::Display for RandomSealError {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
@@ -507,7 +507,7 @@ impl fmt::Display for RandomSealError {
   }
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 impl core::error::Error for RandomSealError {
   fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
     match self {
@@ -517,15 +517,15 @@ impl core::error::Error for RandomSealError {
   }
 }
 
-#[cfg(feature = "getrandom")]
-impl From<getrandom::Error> for RandomSealError {
+#[cfg(feature = "os-entropy")]
+impl From<crate::EntropyError> for RandomSealError {
   #[inline]
-  fn from(value: getrandom::Error) -> Self {
+  fn from(value: crate::EntropyError) -> Self {
     Self::Random(value)
   }
 }
 
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 impl From<SealError> for RandomSealError {
   #[inline]
   fn from(value: SealError) -> Self {
@@ -860,7 +860,7 @@ mod tests {
   test,
   feature = "full",
   feature = "parallel",
-  feature = "getrandom",
+  feature = "os-entropy",
   any(unix, windows),
   not(miri)
 ))]

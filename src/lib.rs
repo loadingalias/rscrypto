@@ -4,7 +4,8 @@
 //! password hashing, signatures, key exchange, random generation, and
 //! checksums. Enable one leaf feature for a minimal build (`sha2`, `aes-gcm`,
 //! `ed25519`, anything) or `full` for the entire primitive set. Zero default
-//! dependencies; `getrandom`, `rand_core`, `serde`, and `rayon` are opt-in.
+//! dependencies; `rand_core`, `serde`, and `rayon` are opt-in. `os-entropy` reads
+//! the operating system's entropy with no dependency.
 //!
 //! The portable Rust path is the byte-for-byte authority. SIMD and ASM kernels
 //! are accelerators, differential-tested against the portable path on every
@@ -37,12 +38,12 @@
 #![cfg_attr(
   any(
     feature = "sha2",
-    all(feature = "alloc", feature = "xchacha20poly1305", feature = "getrandom")
+    all(feature = "alloc", feature = "xchacha20poly1305", feature = "os-entropy")
   ),
   doc = "# Quick start"
 )]
 #![cfg_attr(
-  all(feature = "alloc", feature = "xchacha20poly1305", feature = "getrandom"),
+  all(feature = "alloc", feature = "xchacha20poly1305", feature = "os-entropy"),
   doc = r#"
 ## Encrypt a message and read it back
 
@@ -50,7 +51,7 @@ Enable XChaCha20-Poly1305 and operating-system randomness. The default `std` fea
 
 ```toml
 [dependencies]
-rscrypto = { version = "0.13", features = ["xchacha20poly1305", "getrandom"] }
+rscrypto = { version = "0.13", features = ["xchacha20poly1305", "os-entropy"] }
 ```
 
 ```rust
@@ -89,7 +90,7 @@ assert_eq!(h.finalize(), digest);
 "#
 )]
 #![cfg_attr(
-  all(feature = "password-hashing", feature = "getrandom"),
+  all(feature = "password-hashing", feature = "os-entropy"),
   doc = r#"
 # Password Hashing
 
@@ -118,6 +119,7 @@ assert!(
 //! - `aead`: AES-GCM, AES-GCM-SIV, AES-SIV-CMAC, ChaCha20-Poly1305, XChaCha20-Poly1305, AEGIS-256,
 //!   Ascon-AEAD128.
 //! - `chacha20-rng`: the seeded ChaCha20 random generator, `ChaCha20Rng`.
+//! - `os-entropy`: [`entropy::fill`] and the helpers that read operating-system entropy.
 //! - `full`: all public primitive families.
 //!
 //! Leaf features are available for size-conscious builds.
@@ -249,7 +251,7 @@ extern crate alloc;
   test,
   feature = "full",
   feature = "parallel",
-  feature = "getrandom",
+  feature = "os-entropy",
   any(unix, windows),
   not(miri)
 ))]
@@ -258,7 +260,7 @@ extern crate self as rscrypto;
   test,
   feature = "full",
   feature = "parallel",
-  feature = "getrandom",
+  feature = "os-entropy",
   any(unix, windows),
   not(miri)
 ))]
@@ -356,6 +358,8 @@ pub mod aead;
 pub mod auth;
 #[doc(hidden)]
 mod backend;
+#[cfg(feature = "os-entropy")]
+pub mod entropy;
 pub mod platform;
 #[cfg(feature = "chacha20-rng")]
 pub mod rng;
@@ -572,6 +576,8 @@ pub use checksum::{Crc64, Crc64Nvme};
 #[cfg(any(feature = "blake2b", feature = "blake2s"))]
 pub use hashes::crypto::Blake2Error;
 // Hash re-exports.
+#[cfg(feature = "os-entropy")]
+pub use entropy::EntropyError;
 #[cfg(feature = "ascon-hash")]
 pub use hashes::crypto::ascon::AsconCxofCustomizationError;
 #[cfg(feature = "ascon-hash")]
@@ -697,7 +703,7 @@ pub mod prelude {
   };
 }
 
-#[cfg(all(doctest, feature = "full", feature = "getrandom"))]
+#[cfg(all(doctest, feature = "full", feature = "os-entropy"))]
 #[doc = include_str!("../README.md")]
 pub struct ReadmeDoctests;
 
@@ -789,7 +795,7 @@ let _ = core::any::TypeId::of::<RapidHash64>();
 "#]
 pub struct __RootSurfaceAudit;
 
-#[cfg(all(doctest, feature = "full", feature = "getrandom"))]
+#[cfg(all(doctest, feature = "full", feature = "os-entropy"))]
 #[doc(hidden)]
 #[doc = r#"
 ```compile_fail

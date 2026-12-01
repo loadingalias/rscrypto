@@ -100,7 +100,7 @@ pub(crate) fn diag_rsa_private_crt_pair_uses_ifma(key: &RsaPrivateKey, scratch: 
 ///
 /// The production masked inverse draws its inverse mask from OS randomness.
 /// blinding material internally.
-#[cfg(feature = "getrandom")]
+#[cfg(feature = "os-entropy")]
 pub(crate) fn diag_rsa_blinding_factor_inverse(
   key: &RsaPrivateKey,
   factor: &[u8],
@@ -108,7 +108,7 @@ pub(crate) fn diag_rsa_blinding_factor_inverse(
 ) -> Result<(), RsaPrivateOpError> {
   key
     .components
-    .blinding_factor_inverse_with(factor, out, getrandom::fill)
+    .blinding_factor_inverse_with(factor, out, crate::entropy::fill)
 }
 
 /// Derive a blinding-factor inverse with reusable scratch for side-channel diagnostics.

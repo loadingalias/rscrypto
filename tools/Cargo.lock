@@ -871,7 +871,6 @@ dependencies = [
 name = "rscrypto"
 version = "0.13.0"
 dependencies = [
- "getrandom 0.4.3",
  "rayon",
 ]
 
@@ -948,7 +947,6 @@ dependencies = [
 name = "rscrypto-rustls"
 version = "0.1.0"
 dependencies = [
- "getrandom 0.4.3",
  "rscrypto",
  "rustls",
  "rustls-pki-types",

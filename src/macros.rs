@@ -440,7 +440,7 @@ macro_rules! define_aead_key_type {
         Self(*bytes.as_array())
       }
 
-      impl_getrandom!();
+      impl_try_random!();
     }
 
     impl_hex_fmt_secret!($name);

@@ -74,7 +74,7 @@ fn client_provider_offers_the_catalog_and_uses_only_the_caller_source() {
     provider.kx_groups.iter().map(|group| group.name()).collect::<Vec<_>>(),
     expected
   );
-  #[cfg(feature = "getrandom")]
+  #[cfg(feature = "os-entropy")]
   assert_eq!(
     crate::kx_group::ALL_KX_GROUPS
       .iter()

@@ -86,7 +86,7 @@
 //! - SLH-DSA does the same, with pure and HashSLH-DSA keys as distinct types; signatures go
 //!   into caller buffers and verification takes byte slices.
 //! - Key generation uses `try_generate_with(fill)` for caller-owned entropy and `try_generate()` /
-//!   `try_generate_keypair()` when `getrandom` is enabled.
+//!   `try_generate_keypair()` when `os-entropy` is enabled.
 //! - Native generic signing uses `TrySigner`, `TrySignerInto`, and `Verifier`; RSA generic
 //!   signing/verifying goes through profile-bound wrappers.
 //! - Public values use typed `from_bytes` / `to_bytes` / `as_bytes` wrappers.

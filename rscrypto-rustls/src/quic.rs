@@ -1,4 +1,4 @@
-//! QUIC v1 cryptography for any transport (RFC 9000 and RFC 9001).
+//! QUIC v1 and v2 cryptography for any transport (RFC 9000, RFC 9001, and RFC 9369).
 //!
 //! The [`AES_128_GCM`], [`AES_256_GCM`], and [`CHACHA20_POLY1305`] algorithms
 //! supply packet and header protection to rustls's QUIC API. With `aes-gcm`, this
@@ -14,6 +14,10 @@
 //! - [`StatelessResetKey`] derives stateless-reset tokens (RFC 9000, section 10.3).
 //! - [`AddressTokenKey`] seals and opens Retry and NEW_TOKEN address tokens
 //!   (RFC 9000, section 8.1).
+//!
+//! The first three items take the [`Version`](rustls::quic::Version) of the connection. Version 2 has
+//! its own Initial salt, labels, and Retry key (RFC 9369, section 3.3). The other items are the same
+//! for both versions.
 //!
 //! # Entropy
 //!
@@ -34,9 +38,10 @@
 //! checks the tag, and the server opens the token that the client returns.
 //!
 //! ```
-//! # #[cfg(all(feature = "aes-gcm", feature = "hkdf", feature = "getrandom"))]
+//! # #[cfg(all(feature = "aes-gcm", feature = "hkdf", feature = "os-entropy"))]
 //! # {
 //! use rscrypto_rustls::quic::{self, AddressTokenKey, FirstOctet, LoadBalancerConfig, LoadBalancerKey, RotationId};
+//! use rustls::quic::Version;
 //! use rscrypto_rustls::random::SECURE_RANDOM;
 //!
 //! // Server ID 0x2a07, a nonce from this server's counter, and five random bits
@@ -57,9 +62,9 @@
 //! retry.push(9);
 //! retry.extend_from_slice(server_id.as_slice());
 //! retry.extend_from_slice(&token);
-//! let tag = quic::retry_integrity_tag(&original_id, &retry).expect("an 8-byte ID");
+//! let tag = quic::retry_integrity_tag(Version::V1, &original_id, &retry).expect("an 8-byte ID");
 //! retry.extend_from_slice(&tag);
-//! assert!(quic::is_valid_retry(&original_id, &retry));
+//! assert!(quic::is_valid_retry(Version::V1, &original_id, &retry));
 //!
 //! // The client's next Initial echoes the token and addresses the issued ID,
 //! // which any server with this configuration routes back to server 0x2a07.

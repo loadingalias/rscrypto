@@ -32,13 +32,14 @@ All primitives, with operating-system randomness:
 
 ```toml
 [dependencies]
-rscrypto = { version = "0.13", features = ["full", "getrandom"] }
+rscrypto = { version = "0.13", features = ["full", "os-entropy"] }
 ```
 
 The default feature is `std`.
 Set `default-features = false` to remove it.
-Enable `getrandom` only for the APIs that get randomness from the operating system,
+Enable `os-entropy` only for the APIs that get randomness from the operating system,
 such as key generation, nonces, salts, hedged signing, ML-KEM and X-Wing encapsulation, and RSA blinding.
+It reads the operating system directly and adds no dependency.
 The [feature guide](docs/features.md) explains how to select features.
 [`Cargo.toml`](Cargo.toml) defines the exact feature graph.
 
@@ -48,7 +49,7 @@ The [feature guide](docs/features.md) explains how to select features.
 
 ```toml
 [dependencies]
-rscrypto = { version = "0.13", features = ["xchacha20poly1305", "getrandom"] }
+rscrypto = { version = "0.13", features = ["xchacha20poly1305", "os-entropy"] }
 ```
 
 ```rust
@@ -102,7 +103,7 @@ X25519, ML-KEM, password hashing, and backend introspection.
 | Random generation | `ChaCha20Rng` | `chacha20-rng` (included in `full`) |
 
 `ChaCha20Rng` accepts a caller-supplied seed and works without `std` or `alloc`.
-`rand_core` adds generator traits; `getrandom` adds operating-system seeding.
+`rand_core` adds generator traits; `os-entropy` adds operating-system seeding.
 
 Signature and KEM keys import and export standard DER (PKCS #8 and SubjectPublicKeyInfo)
 for ECDSA, Ed25519, RSA, ML-DSA, composite ML-DSA, ML-KEM, and SLH-DSA.
@@ -133,7 +134,7 @@ The `rscrypto-rustls` companion connects these primitives to rustls:
 | Client privacy | [Encrypted Client Hello](rscrypto-rustls/README.md#connect-with-encrypted-client-hello) with X25519, HKDF-SHA256, and AES-128-GCM |
 | Key exchange | X25519MLKEM768 hybrid (preferred), X25519, P-256, P-384; opt-in SecP256r1MLKEM768, SecP384r1MLKEM1024, MLKEM768, MLKEM1024 |
 | Authentication | ECDSA P-256/P-384, Ed25519, RSA; opt-in ML-DSA-44/65/87 (`ml-dsa`) and composite ML-DSA-65 with Ed25519 or ECDSA P-256 at provisional draft codepoints (`mldsa65-ed25519`, `mldsa65-ecdsa-p256`) |
-| QUIC | QUIC v1 packet and header protection through rustls's QUIC API; Initial keys, Retry tags, connection IDs, and reset and address tokens for any transport |
+| QUIC | QUIC v1 and v2 packet and header protection through rustls's QUIC API; Initial keys, Retry tags, connection IDs, and reset and address tokens for any transport |
 
 The provider supports mutual authentication, session resumption, stateless tickets, and caller-supplied entropy.
 rustls owns the TLS protocol and rustls-webpki validates certificate paths. The QUIC transport belongs to the application.
