@@ -1515,6 +1515,34 @@ After `4d619c12`, `ct.toml` adds only the IBM Z and RISC-V waivers above.
 The commits after `50c708b2` change only documentation.
 No Apple Constant-Time run is part of this qualification.
 
+### ML-KEM, X-Wing, and HPKE timing
+
+On 2026-11-30, the Linux x86-64, Linux AArch64, IBM Z, and RISC-V lanes passed at
+`0b6b17a4`. Windows x86-64 and Linux POWER passed at `5db2a5ab`.
+The later revision changes the assembly scanner and its review records.
+The operation code and timing cases are the same in both runs.
+[Linux and RISC-V results](https://github.com/loadingalias/rscrypto/actions/runs/46353114758) and
+[Windows and POWER results](https://github.com/loadingalias/rscrypto/actions/runs/46502833206).
+
+At `53e0aba2`, all 18 selected release-profile timing cases passed on an Apple M1 Pro.
+The compiler was `nightly-2026-10-24`. Each case used 20,000 samples.
+The largest absolute t-statistic was 3.34301. The threshold was 10.
+These cases cover ML-KEM, X-Wing, and HPKE setup with X-Wing.
+The Apple assembly scan still has 53 blocking findings and 39 stale review records.
+The 11 blocking sites that X-Wing HPKE reaches read public CPU capabilities through `sysctlbyname`.
+The full Apple verdict remains open.
+
+The local report is `target/ct/aarch64-apple-darwin/release/ct-report.json`.
+The timing binary and raw samples are under `dudect/runs/run-9fjzmysd/` in the same directory.
+
+### ML-KEM compression proof
+
+The `kem.mlkem768.compression.portable.all` kernel uses the portable quotient code shared by all ML-KEM profiles.
+BINSEC 0.11.1 reports `secure` for every numerator below 2²³ on Linux x86-64 and AArch64 ELF builds.
+Both binaries use a multiply and a shift to calculate the quotient.
+The proof covers control flow and memory addresses in that code.
+Native tests measure instruction timing. The proof of the full decapsulation path remains open.
+
 ## Public decisions and exclusions
 
 Ordinary equality is allowed for public values, such as nonces, encoded public keys,

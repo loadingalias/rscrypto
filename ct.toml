@@ -1978,6 +1978,7 @@ id = "kem.mlkem768.encapsulate"
 primitive = "kem.mlkem768"
 variant = "Encapsulate"
 dudect = ["mlkem768_encapsulate_fixed_vs_random_coins"]
+binsec = ["kem.mlkem768.compression.portable.all"]
 notes = "Encapsulation evidence holds the public encapsulation key fixed and varies only the FIPS encapsulation coins."
 
 [[evidence_unit]]
@@ -1988,6 +1989,7 @@ dudect = [
   "mlkem768_decapsulate_fixed_vs_random_secret_key",
   "mlkem768_decapsulate_rejection_seed_fixed_vs_random",
 ]
+binsec = ["kem.mlkem768.compression.portable.all"]
 notes = "Decapsulation evidence varies the secret PKE key with the embedded public key fixed, and separately covers the implicit-rejection seed path."
 
 [[evidence_unit]]
@@ -5276,7 +5278,7 @@ may_leak = ["input_length", "public_shape_error", "public_rng_failure", "opaque_
 must_not_leak_ref = "common_secret_data"
 required = ["tier_a"]
 binsec = "deferred"
-notes = "ML-KEM-512 is implemented with fixed-work secret arithmetic and implicit rejection across portable and accelerated arithmetic backends. The public matrix seed rho is published in the encapsulation key and drives FIPS rejection sampling, so KeyGen DudeCT evidence fixes rho and varies the secret noise seed sigma. BINSEC proof is deferred because ML-KEM needs smaller leaf proof kernels; release evidence is carried by harness artifacts, backend-equivalence tests, assembly heuristics, object disassembly, and DudeCT."
+notes = "ML-KEM-512 is implemented with fixed-work secret arithmetic and implicit rejection across portable and accelerated arithmetic backends. The public matrix seed rho is published in the encapsulation key and drives FIPS rejection sampling, so KeyGen DudeCT evidence fixes rho and varies the secret noise seed sigma. BINSEC covers the shared portable compression quotient under kem.mlkem768.compression.portable.all. Proofs of the full operations remain deferred."
 [primitive.harness]
 status = "covered"
 symbols = [
@@ -5318,7 +5320,7 @@ may_leak = ["input_length", "public_shape_error", "public_rng_failure", "opaque_
 must_not_leak_ref = "common_secret_data"
 required = ["tier_a"]
 binsec = "deferred"
-notes = "ML-KEM-768 is implemented with fixed-work secret arithmetic and implicit rejection across portable and accelerated arithmetic backends. The public matrix seed rho is published in the encapsulation key and drives FIPS rejection sampling, so KeyGen DudeCT evidence fixes rho and varies the secret noise seed sigma. BINSEC proof is deferred because ML-KEM needs smaller leaf proof kernels; release evidence is carried by harness artifacts, backend-equivalence tests, assembly heuristics, object disassembly, and DudeCT."
+notes = "ML-KEM-768 is implemented with fixed-work secret arithmetic and implicit rejection across portable and accelerated arithmetic backends. The public matrix seed rho is published in the encapsulation key and drives FIPS rejection sampling, so KeyGen DudeCT evidence fixes rho and varies the secret noise seed sigma. BINSEC covers the shared portable compression quotient under kem.mlkem768.compression.portable.all. Proofs of the full operations remain deferred."
 [primitive.harness]
 status = "covered"
 symbols = [
@@ -5360,7 +5362,7 @@ may_leak = ["input_length", "public_shape_error", "public_rng_failure", "opaque_
 must_not_leak_ref = "common_secret_data"
 required = ["tier_a"]
 binsec = "deferred"
-notes = "ML-KEM-1024 is implemented with fixed-work secret arithmetic and implicit rejection across portable and accelerated arithmetic backends. The public matrix seed rho is published in the encapsulation key and drives FIPS rejection sampling, so KeyGen DudeCT evidence fixes rho and varies the secret noise seed sigma. BINSEC proof is deferred because ML-KEM needs smaller leaf proof kernels; release evidence is carried by harness artifacts, backend-equivalence tests, assembly heuristics, object disassembly, and DudeCT."
+notes = "ML-KEM-1024 is implemented with fixed-work secret arithmetic and implicit rejection across portable and accelerated arithmetic backends. The public matrix seed rho is published in the encapsulation key and drives FIPS rejection sampling, so KeyGen DudeCT evidence fixes rho and varies the secret noise seed sigma. BINSEC covers the shared portable compression quotient under kem.mlkem768.compression.portable.all. Proofs of the full operations remain deferred."
 [primitive.harness]
 status = "covered"
 symbols = [
@@ -6570,6 +6572,22 @@ secrets = [{ name = "CT_BINSEC_MLDSA_OPERANDS", kind = "global", bytes = 8 }]
 public = []
 assumptions = []
 notes = "Bounded production portable Montgomery leaf for every operand pair below 2q, shared by all parameter sets. Input normalization covers the complete domain. This is not proof of full transforms, accelerated backends, samplers, preparation, or whole signing; hardware instruction latency remains subject to native timing."
+claim = "ct-intended"
+
+[[binsec_kernel]]
+id = "kem.mlkem768.compression.portable.all"
+primitive = "kem.mlkem768"
+symbol = "ct_binsec_mlkem_compression"
+harness = "lib-test"
+tier = "A"
+required = true
+targets = ["*"]
+rustflags = []
+sse_depth = 20000
+secrets = [{ name = "CT_BINSEC_MLKEM_COMPRESSION", kind = "global", bytes = 4 }]
+public = []
+assumptions = []
+notes = "Analyze the shared portable compression quotient for every numerator below 2^23. The model covers control flow and memory addresses in this leaf. Native timing covers instruction latency."
 claim = "ct-intended"
 
 [[operation]]

@@ -9440,3 +9440,27 @@ mod tests {
   not(miri)
 ))]
 pub(crate) mod ct_tests;
+
+#[cfg(all(test, not(miri), feature = "portable-only"))]
+mod binsec {
+  use core::ptr;
+
+  use super::div_q_compress_u32;
+  use crate::binsec::ct_binsec_done;
+
+  #[unsafe(no_mangle)]
+  #[used]
+  static mut CT_BINSEC_MLKEM_COMPRESSION: u32 = 0;
+
+  #[unsafe(no_mangle)]
+  #[inline(never)]
+  pub(super) extern "C" fn ct_binsec_mlkem_compression() -> ! {
+    let slot = ptr::addr_of_mut!(CT_BINSEC_MLKEM_COMPRESSION);
+    // SAFETY: The slot is initialized and owned by the single-threaded harness.
+    let numerator = (unsafe { ptr::read_volatile(slot) }) & ((1 << 23) - 1);
+    let quotient = div_q_compress_u32(numerator);
+    // SAFETY: The same slot keeps every quotient bit observable.
+    unsafe { ptr::write_volatile(slot, quotient) };
+    ct_binsec_done(0)
+  }
+}

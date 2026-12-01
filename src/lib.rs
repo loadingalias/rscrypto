@@ -279,6 +279,7 @@ mod ct_tests;
     feature = "ecdsa-p384",
     feature = "ed25519",
     feature = "ml-dsa",
+    feature = "ml-kem",
     feature = "p256-ecdh",
     feature = "p384-ecdh",
     feature = "rsa",
