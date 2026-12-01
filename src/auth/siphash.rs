@@ -556,3 +556,37 @@ impl fmt::Debug for SipRandomState {
     f.debug_struct("SipRandomState").finish_non_exhaustive()
   }
 }
+
+#[cfg(all(test, not(miri), feature = "portable-only"))]
+mod binsec {
+  use core::hash::BuildHasher;
+
+  use super::{SipHash24, SipHashKey, SipRandomState};
+  use crate::binsec::{array_from_global, ct_binsec_done};
+
+  #[unsafe(no_mangle)]
+  #[used]
+  static mut CT_BINSEC_SIPHASH_KEY: [u8; 16] = [0; 16];
+
+  /// One whole word and a seven-byte tail.
+  #[unsafe(no_mangle)]
+  #[used]
+  static mut CT_BINSEC_SIPHASH_DATA: [u8; 15] = [0; 15];
+
+  #[unsafe(no_mangle)]
+  #[inline(never)]
+  pub(super) extern "C" fn ct_binsec_siphash() -> ! {
+    // SAFETY: The statics are initialized byte arrays owned by the single-threaded harness.
+    let key = SipHashKey::from_bytes(unsafe { array_from_global(&raw const CT_BINSEC_SIPHASH_KEY) });
+    // SAFETY: As above.
+    let data = unsafe { array_from_global(&raw const CT_BINSEC_SIPHASH_DATA) };
+    let one_shot = SipHash24::hash(&key, &data);
+    let table = SipRandomState::new(key).hash_one(data.as_slice());
+    ct_binsec_done(
+      (one_shot ^ table)
+        .to_le_bytes()
+        .into_iter()
+        .fold(0, |acc, byte| acc ^ byte),
+    )
+  }
+}

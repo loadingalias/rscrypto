@@ -10,6 +10,7 @@ use core::ptr;
   feature = "ascon-aead",
   feature = "chacha20poly1305",
   feature = "rsa",
+  feature = "siphash",
   feature = "slh-dsa",
   feature = "x25519"
 ))]

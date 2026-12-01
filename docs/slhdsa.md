@@ -62,13 +62,14 @@ These checks cover every set unless the row names one.
 
 ## Limits
 
-- **Timing.** `ct.toml` registers two SLH-DSA rows with a best-effort claim. The row
-  `signature.slhdsa.sha2_128s` owns five SHA2-128s operations: key generation by value and with
+- **Timing.** `ct.toml` registers two SLH-DSA rows. The row `signature.slhdsa.sha2_128s` is
+  `ct-intended`. It owns five SHA2-128s operations: key generation by value and with
   `generate_keypair_in`, PKCS #8 import with `from_pkcs8_der_in`, and deterministic and hedged
-  signing. DudeCT cases measure each with a fixed against a random secret key, linked assembly
-  roots reach each, and a BINSEC kernel proves the SHA2 PRF and F leaf. Promotion requires
-  passing timing cases on every required lane and a clean scan of the root assembly on each lane.
-  Raw import, pre-hash signing, and the other 11 parameter sets have no timing case.
+  signing. DudeCT cases measure each with a fixed against a random secret key, and each passed on
+  the six CI timing lanes. Linked assembly roots reach each, and the scan of each root closure is
+  clean on all seven CI targets. A BINSEC kernel proves the SHA2 PRF and F leaf. The row
+  `signature.slhdsa` stays best effort: raw import, pre-hash signing, and the other 11 parameter
+  sets have no timing case.
   [Constant-time evidence](constant-time.md#slh-dsa)
 - **Stack and residue.** No native residue run covers Windows or a set other than SHA2-128s, and no
   stack bound covers a set other than SHA2-128s.

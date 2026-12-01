@@ -1543,6 +1543,74 @@ Both binaries use a multiply and a shift to calculate the quotient.
 The proof covers control flow and memory addresses in that code.
 Native tests measure instruction timing. The proof of the full decapsulation path remains open.
 
+### v0.14 release gate 1, 2026-12-01
+
+The two runs of [ML-KEM, X-Wing, and HPKE timing](#ml-kem-x-wing-and-hpke-timing) supply this evidence.
+Each lane ran every required timing case, and each case passed. The threshold was 10.
+
+| Lane | Cases | RSA cases | SLH-DSA-SHA2-128s cases | Largest absolute t |
+|---|---:|---:|---:|---:|
+| Linux x86-64 | 177 | 16 | 5 | 4.81 |
+| Linux AArch64 GNU | 178 | 16 | 5 | 3.61 |
+| Windows x86-64 | 177 | 16 | 5 | 3.89 |
+| Linux POWER | 173 | 16 | 5 | 3.23 |
+| Linux IBM Z | 178 | 16 | 5 | 3.40 |
+| Linux RISC-V, two shards | 178 | 16 | 5 | 3.88 |
+
+These results close the open timing evidence of
+[HMAC verification and RSA qualification after v0.13](#hmac-verification-and-rsa-qualification-after-v013).
+The full and truncated public HMAC-SHA256 verification cases passed on Linux x86-64, Linux AArch64, and Windows.
+BINSEC 0.11.1 ran every kernel that `ct.toml` assigns to each GNU lane: 53 on x86-64 and 53 on AArch64.
+Each kernel reported `secure`. They include both PBKDF2 drivers and the x86-64 AVX2 and IFMA Ed25519
+basepoint selectors.
+
+**RSA on RISC-V.** The physical report at `0b6b17a4` keeps the seven branches of the earlier review:
+
+- Four select branches keep their offsets and their public waivers: `decode_pkcs1v15_implicit_rejection +0x1aa`,
+  `decode_pkcs1v15_with_implicit_rejection +0x21e`, SHA-256 `encode_pss_with_mask +0x1fa`, and
+  `implicit_rejection_prf +0x128`.
+- The alignment branch `decode_pkcs1v15_with_implicit_rejection +0x1a2` is unchanged. It is an ordinary
+  conditional branch.
+- `decrypt_pkcs1v15_with_blinding_factor_and_scratch` now has three inlined copies of the output clear,
+  at `+0x3a`, `+0x1d6`, and `+0x272`, in place of `+0x218` and `+0x2fe`.
+  Each copy compares the output length with the bytes to the next 8-byte boundary of the output address.
+  These are ordinary conditional branches.
+
+**ML-KEM hash check.** The `ct_entry_owner_eq_{1632,2400,3168}` roots import their keys, so they run the
+FIPS 203 hash check. On each lane, the check compares the SHA3-256 hash of the embedded `ek` with the
+stored `H(ek)` at `dk[768k + 32..]`. Both values are public. The machine code has three forms:
+
+- Linux x86-64, Windows, and RISC-V: four 64-bit compares, each with an early exit.
+  LLVM sees through `ct::public_len_eq(..).into_mask() == 0xff` and stops at the first word that differs.
+- Linux POWER and IBM Z: vector compares, then one branch on the whole result.
+- Linux AArch64 GNU and musl: `cmeq` and `csinv` write the result without a branch.
+  The code branches on it only after `msr DIT, #0`.
+
+The PKCS #8 import of an expanded key compares two shared secrets with the same expression
+(`check_decapsulation_key_pair`). No linked root reaches that check.
+
+**Promotion scans.** The current scanner read the retained artifacts of each lane with
+`mac.poly1305_authenticate`, `keyed_hash.siphash`, and `signature.slhdsa.sha2_128s` set to `ct-intended`.
+Linux AArch64 GNU and musl and Linux POWER had no new finding. On the other lanes, the closures reached
+only reviewed public conditions:
+
+- Linux x86-64 and Windows: the ten CPUID decoder branches and the hybrid-model test of `detect_uncached`
+  (Poly1305 and SLH-DSA).
+- Linux IBM Z and RISC-V: the SHA-256 kernel selection in its `OnceCache` initializer (SLH-DSA).
+- Linux RISC-V: the SHA-256 `update_with_fn` buffering bound (SLH-DSA).
+- Linux IBM Z: the MGF1-SHA-256 output bound (SLH-DSA).
+
+Each such waiver now names `signature.slhdsa.sha2_128s`, and its slice is unchanged.
+Poly1305 takes the two x86-64 groups when it becomes `ct-intended`.
+With these waivers, the scanner reports no needs-fix, stale, or unclassified finding on any lane.
+`signature.slhdsa.sha2_128s` is `ct-intended`. Its BINSEC kernel passed on both GNU lanes.
+
+The tier A profile requires BINSEC evidence where it is practical.
+Poly1305 and SipHash had no kernel of their own. `mac.poly1305_authenticate.block_portable.all` analyzes the
+portable block function that the standalone engine runs. `keyed_hash.siphash.portable.all` analyzes both
+SipHash hashers with a secret key. The two rows stay best effort until a Constant-Time run reports both
+kernels `secure`.
+
 ## Public decisions and exclusions
 
 Ordinary equality is allowed for public values, such as nonces, encoded public keys,
@@ -1562,9 +1630,9 @@ Authentication failures stay opaque, also when their inputs are public.
 
 ### Best-effort rows
 
-`ct.toml` registers eleven primitives with `claim = "best-effort"`.
-The owner signed off ten of them for v0.13 on 2026-11-20, in three groups.
-`signature.slhdsa.sha2_128s` split from `signature.slhdsa` on 2026-11-28.
+`ct.toml` registers ten primitives with `claim = "best-effort"`.
+The owner signed off these ten for v0.13 on 2026-11-20, in three groups.
+`signature.slhdsa.sha2_128s` split from `signature.slhdsa` on 2026-11-28 and became `ct-intended` on 2026-12-01.
 
 - **Variable time by specification.** These rows stay best effort.
   `password.argon2d_argon2id` and `password.scrypt` use password-derived memory access.
@@ -1574,8 +1642,9 @@ The owner signed off ten of them for v0.13 on 2026-11-20, in three groups.
   `secret_wrappers.exposure_and_display` covers the shape of the wrapper API, not arithmetic.
 - **Constant time by construction, with the claim waiting for evidence.**
   `mac.poly1305_authenticate` and `keyed_hash.siphash` have required native DudeCT cases.
-  `signature.slhdsa.sha2_128s` has DudeCT cases, linked roots, and a BINSEC leaf kernel for five SHA2-128s calls.
-  Each row becomes `ct-intended` when its cases pass on every lane and the assembly scan of its roots is clean.
+  Their cases pass on every lane, and the closure scans of their roots are clean (see
+  [v0.14 release gate 1](#v014-release-gate-1-2026-12-01)).
+  Each row becomes `ct-intended` when its BINSEC kernel also reports `secure` in a Constant-Time run.
   `signature.slhdsa` covers the other SLH-DSA calls and sets, which have no case or root.
 
 ### P-256 ECDH
@@ -1895,7 +1964,8 @@ Standard ML-DSA signing has variable retries, so composite signing has no whole-
 
 ### SLH-DSA
 
-`ct.toml` registers two SLH-DSA rows, both best effort.
+`ct.toml` registers two SLH-DSA rows. `signature.slhdsa.sha2_128s` is `ct-intended`, and
+`signature.slhdsa` is best effort.
 `signature.slhdsa.sha2_128s` owns five SLH-DSA-SHA2-128s calls, the calls of the rsauthnz custody
 code and the via trust roots. `signature.slhdsa` covers the other calls and the other 11 sets.
 
@@ -1909,7 +1979,7 @@ The digest selects the revealed leaves and chain lengths, and it depends on the 
 A random message or random `addrnd` in both classes gives that public work one distribution.
 
 Five linked roots, `ct_entry_slhdsa_sha2_128s_*`, reach the same calls. Each signing root imports
-its key first. While the claim is best effort, the asm scan reads only the root bodies.
+its key first. The asm scan walks the closure of each root.
 The BINSEC kernel `ct_binsec_slhdsa_sha2_prf_f` proves the portable SHA2 suite where a secret
 first enters SHA-256: one WOTS+ PRF over SK.seed, then one F step. Whole operations take 287,000
 to 2.2 million SHA-256 compressions, which is beyond the proof budget.
@@ -1925,8 +1995,8 @@ The 12 register-indexed accesses of the SLH-DSA functions use public positions: 
 the SHA-256 block, the digit cursor of `base_2b`, the depth of the tree-hash stack, and DER offsets.
 The PK.root check compiles to `eor`, `orr`, and a branchless `csinv`. `msr DIT` brackets each call.
 
-Promotion to `ct-intended` requires the five cases to pass on every required lane, and the same
-closure scan to be clean on the artifacts of each lane.
+The row became `ct-intended` on 2026-12-01. The five cases passed on the six CI timing lanes, and the
+closure scan was clean on all seven CI targets. See [v0.14 release gate 1](#v014-release-gate-1-2026-12-01).
 
 ## Native evidence by platform
 
