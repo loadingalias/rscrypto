@@ -110,7 +110,7 @@ fn composite_connections(c: &mut Criterion) {
         let mode = if resumed { "resumed" } else { "full" };
         connection(
           c,
-          &format!("tls13/composite-handshake/{credential}/{group}/AES128-GCM-SHA256/{mode}"),
+          &format!("tls13/composite/{credential}/{group}/AES128-GCM-SHA256/{mode}"),
           Profile {
             credential,
             group,

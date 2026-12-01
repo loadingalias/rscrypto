@@ -419,6 +419,14 @@ sys.exit(64)
     self.assertIn('earlier successful output', log.read_text())
     self.assertIn('failed stderr: \ufffd', log.read_text())
 
+  def test_discovery_rejects_truncated_case_ids(self):
+    # Criterion lists an id longer than 100 bytes as its first 100 bytes and "...".
+    truncated = 'slhdsa-sha2-128s/sign/' + 'x' * 78 + '...'
+    result = self.bench('slhdsa-sha2-128s', '--list', EXTRA_CASE=truncated)
+    self.assertNotEqual(result.returncode, 0)
+    self.assertIn(f'Criterion truncated a benchmark id over 100 bytes: {truncated}', result.stderr)
+    self.assertFalse(self.runs())
+
   def test_discovery_surfaces_failed_command_diagnostics(self):
     for env, code, diagnostic in (
       ({'FAIL_BUILD': '1'}, 8, 'fixture compiler detail: rejected benchmark source'),

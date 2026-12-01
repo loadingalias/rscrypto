@@ -167,6 +167,9 @@ def discover(artifact: dict, pattern: str, log: Path, env: dict) -> list[str]:
   cases = [line.removesuffix(": benchmark") for line in listing.splitlines() if line.endswith(": benchmark")]
   if len(cases) != len(set(cases)):
     raise ValueError("ambiguous duplicate case identities")
+  # Criterion lists an id longer than 100 bytes as its first 100 bytes and "...", which no filter matches.
+  if truncated := [case for case in cases if len(case.encode()) > 100]:
+    raise ValueError(f"Criterion truncated a benchmark id over 100 bytes: {truncated[0]}")
   unchanged(artifact)
   return cases
 
