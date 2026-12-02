@@ -118,14 +118,9 @@ fn compute_block_scalar_reduction(
 
 #[inline]
 fn current_caps() -> Caps {
-  #[cfg(feature = "std")]
-  {
-    crate::platform::caps()
-  }
-
-  #[cfg(not(feature = "std"))]
-  {
-    crate::platform::caps_static()
+  cfg_select! {
+    feature = "std" => crate::platform::caps(),
+    _ => crate::platform::caps_static(),
   }
 }
 
