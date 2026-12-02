@@ -233,55 +233,17 @@ impl Arch {
   #[inline]
   #[must_use]
   pub const fn current() -> Self {
-    #[cfg(target_arch = "x86_64")]
-    {
-      Self::X86_64
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-      Self::Aarch64
-    }
-    #[cfg(target_arch = "arm")]
-    {
-      Self::Arm
-    }
-    #[cfg(target_arch = "riscv64")]
-    {
-      Self::Riscv64
-    }
-    #[cfg(target_arch = "riscv32")]
-    {
-      Self::Riscv32
-    }
-    #[cfg(target_arch = "powerpc64")]
-    {
-      Self::Power
-    }
-    #[cfg(target_arch = "s390x")]
-    {
-      Self::S390x
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-      Self::Wasm32
-    }
-    #[cfg(target_arch = "wasm64")]
-    {
-      Self::Wasm64
-    }
-    #[cfg(not(any(
-      target_arch = "x86_64",
-      target_arch = "aarch64",
-      target_arch = "arm",
-      target_arch = "riscv64",
-      target_arch = "riscv32",
-      target_arch = "powerpc64",
-      target_arch = "s390x",
-      target_arch = "wasm32",
-      target_arch = "wasm64"
-    )))]
-    {
-      Self::Other
+    cfg_select! {
+      target_arch = "x86_64" => Self::X86_64,
+      target_arch = "aarch64" => Self::Aarch64,
+      target_arch = "arm" => Self::Arm,
+      target_arch = "riscv64" => Self::Riscv64,
+      target_arch = "riscv32" => Self::Riscv32,
+      target_arch = "powerpc64" => Self::Power,
+      target_arch = "s390x" => Self::S390x,
+      target_arch = "wasm32" => Self::Wasm32,
+      target_arch = "wasm64" => Self::Wasm64,
+      _ => Self::Other,
     }
   }
 
@@ -1186,55 +1148,17 @@ mod tests {
   #[test]
   fn test_arch_current() {
     let expected = {
-      #[cfg(target_arch = "x86_64")]
-      {
-        Arch::X86_64
-      }
-      #[cfg(target_arch = "aarch64")]
-      {
-        Arch::Aarch64
-      }
-      #[cfg(target_arch = "arm")]
-      {
-        Arch::Arm
-      }
-      #[cfg(target_arch = "riscv64")]
-      {
-        Arch::Riscv64
-      }
-      #[cfg(target_arch = "riscv32")]
-      {
-        Arch::Riscv32
-      }
-      #[cfg(target_arch = "powerpc64")]
-      {
-        Arch::Power
-      }
-      #[cfg(target_arch = "s390x")]
-      {
-        Arch::S390x
-      }
-      #[cfg(target_arch = "wasm32")]
-      {
-        Arch::Wasm32
-      }
-      #[cfg(target_arch = "wasm64")]
-      {
-        Arch::Wasm64
-      }
-      #[cfg(not(any(
-        target_arch = "x86_64",
-        target_arch = "aarch64",
-        target_arch = "arm",
-        target_arch = "riscv64",
-        target_arch = "riscv32",
-        target_arch = "powerpc64",
-        target_arch = "s390x",
-        target_arch = "wasm32",
-        target_arch = "wasm64"
-      )))]
-      {
-        Arch::Other
+      cfg_select! {
+        target_arch = "x86_64" => Arch::X86_64,
+        target_arch = "aarch64" => Arch::Aarch64,
+        target_arch = "arm" => Arch::Arm,
+        target_arch = "riscv64" => Arch::Riscv64,
+        target_arch = "riscv32" => Arch::Riscv32,
+        target_arch = "powerpc64" => Arch::Power,
+        target_arch = "s390x" => Arch::S390x,
+        target_arch = "wasm32" => Arch::Wasm32,
+        target_arch = "wasm64" => Arch::Wasm64,
+        _ => Arch::Other,
       }
     };
 
