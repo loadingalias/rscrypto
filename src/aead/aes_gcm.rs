@@ -78,15 +78,13 @@ impl<K: AesKey> Gcm<K> {
     let h_polyval = ghash::h_to_polyval(&h);
     ct::zeroize(&mut h);
     // One chain of powers feeds every window table; each table is a reversed prefix.
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    let powers = polyval::X86GcmPowers::new(h_polyval);
-    #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
-    let powers = polyval::precompute_powers_chained::<16>(h_polyval);
-    #[cfg(not(any(
-      all(target_arch = "x86_64", target_feature = "sse2"),
-      all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))
-    )))]
-    let powers = polyval::precompute_powers_chained::<8>(h_polyval);
+    let powers = cfg_select! {
+      all(target_arch = "x86_64", target_feature = "sse2") => polyval::X86GcmPowers::new(h_polyval),
+      all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")) => {
+        polyval::precompute_powers_chained::<16>(h_polyval)
+      }
+      _ => polyval::precompute_powers_chained::<8>(h_polyval),
+    };
     #[cfg(not(any(
       all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
       all(target_arch = "x86_64", target_feature = "sse2")
@@ -128,20 +126,12 @@ impl<K: AesKey> Gcm<K> {
   // The smaller GHASH windows are suffixes of the 16-power authority on these targets.
   #[inline]
   fn h_powers_4(&self) -> &[u128; 4] {
-    #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
-    {
-      &self.h_powers_rev_16.as_chunks::<4>().0[3]
-    }
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    {
-      self.powers.window::<4>()
-    }
-    #[cfg(not(any(
-      all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
-      all(target_arch = "x86_64", target_feature = "sse2")
-    )))]
-    {
-      &self.h_powers_rev
+    cfg_select! {
+      all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")) => {
+        &self.h_powers_rev_16.as_chunks::<4>().0[3]
+      }
+      all(target_arch = "x86_64", target_feature = "sse2") => self.powers.window::<4>(),
+      _ => &self.h_powers_rev,
     }
   }
 
@@ -1063,21 +1053,19 @@ impl<K: AesKey> Gcm<K> {
 // The context stores the expanded key and the GHASH key powers, which are secret.
 impl<K> Drop for Gcm<K> {
   fn drop(&mut self) {
-    #[cfg(not(any(
-      all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
-      all(target_arch = "x86_64", target_feature = "sse2")
-    )))]
-    {
-      ct::zeroize_words(&mut self.h_powers_rev);
-      ct::zeroize_words(&mut self.h_powers_rev_8);
+    cfg_select! {
+      all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")) => {
+        ct::zeroize_words(&mut self.h_powers_rev_16);
+        ct::zeroize_words(&mut self.h_powers_rev_16_pair);
+      }
+      all(target_arch = "x86_64", target_feature = "sse2") => {
+        self.powers.clear();
+      }
+      _ => {
+        ct::zeroize_words(&mut self.h_powers_rev);
+        ct::zeroize_words(&mut self.h_powers_rev_8);
+      }
     }
-    #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
-    {
-      ct::zeroize_words(&mut self.h_powers_rev_16);
-      ct::zeroize_words(&mut self.h_powers_rev_16_pair);
-    }
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    self.powers.clear();
     // The key schedule's own Drop clears `ek`.
   }
 }
