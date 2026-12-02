@@ -411,16 +411,19 @@ pub(crate) fn zeroize_words_no_fence<T: WordZero>(words: &mut [T]) {
 #[cfg(feature = "blake3")]
 #[inline(always)]
 pub(crate) fn zeroize_fence() {
-  #[cfg(target_arch = "powerpc64")]
-  // SAFETY: the empty template has no operands, instructions, registers, stack
-  // use, or unwind path. Omitting `nomem` gives it the compiler memory clobber
-  // required here; the empty template deliberately emits no hardware fence.
-  unsafe {
-    core::arch::asm!("", options(nostack, preserves_flags));
+  cfg_select! {
+    target_arch = "powerpc64" => {{
+      // SAFETY: the empty template has no operands, instructions, registers, stack
+      // use, or unwind path. Omitting `nomem` gives it the compiler memory clobber
+      // required here; the empty template deliberately emits no hardware fence.
+      unsafe {
+        core::arch::asm!("", options(nostack, preserves_flags));
+      }
+    }}
+    _ => {
+      core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    }
   }
-
-  #[cfg(not(target_arch = "powerpc64"))]
-  core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
 }
 
 /// Volatile-zero a slice of `WordZero` integers and emit a compiler fence.
@@ -504,54 +507,60 @@ impl DataIndependentTiming {
   /// `msr DIT, #1`, and its result is complete before `msr DIT, #0`.
   #[inline(always)]
   fn barrier<T>(value: &mut T) {
-    #[cfg(all(target_arch = "aarch64", not(miri)))]
-    // SAFETY: The template is a comment, so the block executes no instruction. It leaves `*value`,
-    // the stack, and the flags unchanged. The pointer comes from a live `&mut T`.
-    unsafe {
-      core::arch::asm!("/* {0} */", in(reg) core::ptr::from_mut(value), options(nostack, preserves_flags));
+    cfg_select! {
+      all(target_arch = "aarch64", not(miri)) => {{
+        // SAFETY: The template is a comment, so the block executes no instruction. It leaves `*value`,
+        // the stack, and the flags unchanged. The pointer comes from a live `&mut T`.
+        unsafe {
+          core::arch::asm!("/* {0} */", in(reg) core::ptr::from_mut(value), options(nostack, preserves_flags));
+        }
+      }}
+      _ => {
+        let _ = value;
+      }
     }
-    #[cfg(not(all(target_arch = "aarch64", not(miri))))]
-    let _ = value;
   }
 
   /// Clear the stack slot that [`Self::barrier`] gave a result, after the result moved out.
   #[inline(always)]
   fn clear<T>(slot: &mut core::mem::MaybeUninit<T>) {
-    #[cfg(all(target_arch = "aarch64", not(miri)))]
-    // SAFETY: the slot spans `size_of::<T>()` exclusively borrowed bytes, and
-    // `MaybeUninit<u8>` has no validity requirement.
-    zeroize_uninit(unsafe {
-      core::slice::from_raw_parts_mut(core::ptr::from_mut(slot).cast(), core::mem::size_of::<T>())
-    });
-    #[cfg(not(all(target_arch = "aarch64", not(miri))))]
-    let _ = slot;
+    cfg_select! {
+      all(target_arch = "aarch64", not(miri)) => {
+        // SAFETY: the slot spans `size_of::<T>()` exclusively borrowed bytes, and
+        // `MaybeUninit<u8>` has no validity requirement.
+        zeroize_uninit(unsafe {
+          core::slice::from_raw_parts_mut(core::ptr::from_mut(slot).cast(), core::mem::size_of::<T>())
+        });
+      }
+      _ => {
+        let _ = slot;
+      }
+    }
   }
 
   /// Set `PSTATE.DIT` where `FEAT_DIT` exists; a no-op elsewhere.
   #[inline]
   fn enter() -> Self {
-    #[cfg(all(target_arch = "aarch64", not(miri)))]
-    {
-      let Some(previous) = Self::state_if_supported() else {
-        return Self {
-          restore_disabled: false,
+    cfg_select! {
+      all(target_arch = "aarch64", not(miri)) => {{
+        let Some(previous) = Self::state_if_supported() else {
+          return Self {
+            restore_disabled: false,
+          };
         };
-      };
-      let restore_disabled = previous == 0;
-      if restore_disabled {
-        // SAFETY: `state_if_supported` established FEAT_DIT. `.inst 0xd503415f`
-        // encodes `msr DIT, #1`; it has no register operands. MSR DIT is available
-        // at EL0, writes only PSTATE.DIT, and `Drop` restores the prior disabled
-        // state on every normal or unwinding exit.
-        unsafe {
-          core::arch::asm!(".inst 0xd503415f", options(nostack, preserves_flags));
+        let restore_disabled = previous == 0;
+        if restore_disabled {
+          // SAFETY: `state_if_supported` established FEAT_DIT. `.inst 0xd503415f`
+          // encodes `msr DIT, #1`; it has no register operands. MSR DIT is available
+          // at EL0, writes only PSTATE.DIT, and `Drop` restores the prior disabled
+          // state on every normal or unwinding exit.
+          unsafe {
+            core::arch::asm!(".inst 0xd503415f", options(nostack, preserves_flags));
+          }
         }
-      }
-      Self { restore_disabled }
-    }
-    #[cfg(not(all(target_arch = "aarch64", not(miri))))]
-    {
-      Self {}
+        Self { restore_disabled }
+      }}
+      _ => Self {},
     }
   }
 
