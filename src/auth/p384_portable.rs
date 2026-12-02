@@ -332,43 +332,27 @@ impl FieldElement {
 
   #[inline(always)]
   fn add(self, rhs: Self) -> Self {
-    #[cfg(all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)))]
-    {
-      Self(Uint(aarch64::add_mod(self.0.0, rhs.0.0)))
-    }
-
-    #[cfg(all(target_arch = "x86_64", not(feature = "portable-only"), not(miri)))]
-    {
-      Self(Uint(x86_64::add_mod(self.0.0, &rhs.0.0)))
-    }
-
-    #[cfg(not(any(
-      all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)),
-      all(target_arch = "x86_64", not(feature = "portable-only"), not(miri))
-    )))]
-    {
-      Self(self.0.add_mod(rhs.0))
+    cfg_select! {
+      all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)) => {
+        Self(Uint(aarch64::add_mod(self.0.0, rhs.0.0)))
+      }
+      all(target_arch = "x86_64", not(feature = "portable-only"), not(miri)) => {
+        Self(Uint(x86_64::add_mod(self.0.0, &rhs.0.0)))
+      }
+      _ => Self(self.0.add_mod(rhs.0)),
     }
   }
 
   #[inline(always)]
   fn sub(self, rhs: Self) -> Self {
-    #[cfg(all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)))]
-    {
-      Self(Uint(aarch64::sub_mod(self.0.0, rhs.0.0)))
-    }
-
-    #[cfg(all(target_arch = "x86_64", not(feature = "portable-only"), not(miri)))]
-    {
-      Self(Uint(x86_64::sub_mod(self.0.0, &rhs.0.0)))
-    }
-
-    #[cfg(not(any(
-      all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)),
-      all(target_arch = "x86_64", not(feature = "portable-only"), not(miri))
-    )))]
-    {
-      Self(self.0.sub_mod(rhs.0))
+    cfg_select! {
+      all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)) => {
+        Self(Uint(aarch64::sub_mod(self.0.0, rhs.0.0)))
+      }
+      all(target_arch = "x86_64", not(feature = "portable-only"), not(miri)) => {
+        Self(Uint(x86_64::sub_mod(self.0.0, &rhs.0.0)))
+      }
+      _ => Self(self.0.sub_mod(rhs.0)),
     }
   }
 
@@ -1231,26 +1215,18 @@ fn square_wide<T: Copy>(
 
 #[inline(always)]
 fn montgomery_mul(left: Uint, right: Uint) -> Uint {
-  #[cfg(all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)))]
-  {
-    Uint(aarch64::montgomery_mul(left.0, right.0))
-  }
-
-  #[cfg(all(target_arch = "x86_64", not(feature = "portable-only"), not(miri)))]
-  {
-    if has_bmi2_adx() {
-      // SAFETY: `has_bmi2_adx` confirmed BMI2 and ADX on this CPU.
-      return Uint(unsafe { x86_64::montgomery_mul_bmi2_adx(&left.0, &right.0) });
+  cfg_select! {
+    all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)) => {
+      Uint(aarch64::montgomery_mul(left.0, right.0))
     }
-    montgomery_mul_portable(left, right)
-  }
-
-  #[cfg(not(any(
-    all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)),
-    all(target_arch = "x86_64", not(feature = "portable-only"), not(miri))
-  )))]
-  {
-    montgomery_mul_portable(left, right)
+    all(target_arch = "x86_64", not(feature = "portable-only"), not(miri)) => {
+      if has_bmi2_adx() {
+        // SAFETY: `has_bmi2_adx` confirmed BMI2 and ADX on this CPU.
+        return Uint(unsafe { x86_64::montgomery_mul_bmi2_adx(&left.0, &right.0) });
+      }
+      montgomery_mul_portable(left, right)
+    }
+    _ => montgomery_mul_portable(left, right),
   }
 }
 
@@ -1265,26 +1241,18 @@ fn has_bmi2_adx() -> bool {
 
 #[inline(always)]
 fn montgomery_square(value: Uint) -> Uint {
-  #[cfg(all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)))]
-  {
-    Uint(aarch64::montgomery_square(value.0))
-  }
-
-  #[cfg(all(target_arch = "x86_64", not(feature = "portable-only"), not(miri)))]
-  {
-    if has_bmi2_adx() {
-      // SAFETY: `has_bmi2_adx` confirmed BMI2 and ADX on this CPU.
-      return Uint(unsafe { x86_64::montgomery_square_bmi2_adx(&value.0) });
+  cfg_select! {
+    all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)) => {
+      Uint(aarch64::montgomery_square(value.0))
     }
-    montgomery_square_portable(value)
-  }
-
-  #[cfg(not(any(
-    all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)),
-    all(target_arch = "x86_64", not(feature = "portable-only"), not(miri))
-  )))]
-  {
-    montgomery_square_portable(value)
+    all(target_arch = "x86_64", not(feature = "portable-only"), not(miri)) => {
+      if has_bmi2_adx() {
+        // SAFETY: `has_bmi2_adx` confirmed BMI2 and ADX on this CPU.
+        return Uint(unsafe { x86_64::montgomery_square_bmi2_adx(&value.0) });
+      }
+      montgomery_square_portable(value)
+    }
+    _ => montgomery_square_portable(value),
   }
 }
 
