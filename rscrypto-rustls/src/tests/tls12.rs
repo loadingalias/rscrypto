@@ -1,6 +1,7 @@
 //! TLS 1.2 handshakes, resumption, refusal, and downgrade protection against independent peers.
 
 use alloc::{borrow::Cow, sync::Arc, vec, vec::Vec};
+use core::assert_matches;
 
 use rustls::crypto::kx::NamedGroup;
 use rustls::crypto::{CipherSuite, CryptoProvider, SignatureScheme, TicketProducer, WebPkiSupportedAlgorithms};
@@ -442,8 +443,9 @@ fn required_hybrid_refuses_tls12_even_with_tls12_suites() {
       let (mut client, mut server) = tls::connections_from_configs(Arc::new(client), Arc::new(server));
       let error = tls::drive(&mut client, &mut server).expect_err("no hybrid group exists in TLS 1.2");
       // The TLS 1.2 server finds no group usable with both peers' lists.
-      assert!(
-        matches!(error, Error::PeerIncompatible(PeerIncompatible::NoKxGroupsInCommon)),
+      assert_matches!(
+        error,
+        Error::PeerIncompatible(PeerIncompatible::NoKxGroupsInCommon),
         "{peer_name}/ours_client={ours_client}: {error}"
       );
     }
@@ -519,11 +521,9 @@ fn downgrade_sentinel_rejects_a_stripped_supported_versions() {
         }
         strip_extension(&mut client.output, 1, 0x002b);
         let error = tls::drive(&mut client, &mut server).expect_err(&context);
-        assert!(
-          matches!(
-            error,
-            Error::PeerMisbehaved(PeerMisbehaved::AttemptedDowngradeToTls12WhenTls13IsSupported)
-          ),
+        assert_matches!(
+          error,
+          Error::PeerMisbehaved(PeerMisbehaved::AttemptedDowngradeToTls12WhenTls13IsSupported),
           "{context}: {error}"
         );
       }
@@ -563,11 +563,9 @@ fn tls12_never_derives_a_master_secret_without_ems() {
       };
       // With or without `require_ems`, this provider refuses the legacy master
       // secret before using it, as RFC 7627 §5.2 allows.
-      assert!(
-        matches!(
-          error,
-          Error::PeerIncompatible(PeerIncompatible::ExtendedMainSecretExtensionRequired)
-        ),
+      assert_matches!(
+        error,
+        Error::PeerIncompatible(PeerIncompatible::ExtendedMainSecretExtensionRequired),
         "{peer_name}/ours_client={ours_client}/require_ems={require_ems}: {error}"
       );
     }

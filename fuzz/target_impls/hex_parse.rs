@@ -1,4 +1,5 @@
 use core::{
+  assert_matches,
   fmt::{Debug, UpperHex},
   str::FromStr,
 };
@@ -97,8 +98,9 @@ fn exercise_sensitive_parse<T>(
     ),
     "sensitive upper parse mismatch"
   );
-  assert!(
-    matches!(short.parse::<T>(), Err(InvalidHexError::InvalidLength)),
+  assert_matches!(
+    short.parse::<T>(),
+    Err(InvalidHexError::InvalidLength),
     "sensitive invalid length mismatch"
   );
 

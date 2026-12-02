@@ -278,10 +278,7 @@ fn shared_owners_refuse_scoped_random() {
       ),
       "a ticketer over ScopedRandom has no first key"
     );
-    assert!(
-      matches!(sign(&UNSCOPED), Err(Error::General(message)) if message == "TLS signing failed"),
-      "an RSA key over ScopedRandom refuses its blinding refresh"
-    );
+    assert_matches!(sign(&UNSCOPED), Err(Error::General(message)) if message == "TLS signing failed", "an RSA key over ScopedRandom refuses its blinding refresh");
     sign(&KEYS).expect("a scoped RSA key refreshes from its own generator");
   });
 }

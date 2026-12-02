@@ -1,5 +1,6 @@
 #![cfg(feature = "ed25519")]
 
+use core::assert_matches;
 use rscrypto::{Ed25519PublicKey, Ed25519Signature};
 use serde_json::Value;
 
@@ -51,8 +52,9 @@ fn wycheproof_ed25519_verify_vectors_match_expected_results() {
       let signature = decode_hex_vec(field(test, "sig"));
 
       let disposition = field(test, "result");
-      assert!(
-        matches!(disposition, "valid" | "invalid"),
+      assert_matches!(
+        disposition,
+        "valid" | "invalid",
         "unsupported Wycheproof Ed25519 result `{disposition}`"
       );
       match disposition {

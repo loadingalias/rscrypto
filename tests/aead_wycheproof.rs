@@ -1,5 +1,6 @@
 #![cfg(feature = "aead")]
 
+use core::assert_matches;
 use rscrypto::{
   Aegis256, Aegis256Key, Aegis256Tag, Aes128Gcm, Aes128GcmKey, Aes128GcmSiv, Aes128GcmSivKey, Aes128GcmSivTag,
   Aes128GcmTag, Aes256Gcm, Aes256GcmKey, Aes256GcmSiv, Aes256GcmSivKey, Aes256GcmSivTag, Aes256GcmTag,
@@ -52,8 +53,9 @@ fn tests(group: &Value) -> &[Value] {
 
 fn case_from_json(test: &Value) -> AeadCase {
   let result = field(test, "result");
-  assert!(
-    matches!(result, "valid" | "invalid"),
+  assert_matches!(
+    result,
+    "valid" | "invalid",
     "unsupported Wycheproof AEAD result `{result}`"
   );
   AeadCase {
@@ -506,8 +508,9 @@ fn wycheproof_aes_gcm_open_vectors_match_expected_results() {
         && group["tagSize"].as_u64() == Some(128)
     },
     |case| {
-      assert!(
-        matches!(case.key.len(), 16 | 32),
+      assert_matches!(
+        case.key.len(),
+        16 | 32,
         "unsupported AES-GCM key length {}",
         case.key.len()
       );
@@ -535,8 +538,9 @@ fn wycheproof_aes_gcm_siv_open_vectors_match_expected_results() {
         && group["tagSize"].as_u64() == Some(128)
     },
     |case| {
-      assert!(
-        matches!(case.key.len(), 16 | 32),
+      assert_matches!(
+        case.key.len(),
+        16 | 32,
         "unsupported AES-GCM-SIV key length {}",
         case.key.len()
       );

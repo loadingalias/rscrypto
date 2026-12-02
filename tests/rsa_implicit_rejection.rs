@@ -9,6 +9,7 @@
 extern crate alloc;
 
 use alloc::collections::BTreeSet;
+use core::assert_matches;
 use core::ops::Range;
 use std::collections::HashMap;
 
@@ -243,11 +244,9 @@ fn check_wycheproof(suite_index: usize, group_range: Range<usize>, counts: (usiz
           );
           padding = padding.strict_add(1);
         } else if flags.contains(&"InvalidCiphertextFormat") {
-          assert!(
-            matches!(
-              result,
-              Err(RsaPrivateOpError::InvalidLength | RsaPrivateOpError::RepresentativeOutOfRange)
-            ),
+          assert_matches!(
+            result,
+            Err(RsaPrivateOpError::InvalidLength | RsaPrivateOpError::RepresentativeOutOfRange),
             "{file} tcId {id}: {result:?}"
           );
           format = format.strict_add(1);

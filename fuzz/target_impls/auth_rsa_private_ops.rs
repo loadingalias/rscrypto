@@ -1,3 +1,4 @@
+use core::assert_matches;
 use rscrypto::auth::rsa::expert::RsaPkcs1v15Decrypt;
 use rscrypto::{
   RsaBlindingPair, RsaEncryptionError, RsaOaepProfile, RsaPkcs1v15Profile, RsaPrivateKey, RsaPrivateOpError,
@@ -215,10 +216,10 @@ pub(super) fn run(data: &[u8]) {
         out.fill(0);
         if call == fail_at { Err(()) } else { Ok(()) }
       });
-      assert!(matches!(
+      assert_matches!(
         result,
         Err(RsaPrivateOpError::EntropyUnavailable | RsaPrivateOpError::InvalidBlindingFactor)
-      ));
+      );
       assert!(signature.iter().all(|&byte| byte == 0));
 
       key

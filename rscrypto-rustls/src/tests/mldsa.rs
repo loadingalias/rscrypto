@@ -1,4 +1,5 @@
 use alloc::sync::Arc;
+use core::assert_matches;
 use rustls::Error;
 use rustls::crypto::SignatureScheme;
 use rustls::crypto::{Credentials, Identity};
@@ -138,10 +139,8 @@ fn mldsa_pkcs8_schemes_spki_and_signatures_match_independent_peer() {
       &[0; 16_385],
     ] {
       let key = PrivateKeyDer::Pkcs8(malformed.to_vec().into());
-      assert!(
-        matches!(crate::tests::key_provider().load_private_key(key), Err(Error::General(message))
-        if message == "invalid or unsupported TLS private key")
-      );
+      assert_matches!(crate::tests::key_provider().load_private_key(key), Err(Error::General(message))
+        if message == "invalid or unsupported TLS private key");
     }
   }
 }

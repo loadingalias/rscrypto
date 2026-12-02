@@ -1,5 +1,6 @@
 #![cfg(feature = "std")]
 
+use core::assert_matches;
 use rscrypto::platform::{Detected, expert};
 
 const CHILD_MODE: &str = "RSCRYPTO_PLATFORM_OVERRIDE_RACE_CHILD";
@@ -43,8 +44,9 @@ fn concurrent_detection_and_override_child() {
     let setter_result = setter.join().expect("override thread must not panic");
     let detected = detector.join().expect("detection thread must not panic");
 
-    assert!(
-      matches!(setter_result, Ok(()) | Err(expert::OverrideError::AlreadyInitialized)),
+    assert_matches!(
+      setter_result,
+      Ok(()) | Err(expert::OverrideError::AlreadyInitialized),
       "concurrent override returned an invalid result: {setter_result:?}"
     );
     if setter_result == Ok(()) {

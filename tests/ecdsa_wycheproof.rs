@@ -1,6 +1,7 @@
 #![cfg(any(feature = "ecdsa-p256", feature = "ecdsa-p384"))]
 
 #[cfg(feature = "ecdsa-p256")]
+use core::assert_matches;
 use rscrypto::{EcdsaError, EcdsaP256PublicKey, EcdsaP256Signature};
 #[cfg(feature = "ecdsa-p384")]
 use rscrypto::{EcdsaP384PublicKey, EcdsaP384Signature};
@@ -76,8 +77,9 @@ fn assert_der_vectors<Key>(
       let verified = verify_der(&public, &message, &signature);
 
       let disposition = field(test, "result");
-      assert!(
-        matches!(disposition, "valid" | "invalid"),
+      assert_matches!(
+        disposition,
+        "valid" | "invalid",
         "unsupported Wycheproof ECDSA result `{disposition}`"
       );
       match disposition {

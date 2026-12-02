@@ -1,5 +1,6 @@
 #![cfg(feature = "p256-ecdh")]
 
+use core::assert_matches;
 use p256::elliptic_curve::sec1::ToSec1Point as _;
 use rscrypto::{P256EphemeralSecret, P256PublicKey};
 
@@ -54,8 +55,9 @@ fn nist_cavp_vectors() -> Vec<NistCavpVector<'static>> {
       let Some((name, value)) = line.split_once(" = ") else {
         continue;
       };
-      assert!(
-        matches!(name, "QCAVSx" | "QCAVSy" | "dIUT" | "QIUTx" | "QIUTy" | "ZIUT"),
+      assert_matches!(
+        name,
+        "QCAVSx" | "QCAVSy" | "dIUT" | "QIUTx" | "QIUTy" | "ZIUT",
         "unexpected NIST P-256 CAVP field: {name}"
       );
       match name {

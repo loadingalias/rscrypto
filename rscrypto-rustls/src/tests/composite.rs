@@ -626,11 +626,9 @@ fn composite_schemes_stay_out_of_tls12() {
     let (client, server) = configs(tls12.clone(), tls12.clone(), kind.credential(), false);
     let (mut client, mut server) = connections_from_configs(Arc::new(client), Arc::new(server));
     let error = drive(&mut client, &mut server).expect_err("composite in TLS 1.2");
-    assert!(
-      matches!(
-        error,
-        rustls::Error::PeerIncompatible(rustls::error::PeerIncompatible::NoSignatureSchemesInCommon)
-      ),
+    assert_matches!(
+      error,
+      rustls::Error::PeerIncompatible(rustls::error::PeerIncompatible::NoSignatureSchemesInCommon),
       "{}: {error:?}",
       kind.name()
     );

@@ -53,6 +53,7 @@ use crate::{
     ct::{self},
   },
 };
+use core::assert_matches;
 
 const N: usize = 256;
 const Q: u16 = 3329;
@@ -3599,8 +3600,9 @@ fn sample_ntt_block(buf: &[u8; SHAKE128_RATE_BYTES], out: &mut Poly, filled: &mu
 }
 
 fn sample_noise<const RANDOM_BYTES: usize>(seed: &[u8; SEED_BYTES], nonce: u8, out: &mut Poly) {
-  assert!(
-    matches!(RANDOM_BYTES, ETA2_RANDOM_BYTES | ETA3_RANDOM_BYTES),
+  assert_matches!(
+    RANDOM_BYTES,
+    ETA2_RANDOM_BYTES | ETA3_RANDOM_BYTES,
     "unsupported ML-KEM noise width"
   );
   let mut buf = [0u8; RANDOM_BYTES];
@@ -3620,8 +3622,9 @@ fn sample_noise_pair<const RANDOM_BYTES: usize>(
   nonce1: u8,
   out1: &mut Poly,
 ) {
-  assert!(
-    matches!(RANDOM_BYTES, ETA2_RANDOM_BYTES | ETA3_RANDOM_BYTES),
+  assert_matches!(
+    RANDOM_BYTES,
+    ETA2_RANDOM_BYTES | ETA3_RANDOM_BYTES,
     "unsupported ML-KEM noise width"
   );
   let mut buf0 = [0u8; RANDOM_BYTES];
@@ -3647,8 +3650,9 @@ fn sample_noise_quad<const RANDOM_BYTES: usize>(
   [nonce0, nonce1, nonce2, nonce3]: [u8; 4],
   [out0, out1, out2, out3]: [&mut Poly; 4],
 ) {
-  assert!(
-    matches!(RANDOM_BYTES, ETA2_RANDOM_BYTES | ETA3_RANDOM_BYTES),
+  assert_matches!(
+    RANDOM_BYTES,
+    ETA2_RANDOM_BYTES | ETA3_RANDOM_BYTES,
     "unsupported ML-KEM noise width"
   );
   let mut bufs = [[0u8; RANDOM_BYTES]; 4];
@@ -6175,10 +6179,7 @@ fn decompress_message_add_assign(input: &[u8; SEED_BYTES], out: &mut Poly) {
 }
 
 fn compress_encode_poly<const D: usize>(input: &Poly, out: &mut [u8]) {
-  assert!(
-    matches!(D, 1 | 4 | 5 | 10 | 11),
-    "unsupported ML-KEM fused compress/encode width"
-  );
+  assert_matches!(D, 1 | 4 | 5 | 10 | 11, "unsupported ML-KEM fused compress/encode width");
   debug_assert_eq!(out.len(), 32usize.strict_mul(D));
 
   match D {
@@ -6192,8 +6193,9 @@ fn compress_encode_poly<const D: usize>(input: &Poly, out: &mut [u8]) {
 }
 
 fn compress_encode_compare_poly<const D: usize, const BYTES: usize>(input: &Poly, expected: &[u8]) -> u8 {
-  assert!(
-    matches!(D, 4 | 5 | 10 | 11),
+  assert_matches!(
+    D,
+    4 | 5 | 10 | 11,
     "unsupported ML-KEM fused compress/encode compare width"
   );
   debug_assert_eq!(BYTES, 32usize.strict_mul(D));
@@ -6382,8 +6384,9 @@ fn compress_encode_compare_10_neon(input: &Poly, expected: &[u8]) -> u8 {
 }
 
 fn decode_decompress_poly<const D: usize>(input: &[u8], out: &mut Poly) {
-  assert!(
-    matches!(D, 1 | 4 | 5 | 10 | 11),
+  assert_matches!(
+    D,
+    1 | 4 | 5 | 10 | 11,
     "unsupported ML-KEM fused decode/decompress width"
   );
   debug_assert_eq!(input.len(), 32usize.strict_mul(D));
@@ -6399,10 +6402,7 @@ fn decode_decompress_poly<const D: usize>(input: &[u8], out: &mut Poly) {
 }
 
 fn byte_encode<const D: usize>(input: &Poly, out: &mut [u8]) {
-  assert!(
-    matches!(D, 1 | 4 | 5 | 10 | 11 | 12),
-    "unsupported ML-KEM byte encoding width"
-  );
+  assert_matches!(D, 1 | 4 | 5 | 10 | 11 | 12, "unsupported ML-KEM byte encoding width");
   debug_assert_eq!(out.len(), 32usize.strict_mul(D));
 
   match D {
@@ -6417,10 +6417,7 @@ fn byte_encode<const D: usize>(input: &Poly, out: &mut [u8]) {
 }
 
 fn byte_decode<const D: usize>(input: &[u8], out: &mut Poly) {
-  assert!(
-    matches!(D, 1 | 4 | 5 | 10 | 11 | 12),
-    "unsupported ML-KEM byte decoding width"
-  );
+  assert_matches!(D, 1 | 4 | 5 | 10 | 11 | 12, "unsupported ML-KEM byte decoding width");
   debug_assert_eq!(input.len(), 32usize.strict_mul(D));
 
   match D {

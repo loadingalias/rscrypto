@@ -18,6 +18,7 @@
 ))]
 
 use aes_gcm::aead::{Aead as Oracle, KeyInit as _, Payload, array::Array, consts::U12};
+use core::assert_matches;
 use rscrypto::{
   AeadGather, Aes128Gcm, Aes128GcmKey, Aes128GcmSiv, Aes128GcmSivKey, Aes256Gcm, Aes256GcmKey, Aes256GcmSiv,
   Aes256GcmSivKey,
@@ -72,8 +73,9 @@ fn check_wycheproof<C: AeadWithNonce<Nonce = Nonce96>>(json: &str, key_bits: u64
       let tag = C::tag_from_slice(&tag_bytes).expect("128-bit tag");
       let mut buffer = ct.clone();
       let result = test["result"].as_str();
-      assert!(
-        matches!(result, Some("valid" | "invalid")),
+      assert_matches!(
+        result,
+        Some("valid" | "invalid"),
         "tcId {id} has the unsupported result {result:?}"
       );
       if result == Some("valid") {

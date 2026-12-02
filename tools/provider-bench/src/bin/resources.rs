@@ -311,11 +311,9 @@ fn main() {
     );
   }
   ready.wait();
-  assert!(
-    matches!(
-      permits.lock().expect("admission lock").try_recv(),
-      Err(mpsc::TryRecvError::Empty)
-    ),
+  assert_matches!(
+    permits.lock().expect("admission lock").try_recv(),
+    Err(mpsc::TryRecvError::Empty),
     "reject overload before constructing another connection"
   );
   let pending_live = LIVE.load(Ordering::SeqCst).strict_sub(simultaneous.live);

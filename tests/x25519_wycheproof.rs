@@ -1,5 +1,6 @@
 #![cfg(feature = "x25519")]
 
+use core::assert_matches;
 use rscrypto::{X25519PublicKey, X25519SecretKey};
 use serde_json::Value;
 
@@ -57,8 +58,9 @@ fn wycheproof_x25519_vectors_match_or_reject_all_zero_shared_secret() {
       let result = secret.diffie_hellman(&public);
 
       let disposition = field(test, "result");
-      assert!(
-        matches!(disposition, "valid" | "acceptable"),
+      assert_matches!(
+        disposition,
+        "valid" | "acceptable",
         "unsupported Wycheproof X25519 result `{disposition}`"
       );
       if disposition == "valid" {

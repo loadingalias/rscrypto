@@ -447,8 +447,9 @@ fn a_forked_signing_workspace_refreshes_from_its_blinding_source() {
     code, 0,
     "1: the child continued its parent's blinding sequence; 2: the child failed to sign; 255: the child allocated"
   );
-  assert!(
-    matches!(sign(&mut workspace, &mut signature), (Ok(()), 0)),
+  assert_matches!(
+    sign(&mut workspace, &mut signature),
+    (Ok(()), 0),
     "the parent continues its epoch"
   );
 }
