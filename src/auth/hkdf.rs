@@ -25,32 +25,30 @@ const SHA512_OUTPUT_SIZE: usize = 64;
 const SHA512_MAX_OUTPUT_SIZE: usize = 255 * SHA512_OUTPUT_SIZE;
 const SHA512_BLOCK_SIZE: usize = 128;
 
-#[cfg(all(
-  target_arch = "aarch64",
-  target_feature = "sha2",
-  not(feature = "portable-only"),
-  not(miri)
-))]
-#[inline(always)]
-fn compress_hkdf_sha256_block(_compress: Sha256KernelId, state: &mut [u32; 8], block: &[u8; SHA256_BLOCK_SIZE]) {
-  // SAFETY: Direct Apple SHA2 single-block compression because:
-  // 1. This build enables `target_feature = "sha2"` at compile time.
-  // 2. HKDF passes exactly one initialized 64-byte SHA-256 block at each call site.
-  // 3. `state` is the initialized HKDF-owned SHA-256 chaining state.
-  unsafe {
-    crate::hashes::crypto::sha256::aarch64::compress_single_block_aarch64_sha2(state, block);
+cfg_select! {
+  all(
+    target_arch = "aarch64",
+    target_feature = "sha2",
+    not(feature = "portable-only"),
+    not(miri)
+  ) => {
+    #[inline(always)]
+    fn compress_hkdf_sha256_block(_compress: Sha256KernelId, state: &mut [u32; 8], block: &[u8; SHA256_BLOCK_SIZE]) {
+      // SAFETY: Direct Apple SHA2 single-block compression because:
+      // 1. This build enables `target_feature = "sha2"` at compile time.
+      // 2. HKDF passes exactly one initialized 64-byte SHA-256 block at each call site.
+      // 3. `state` is the initialized HKDF-owned SHA-256 chaining state.
+      unsafe {
+        crate::hashes::crypto::sha256::aarch64::compress_single_block_aarch64_sha2(state, block);
+      }
+    }
   }
-}
-
-#[cfg(not(all(
-  target_arch = "aarch64",
-  target_feature = "sha2",
-  not(feature = "portable-only"),
-  not(miri)
-)))]
-#[inline(always)]
-fn compress_hkdf_sha256_block(compress: Sha256KernelId, state: &mut [u32; 8], block: &[u8; SHA256_BLOCK_SIZE]) {
-  compress.call(state, block);
+  _ => {
+    #[inline(always)]
+    fn compress_hkdf_sha256_block(compress: Sha256KernelId, state: &mut [u32; 8], block: &[u8; SHA256_BLOCK_SIZE]) {
+      compress.call(state, block);
+    }
+  }
 }
 
 const HMAC_IPAD: u8 = 0x36;
