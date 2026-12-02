@@ -410,77 +410,63 @@ impl FieldElement {
 
   #[inline(always)]
   fn triple(self) -> Self {
-    #[cfg(all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)))]
-    {
-      Self(Uint(aarch64::mul_small(self.0.0, 3)))
-    }
-
-    #[cfg(all(target_arch = "x86_64", not(feature = "portable-only"), not(miri)))]
-    if has_bmi2_adx() {
-      // SAFETY: `has_bmi2_adx` confirmed BMI2 on this CPU.
-      return Self(Uint(unsafe { x86_64::mul_small_bmi2(self.0.0, 3) }));
-    }
-
-    #[cfg(not(all(target_arch = "aarch64", not(feature = "portable-only"), not(miri))))]
-    {
-      self.double().add(self)
+    cfg_select! {
+      all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)) => {
+        Self(Uint(aarch64::mul_small(self.0.0, 3)))
+      }
+      _ => {
+        #[cfg(all(target_arch = "x86_64", not(feature = "portable-only"), not(miri)))]
+        if has_bmi2_adx() {
+          // SAFETY: `has_bmi2_adx` confirmed BMI2 on this CPU.
+          return Self(Uint(unsafe { x86_64::mul_small_bmi2(self.0.0, 3) }));
+        }
+        self.double().add(self)
+      }
     }
   }
 
   #[inline(always)]
   fn times4(self) -> Self {
-    #[cfg(all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)))]
-    {
-      Self(Uint(aarch64::mul_small(self.0.0, 4)))
-    }
-
-    #[cfg(all(target_arch = "x86_64", not(feature = "portable-only"), not(miri)))]
-    if has_bmi2_adx() {
-      // SAFETY: `has_bmi2_adx` confirmed BMI2 on this CPU.
-      return Self(Uint(unsafe { x86_64::mul_small_bmi2(self.0.0, 4) }));
-    }
-
-    #[cfg(not(all(target_arch = "aarch64", not(feature = "portable-only"), not(miri))))]
-    {
-      self.double().double()
+    cfg_select! {
+      all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)) => {
+        Self(Uint(aarch64::mul_small(self.0.0, 4)))
+      }
+      _ => {
+        #[cfg(all(target_arch = "x86_64", not(feature = "portable-only"), not(miri)))]
+        if has_bmi2_adx() {
+          // SAFETY: `has_bmi2_adx` confirmed BMI2 on this CPU.
+          return Self(Uint(unsafe { x86_64::mul_small_bmi2(self.0.0, 4) }));
+        }
+        self.double().double()
+      }
     }
   }
 
   #[inline(always)]
   fn times8(self) -> Self {
-    #[cfg(all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)))]
-    {
-      Self(Uint(aarch64::mul_small(self.0.0, 8)))
-    }
-
-    #[cfg(all(target_arch = "x86_64", not(feature = "portable-only"), not(miri)))]
-    if has_bmi2_adx() {
-      // SAFETY: `has_bmi2_adx` confirmed BMI2 on this CPU.
-      return Self(Uint(unsafe { x86_64::mul_small_bmi2(self.0.0, 8) }));
-    }
-
-    #[cfg(not(all(target_arch = "aarch64", not(feature = "portable-only"), not(miri))))]
-    {
-      self.double().double().double()
+    cfg_select! {
+      all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)) => {
+        Self(Uint(aarch64::mul_small(self.0.0, 8)))
+      }
+      _ => {
+        #[cfg(all(target_arch = "x86_64", not(feature = "portable-only"), not(miri)))]
+        if has_bmi2_adx() {
+          // SAFETY: `has_bmi2_adx` confirmed BMI2 on this CPU.
+          return Self(Uint(unsafe { x86_64::mul_small_bmi2(self.0.0, 8) }));
+        }
+        self.double().double().double()
+      }
     }
   }
 
   /// Return the inverse of a nonzero element and zero for zero.
   fn invert(self) -> Self {
-    #[cfg(any(
-      all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)),
-      all(target_arch = "x86_64", not(feature = "portable-only"), not(miri))
-    ))]
-    {
-      Self(Uint(divsteps::invert_montgomery(&self.0.0)))
-    }
-
-    #[cfg(not(any(
-      all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)),
-      all(target_arch = "x86_64", not(feature = "portable-only"), not(miri))
-    )))]
-    {
-      self.invert_fermat()
+    cfg_select! {
+      any(
+        all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)),
+        all(target_arch = "x86_64", not(feature = "portable-only"), not(miri))
+      ) => Self(Uint(divsteps::invert_montgomery(&self.0.0))),
+      _ => self.invert_fermat(),
     }
   }
 
@@ -607,13 +593,13 @@ impl Affine {
   /// Entry zero duplicates the generator; the returned mask marks it as the
   /// point at infinity.
   fn select_generator_comb(digit: usize) -> (Self, u64) {
-    #[cfg(all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)))]
-    let (x, y) = {
-      let (x, y) = aarch64::select_comb(&P384_SIGNING_GENERATOR_COMB_X, &P384_SIGNING_GENERATOR_COMB_Y, digit);
-      (Uint(x), Uint(y))
+    let (x, y) = cfg_select! {
+      all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)) => {{
+        let (x, y) = aarch64::select_comb(&P384_SIGNING_GENERATOR_COMB_X, &P384_SIGNING_GENERATOR_COMB_Y, digit);
+        (Uint(x), Uint(y))
+      }}
+      _ => Self::select_generator_comb_limbs(digit),
     };
-    #[cfg(not(all(target_arch = "aarch64", not(feature = "portable-only"), not(miri))))]
-    let (x, y) = Self::select_generator_comb_limbs(digit);
     (
       Self {
         x: FieldElement::from_montgomery(x),
@@ -1077,14 +1063,9 @@ fn ct_mul_riscv64_limbs(left: Riscv64MulLimb, right: Riscv64MulLimb) -> (u64, u6
   not(all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)))
 ))]
 fn mul_u64_wide(left: u64, right: u64) -> (u64, u64) {
-  #[cfg(any(target_arch = "riscv32", target_arch = "s390x"))]
-  {
-    ct_mul_u64_wide(left, right)
-  }
-
-  #[cfg(not(any(target_arch = "riscv32", target_arch = "s390x")))]
-  {
-    split_u128(u128::from(left).strict_mul(u128::from(right)))
+  cfg_select! {
+    any(target_arch = "riscv32", target_arch = "s390x") => ct_mul_u64_wide(left, right),
+    _ => split_u128(u128::from(left).strict_mul(u128::from(right))),
   }
 }
 
@@ -1312,18 +1293,13 @@ fn montgomery_square(value: Uint) -> Uint {
   not(all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)))
 ))]
 fn montgomery_mul_portable(left: Uint, right: Uint) -> Uint {
-  #[cfg(target_arch = "riscv64")]
-  {
-    montgomery_reduce(multiply_wide(
+  cfg_select! {
+    target_arch = "riscv64" => montgomery_reduce(multiply_wide(
       riscv64_mul_limbs(left),
       riscv64_mul_limbs(right),
       mac_riscv64_limb,
-    ))
-  }
-
-  #[cfg(not(target_arch = "riscv64"))]
-  {
-    montgomery_reduce(multiply_wide(left.0, right.0, mac_limb))
+    )),
+    _ => montgomery_reduce(multiply_wide(left.0, right.0, mac_limb)),
   }
 }
 
@@ -1332,18 +1308,13 @@ fn montgomery_mul_portable(left: Uint, right: Uint) -> Uint {
   not(all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)))
 ))]
 fn montgomery_square_portable(value: Uint) -> Uint {
-  #[cfg(target_arch = "riscv64")]
-  {
-    montgomery_reduce(square_wide(
+  cfg_select! {
+    target_arch = "riscv64" => montgomery_reduce(square_wide(
       riscv64_mul_limbs(value),
       ct_mul_riscv64_limbs,
       mac_riscv64_limb,
-    ))
-  }
-
-  #[cfg(not(target_arch = "riscv64"))]
-  {
-    montgomery_reduce(square_wide(value.0, mul_u64_wide, mac_limb))
+    )),
+    _ => montgomery_reduce(square_wide(value.0, mul_u64_wide, mac_limb)),
   }
 }
 
