@@ -777,42 +777,20 @@ fn sign_with_expanded(expanded: &hash::ExpandedSecret, public: &Ed25519PublicKey
 #[inline]
 #[must_use]
 fn basepoint_mul_encoded_dispatch(scalar_bytes: &[u8; SECRET_KEY_LENGTH]) -> [u8; PUBLIC_KEY_LENGTH] {
-  #[cfg(all(
-    target_arch = "aarch64",
-    any(target_os = "macos", target_os = "linux"),
-    not(feature = "portable-only"),
-    not(miri)
-  ))]
-  {
-    aarch64_asm::basepoint_mul_encoded(scalar_bytes)
-  }
-
-  #[cfg(all(
-    all(target_arch = "x86_64", target_feature = "sse2"),
-    target_os = "linux",
-    not(feature = "portable-only"),
-    not(miri)
-  ))]
-  {
-    x86_64_asm::basepoint_mul_encoded(scalar_bytes)
-  }
-
-  #[cfg(not(any(
+  cfg_select! {
     all(
       target_arch = "aarch64",
       any(target_os = "macos", target_os = "linux"),
       not(feature = "portable-only"),
       not(miri)
-    ),
+    ) => aarch64_asm::basepoint_mul_encoded(scalar_bytes),
     all(
       all(target_arch = "x86_64", target_feature = "sse2"),
       target_os = "linux",
       not(feature = "portable-only"),
       not(miri)
-    )
-  )))]
-  {
-    basepoint_mul_dispatch(scalar_bytes).to_bytes().unwrap_or_default()
+    ) => x86_64_asm::basepoint_mul_encoded(scalar_bytes),
+    _ => basepoint_mul_dispatch(scalar_bytes).to_bytes().unwrap_or_default(),
   }
 }
 
