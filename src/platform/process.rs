@@ -246,95 +246,98 @@ core::cfg_select! {
         }
       }
 
-      /// One private anonymous page with `MADV_WIPEONFORK`, or `None` if the kernel refuses.
-      #[cfg(not(target_vendor = "apple"))]
-      fn wipe_on_fork_word() -> Option<&'static AtomicU64> {
-        use core::ffi::{c_int, c_void};
+      cfg_select! {
+        target_vendor = "apple" => {
+          /// A static word with a fork handler that clears it in each child, or `None` if the system
+          /// refuses the handler.
+          fn wipe_on_fork_word() -> Option<&'static AtomicU64> {
+            static WORD: AtomicU64 = AtomicU64::new(0);
 
-        // Linux v6.12 uapi. `include/uapi/asm-generic/mman-common.h` defines PROT_READ 0x1,
-        // PROT_WRITE 0x2, MAP_ANONYMOUS 0x20, and MADV_WIPEONFORK 18. `include/uapi/linux/mman.h`
-        // defines MAP_PRIVATE 0x02. The x86 and arm64 `asm/mman.h` include `asm-generic/mman.h`, the
-        // powerpc `asm/mman.h` includes `asm-generic/mman-common.h` and overrides none of these names,
-        // and riscv and s390 have no `asm/mman.h`, so they get the mandatory generic header
-        // (`include/uapi/asm-generic/Kbuild`). MAP_FAILED is `(void *) -1` in glibc 2.39, musl 1.2.5,
-        // and bionic.
-        const PROT_READ: c_int = 0x1;
-        const PROT_WRITE: c_int = 0x2;
-        const MAP_PRIVATE: c_int = 0x02;
-        const MAP_ANONYMOUS: c_int = 0x20;
-        const MADV_WIPEONFORK: c_int = 18;
-        /// The kernel rounds the length up to one page (`mm/mmap.c` and `mm/madvise.c`, `PAGE_ALIGN`).
-        const LEN: usize = size_of::<AtomicU64>();
+            /// Runs in each fork child before `fork` returns there, with only the forking thread alive.
+            extern "C" fn clear() {
+              WORD.store(0, Ordering::Relaxed);
+            }
 
-        // glibc 2.39 `misc/sys/mman.h`, musl 1.2.5 `include/sys/mman.h`, and bionic
-        // `libc/include/sys/mman.h` declare `void *mmap(void *, size_t, int, int, int, off_t)` and
-        // `int madvise(void *, size_t, int)`. `off_t` is 64 bits on every 64-bit target this module
-        // admits.
-        unsafe extern "C" {
-          fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, offset: i64) -> *mut c_void;
-          fn madvise(addr: *mut c_void, len: usize, advice: c_int) -> c_int;
+            // Apple `<pthread.h>`: `int pthread_atfork(void (*)(void), void (*)(void), void (*)(void))`.
+            // Each argument may be null. `Option<extern "C" fn()>` has the layout of a nullable C
+            // function pointer.
+            unsafe extern "C" {
+              fn pthread_atfork(
+                prepare: Option<extern "C" fn()>,
+                parent: Option<extern "C" fn()>,
+                child: Option<extern "C" fn()>,
+              ) -> core::ffi::c_int;
+            }
+
+            // SAFETY: `clear` is a valid `extern "C" fn()` for the life of the process. It cannot unwind,
+            // and it only stores to an atomic, which is safe in a fork child. `pthread_atfork` keeps the
+            // pointer and returns 0, or an error number and registers nothing.
+            (unsafe { pthread_atfork(None, None, Some(clear)) } == 0).then_some(&WORD)
+          }
         }
+        _ => {
+          /// One private anonymous page with `MADV_WIPEONFORK`, or `None` if the kernel refuses.
+          fn wipe_on_fork_word() -> Option<&'static AtomicU64> {
+            use core::ffi::{c_int, c_void};
 
-        // SAFETY: `mmap` with a null hint and no `MAP_FIXED` cannot replace an existing mapping. A
-        // private anonymous mapping takes no file descriptor (`-1`) and offset 0. The kernel returns a
-        // new page-aligned, zero-filled, readable and writable mapping, or `MAP_FAILED`.
-        let page = unsafe {
-          mmap(
-            ptr::null_mut(),
-            LEN,
-            PROT_READ | PROT_WRITE,
-            MAP_PRIVATE | MAP_ANONYMOUS,
-            -1,
-            0,
-          )
-        };
-        // Refuse a null page too. Only a root-lowered `vm.mmap_min_addr` permits one. A null page can
-        // back no reference, and publishing it would leave `STATE` unset.
-        if page.is_null() || page.addr() == usize::MAX {
-          return None;
+            // Linux v6.12 uapi. `include/uapi/asm-generic/mman-common.h` defines PROT_READ 0x1,
+            // PROT_WRITE 0x2, MAP_ANONYMOUS 0x20, and MADV_WIPEONFORK 18. `include/uapi/linux/mman.h`
+            // defines MAP_PRIVATE 0x02. The x86 and arm64 `asm/mman.h` include `asm-generic/mman.h`, the
+            // powerpc `asm/mman.h` includes `asm-generic/mman-common.h` and overrides none of these names,
+            // and riscv and s390 have no `asm/mman.h`, so they get the mandatory generic header
+            // (`include/uapi/asm-generic/Kbuild`). MAP_FAILED is `(void *) -1` in glibc 2.39, musl 1.2.5,
+            // and bionic.
+            const PROT_READ: c_int = 0x1;
+            const PROT_WRITE: c_int = 0x2;
+            const MAP_PRIVATE: c_int = 0x02;
+            const MAP_ANONYMOUS: c_int = 0x20;
+            const MADV_WIPEONFORK: c_int = 18;
+            /// The kernel rounds the length up to one page (`mm/mmap.c` and `mm/madvise.c`, `PAGE_ALIGN`).
+            const LEN: usize = size_of::<AtomicU64>();
+
+            // glibc 2.39 `misc/sys/mman.h`, musl 1.2.5 `include/sys/mman.h`, and bionic
+            // `libc/include/sys/mman.h` declare `void *mmap(void *, size_t, int, int, int, off_t)` and
+            // `int madvise(void *, size_t, int)`. `off_t` is 64 bits on every 64-bit target this module
+            // admits.
+            unsafe extern "C" {
+              fn mmap(addr: *mut c_void, len: usize, prot: c_int, flags: c_int, fd: c_int, offset: i64) -> *mut c_void;
+              fn madvise(addr: *mut c_void, len: usize, advice: c_int) -> c_int;
+            }
+
+            // SAFETY: `mmap` with a null hint and no `MAP_FIXED` cannot replace an existing mapping. A
+            // private anonymous mapping takes no file descriptor (`-1`) and offset 0. The kernel returns a
+            // new page-aligned, zero-filled, readable and writable mapping, or `MAP_FAILED`.
+            let page = unsafe {
+              mmap(
+                ptr::null_mut(),
+                LEN,
+                PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANONYMOUS,
+                -1,
+                0,
+              )
+            };
+            // Refuse a null page too. Only a root-lowered `vm.mmap_min_addr` permits one. A null page can
+            // back no reference, and publishing it would leave `STATE` unset.
+            if page.is_null() || page.addr() == usize::MAX {
+              return None;
+            }
+            // SAFETY: `page` is the start of the page that `mmap` just mapped for `LEN` bytes. `madvise`
+            // only checks or changes the advice of that page and touches no memory. Advice -1 is invalid
+            // (`mm/madvise.c`, `madvise_behavior_valid`), so a kernel that accepts it, such as an emulator
+            // that accepts all advice, is not trusted. Only then does a zero result for MADV_WIPEONFORK
+            // prove that the kernel will give the page as zeros to a fork child.
+            let wipes_on_fork = unsafe { madvise(page, LEN, -1) != 0 && madvise(page, LEN, MADV_WIPEONFORK) == 0 };
+            if !wipes_on_fork {
+              // The unused page stays mapped: one page, once for each process.
+              return None;
+            }
+            // SAFETY: `page` is a live, non-null mapping that is never unmapped, page-aligned (so aligned
+            // for `AtomicU64`), and zero-filled (all bit patterns are valid `AtomicU64` values). Every
+            // access is atomic, so shared references may mutate it.
+            Some(unsafe { &*page.cast::<AtomicU64>() })
+          }
         }
-        // SAFETY: `page` is the start of the page that `mmap` just mapped for `LEN` bytes. `madvise`
-        // only checks or changes the advice of that page and touches no memory. Advice -1 is invalid
-        // (`mm/madvise.c`, `madvise_behavior_valid`), so a kernel that accepts it, such as an emulator
-        // that accepts all advice, is not trusted. Only then does a zero result for MADV_WIPEONFORK
-        // prove that the kernel will give the page as zeros to a fork child.
-        let wipes_on_fork = unsafe { madvise(page, LEN, -1) != 0 && madvise(page, LEN, MADV_WIPEONFORK) == 0 };
-        if !wipes_on_fork {
-          // The unused page stays mapped: one page, once for each process.
-          return None;
-        }
-        // SAFETY: `page` is a live, non-null mapping that is never unmapped, page-aligned (so aligned
-        // for `AtomicU64`), and zero-filled (all bit patterns are valid `AtomicU64` values). Every
-        // access is atomic, so shared references may mutate it.
-        Some(unsafe { &*page.cast::<AtomicU64>() })
-      }
-
-      /// A static word with a fork handler that clears it in each child, or `None` if the system
-      /// refuses the handler.
-      #[cfg(target_vendor = "apple")]
-      fn wipe_on_fork_word() -> Option<&'static AtomicU64> {
-        static WORD: AtomicU64 = AtomicU64::new(0);
-
-        /// Runs in each fork child before `fork` returns there, with only the forking thread alive.
-        extern "C" fn clear() {
-          WORD.store(0, Ordering::Relaxed);
-        }
-
-        // Apple `<pthread.h>`: `int pthread_atfork(void (*)(void), void (*)(void), void (*)(void))`.
-        // Each argument may be null. `Option<extern "C" fn()>` has the layout of a nullable C
-        // function pointer.
-        unsafe extern "C" {
-          fn pthread_atfork(
-            prepare: Option<extern "C" fn()>,
-            parent: Option<extern "C" fn()>,
-            child: Option<extern "C" fn()>,
-          ) -> core::ffi::c_int;
-        }
-
-        // SAFETY: `clear` is a valid `extern "C" fn()` for the life of the process. It cannot unwind,
-        // and it only stores to an atomic, which is safe in a fork child. `pthread_atfork` keeps the
-        // pointer and returns 0, or an error number and registers nothing.
-        (unsafe { pthread_atfork(None, None, Some(clear)) } == 0).then_some(&WORD)
       }
     }
   }
