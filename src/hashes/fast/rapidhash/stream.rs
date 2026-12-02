@@ -470,10 +470,14 @@ mod tests {
   /// entropy word, so one byte write must equal upstream V3 with those secrets at every length.
   #[test]
   fn random_state_byte_writes_match_upstream_random_secrets() {
-    #[cfg(not(miri))]
-    let lengths: Vec<usize> = (1..=260).chain([335, 336, 337, 447, 448, 449, 1024]).collect();
-    #[cfg(miri)]
-    let lengths = [1, 8, 16, 17, 112, 113, 224, 225, 337];
+    cfg_select! {
+      miri => {
+        let lengths = [1, 8, 16, 17, 112, 113, 224, 225, 337];
+      }
+      _ => {
+        let lengths: Vec<usize> = (1..=260).chain([335, 336, 337, 447, 448, 449, 1024]).collect();
+      }
+    }
 
     for entropy in [0, 1, u64::MAX, 0x243f_6a88_85a3_08d3] {
       let state = random_state(entropy);
@@ -532,22 +536,25 @@ mod tests {
 
   #[test]
   fn incremental_writes_match_one_shot_across_chunk_boundaries() {
-    #[cfg(not(miri))]
-    let mut lengths: Vec<usize> = (0..=260).collect();
-    #[cfg(not(miri))]
-    lengths.extend([335, 336, 337, 447, 448, 449, 1024, 4096]);
-    #[cfg(miri)]
-    let lengths = [0, 1, 16, 17, 111, 112, 113, 127, 128, 129, 224, 225, 256, 337, 513];
-    #[cfg(not(miri))]
-    let chunk_sizes = [
-      1, 2, 3, 7, 8, 15, 16, 17, 31, 32, 63, 64, 111, 112, 113, 127, 128, 129, 257,
-    ];
-    #[cfg(miri)]
-    let chunk_sizes = [1, 7, 16, 17, 111, 112, 113, 257];
-    #[cfg(not(miri))]
-    let seeds = [0, 1, u64::MAX, 0x243f_6a88_85a3_08d3];
-    #[cfg(miri)]
-    let seeds = [0, 42];
+    cfg_select! {
+      miri => {
+        let lengths = [0, 1, 16, 17, 111, 112, 113, 127, 128, 129, 224, 225, 256, 337, 513];
+      }
+      _ => {
+        let mut lengths: Vec<usize> = (0..=260).collect();
+        lengths.extend([335, 336, 337, 447, 448, 449, 1024, 4096]);
+      }
+    }
+    let chunk_sizes = cfg_select! {
+      miri => [1, 7, 16, 17, 111, 112, 113, 257],
+      _ => [
+        1, 2, 3, 7, 8, 15, 16, 17, 31, 32, 63, 64, 111, 112, 113, 127, 128, 129, 257,
+      ],
+    };
+    let seeds = cfg_select! {
+      miri => [0, 42],
+      _ => [0, 1, u64::MAX, 0x243f_6a88_85a3_08d3],
+    };
 
     for seed in seeds {
       for &len in &lengths {

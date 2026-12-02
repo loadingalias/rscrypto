@@ -334,10 +334,14 @@ mod tests {
 
   #[test]
   fn boundary_lengths_match_reference() {
-    #[cfg(not(miri))]
-    let lengths: Vec<usize> = (0..=512).collect();
-    #[cfg(miri)]
-    let lengths = [0, 1, 3, 4, 7, 8, 16, 17, 32, 48, 64, 80, 96, 112, 113, 224, 225, 512];
+    cfg_select! {
+      miri => {
+        let lengths = [0, 1, 3, 4, 7, 8, 16, 17, 32, 48, 64, 80, 96, 112, 113, 224, 225, 512];
+      }
+      _ => {
+        let lengths: Vec<usize> = (0..=512).collect();
+      }
+    }
 
     for seed in [0, 1, u64::MAX, 0x243f_6a88_85a3_08d3] {
       for len in lengths.iter().copied() {
