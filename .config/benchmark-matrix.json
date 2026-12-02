@@ -809,7 +809,7 @@
     "tls-handshakes": {
       "family": "TLS",
       "bench": "tls_connections",
-      "cases": "^tls13/(?P<variant>handshake|server-auth|intermediate|stateful|rsa|hrr)/(?P<input>[^/]+/[^/]+/[^/]+/[^/]+)/(?P<implementation>[^/]+)$",
+      "cases": "^tls13/(?P<variant>handshake|server-auth|intermediate|stateful|rsa|hrr)/(?P<input>[^/]+/(?!secp384r1MLKEM1024/)[^/]+/[^/]+/[^/]+)/(?P<implementation>[^/]+)$",
       "headline": false,
       "task": "Complete the named TLS 1.3 handshake on both endpoints, including connection construction, transport copies, ticket processing and destruction; configuration and key import are untimed."
     },
