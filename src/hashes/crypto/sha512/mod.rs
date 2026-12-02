@@ -545,18 +545,18 @@ impl Sha512 {
 /// here too.
 #[inline(always)]
 fn rk(i: usize) -> u64 {
-  #[cfg(target_arch = "x86_64")]
-  {
-    // SAFETY: i is always in 0..80, and K has exactly 80 elements.
-    unsafe { core::ptr::read(K.0.as_ptr().add(i)) }
-  }
-  #[cfg(not(target_arch = "x86_64"))]
-  {
-    let base = core::hint::black_box(K.0.as_ptr());
-    // SAFETY: i is always in 0..80, K has exactly 80 elements, and
-    // `black_box(ptr)` returns the same provenance / value, only opaque
-    // to subsequent constant propagation.
-    unsafe { core::ptr::read(base.add(i)) }
+  cfg_select! {
+    target_arch = "x86_64" => {{
+      // SAFETY: i is always in 0..80, and K has exactly 80 elements.
+      unsafe { core::ptr::read(K.0.as_ptr().add(i)) }
+    }}
+    _ => {{
+      let base = core::hint::black_box(K.0.as_ptr());
+      // SAFETY: i is always in 0..80, K has exactly 80 elements, and
+      // `black_box(ptr)` returns the same provenance / value, only opaque
+      // to subsequent constant propagation.
+      unsafe { core::ptr::read(base.add(i)) }
+    }}
   }
 }
 
