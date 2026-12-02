@@ -7,10 +7,14 @@
 //! resolved once per call from the cached CPU capabilities. Other targets, and builds with
 //! `portable-only`, run the radix-2^26 portable authority.
 
-#[cfg(not(all(target_pointer_width = "64", not(feature = "portable-only"))))]
-use super::State as Inner;
-#[cfg(all(target_pointer_width = "64", not(feature = "portable-only")))]
-use super::scalar64::State as Inner;
+cfg_select! {
+  all(target_pointer_width = "64", not(feature = "portable-only")) => {
+    use super::scalar64::State as Inner;
+  }
+  _ => {
+    use super::State as Inner;
+  }
+}
 
 /// Clamped key, accumulator, and pad of one standalone authenticator. Dropping it clears them.
 pub(crate) struct Engine(Inner);
@@ -41,126 +45,124 @@ const LONG_MIN_BLOCKS: usize = {
 ))]
 #[inline(always)]
 fn current_caps() -> crate::platform::Caps {
-  #[cfg(feature = "std")]
-  {
-    crate::platform::caps()
-  }
-
-  #[cfg(not(feature = "std"))]
-  {
-    crate::platform::caps_static()
+  cfg_select! {
+    feature = "std" => crate::platform::caps(),
+    _ => crate::platform::caps_static(),
   }
 }
 
-#[cfg(all(target_pointer_width = "64", not(feature = "portable-only")))]
-impl Engine {
-  #[inline(always)]
-  pub(crate) fn new(key: &[u8; 32]) -> Self {
-    Self(Inner::new(key))
-  }
-
-  /// Absorbs full blocks, each with its 2^128 bit.
-  #[inline]
-  pub(crate) fn absorb_blocks(&mut self, blocks: &[[u8; 16]]) {
-    if blocks.len() < LONG_MIN_BLOCKS {
-      self.0.absorb_blocks(blocks);
-    } else {
-      self.absorb_long(blocks);
-    }
-  }
-
-  /// Dispatches inputs of at least [`LONG_MIN_BLOCKS`] blocks. Keeping it out of line keeps the
-  /// vector kernels' register saves out of the short path.
-  #[inline(never)]
-  fn absorb_long(&mut self, blocks: &[[u8; 16]]) {
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    if blocks.len() >= super::x86_64_ifma::MIN_BLOCKS {
-      use crate::platform::caps::x86;
-      let caps = current_caps();
-      if caps.has(x86::AVX512F.union(x86::AVX512IFMA)) {
-        // AMD cores issue 512-bit integer work on four ports with two-cycle latency, so the shorter
-        // dependency chain of the fused final pass pays there.
-        let fuse_final = caps.has(x86::AMD);
-        // SAFETY: the capability check above establishes AVX-512F and AVX-512 IFMA.
-        unsafe { super::x86_64_ifma::absorb_blocks(&mut self.0, blocks, fuse_final) };
-        return;
+cfg_select! {
+  all(target_pointer_width = "64", not(feature = "portable-only")) => {
+    impl Engine {
+      #[inline(always)]
+      pub(crate) fn new(key: &[u8; 32]) -> Self {
+        Self(Inner::new(key))
       }
-    }
 
-    #[cfg(all(target_arch = "aarch64", target_endian = "little", target_feature = "neon"))]
-    if blocks.len() >= super::aarch64_neon::MIN_BLOCKS {
-      use crate::platform::caps::aarch64;
-      // NEON is a compile-time feature here; the check keeps capability overrides authoritative.
-      if current_caps().has(aarch64::NEON) {
-        if blocks.len() >= super::aarch64_neon::HYBRID_MIN_BLOCKS {
-          super::aarch64_neon::absorb_blocks_hybrid(&mut self.0, blocks);
+      /// Absorbs full blocks, each with its 2^128 bit.
+      #[inline]
+      pub(crate) fn absorb_blocks(&mut self, blocks: &[[u8; 16]]) {
+        if blocks.len() < LONG_MIN_BLOCKS {
+          self.0.absorb_blocks(blocks);
         } else {
-          super::aarch64_neon::absorb_blocks(&mut self.0, blocks);
+          self.absorb_long(blocks);
         }
-        return;
+      }
+
+      /// Dispatches inputs of at least [`LONG_MIN_BLOCKS`] blocks. Keeping it out of line keeps the
+      /// vector kernels' register saves out of the short path.
+      #[inline(never)]
+      fn absorb_long(&mut self, blocks: &[[u8; 16]]) {
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+        if blocks.len() >= super::x86_64_ifma::MIN_BLOCKS {
+          use crate::platform::caps::x86;
+          let caps = current_caps();
+          if caps.has(x86::AVX512F.union(x86::AVX512IFMA)) {
+            // AMD cores issue 512-bit integer work on four ports with two-cycle latency, so the shorter
+            // dependency chain of the fused final pass pays there.
+            let fuse_final = caps.has(x86::AMD);
+            // SAFETY: the capability check above establishes AVX-512F and AVX-512 IFMA.
+            unsafe { super::x86_64_ifma::absorb_blocks(&mut self.0, blocks, fuse_final) };
+            return;
+          }
+        }
+
+        #[cfg(all(target_arch = "aarch64", target_endian = "little", target_feature = "neon"))]
+        if blocks.len() >= super::aarch64_neon::MIN_BLOCKS {
+          use crate::platform::caps::aarch64;
+          // NEON is a compile-time feature here; the check keeps capability overrides authoritative.
+          if current_caps().has(aarch64::NEON) {
+            if blocks.len() >= super::aarch64_neon::HYBRID_MIN_BLOCKS {
+              super::aarch64_neon::absorb_blocks_hybrid(&mut self.0, blocks);
+            } else {
+              super::aarch64_neon::absorb_blocks(&mut self.0, blocks);
+            }
+            return;
+          }
+        }
+
+        if blocks.len() >= super::scalar64::WIDE_MIN_BLOCKS {
+          self.0.absorb_blocks_wide(blocks);
+        } else {
+          self.0.absorb_blocks(blocks);
+        }
+      }
+
+      /// Absorbs a caller-framed final fragment without the 2^128 bit.
+      #[inline(always)]
+      pub(crate) fn absorb_final_fragment(&mut self, block: &[u8; 16]) {
+        self.0.absorb_final_fragment(block);
+      }
+
+      /// Absorbs a final fragment of 1 to 15 message bytes, framed here with a byte of one.
+      #[inline(always)]
+      pub(crate) fn absorb_final_bytes(&mut self, fragment: &[u8]) {
+        self.0.absorb_final_bytes(fragment);
+      }
+
+      #[inline(always)]
+      pub(crate) fn tag(&self) -> [u8; 16] {
+        self.0.tag()
       }
     }
+  }
+  _ => {
+    impl Engine {
+      #[inline(always)]
+      pub(crate) fn new(key: &[u8; 32]) -> Self {
+        Self(Inner::new(key))
+      }
 
-    if blocks.len() >= super::scalar64::WIDE_MIN_BLOCKS {
-      self.0.absorb_blocks_wide(blocks);
-    } else {
-      self.0.absorb_blocks(blocks);
+      /// Absorbs full blocks, each with its 2^128 bit.
+      #[inline]
+      pub(crate) fn absorb_blocks(&mut self, blocks: &[[u8; 16]]) {
+        for block in blocks {
+          self.0.compute_block_portable(block, false);
+        }
+      }
+
+      /// Absorbs a caller-framed final fragment without the 2^128 bit.
+      #[inline(always)]
+      pub(crate) fn absorb_final_fragment(&mut self, block: &[u8; 16]) {
+        self.0.compute_block_portable(block, true);
+      }
+
+      /// Absorbs a final fragment of 1 to 15 message bytes, framed here with a byte of one. The framed
+      /// stack copy of the fragment is cleared after use.
+      #[inline(always)]
+      pub(crate) fn absorb_final_bytes(&mut self, fragment: &[u8]) {
+        let mut block = [0u8; 16];
+        block[..fragment.len()].copy_from_slice(fragment);
+        block[fragment.len()] = 1;
+        self.0.compute_block_portable(&block, true);
+        crate::traits::ct::zeroize(&mut block);
+      }
+
+      #[inline(always)]
+      pub(crate) fn tag(&self) -> [u8; 16] {
+        self.0.tag()
+      }
     }
-  }
-
-  /// Absorbs a caller-framed final fragment without the 2^128 bit.
-  #[inline(always)]
-  pub(crate) fn absorb_final_fragment(&mut self, block: &[u8; 16]) {
-    self.0.absorb_final_fragment(block);
-  }
-
-  /// Absorbs a final fragment of 1 to 15 message bytes, framed here with a byte of one.
-  #[inline(always)]
-  pub(crate) fn absorb_final_bytes(&mut self, fragment: &[u8]) {
-    self.0.absorb_final_bytes(fragment);
-  }
-
-  #[inline(always)]
-  pub(crate) fn tag(&self) -> [u8; 16] {
-    self.0.tag()
-  }
-}
-
-#[cfg(not(all(target_pointer_width = "64", not(feature = "portable-only"))))]
-impl Engine {
-  #[inline(always)]
-  pub(crate) fn new(key: &[u8; 32]) -> Self {
-    Self(Inner::new(key))
-  }
-
-  /// Absorbs full blocks, each with its 2^128 bit.
-  #[inline]
-  pub(crate) fn absorb_blocks(&mut self, blocks: &[[u8; 16]]) {
-    for block in blocks {
-      self.0.compute_block_portable(block, false);
-    }
-  }
-
-  /// Absorbs a caller-framed final fragment without the 2^128 bit.
-  #[inline(always)]
-  pub(crate) fn absorb_final_fragment(&mut self, block: &[u8; 16]) {
-    self.0.compute_block_portable(block, true);
-  }
-
-  /// Absorbs a final fragment of 1 to 15 message bytes, framed here with a byte of one. The framed
-  /// stack copy of the fragment is cleared after use.
-  #[inline(always)]
-  pub(crate) fn absorb_final_bytes(&mut self, fragment: &[u8]) {
-    let mut block = [0u8; 16];
-    block[..fragment.len()].copy_from_slice(fragment);
-    block[fragment.len()] = 1;
-    self.0.compute_block_portable(&block, true);
-    crate::traits::ct::zeroize(&mut block);
-  }
-
-  #[inline(always)]
-  pub(crate) fn tag(&self) -> [u8; 16] {
-    self.0.tag()
   }
 }
 
