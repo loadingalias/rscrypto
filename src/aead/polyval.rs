@@ -1778,14 +1778,9 @@ pub(super) unsafe fn riscv_scalar_clmul128_reduce_inline(a: u128, b: u128) -> u1
 
 #[inline]
 fn current_caps() -> crate::platform::Caps {
-  #[cfg(feature = "std")]
-  {
-    crate::platform::caps()
-  }
-
-  #[cfg(not(feature = "std"))]
-  {
-    crate::platform::caps_static()
+  cfg_select! {
+    feature = "std" => crate::platform::caps(),
+    _ => crate::platform::caps_static(),
   }
 }
 
