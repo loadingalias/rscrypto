@@ -88,26 +88,29 @@ fn update_riscv_fixslice(s: &mut State, m: &Block) {
   super::aes_fixslice_round::aegis256_update(s, m);
 }
 
-/// AEGIS-256 Update function: absorb one 128-bit message block into the state.
-///
-/// Each step applies a single AES round to rotate the state pipeline.
-/// The message block is XORed into S0 after the round.
-#[cfg(not(target_arch = "riscv64"))]
-#[inline]
-fn update(s: &mut State, m: &Block) {
-  let tmp = s[5];
-  s[5] = aes_round(&s[4], &s[5]);
-  s[4] = aes_round(&s[3], &s[4]);
-  s[3] = aes_round(&s[2], &s[3]);
-  s[2] = aes_round(&s[1], &s[2]);
-  s[1] = aes_round(&s[0], &s[1]);
-  s[0] = xor_block(&aes_round(&tmp, &s[0]), m);
-}
-
-#[cfg(target_arch = "riscv64")]
-#[inline]
-fn update(s: &mut State, m: &Block) {
-  update_riscv_fixslice(s, m);
+cfg_select! {
+  target_arch = "riscv64" => {
+    #[inline]
+    fn update(s: &mut State, m: &Block) {
+      update_riscv_fixslice(s, m);
+    }
+  }
+  _ => {
+    /// AEGIS-256 Update function: absorb one 128-bit message block into the state.
+    ///
+    /// Each step applies a single AES round to rotate the state pipeline.
+    /// The message block is XORed into S0 after the round.
+    #[inline]
+    fn update(s: &mut State, m: &Block) {
+      let tmp = s[5];
+      s[5] = aes_round(&s[4], &s[5]);
+      s[4] = aes_round(&s[3], &s[4]);
+      s[3] = aes_round(&s[2], &s[3]);
+      s[2] = aes_round(&s[1], &s[2]);
+      s[1] = aes_round(&s[0], &s[1]);
+      s[0] = xor_block(&aes_round(&tmp, &s[0]), m);
+    }
+  }
 }
 
 /// Initialize AEGIS-256 state from key and nonce.

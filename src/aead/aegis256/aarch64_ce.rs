@@ -51,24 +51,23 @@ unsafe fn update_regs(
   let zero = vdupq_n_u8(0);
   let tmp = *s5;
 
-  #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "watchos"))]
-  {
-    *s5 = veorq_u8(vaesmcq_u8(vaeseq_u8(*s4, zero)), *s5);
-    *s4 = veorq_u8(vaesmcq_u8(vaeseq_u8(*s3, zero)), *s4);
-    *s3 = veorq_u8(vaesmcq_u8(vaeseq_u8(*s2, zero)), *s3);
-    *s2 = veorq_u8(vaesmcq_u8(vaeseq_u8(*s1, zero)), *s2);
-    *s1 = veorq_u8(vaesmcq_u8(vaeseq_u8(*s0, zero)), *s1);
-    *s0 = veorq_u8(veorq_u8(vaesmcq_u8(vaeseq_u8(tmp, zero)), *s0), m);
-  }
-
-  #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "watchos")))]
-  {
-    *s5 = veorq_u8(vaesmcq_u8(vaeseq_u8(zero, *s4)), *s5);
-    *s4 = veorq_u8(vaesmcq_u8(vaeseq_u8(zero, *s3)), *s4);
-    *s3 = veorq_u8(vaesmcq_u8(vaeseq_u8(zero, *s2)), *s3);
-    *s2 = veorq_u8(vaesmcq_u8(vaeseq_u8(zero, *s1)), *s2);
-    *s1 = veorq_u8(vaesmcq_u8(vaeseq_u8(zero, *s0)), *s1);
-    *s0 = veorq_u8(veorq_u8(vaesmcq_u8(vaeseq_u8(zero, tmp)), *s0), m);
+  cfg_select! {
+    any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "watchos") => {
+      *s5 = veorq_u8(vaesmcq_u8(vaeseq_u8(*s4, zero)), *s5);
+      *s4 = veorq_u8(vaesmcq_u8(vaeseq_u8(*s3, zero)), *s4);
+      *s3 = veorq_u8(vaesmcq_u8(vaeseq_u8(*s2, zero)), *s3);
+      *s2 = veorq_u8(vaesmcq_u8(vaeseq_u8(*s1, zero)), *s2);
+      *s1 = veorq_u8(vaesmcq_u8(vaeseq_u8(*s0, zero)), *s1);
+      *s0 = veorq_u8(veorq_u8(vaesmcq_u8(vaeseq_u8(tmp, zero)), *s0), m);
+    }
+    _ => {
+      *s5 = veorq_u8(vaesmcq_u8(vaeseq_u8(zero, *s4)), *s5);
+      *s4 = veorq_u8(vaesmcq_u8(vaeseq_u8(zero, *s3)), *s4);
+      *s3 = veorq_u8(vaesmcq_u8(vaeseq_u8(zero, *s2)), *s3);
+      *s2 = veorq_u8(vaesmcq_u8(vaeseq_u8(zero, *s1)), *s2);
+      *s1 = veorq_u8(vaesmcq_u8(vaeseq_u8(zero, *s0)), *s1);
+      *s0 = veorq_u8(veorq_u8(vaesmcq_u8(vaeseq_u8(zero, tmp)), *s0), m);
+    }
   }
 }
 
