@@ -319,34 +319,40 @@ macro_rules! define_blake2_dispatch {
     #[inline]
     #[must_use]
     pub(crate) fn compress_dispatch() -> $compress_fn_ty {
-      #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-      {
-        $compress_fn($portable_kernel)
+      cfg_select! {
+        all(target_arch = "aarch64", target_os = "macos") => {
+          $compress_fn($portable_kernel)
+        }
+        _ => {
+          ACTIVE.get_or_init(resolve).compress
+        }
       }
-      #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
-      ACTIVE.get_or_init(resolve).compress
     }
 
     #[inline]
     #[must_use]
     pub(crate) fn compress_blocks_dispatch() -> $compress_blocks_fn_ty {
-      #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-      {
-        $compress_blocks_fn($portable_kernel)
+      cfg_select! {
+        all(target_arch = "aarch64", target_os = "macos") => {
+          $compress_blocks_fn($portable_kernel)
+        }
+        _ => {
+          ACTIVE.get_or_init(resolve).compress_blocks
+        }
       }
-      #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
-      ACTIVE.get_or_init(resolve).compress_blocks
     }
 
     #[inline]
     #[must_use]
     pub(super) fn kernel_name_for_len(_len: usize) -> &'static str {
-      #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-      {
-        $portable_kernel.as_str()
+      cfg_select! {
+        all(target_arch = "aarch64", target_os = "macos") => {
+          $portable_kernel.as_str()
+        }
+        _ => {
+          selected_kernel().as_str()
+        }
       }
-      #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
-      selected_kernel().as_str()
     }
   };
 }
