@@ -165,30 +165,20 @@ impl P256EphemeralSecret {
           return P256PublicKey { bytes, point };
         }
       }
-      #[cfg(all(
-        not(feature = "portable-only"),
-        not(miri),
-        any(
-          all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
-          all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))
-        )
-      ))]
-      {
-        let scalar = ZeroizingNativeWords(native_words(&self.0));
-        let words = super::p256_core::scalar_mul_generator_words(&scalar.0);
-        P256PublicKey::from_point(PublicPoint::from_affine_words(words))
-      }
-
-      #[cfg(not(all(
-        not(feature = "portable-only"),
-        not(miri),
-        any(
-          all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
-          all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))
-        )
-      )))]
-      {
-        P256PublicKey::from_point(p256_portable::public_key_from_scalar(&self.0))
+      cfg_select! {
+        all(
+          not(feature = "portable-only"),
+          not(miri),
+          any(
+            all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
+            all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))
+          )
+        ) => {{
+          let scalar = ZeroizingNativeWords(native_words(&self.0));
+          let words = super::p256_core::scalar_mul_generator_words(&scalar.0);
+          P256PublicKey::from_point(PublicPoint::from_affine_words(words))
+        }}
+        _ => P256PublicKey::from_point(p256_portable::public_key_from_scalar(&self.0)),
       }
     })
   }
@@ -210,35 +200,25 @@ impl P256EphemeralSecret {
           return shared;
         }
       }
-      #[cfg(all(
-        not(feature = "portable-only"),
-        not(miri),
-        any(
-          all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
-          all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))
-        )
-      ))]
-      {
-        let scalar = ZeroizingNativeWords(native_words(&self.0));
-        let point = public.point.to_affine_words();
-        let output = ZeroizingNativeWords(super::p256_core::scalar_mul_words(&scalar.0, &point));
-        let mut shared = [0u8; FIELD_BYTES];
-        for (chunk, word) in shared.rchunks_exact_mut(8).zip(output.0[..4].iter().copied()) {
-          chunk.copy_from_slice(&word.to_be_bytes());
-        }
-        P256SharedSecret(shared)
-      }
-
-      #[cfg(not(all(
-        not(feature = "portable-only"),
-        not(miri),
-        any(
-          all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
-          all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))
-        )
-      )))]
-      {
-        P256SharedSecret(p256_portable::agree(&self.0, public.point))
+      cfg_select! {
+        all(
+          not(feature = "portable-only"),
+          not(miri),
+          any(
+            all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
+            all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))
+          )
+        ) => {{
+          let scalar = ZeroizingNativeWords(native_words(&self.0));
+          let point = public.point.to_affine_words();
+          let output = ZeroizingNativeWords(super::p256_core::scalar_mul_words(&scalar.0, &point));
+          let mut shared = [0u8; FIELD_BYTES];
+          for (chunk, word) in shared.rchunks_exact_mut(8).zip(output.0[..4].iter().copied()) {
+            chunk.copy_from_slice(&word.to_be_bytes());
+          }
+          P256SharedSecret(shared)
+        }}
+        _ => P256SharedSecret(p256_portable::agree(&self.0, public.point)),
       }
     })
   }
