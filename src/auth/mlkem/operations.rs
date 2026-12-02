@@ -1917,35 +1917,17 @@ fn use_fused_matrix_accumulate<const K: usize>() -> bool {
 /// Whether the selected architecture lacks a faster separate accumulation path.
 #[inline]
 fn arch_prefers_fused_matrix_accumulate() -> bool {
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  {
-    !crate::platform::caps().has(crate::platform::caps::x86::AVX2 | crate::platform::caps::x86::SSE41)
-  }
-
-  #[cfg(target_arch = "aarch64")]
-  {
-    false
-  }
-
-  #[cfg(target_arch = "s390x")]
-  {
-    false
-  }
-
-  #[cfg(any(target_arch = "powerpc64", target_arch = "riscv64"))]
-  {
-    false
-  }
-
-  #[cfg(not(any(
-    target_arch = "aarch64",
-    target_arch = "powerpc64",
-    target_arch = "riscv64",
-    target_arch = "s390x",
-    all(target_arch = "x86_64", target_feature = "sse2")
-  )))]
-  {
-    true
+  cfg_select! {
+    all(target_arch = "x86_64", target_feature = "sse2") => {
+      !crate::platform::caps().has(crate::platform::caps::x86::AVX2 | crate::platform::caps::x86::SSE41)
+    }
+    any(
+      target_arch = "aarch64",
+      target_arch = "s390x",
+      target_arch = "powerpc64",
+      target_arch = "riscv64"
+    ) => false,
+    _ => true,
   }
 }
 
@@ -2148,52 +2130,46 @@ fn sample_ntt_pair_from_xof_into(
 
 #[inline(always)]
 fn sample_ntt_block_public(buf: &[u8; SHAKE128_RATE_BYTES], out: &mut Poly, filled: &mut usize) {
-  #[cfg(all(
-    target_arch = "aarch64",
-    target_os = "linux",
-    not(miri),
-    not(feature = "portable-only")
-  ))]
-  {
-    // SAFETY: aarch64 SampleNTT block dispatch for public matrix samples because:
-    // 1. `buf` is one fixed SHAKE128 rate block.
-    // 2. The helper caps writes to the polynomial's remaining capacity.
-    // 3. NEON/Advanced SIMD is baseline for supported aarch64 Linux targets.
-    // 4. Rejection branches and write positions depend only on public matrix-A XOF bytes.
-    unsafe {
-      sample_ntt_block_asm_bounded(buf.as_ptr(), out, filled);
-    }
-  }
-
-  #[cfg(all(
-    target_arch = "x86_64",
-    target_feature = "sse2",
-    not(miri),
-    not(feature = "portable-only")
-  ))]
-  {
-    if use_x86_sample_ntt_simd() {
-      // SAFETY: x86_64 SIMD SampleNTT block dispatch because:
-      // 1. Runtime capability detection confirmed AVX2, SSE4.1, and SSSE3 before entering the
-      //    target-feature function.
-      // 2. `buf` is one fixed SHAKE128 rate block.
-      // 3. The helper caps writes to the polynomial's remaining capacity.
+  cfg_select! {
+    all(
+      target_arch = "aarch64",
+      target_os = "linux",
+      not(miri),
+      not(feature = "portable-only")
+    ) => {{
+      // SAFETY: aarch64 SampleNTT block dispatch for public matrix samples because:
+      // 1. `buf` is one fixed SHAKE128 rate block.
+      // 2. The helper caps writes to the polynomial's remaining capacity.
+      // 3. NEON/Advanced SIMD is baseline for supported aarch64 Linux targets.
       // 4. Rejection branches and write positions depend only on public matrix-A XOF bytes.
       unsafe {
-        sample_ntt_block_avx2(buf, out, filled);
+        sample_ntt_block_asm_bounded(buf.as_ptr(), out, filled);
       }
-      return;
-    }
-  }
+    }}
+    _ => {
+      #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "sse2",
+        not(miri),
+        not(feature = "portable-only")
+      ))]
+      {
+        if use_x86_sample_ntt_simd() {
+          // SAFETY: x86_64 SIMD SampleNTT block dispatch because:
+          // 1. Runtime capability detection confirmed AVX2, SSE4.1, and SSSE3 before entering the
+          //    target-feature function.
+          // 2. `buf` is one fixed SHAKE128 rate block.
+          // 3. The helper caps writes to the polynomial's remaining capacity.
+          // 4. Rejection branches and write positions depend only on public matrix-A XOF bytes.
+          unsafe {
+            sample_ntt_block_avx2(buf, out, filled);
+          }
+          return;
+        }
+      }
 
-  #[cfg(not(all(
-    target_arch = "aarch64",
-    target_os = "linux",
-    not(miri),
-    not(feature = "portable-only")
-  )))]
-  {
-    sample_ntt_block(buf, out, filled);
+      sample_ntt_block(buf, out, filled);
+    }
   }
 }
 
@@ -3928,60 +3904,55 @@ fn inverse_ntt_montgomery_product_add_assign(poly: &mut Poly, addend: &Poly) {
   inverse_ntt_scaled_add_assign(poly, addend, INV_NTT_PRODUCT_SCALE_MONT);
 }
 
-#[cfg(all(target_arch = "aarch64", not(miri), not(feature = "portable-only")))]
-fn inverse_ntt_scaled_add_assign(poly: &mut Poly, addend: &Poly, final_scale_mont: i16) {
-  // SAFETY: aarch64 NEON inverse-NTT + add dispatch because:
-  // 1. This function only compiles on aarch64 with the portable-only escape hatch disabled.
-  // 2. NEON/Advanced SIMD is baseline for supported aarch64 rscrypto targets.
-  // 3. `poly` and `addend` are fixed 256-coefficient polynomials; all loads/stores use public fixed
-  //    offsets.
-  // 4. `addend` is already in canonical modulo-Q representation, so the final add uses the same
-  //    fixed-schedule modular addition as `poly_add_assign`.
-  // 5. The memory access schedule depends only on public ML-KEM dimensions, not on coefficient
-  //    values.
-  unsafe {
-    inverse_ntt_neon_add_assign(poly, addend, final_scale_mont);
-  }
-}
-
-#[cfg(all(
-  target_arch = "x86_64",
-  target_feature = "sse2",
-  not(miri),
-  not(feature = "portable-only")
-))]
-fn inverse_ntt_scaled_add_assign(poly: &mut Poly, addend: &Poly, final_scale_mont: i16) {
-  if crate::platform::caps().has(crate::platform::caps::x86::AVX2 | crate::platform::caps::x86::SSE41) {
-    // SAFETY: x86_64 AVX2 inverse-NTT + add dispatch because:
-    // 1. Runtime capability detection confirmed AVX2 and SSE4.1 before entering the target-feature
-    //    function.
-    // 2. `poly` and `addend` are fixed 256-coefficient polynomials; all loads/stores use public fixed
-    //    offsets.
-    // 3. `addend` is already in canonical modulo-Q representation, so the final add uses the same
-    //    fixed-schedule modular addition as `poly_add_assign`.
-    // 4. The memory access schedule depends only on public ML-KEM dimensions, not on coefficient
-    //    values.
-    unsafe {
-      return inverse_ntt_avx2_add_assign(poly, addend, final_scale_mont);
+cfg_select! {
+  all(target_arch = "aarch64", not(miri), not(feature = "portable-only")) => {
+    fn inverse_ntt_scaled_add_assign(poly: &mut Poly, addend: &Poly, final_scale_mont: i16) {
+      // SAFETY: aarch64 NEON inverse-NTT + add dispatch because:
+      // 1. This function only compiles on aarch64 with the portable-only escape hatch disabled.
+      // 2. NEON/Advanced SIMD is baseline for supported aarch64 rscrypto targets.
+      // 3. `poly` and `addend` are fixed 256-coefficient polynomials; all loads/stores use public fixed
+      //    offsets.
+      // 4. `addend` is already in canonical modulo-Q representation, so the final add uses the same
+      //    fixed-schedule modular addition as `poly_add_assign`.
+      // 5. The memory access schedule depends only on public ML-KEM dimensions, not on coefficient
+      //    values.
+      unsafe {
+        inverse_ntt_neon_add_assign(poly, addend, final_scale_mont);
+      }
     }
   }
-
-  inverse_ntt_scaled(poly, final_scale_mont);
-  poly_add_assign(poly, addend);
-}
-
-#[cfg(not(any(
-  all(target_arch = "aarch64", not(miri), not(feature = "portable-only")),
   all(
     target_arch = "x86_64",
     target_feature = "sse2",
     not(miri),
     not(feature = "portable-only")
-  )
-)))]
-fn inverse_ntt_scaled_add_assign(poly: &mut Poly, addend: &Poly, final_scale_mont: i16) {
-  inverse_ntt_scaled(poly, final_scale_mont);
-  poly_add_assign(poly, addend);
+  ) => {
+    fn inverse_ntt_scaled_add_assign(poly: &mut Poly, addend: &Poly, final_scale_mont: i16) {
+      if crate::platform::caps().has(crate::platform::caps::x86::AVX2 | crate::platform::caps::x86::SSE41) {
+        // SAFETY: x86_64 AVX2 inverse-NTT + add dispatch because:
+        // 1. Runtime capability detection confirmed AVX2 and SSE4.1 before entering the target-feature
+        //    function.
+        // 2. `poly` and `addend` are fixed 256-coefficient polynomials; all loads/stores use public fixed
+        //    offsets.
+        // 3. `addend` is already in canonical modulo-Q representation, so the final add uses the same
+        //    fixed-schedule modular addition as `poly_add_assign`.
+        // 4. The memory access schedule depends only on public ML-KEM dimensions, not on coefficient
+        //    values.
+        unsafe {
+          return inverse_ntt_avx2_add_assign(poly, addend, final_scale_mont);
+        }
+      }
+
+      inverse_ntt_scaled(poly, final_scale_mont);
+      poly_add_assign(poly, addend);
+    }
+  }
+  _ => {
+    fn inverse_ntt_scaled_add_assign(poly: &mut Poly, addend: &Poly, final_scale_mont: i16) {
+      inverse_ntt_scaled(poly, final_scale_mont);
+      poly_add_assign(poly, addend);
+    }
+  }
 }
 
 #[cfg(any(
