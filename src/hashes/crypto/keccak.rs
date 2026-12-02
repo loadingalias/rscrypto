@@ -973,13 +973,13 @@ impl Permuter for Aarch64Permuter {
 }
 
 /// s390x permuter: portable permutation + CPACF KIMD batch-absorb.
-#[cfg(target_arch = "s390x")]
+#[cfg(all(target_arch = "s390x", not(miri)))]
 #[derive(Clone, Copy)]
 pub(crate) struct S390xPermuter {
   has_kimd: bool,
 }
 
-#[cfg(target_arch = "s390x")]
+#[cfg(all(target_arch = "s390x", not(miri)))]
 impl Default for S390xPermuter {
   #[inline]
   fn default() -> Self {
@@ -992,7 +992,7 @@ impl Default for S390xPermuter {
   }
 }
 
-#[cfg(target_arch = "s390x")]
+#[cfg(all(target_arch = "s390x", not(miri)))]
 impl Permuter for S390xPermuter {
   #[inline(always)]
   fn permute(self, state: &mut [u64; 25], _len_hint: usize) {
