@@ -23,15 +23,11 @@ pub(crate) struct Engine(Inner);
 #[cfg(all(target_pointer_width = "64", not(feature = "portable-only")))]
 const LONG_MIN_BLOCKS: usize = {
   let wide = super::scalar64::WIDE_MIN_BLOCKS;
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  let vector = super::x86_64_ifma::MIN_BLOCKS;
-  #[cfg(all(target_arch = "aarch64", target_endian = "little", target_feature = "neon"))]
-  let vector = super::aarch64_neon::MIN_BLOCKS;
-  #[cfg(not(any(
-    all(target_arch = "x86_64", target_feature = "sse2"),
-    all(target_arch = "aarch64", target_endian = "little", target_feature = "neon")
-  )))]
-  let vector = wide;
+  let vector = cfg_select! {
+    all(target_arch = "x86_64", target_feature = "sse2") => super::x86_64_ifma::MIN_BLOCKS,
+    all(target_arch = "aarch64", target_endian = "little", target_feature = "neon") => super::aarch64_neon::MIN_BLOCKS,
+    _ => wide,
+  };
   if vector < wide { vector } else { wide }
 };
 
