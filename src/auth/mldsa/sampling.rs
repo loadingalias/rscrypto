@@ -210,24 +210,17 @@ pub(super) fn matrix(rho: &[u8], row: u8, column: u8, out: &mut [u32; N]) -> Res
 /// holds N coefficients; return the new count. Candidates come from the public rho seed.
 #[inline]
 fn uniform(bytes: &[u8], out: &mut [u32; N], count: usize) -> usize {
-  #[cfg(all(
-    target_arch = "aarch64",
-    any(target_os = "macos", target_os = "linux"),
-    target_feature = "neon",
-    not(feature = "portable-only")
-  ))]
-  {
-    // SAFETY: This branch requires compile-time NEON on macOS/Linux AArch64.
-    unsafe { super::poly::aarch64::uniform(bytes, out, count) }
-  }
-  #[cfg(not(all(
-    target_arch = "aarch64",
-    any(target_os = "macos", target_os = "linux"),
-    target_feature = "neon",
-    not(feature = "portable-only")
-  )))]
-  {
-    uniform_portable(bytes, out, count)
+  cfg_select! {
+    all(
+      target_arch = "aarch64",
+      any(target_os = "macos", target_os = "linux"),
+      target_feature = "neon",
+      not(feature = "portable-only")
+    ) => {{
+      // SAFETY: This branch requires compile-time NEON on macOS/Linux AArch64.
+      unsafe { super::poly::aarch64::uniform(bytes, out, count) }
+    }}
+    _ => uniform_portable(bytes, out, count),
   }
 }
 
@@ -498,58 +491,49 @@ fn challenge_from_bytes(bytes: &[u8; CHALLENGE_BYTES], tau: usize, out: &mut Pol
   }
 }
 
-/// Run the fixed candidate scan on NEON, which these targets require at compile time.
-#[cfg(all(
-  target_arch = "aarch64",
-  any(target_os = "macos", target_os = "linux"),
-  target_feature = "neon",
-  not(feature = "portable-only")
-))]
-fn challenge_first_candidate(bytes: &[u8; CHALLENGE_BYTES], offset: u32, limit: u32) -> u32 {
-  // SAFETY: This configuration requires compile-time NEON on macOS/Linux AArch64.
-  unsafe { super::poly::aarch64::challenge_first_candidate(bytes, offset, limit) }
-}
-
-/// Run the fixed candidate scan on AVX2 when detected, otherwise portably.
-#[cfg(not(all(
-  target_arch = "aarch64",
-  any(target_os = "macos", target_os = "linux"),
-  target_feature = "neon",
-  not(feature = "portable-only")
-)))]
-fn challenge_first_candidate(bytes: &[u8; CHALLENGE_BYTES], offset: u32, limit: u32) -> u32 {
-  #[cfg(all(
-    target_arch = "x86_64",
-    any(target_os = "linux", target_os = "windows"),
-    not(miri),
+cfg_select! {
+  all(
+    target_arch = "aarch64",
+    any(target_os = "macos", target_os = "linux"),
+    target_feature = "neon",
     not(feature = "portable-only")
-  ))]
-  if crate::platform::caps().has(crate::platform::caps::x86::AVX2) {
-    // SAFETY: Cached capability detection establishes CPU and OS AVX2 support.
-    return unsafe { super::poly::x86_64::challenge_first_candidate(bytes, offset, limit) };
+  ) => {
+    /// Run the fixed candidate scan on NEON, which these targets require at compile time.
+    fn challenge_first_candidate(bytes: &[u8; CHALLENGE_BYTES], offset: u32, limit: u32) -> u32 {
+      // SAFETY: This configuration requires compile-time NEON on macOS/Linux AArch64.
+      unsafe { super::poly::aarch64::challenge_first_candidate(bytes, offset, limit) }
+    }
   }
-  first_challenge_candidate(bytes, offset, limit)
-}
-
-/// Run the fixed placement scan on AVX2 when detected, otherwise portably.
-#[cfg(not(all(
-  target_arch = "aarch64",
-  any(target_os = "macos", target_os = "linux"),
-  target_feature = "neon",
-  not(feature = "portable-only")
-)))]
-fn challenge_place(coefficients: &mut [u32; N], j: u32, sign: u32) -> u32 {
-  #[cfg(all(
-    target_arch = "x86_64",
-    any(target_os = "linux", target_os = "windows"),
-    not(miri),
-    not(feature = "portable-only")
-  ))]
-  if crate::platform::caps().has(crate::platform::caps::x86::AVX2) {
-    // SAFETY: Cached capability detection establishes CPU and OS AVX2 support.
-    return unsafe { super::poly::x86_64::challenge_place(coefficients, j, sign) };
+  _ => {
+    /// Run the fixed candidate scan on AVX2 when detected, otherwise portably.
+    fn challenge_first_candidate(bytes: &[u8; CHALLENGE_BYTES], offset: u32, limit: u32) -> u32 {
+      #[cfg(all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows"),
+        not(miri),
+        not(feature = "portable-only")
+      ))]
+      if crate::platform::caps().has(crate::platform::caps::x86::AVX2) {
+        // SAFETY: Cached capability detection establishes CPU and OS AVX2 support.
+        return unsafe { super::poly::x86_64::challenge_first_candidate(bytes, offset, limit) };
+      }
+      first_challenge_candidate(bytes, offset, limit)
+    }
+    /// Run the fixed placement scan on AVX2 when detected, otherwise portably.
+    fn challenge_place(coefficients: &mut [u32; N], j: u32, sign: u32) -> u32 {
+      #[cfg(all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows"),
+        not(miri),
+        not(feature = "portable-only")
+      ))]
+      if crate::platform::caps().has(crate::platform::caps::x86::AVX2) {
+        // SAFETY: Cached capability detection establishes CPU and OS AVX2 support.
+        return unsafe { super::poly::x86_64::challenge_place(coefficients, j, sign) };
+      }
+      place_challenge_coefficient(coefficients, j, sign)
+    }
   }
-  place_challenge_coefficient(coefficients, j, sign)
 }
 
 // Keep one fixed scan out of the outer tau loop. Inlining lets LLVM hoist
@@ -579,75 +563,73 @@ fn first_challenge_candidate(bytes: &[u8; CHALLENGE_BYTES], offset: u32, limit: 
     let in_range = less_than_bit(limit, candidate) ^ 1;
     let packed = (position << 8) | candidate;
     let candidate = select(u32::MAX, packed, after_offset & in_range);
-    #[cfg(any(target_arch = "s390x", target_arch = "riscv64", target_arch = "riscv32"))]
-    {
-      // Keep the minimum behind the same register barrier as selection. On
-      // these targets an unprotected integer minimum can become a secret branch.
-      first = select(first, candidate, u32::from(candidate < first));
-    }
-    #[cfg(not(any(target_arch = "s390x", target_arch = "riscv64", target_arch = "riscv32")))]
-    {
-      first = first.min(candidate);
+    cfg_select! {
+      any(target_arch = "s390x", target_arch = "riscv64", target_arch = "riscv32") => {
+        // Keep the minimum behind the same register barrier as selection. On
+        // these targets an unprotected integer minimum can become a secret branch.
+        first = select(first, candidate, u32::from(candidate < first));
+      }
+      _ => {
+        first = first.min(candidate);
+      }
     }
   }
   first
 }
 
-/// Write `sign` at coefficient `j` and return the coefficient it replaces.
-#[cfg(not(all(
-  target_arch = "aarch64",
-  any(target_os = "macos", target_os = "linux"),
-  target_feature = "neon",
-  not(feature = "portable-only")
-)))]
-fn place_challenge_coefficient(coefficients: &mut [u32; N], j: u32, sign: u32) -> u32 {
-  let mut previous = 0;
-  for (index, coefficient) in coefficients.iter_mut().enumerate() {
-    let index = u32::try_from(index).expect("ML-DSA polynomial indices fit u32");
-    let hit = equal_bit(index, j);
-    previous |= select(0, *coefficient, hit);
-    *coefficient = select(*coefficient, sign, hit);
+cfg_select! {
+  all(
+    target_arch = "aarch64",
+    any(target_os = "macos", target_os = "linux"),
+    target_feature = "neon",
+    not(feature = "portable-only")
+  ) => {
+    /// Sample the challenge with fixed-work scans of the XOF buffer and coefficients.
+    ///
+    /// NEON builds the coefficients as bytes `0`, `1` and `0xff`, so each placement scans sixteen
+    /// coefficients per vector, then widens them once to canonical residues.
+    fn challenge_from_bytes_valid(bytes: &[u8; CHALLENGE_BYTES], tau: usize, out: &mut Poly) -> u32 {
+      let b = bytes;
+      let mut signs = u64::from_le_bytes(b[..8].try_into().expect("fixed challenge sign prefix"));
+      let mut offset = 8u32;
+      let mut valid = 1u32;
+      let mut coefficients = ZeroizingBytes::<N>::zeroed();
+      for i in N.strict_sub(tau)..N {
+        let i_u32 = u32::try_from(i).expect("ML-DSA polynomial indices fit u32");
+        let first = challenge_first_candidate(b, offset, i_u32);
+        let found = nonzero_bit(first ^ u32::MAX);
+        let j = select(0, first & 255, found);
+        offset = select(offset, (first >> 8).strict_add(1), found);
+        valid &= found;
+        // A signing candidate's challenge is not public until that candidate is
+        // accepted. Scan both the XOF buffer and polynomial instead of indexing
+        // either one with secret-derived rejection state. The sign byte is 1 for a
+        // clear bit and 0xff for a set one.
+        let sign = 1u8 | 0u8.wrapping_sub(u8::from(signs & 1 != 0));
+        // SAFETY: This configuration requires compile-time NEON on macOS/Linux AArch64.
+        let previous = unsafe { super::poly::aarch64::challenge_place_bytes(coefficients.as_mut_array(), j, sign) };
+        let placed = select(u32::from(previous), u32::from(sign), equal_bit(i_u32, j));
+        coefficients.as_mut_array()[i] = placed.to_le_bytes()[0];
+        signs >>= 1;
+      }
+      // SAFETY: This configuration requires compile-time NEON on macOS/Linux AArch64.
+      unsafe { super::poly::aarch64::challenge_expand(coefficients.as_array(), &mut out.0) };
+      valid
+    }
   }
-  previous
-}
-
-/// Sample the challenge with fixed-work scans of the XOF buffer and coefficients.
-///
-/// NEON builds the coefficients as bytes `0`, `1` and `0xff`, so each placement scans sixteen
-/// coefficients per vector, then widens them once to canonical residues.
-#[cfg(all(
-  target_arch = "aarch64",
-  any(target_os = "macos", target_os = "linux"),
-  target_feature = "neon",
-  not(feature = "portable-only")
-))]
-fn challenge_from_bytes_valid(bytes: &[u8; CHALLENGE_BYTES], tau: usize, out: &mut Poly) -> u32 {
-  let b = bytes;
-  let mut signs = u64::from_le_bytes(b[..8].try_into().expect("fixed challenge sign prefix"));
-  let mut offset = 8u32;
-  let mut valid = 1u32;
-  let mut coefficients = ZeroizingBytes::<N>::zeroed();
-  for i in N.strict_sub(tau)..N {
-    let i_u32 = u32::try_from(i).expect("ML-DSA polynomial indices fit u32");
-    let first = challenge_first_candidate(b, offset, i_u32);
-    let found = nonzero_bit(first ^ u32::MAX);
-    let j = select(0, first & 255, found);
-    offset = select(offset, (first >> 8).strict_add(1), found);
-    valid &= found;
-    // A signing candidate's challenge is not public until that candidate is
-    // accepted. Scan both the XOF buffer and polynomial instead of indexing
-    // either one with secret-derived rejection state. The sign byte is 1 for a
-    // clear bit and 0xff for a set one.
-    let sign = 1u8 | 0u8.wrapping_sub(u8::from(signs & 1 != 0));
-    // SAFETY: This configuration requires compile-time NEON on macOS/Linux AArch64.
-    let previous = unsafe { super::poly::aarch64::challenge_place_bytes(coefficients.as_mut_array(), j, sign) };
-    let placed = select(u32::from(previous), u32::from(sign), equal_bit(i_u32, j));
-    coefficients.as_mut_array()[i] = placed.to_le_bytes()[0];
-    signs >>= 1;
+  _ => {
+    /// Write `sign` at coefficient `j` and return the coefficient it replaces.
+    fn place_challenge_coefficient(coefficients: &mut [u32; N], j: u32, sign: u32) -> u32 {
+      let mut previous = 0;
+      for (index, coefficient) in coefficients.iter_mut().enumerate() {
+        let index = u32::try_from(index).expect("ML-DSA polynomial indices fit u32");
+        let hit = equal_bit(index, j);
+        previous |= select(0, *coefficient, hit);
+        *coefficient = select(*coefficient, sign, hit);
+      }
+      previous
+    }
   }
-  // SAFETY: This configuration requires compile-time NEON on macOS/Linux AArch64.
-  unsafe { super::poly::aarch64::challenge_expand(coefficients.as_array(), &mut out.0) };
-  valid
 }
 
 /// Sample the challenge with fixed-work scans of the XOF buffer and coefficients.
@@ -734,43 +716,42 @@ mod tests {
 
     let n = u32::try_from(N).expect("ML-DSA degree fits u32");
     for j in 0..n {
-      #[cfg(not(all(
-        target_arch = "aarch64",
-        any(target_os = "macos", target_os = "linux"),
-        target_feature = "neon",
-        not(feature = "portable-only")
-      )))]
-      for sign in [1, Q.strict_sub(1)] {
-        let mut dispatched = [0u32; N];
-        for coefficient in &mut dispatched {
-          *coefficient = u32::try_from(next() >> 32).expect("high half fits u32");
+      cfg_select! {
+        all(
+          target_arch = "aarch64",
+          any(target_os = "macos", target_os = "linux"),
+          target_feature = "neon",
+          not(feature = "portable-only")
+        ) => {
+          for sign in [1u8, 0xff] {
+            let mut placed = [0u8; N];
+            for coefficient in &mut placed {
+              *coefficient = next().to_le_bytes()[0];
+            }
+            let mut expected = placed;
+            let index = usize::try_from(j).expect("index fits usize");
+            let replaced = expected[index];
+            expected[index] = sign;
+            // SAFETY: These targets require compile-time NEON.
+            let previous = unsafe { super::super::poly::aarch64::challenge_place_bytes(&mut placed, j, sign) };
+            assert_eq!((previous, placed), (replaced, expected), "j {j}");
+          }
         }
-        let mut portable = dispatched;
-        assert_eq!(
-          challenge_place(&mut dispatched, j, sign),
-          place_challenge_coefficient(&mut portable, j, sign),
-          "j {j}"
-        );
-        assert_eq!(dispatched, portable, "j {j}");
-      }
-      #[cfg(all(
-        target_arch = "aarch64",
-        any(target_os = "macos", target_os = "linux"),
-        target_feature = "neon",
-        not(feature = "portable-only")
-      ))]
-      for sign in [1u8, 0xff] {
-        let mut placed = [0u8; N];
-        for coefficient in &mut placed {
-          *coefficient = next().to_le_bytes()[0];
+        _ => {
+          for sign in [1, Q.strict_sub(1)] {
+            let mut dispatched = [0u32; N];
+            for coefficient in &mut dispatched {
+              *coefficient = u32::try_from(next() >> 32).expect("high half fits u32");
+            }
+            let mut portable = dispatched;
+            assert_eq!(
+              challenge_place(&mut dispatched, j, sign),
+              place_challenge_coefficient(&mut portable, j, sign),
+              "j {j}"
+            );
+            assert_eq!(dispatched, portable, "j {j}");
+          }
         }
-        let mut expected = placed;
-        let index = usize::try_from(j).expect("index fits usize");
-        let replaced = expected[index];
-        expected[index] = sign;
-        // SAFETY: These targets require compile-time NEON.
-        let previous = unsafe { super::super::poly::aarch64::challenge_place_bytes(&mut placed, j, sign) };
-        assert_eq!((previous, placed), (replaced, expected), "j {j}");
       }
     }
   }

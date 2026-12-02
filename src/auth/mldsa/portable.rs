@@ -145,23 +145,14 @@ fn matrix_rows_ntt<const L: usize>(
 }
 
 fn triple_matrix() -> bool {
-  #[cfg(all(
-    target_arch = "aarch64",
-    target_os = "linux",
-    not(miri),
-    not(feature = "portable-only")
-  ))]
-  {
-    crate::platform::caps().has(crate::platform::caps::aarch64::SHA3)
-  }
-  #[cfg(not(all(
-    target_arch = "aarch64",
-    target_os = "linux",
-    not(miri),
-    not(feature = "portable-only")
-  )))]
-  {
-    false
+  cfg_select! {
+    all(
+      target_arch = "aarch64",
+      target_os = "linux",
+      not(miri),
+      not(feature = "portable-only")
+    ) => crate::platform::caps().has(crate::platform::caps::aarch64::SHA3),
+    _ => false,
   }
 }
 
@@ -216,24 +207,17 @@ fn matrix_rows_triple_ntt<const L: usize>(
 }
 
 fn quad_matrix() -> bool {
-  #[cfg(all(
-    target_arch = "x86_64",
-    any(target_os = "linux", target_os = "windows"),
-    not(miri),
-    not(feature = "portable-only")
-  ))]
-  {
-    use crate::platform::caps::x86;
-    crate::platform::caps().has(x86::AVX512F.union(x86::AVX512VL).union(x86::SSE41))
-  }
-  #[cfg(not(all(
-    target_arch = "x86_64",
-    any(target_os = "linux", target_os = "windows"),
-    not(miri),
-    not(feature = "portable-only")
-  )))]
-  {
-    false
+  cfg_select! {
+    all(
+      target_arch = "x86_64",
+      any(target_os = "linux", target_os = "windows"),
+      not(miri),
+      not(feature = "portable-only")
+    ) => {{
+      use crate::platform::caps::x86;
+      crate::platform::caps().has(x86::AVX512F.union(x86::AVX512VL).union(x86::SSE41))
+    }}
+    _ => false,
   }
 }
 

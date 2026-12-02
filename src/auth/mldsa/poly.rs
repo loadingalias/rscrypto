@@ -118,26 +118,21 @@ impl Poly {
       }
       return;
     }
-    #[cfg(all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      target_feature = "neon",
-      not(feature = "portable-only")
-    ))]
-    {
-      // SAFETY: This branch requires compile-time NEON on macOS/Linux AArch64.
-      unsafe {
-        aarch64::ntt(self);
+    cfg_select! {
+      all(
+        target_arch = "aarch64",
+        any(target_os = "macos", target_os = "linux"),
+        target_feature = "neon",
+        not(feature = "portable-only")
+      ) => {{
+        // SAFETY: This branch requires compile-time NEON on macOS/Linux AArch64.
+        unsafe {
+          aarch64::ntt(self);
+        }
+      }}
+      _ => {
+        self.ntt_scalar::<RISCV_NATIVE>();
       }
-    }
-    #[cfg(not(all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      target_feature = "neon",
-      not(feature = "portable-only")
-    )))]
-    {
-      self.ntt_scalar::<RISCV_NATIVE>();
     }
   }
 
@@ -220,26 +215,21 @@ impl Poly {
       }
       return;
     }
-    #[cfg(all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      target_feature = "neon",
-      not(feature = "portable-only")
-    ))]
-    {
-      // SAFETY: This branch requires compile-time NEON on macOS/Linux AArch64.
-      unsafe {
-        aarch64::inverse_ntt(self);
+    cfg_select! {
+      all(
+        target_arch = "aarch64",
+        any(target_os = "macos", target_os = "linux"),
+        target_feature = "neon",
+        not(feature = "portable-only")
+      ) => {{
+        // SAFETY: This branch requires compile-time NEON on macOS/Linux AArch64.
+        unsafe {
+          aarch64::inverse_ntt(self);
+        }
+      }}
+      _ => {
+        self.inverse_ntt_scalar::<RISCV_NATIVE>();
       }
-    }
-    #[cfg(not(all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      target_feature = "neon",
-      not(feature = "portable-only")
-    )))]
-    {
-      self.inverse_ntt_scalar::<RISCV_NATIVE>();
     }
   }
 
@@ -307,27 +297,24 @@ impl Poly {
       }
       return;
     }
-    #[cfg(all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      target_feature = "neon",
-      not(feature = "portable-only")
-    ))]
-    {
-      // SAFETY: Compile-time NEON is required on this macOS/Linux AArch64 path.
-      // Fixed-size references provide initialized, disjoint output and inputs.
-      unsafe {
-        aarch64::product(&mut self.0, &a.0, b);
+    cfg_select! {
+      all(
+        target_arch = "aarch64",
+        any(target_os = "macos", target_os = "linux"),
+        target_feature = "neon",
+        not(feature = "portable-only")
+      ) => {{
+        // SAFETY: Compile-time NEON is required on this macOS/Linux AArch64 path.
+        // Fixed-size references provide initialized, disjoint output and inputs.
+        unsafe {
+          aarch64::product(&mut self.0, &a.0, b);
+        }
+      }}
+      _ => {
+        for ((out, &a), &b) in self.0.iter_mut().zip(&a.0).zip(b) {
+          *out = scalar_multiply::<RISCV_NATIVE>(a, b);
+        }
       }
-    }
-    #[cfg(not(all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      target_feature = "neon",
-      not(feature = "portable-only")
-    )))]
-    for ((out, &a), &b) in self.0.iter_mut().zip(&a.0).zip(b) {
-      *out = scalar_multiply::<RISCV_NATIVE>(a, b);
     }
   }
 
@@ -360,28 +347,23 @@ impl Poly {
       }
       return;
     }
-    #[cfg(all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      target_feature = "neon",
-      not(feature = "portable-only")
-    ))]
-    {
-      // SAFETY: Compile-time NEON is required on this macOS/Linux AArch64 path.
-      // Fixed-size references provide initialized, disjoint output and inputs.
-      unsafe {
-        aarch64::accumulate_product(&mut self.0, a, &b.0);
-      }
-    }
-    #[cfg(not(all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      target_feature = "neon",
-      not(feature = "portable-only")
-    )))]
-    {
-      for ((out, &a), &b) in self.0.iter_mut().zip(a).zip(&b.0) {
-        *out = add(*out, scalar_multiply::<RISCV_NATIVE>(a, b));
+    cfg_select! {
+      all(
+        target_arch = "aarch64",
+        any(target_os = "macos", target_os = "linux"),
+        target_feature = "neon",
+        not(feature = "portable-only")
+      ) => {{
+        // SAFETY: Compile-time NEON is required on this macOS/Linux AArch64 path.
+        // Fixed-size references provide initialized, disjoint output and inputs.
+        unsafe {
+          aarch64::accumulate_product(&mut self.0, a, &b.0);
+        }
+      }}
+      _ => {
+        for ((out, &a), &b) in self.0.iter_mut().zip(a).zip(&b.0) {
+          *out = add(*out, scalar_multiply::<RISCV_NATIVE>(a, b));
+        }
       }
     }
   }
@@ -401,27 +383,22 @@ impl Poly {
       unsafe { x86_64::avx512::row_product(&mut self.0, a, b) };
       return;
     }
-    #[cfg(all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      target_feature = "neon",
-      not(feature = "portable-only")
-    ))]
-    {
-      // SAFETY: Compile-time NEON is required on this macOS/Linux AArch64 path.
-      // Fixed-size references provide initialized, disjoint output and inputs.
-      unsafe { aarch64::row_product(&mut self.0, a, b) };
-    }
-    #[cfg(not(all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      target_feature = "neon",
-      not(feature = "portable-only")
-    )))]
-    {
-      self.0.fill(0);
-      for (a, b) in a.iter().zip(b) {
-        self.accumulate_product(a, b);
+    cfg_select! {
+      all(
+        target_arch = "aarch64",
+        any(target_os = "macos", target_os = "linux"),
+        target_feature = "neon",
+        not(feature = "portable-only")
+      ) => {{
+        // SAFETY: Compile-time NEON is required on this macOS/Linux AArch64 path.
+        // Fixed-size references provide initialized, disjoint output and inputs.
+        unsafe { aarch64::row_product(&mut self.0, a, b) };
+      }}
+      _ => {
+        self.0.fill(0);
+        for (a, b) in a.iter().zip(b) {
+          self.accumulate_product(a, b);
+        }
       }
     }
   }
@@ -441,27 +418,22 @@ impl Poly {
       }
       return;
     }
-    #[cfg(all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      target_feature = "neon",
-      not(feature = "portable-only")
-    ))]
-    {
-      // SAFETY: This branch requires compile-time NEON on macOS/Linux AArch64.
-      unsafe {
-        aarch64::add_assign(&mut self.0, &rhs.0);
-      }
-    }
-    #[cfg(not(all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      target_feature = "neon",
-      not(feature = "portable-only")
-    )))]
-    {
-      for (a, &b) in self.0.iter_mut().zip(&rhs.0) {
-        *a = add(*a, b);
+    cfg_select! {
+      all(
+        target_arch = "aarch64",
+        any(target_os = "macos", target_os = "linux"),
+        target_feature = "neon",
+        not(feature = "portable-only")
+      ) => {{
+        // SAFETY: This branch requires compile-time NEON on macOS/Linux AArch64.
+        unsafe {
+          aarch64::add_assign(&mut self.0, &rhs.0);
+        }
+      }}
+      _ => {
+        for (a, &b) in self.0.iter_mut().zip(&rhs.0) {
+          *a = add(*a, b);
+        }
       }
     }
   }
@@ -481,27 +453,22 @@ impl Poly {
       }
       return;
     }
-    #[cfg(all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      target_feature = "neon",
-      not(feature = "portable-only")
-    ))]
-    {
-      // SAFETY: This branch requires compile-time NEON on macOS/Linux AArch64.
-      unsafe {
-        aarch64::sub_assign(&mut self.0, &rhs.0);
-      }
-    }
-    #[cfg(not(all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      target_feature = "neon",
-      not(feature = "portable-only")
-    )))]
-    {
-      for (a, &b) in self.0.iter_mut().zip(&rhs.0) {
-        *a = sub(*a, b);
+    cfg_select! {
+      all(
+        target_arch = "aarch64",
+        any(target_os = "macos", target_os = "linux"),
+        target_feature = "neon",
+        not(feature = "portable-only")
+      ) => {{
+        // SAFETY: This branch requires compile-time NEON on macOS/Linux AArch64.
+        unsafe {
+          aarch64::sub_assign(&mut self.0, &rhs.0);
+        }
+      }}
+      _ => {
+        for (a, &b) in self.0.iter_mut().zip(&rhs.0) {
+          *a = sub(*a, b);
+        }
       }
     }
   }
@@ -527,27 +494,22 @@ impl Poly {
       }
       return;
     }
-    #[cfg(all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      target_feature = "neon",
-      not(feature = "portable-only")
-    ))]
-    {
-      // SAFETY: This branch requires compile-time NEON on macOS/Linux AArch64.
-      unsafe {
-        aarch64::high_bits_into(&self.0, gamma2, &mut out.0);
-      }
-    }
-    #[cfg(not(all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      target_feature = "neon",
-      not(feature = "portable-only")
-    )))]
-    {
-      for (&x, high) in self.0.iter().zip(&mut out.0) {
-        *high = high_bits(x, gamma2);
+    cfg_select! {
+      all(
+        target_arch = "aarch64",
+        any(target_os = "macos", target_os = "linux"),
+        target_feature = "neon",
+        not(feature = "portable-only")
+      ) => {{
+        // SAFETY: This branch requires compile-time NEON on macOS/Linux AArch64.
+        unsafe {
+          aarch64::high_bits_into(&self.0, gamma2, &mut out.0);
+        }
+      }}
+      _ => {
+        for (&x, high) in self.0.iter().zip(&mut out.0) {
+          *high = high_bits(x, gamma2);
+        }
       }
     }
   }
@@ -568,27 +530,22 @@ impl Poly {
       }
       return;
     }
-    #[cfg(all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      target_feature = "neon",
-      not(feature = "portable-only")
-    ))]
-    {
-      // SAFETY: This branch requires compile-time NEON on macOS/Linux AArch64.
-      unsafe {
-        aarch64::low_bits_into(&self.0, gamma2, &mut out.0);
-      }
-    }
-    #[cfg(not(all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      target_feature = "neon",
-      not(feature = "portable-only")
-    )))]
-    {
-      for (&x, low) in self.0.iter().zip(&mut out.0) {
-        *low = decompose(x, gamma2).1;
+    cfg_select! {
+      all(
+        target_arch = "aarch64",
+        any(target_os = "macos", target_os = "linux"),
+        target_feature = "neon",
+        not(feature = "portable-only")
+      ) => {{
+        // SAFETY: This branch requires compile-time NEON on macOS/Linux AArch64.
+        unsafe {
+          aarch64::low_bits_into(&self.0, gamma2, &mut out.0);
+        }
+      }}
+      _ => {
+        for (&x, low) in self.0.iter().zip(&mut out.0) {
+          *low = decompose(x, gamma2).1;
+        }
       }
     }
   }
@@ -600,37 +557,35 @@ impl Poly {
   }
 }
 
-/// [`Poly::exceeds_bound`] on the selected backend.
-#[cfg(all(
-  target_arch = "aarch64",
-  any(target_os = "macos", target_os = "linux"),
-  target_feature = "neon",
-  not(feature = "portable-only")
-))]
-fn exceeds_bound_dispatch(a: &[u32; N], bound: u32) -> u32 {
-  // SAFETY: This function requires compile-time NEON on macOS/Linux AArch64.
-  unsafe { aarch64::exceeds_bound(a, bound) }
-}
-
-/// [`Poly::exceeds_bound`] on the selected backend.
-#[cfg(not(all(
-  target_arch = "aarch64",
-  any(target_os = "macos", target_os = "linux"),
-  target_feature = "neon",
-  not(feature = "portable-only")
-)))]
-fn exceeds_bound_dispatch(a: &[u32; N], bound: u32) -> u32 {
-  #[cfg(all(
-    target_arch = "x86_64",
-    any(target_os = "linux", target_os = "windows"),
-    not(miri),
+cfg_select! {
+  all(
+    target_arch = "aarch64",
+    any(target_os = "macos", target_os = "linux"),
+    target_feature = "neon",
     not(feature = "portable-only")
-  ))]
-  if crate::platform::caps().has(crate::platform::caps::x86::AVX2) {
-    // SAFETY: Cached capability detection establishes CPU and OS AVX2 support.
-    return unsafe { x86_64::exceeds_bound(a, bound) };
+  ) => {
+    /// [`Poly::exceeds_bound`] on the selected backend.
+    fn exceeds_bound_dispatch(a: &[u32; N], bound: u32) -> u32 {
+      // SAFETY: This function requires compile-time NEON on macOS/Linux AArch64.
+      unsafe { aarch64::exceeds_bound(a, bound) }
+    }
   }
-  exceeds_bound_scalar(a, bound)
+  _ => {
+    /// [`Poly::exceeds_bound`] on the selected backend.
+    fn exceeds_bound_dispatch(a: &[u32; N], bound: u32) -> u32 {
+      #[cfg(all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows"),
+        not(miri),
+        not(feature = "portable-only")
+      ))]
+      if crate::platform::caps().has(crate::platform::caps::x86::AVX2) {
+        // SAFETY: Cached capability detection establishes CPU and OS AVX2 support.
+        return unsafe { x86_64::exceeds_bound(a, bound) };
+      }
+      exceeds_bound_scalar(a, bound)
+    }
+  }
 }
 
 #[cfg(any(
@@ -652,37 +607,35 @@ fn exceeds_bound_scalar(a: &[u32; N], bound: u32) -> u32 {
   invalid
 }
 
-/// [`Poly::make_hints`] on the selected backend.
-#[cfg(all(
-  target_arch = "aarch64",
-  any(target_os = "macos", target_os = "linux"),
-  target_feature = "neon",
-  not(feature = "portable-only")
-))]
-fn make_hints_dispatch(r: &mut [u32; N], t: &[u32; N], gamma2: u32) -> usize {
-  // SAFETY: This function requires compile-time NEON on macOS/Linux AArch64.
-  unsafe { aarch64::make_hints(r, t, gamma2) }
-}
-
-/// [`Poly::make_hints`] on the selected backend.
-#[cfg(not(all(
-  target_arch = "aarch64",
-  any(target_os = "macos", target_os = "linux"),
-  target_feature = "neon",
-  not(feature = "portable-only")
-)))]
-fn make_hints_dispatch(r: &mut [u32; N], t: &[u32; N], gamma2: u32) -> usize {
-  #[cfg(all(
-    target_arch = "x86_64",
-    any(target_os = "linux", target_os = "windows"),
-    not(miri),
+cfg_select! {
+  all(
+    target_arch = "aarch64",
+    any(target_os = "macos", target_os = "linux"),
+    target_feature = "neon",
     not(feature = "portable-only")
-  ))]
-  if crate::platform::caps().has(crate::platform::caps::x86::AVX2) {
-    // SAFETY: Cached capability detection establishes CPU and OS AVX2 support.
-    return unsafe { x86_64::make_hints(r, t, gamma2) };
+  ) => {
+    /// [`Poly::make_hints`] on the selected backend.
+    fn make_hints_dispatch(r: &mut [u32; N], t: &[u32; N], gamma2: u32) -> usize {
+      // SAFETY: This function requires compile-time NEON on macOS/Linux AArch64.
+      unsafe { aarch64::make_hints(r, t, gamma2) }
+    }
   }
-  make_hints_scalar(r, t, gamma2)
+  _ => {
+    /// [`Poly::make_hints`] on the selected backend.
+    fn make_hints_dispatch(r: &mut [u32; N], t: &[u32; N], gamma2: u32) -> usize {
+      #[cfg(all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows"),
+        not(miri),
+        not(feature = "portable-only")
+      ))]
+      if crate::platform::caps().has(crate::platform::caps::x86::AVX2) {
+        // SAFETY: Cached capability detection establishes CPU and OS AVX2 support.
+        return unsafe { x86_64::make_hints(r, t, gamma2) };
+      }
+      make_hints_scalar(r, t, gamma2)
+    }
+  }
 }
 
 #[cfg(any(
@@ -739,42 +692,36 @@ const NTT_BLINDING_DOMAIN: &[u8] = b"rscrypto ML-DSA POWER NTT blinding";
 impl NttBlinding {
   /// Derive the blinding for secret seed `key` when the POWER vector backend is selected.
   pub(super) fn new(key: &[u8]) -> Self {
-    #[cfg(all(
-      target_arch = "powerpc64",
-      target_endian = "little",
-      target_os = "linux",
-      not(miri),
-      not(feature = "portable-only")
-    ))]
-    {
-      if !vector4::available() {
-        return Self { masks: None };
-      }
-      // Fixed work: 768 SHAKE256 bytes, 23-bit coefficients below 2q, one masked
-      // reduction each, and one transform.
-      let mut bytes = crate::secret::ZeroizingBytes::<{ 3 * N }>::zeroed();
-      super::sampling::hash(&[key, NTT_BLINDING_DOMAIN], bytes.as_mut_array());
-      let mut mask = Poly::zero();
-      for (coefficient, chunk) in mask.0.iter_mut().zip(bytes.as_array().as_chunks::<3>().0) {
-        *coefficient = reduce(u32::from_le_bytes([chunk[0], chunk[1], chunk[2] & 0x7f, 0]));
-      }
-      let mut transformed = Poly::zero();
-      transformed.copy_from(&mask);
-      transformed.ntt();
-      Self {
-        masks: Some((mask, transformed)),
-      }
-    }
-    #[cfg(not(all(
-      target_arch = "powerpc64",
-      target_endian = "little",
-      target_os = "linux",
-      not(miri),
-      not(feature = "portable-only")
-    )))]
-    {
-      let _ = key;
-      Self {}
+    cfg_select! {
+      all(
+        target_arch = "powerpc64",
+        target_endian = "little",
+        target_os = "linux",
+        not(miri),
+        not(feature = "portable-only")
+      ) => {{
+        if !vector4::available() {
+          return Self { masks: None };
+        }
+        // Fixed work: 768 SHAKE256 bytes, 23-bit coefficients below 2q, one masked
+        // reduction each, and one transform.
+        let mut bytes = crate::secret::ZeroizingBytes::<{ 3 * N }>::zeroed();
+        super::sampling::hash(&[key, NTT_BLINDING_DOMAIN], bytes.as_mut_array());
+        let mut mask = Poly::zero();
+        for (coefficient, chunk) in mask.0.iter_mut().zip(bytes.as_array().as_chunks::<3>().0) {
+          *coefficient = reduce(u32::from_le_bytes([chunk[0], chunk[1], chunk[2] & 0x7f, 0]));
+        }
+        let mut transformed = Poly::zero();
+        transformed.copy_from(&mask);
+        transformed.ntt();
+        Self {
+          masks: Some((mask, transformed)),
+        }
+      }}
+      _ => {{
+        let _ = key;
+        Self {}
+      }}
     }
   }
 
@@ -1023,24 +970,21 @@ impl Poly {
   /// Replace each coefficient with `UseHint(hints[i], x)`; hints are zero or one.
   /// Inputs are public verification data.
   pub(super) fn use_hints(&mut self, hints: &[u32; N], gamma2: u32) {
-    #[cfg(all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      target_feature = "neon",
-      not(feature = "portable-only")
-    ))]
-    {
-      // SAFETY: Compile-time NEON is required on this macOS/Linux AArch64 path.
-      unsafe { aarch64::use_hints(&mut self.0, hints, gamma2) };
-    }
-    #[cfg(not(all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      target_feature = "neon",
-      not(feature = "portable-only")
-    )))]
-    for (x, &hint) in self.0.iter_mut().zip(hints) {
-      *x = use_hint(*x, hint != 0, gamma2);
+    cfg_select! {
+      all(
+        target_arch = "aarch64",
+        any(target_os = "macos", target_os = "linux"),
+        target_feature = "neon",
+        not(feature = "portable-only")
+      ) => {{
+        // SAFETY: Compile-time NEON is required on this macOS/Linux AArch64 path.
+        unsafe { aarch64::use_hints(&mut self.0, hints, gamma2) };
+      }}
+      _ => {
+        for (x, &hint) in self.0.iter_mut().zip(hints) {
+          *x = use_hint(*x, hint != 0, gamma2);
+        }
+      }
     }
   }
 }
