@@ -75,35 +75,27 @@ mod x86_64_asm;
 
 // The selected backend: each provides `x25519(scalar, point)` and `x25519_base(scalar)`
 // on the encoded bytes, with RFC 7748 clamping and u-coordinate decoding.
-#[cfg(all(
-  target_arch = "aarch64",
-  any(target_os = "macos", target_os = "linux"),
-  not(feature = "portable-only"),
-  not(miri)
-))]
-use aarch64_asm as backend;
-#[cfg(not(any(
+cfg_select! {
   all(
     target_arch = "aarch64",
     any(target_os = "macos", target_os = "linux"),
     not(feature = "portable-only"),
     not(miri)
-  ),
+  ) => {
+    use aarch64_asm as backend;
+  }
   all(
     target_arch = "x86_64",
     any(target_os = "linux", target_os = "windows"),
     not(feature = "portable-only"),
     not(miri)
-  )
-)))]
-use portable as backend;
-#[cfg(all(
-  target_arch = "x86_64",
-  any(target_os = "linux", target_os = "windows"),
-  not(feature = "portable-only"),
-  not(miri)
-))]
-use x86_64_asm as backend;
+  ) => {
+    use x86_64_asm as backend;
+  }
+  _ => {
+    use portable as backend;
+  }
+}
 
 define_unit_error! {
   /// X25519 key agreement failed because the derived secret was all-zero.
