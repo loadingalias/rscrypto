@@ -150,10 +150,14 @@ pub(crate) fn diag_multiply_ntts_accumulate_k4_input_digest(
 }
 
 pub(crate) fn diag_to_montgomery_product_domain_input_digest(mut poly: Poly) -> u16 {
-  #[cfg(all(target_arch = "aarch64", not(miri), not(feature = "portable-only")))]
-  super::tests::poly_to_montgomery_product_domain(&mut poly);
-  #[cfg(not(all(target_arch = "aarch64", not(miri), not(feature = "portable-only"))))]
-  poly_to_montgomery_product_domain(&mut poly);
+  cfg_select! {
+    all(target_arch = "aarch64", not(miri), not(feature = "portable-only")) => {
+      super::tests::poly_to_montgomery_product_domain(&mut poly);
+    }
+    _ => {
+      poly_to_montgomery_product_domain(&mut poly);
+    }
+  }
   let digest = diag_fold_poly(&poly);
   zeroize_poly(&mut poly);
   digest

@@ -1510,17 +1510,17 @@ fn sample_matrix_ntt_mul_accumulate_materialized_k2<const K: usize>(
   }
 
   let rhs = polyvec_as_k2(rhs);
-  #[cfg(all(target_arch = "aarch64", not(miri), not(feature = "portable-only")))]
-  {
-    let mut rhs_cache = polyvec_mulcache(rhs);
-    multiply_ntts_accumulate_cached(&mut acc[0], &row0, rhs, &rhs_cache);
-    multiply_ntts_accumulate_cached(&mut acc[1], &row1, rhs, &rhs_cache);
-    zeroize_polyvec_mulcache(&mut rhs_cache);
-  }
-  #[cfg(not(all(target_arch = "aarch64", not(miri), not(feature = "portable-only"))))]
-  {
-    multiply_ntts_accumulate(&mut acc[0], &row0, rhs);
-    multiply_ntts_accumulate(&mut acc[1], &row1, rhs);
+  cfg_select! {
+    all(target_arch = "aarch64", not(miri), not(feature = "portable-only")) => {{
+      let mut rhs_cache = polyvec_mulcache(rhs);
+      multiply_ntts_accumulate_cached(&mut acc[0], &row0, rhs, &rhs_cache);
+      multiply_ntts_accumulate_cached(&mut acc[1], &row1, rhs, &rhs_cache);
+      zeroize_polyvec_mulcache(&mut rhs_cache);
+    }}
+    _ => {
+      multiply_ntts_accumulate(&mut acc[0], &row0, rhs);
+      multiply_ntts_accumulate(&mut acc[1], &row1, rhs);
+    }
   }
 }
 
@@ -1545,17 +1545,17 @@ fn sample_matrix_ntt_mul_accumulate_materialized_k2_transpose<const K: usize>(
   }
 
   let rhs = polyvec_as_k2(rhs);
-  #[cfg(all(target_arch = "aarch64", not(miri), not(feature = "portable-only")))]
-  {
-    let mut rhs_cache = polyvec_mulcache(rhs);
-    multiply_ntts_accumulate_cached(&mut acc[0], &row0, rhs, &rhs_cache);
-    multiply_ntts_accumulate_cached(&mut acc[1], &row1, rhs, &rhs_cache);
-    zeroize_polyvec_mulcache(&mut rhs_cache);
-  }
-  #[cfg(not(all(target_arch = "aarch64", not(miri), not(feature = "portable-only"))))]
-  {
-    multiply_ntts_accumulate(&mut acc[0], &row0, rhs);
-    multiply_ntts_accumulate(&mut acc[1], &row1, rhs);
+  cfg_select! {
+    all(target_arch = "aarch64", not(miri), not(feature = "portable-only")) => {{
+      let mut rhs_cache = polyvec_mulcache(rhs);
+      multiply_ntts_accumulate_cached(&mut acc[0], &row0, rhs, &rhs_cache);
+      multiply_ntts_accumulate_cached(&mut acc[1], &row1, rhs, &rhs_cache);
+      zeroize_polyvec_mulcache(&mut rhs_cache);
+    }}
+    _ => {
+      multiply_ntts_accumulate(&mut acc[0], &row0, rhs);
+      multiply_ntts_accumulate(&mut acc[1], &row1, rhs);
+    }
   }
 }
 
@@ -1574,19 +1574,19 @@ fn sample_matrix_ntt_mul_accumulate_materialized_k3<const K: usize>(
   sample_matrix_ntt_materialized_k3_rows(rho, &mut row0, &mut row1, &mut row2);
 
   let rhs = polyvec_as_k3(rhs);
-  #[cfg(all(target_arch = "aarch64", not(miri), not(feature = "portable-only")))]
-  {
-    let mut rhs_cache = polyvec_mulcache(rhs);
-    multiply_ntts_accumulate_cached(&mut acc[0], &row0, rhs, &rhs_cache);
-    multiply_ntts_accumulate_cached(&mut acc[1], &row1, rhs, &rhs_cache);
-    multiply_ntts_accumulate_cached(&mut acc[2], &row2, rhs, &rhs_cache);
-    zeroize_polyvec_mulcache(&mut rhs_cache);
-  }
-  #[cfg(not(all(target_arch = "aarch64", not(miri), not(feature = "portable-only"))))]
-  {
-    multiply_ntts_accumulate(&mut acc[0], &row0, rhs);
-    multiply_ntts_accumulate(&mut acc[1], &row1, rhs);
-    multiply_ntts_accumulate(&mut acc[2], &row2, rhs);
+  cfg_select! {
+    all(target_arch = "aarch64", not(miri), not(feature = "portable-only")) => {{
+      let mut rhs_cache = polyvec_mulcache(rhs);
+      multiply_ntts_accumulate_cached(&mut acc[0], &row0, rhs, &rhs_cache);
+      multiply_ntts_accumulate_cached(&mut acc[1], &row1, rhs, &rhs_cache);
+      multiply_ntts_accumulate_cached(&mut acc[2], &row2, rhs, &rhs_cache);
+      zeroize_polyvec_mulcache(&mut rhs_cache);
+    }}
+    _ => {
+      multiply_ntts_accumulate(&mut acc[0], &row0, rhs);
+      multiply_ntts_accumulate(&mut acc[1], &row1, rhs);
+      multiply_ntts_accumulate(&mut acc[2], &row2, rhs);
+    }
   }
 }
 
@@ -1599,19 +1599,16 @@ fn sample_matrix_ntt_materialized_k3_rows(
 ) {
   // Apple SHA3 runs four states as two two-state permutations and three as a two-state and a
   // one-state permutation of the same cost, so two quads and one single beat three triples.
-  #[cfg(any(
-    all(target_arch = "x86_64", target_feature = "sse2"),
-    all(target_arch = "aarch64", target_vendor = "apple", not(feature = "portable-only"))
-  ))]
-  {
-    sample_matrix_ntt_materialized_k3_rows_quad(rho, row0, row1, row2);
-  }
-  #[cfg(not(any(
-    all(target_arch = "x86_64", target_feature = "sse2"),
-    all(target_arch = "aarch64", target_vendor = "apple", not(feature = "portable-only"))
-  )))]
-  {
-    sample_matrix_ntt_materialized_k3_rows_triple(rho, row0, row1, row2);
+  cfg_select! {
+    any(
+      all(target_arch = "x86_64", target_feature = "sse2"),
+      all(target_arch = "aarch64", target_vendor = "apple", not(feature = "portable-only"))
+    ) => {
+      sample_matrix_ntt_materialized_k3_rows_quad(rho, row0, row1, row2);
+    }
+    _ => {
+      sample_matrix_ntt_materialized_k3_rows_triple(rho, row0, row1, row2);
+    }
   }
 }
 
@@ -1696,19 +1693,19 @@ fn sample_matrix_ntt_mul_accumulate_materialized_k3_transpose<const K: usize>(
   }
 
   let rhs = polyvec_as_k3(rhs);
-  #[cfg(all(target_arch = "aarch64", not(miri), not(feature = "portable-only")))]
-  {
-    let mut rhs_cache = polyvec_mulcache(rhs);
-    multiply_ntts_accumulate_cached(&mut acc[0], &row0, rhs, &rhs_cache);
-    multiply_ntts_accumulate_cached(&mut acc[1], &row1, rhs, &rhs_cache);
-    multiply_ntts_accumulate_cached(&mut acc[2], &row2, rhs, &rhs_cache);
-    zeroize_polyvec_mulcache(&mut rhs_cache);
-  }
-  #[cfg(not(all(target_arch = "aarch64", not(miri), not(feature = "portable-only"))))]
-  {
-    multiply_ntts_accumulate(&mut acc[0], &row0, rhs);
-    multiply_ntts_accumulate(&mut acc[1], &row1, rhs);
-    multiply_ntts_accumulate(&mut acc[2], &row2, rhs);
+  cfg_select! {
+    all(target_arch = "aarch64", not(miri), not(feature = "portable-only")) => {{
+      let mut rhs_cache = polyvec_mulcache(rhs);
+      multiply_ntts_accumulate_cached(&mut acc[0], &row0, rhs, &rhs_cache);
+      multiply_ntts_accumulate_cached(&mut acc[1], &row1, rhs, &rhs_cache);
+      multiply_ntts_accumulate_cached(&mut acc[2], &row2, rhs, &rhs_cache);
+      zeroize_polyvec_mulcache(&mut rhs_cache);
+    }}
+    _ => {
+      multiply_ntts_accumulate(&mut acc[0], &row0, rhs);
+      multiply_ntts_accumulate(&mut acc[1], &row1, rhs);
+      multiply_ntts_accumulate(&mut acc[2], &row2, rhs);
+    }
   }
 }
 
@@ -1720,19 +1717,16 @@ fn sample_matrix_ntt_materialized_k4_rows(
   row2: &mut PolyVec<4>,
   row3: &mut PolyVec<4>,
 ) {
-  #[cfg(any(
-    all(target_arch = "aarch64", target_os = "macos"),
-    all(target_arch = "x86_64", target_feature = "sse2")
-  ))]
-  {
-    sample_matrix_ntt_materialized_k4_rows_quad(rho, row0, row1, row2, row3);
-  }
-  #[cfg(not(any(
-    all(target_arch = "aarch64", target_os = "macos"),
-    all(target_arch = "x86_64", target_feature = "sse2")
-  )))]
-  {
-    sample_matrix_ntt_materialized_k4_rows_triple(rho, row0, row1, row2, row3);
+  cfg_select! {
+    any(
+      all(target_arch = "aarch64", target_os = "macos"),
+      all(target_arch = "x86_64", target_feature = "sse2")
+    ) => {
+      sample_matrix_ntt_materialized_k4_rows_quad(rho, row0, row1, row2, row3);
+    }
+    _ => {
+      sample_matrix_ntt_materialized_k4_rows_triple(rho, row0, row1, row2, row3);
+    }
   }
 }
 
@@ -1823,22 +1817,22 @@ fn sample_matrix_ntt_mul_accumulate_materialized_k4<const K: usize>(
   sample_matrix_ntt_materialized_k4_rows(rho, &mut row0, &mut row1, &mut row2, &mut row3);
 
   let rhs = polyvec_as_k4(rhs);
-  #[cfg(all(target_arch = "aarch64", not(miri), not(feature = "portable-only")))]
-  let mut rhs_cache = polyvec_mulcache(rhs);
-
-  #[cfg(all(target_arch = "aarch64", not(miri), not(feature = "portable-only")))]
-  {
-    multiply_ntts_accumulate_cached(&mut acc[0], &row0, rhs, &rhs_cache);
-    multiply_ntts_accumulate_cached(&mut acc[1], &row1, rhs, &rhs_cache);
-    multiply_ntts_accumulate_cached(&mut acc[2], &row2, rhs, &rhs_cache);
-    multiply_ntts_accumulate_cached(&mut acc[3], &row3, rhs, &rhs_cache);
-  }
-  #[cfg(not(all(target_arch = "aarch64", not(miri), not(feature = "portable-only"))))]
-  {
-    multiply_ntts_accumulate(&mut acc[0], &row0, rhs);
-    multiply_ntts_accumulate(&mut acc[1], &row1, rhs);
-    multiply_ntts_accumulate(&mut acc[2], &row2, rhs);
-    multiply_ntts_accumulate(&mut acc[3], &row3, rhs);
+  cfg_select! {
+    all(target_arch = "aarch64", not(miri), not(feature = "portable-only")) => {
+      let mut rhs_cache = polyvec_mulcache(rhs);
+      {
+        multiply_ntts_accumulate_cached(&mut acc[0], &row0, rhs, &rhs_cache);
+        multiply_ntts_accumulate_cached(&mut acc[1], &row1, rhs, &rhs_cache);
+        multiply_ntts_accumulate_cached(&mut acc[2], &row2, rhs, &rhs_cache);
+        multiply_ntts_accumulate_cached(&mut acc[3], &row3, rhs, &rhs_cache);
+      }
+    }
+    _ => {
+      multiply_ntts_accumulate(&mut acc[0], &row0, rhs);
+      multiply_ntts_accumulate(&mut acc[1], &row1, rhs);
+      multiply_ntts_accumulate(&mut acc[2], &row2, rhs);
+      multiply_ntts_accumulate(&mut acc[3], &row3, rhs);
+    }
   }
 
   #[cfg(all(target_arch = "aarch64", not(miri), not(feature = "portable-only")))]
@@ -1883,22 +1877,22 @@ fn sample_matrix_ntt_mul_accumulate_materialized_k4_transpose<const K: usize>(
   sample_ntt_into(rho, 3, 3, &mut row3[3]);
 
   let rhs = polyvec_as_k4(rhs);
-  #[cfg(all(target_arch = "aarch64", not(miri), not(feature = "portable-only")))]
-  let mut rhs_cache = polyvec_mulcache(rhs);
-
-  #[cfg(all(target_arch = "aarch64", not(miri), not(feature = "portable-only")))]
-  {
-    multiply_ntts_accumulate_cached(&mut acc[0], &row0, rhs, &rhs_cache);
-    multiply_ntts_accumulate_cached(&mut acc[1], &row1, rhs, &rhs_cache);
-    multiply_ntts_accumulate_cached(&mut acc[2], &row2, rhs, &rhs_cache);
-    multiply_ntts_accumulate_cached(&mut acc[3], &row3, rhs, &rhs_cache);
-  }
-  #[cfg(not(all(target_arch = "aarch64", not(miri), not(feature = "portable-only"))))]
-  {
-    multiply_ntts_accumulate(&mut acc[0], &row0, rhs);
-    multiply_ntts_accumulate(&mut acc[1], &row1, rhs);
-    multiply_ntts_accumulate(&mut acc[2], &row2, rhs);
-    multiply_ntts_accumulate(&mut acc[3], &row3, rhs);
+  cfg_select! {
+    all(target_arch = "aarch64", not(miri), not(feature = "portable-only")) => {
+      let mut rhs_cache = polyvec_mulcache(rhs);
+      {
+        multiply_ntts_accumulate_cached(&mut acc[0], &row0, rhs, &rhs_cache);
+        multiply_ntts_accumulate_cached(&mut acc[1], &row1, rhs, &rhs_cache);
+        multiply_ntts_accumulate_cached(&mut acc[2], &row2, rhs, &rhs_cache);
+        multiply_ntts_accumulate_cached(&mut acc[3], &row3, rhs, &rhs_cache);
+      }
+    }
+    _ => {
+      multiply_ntts_accumulate(&mut acc[0], &row0, rhs);
+      multiply_ntts_accumulate(&mut acc[1], &row1, rhs);
+      multiply_ntts_accumulate(&mut acc[2], &row2, rhs);
+      multiply_ntts_accumulate(&mut acc[3], &row3, rhs);
+    }
   }
 
   #[cfg(all(target_arch = "aarch64", not(miri), not(feature = "portable-only")))]
@@ -2212,34 +2206,28 @@ fn sample_ntt_pair_block(
   out1: &mut Poly,
   filled1: &mut usize,
 ) {
-  #[cfg(all(
-    target_arch = "aarch64",
-    target_os = "linux",
-    not(miri),
-    not(feature = "portable-only")
-  ))]
-  {
-    // SAFETY: aarch64 NEON SampleNTT candidate extraction because:
-    // 1. NEON/Advanced SIMD is baseline for supported aarch64 Linux targets.
-    // 2. `buf0` and `buf1` are fixed SHAKE128 rate blocks, and the NEON helper only reads complete
-    //    48-byte chunks within those blocks.
-    // 3. `out0`/`out1` writes stay in-bounds: the NEON path falls back to the scalar bounded parser
-    //    whenever a full block could overflow either output polynomial.
-    // 4. Rejection branches and write positions depend only on public matrix-A samples, not secret key,
-    //    noise, message, or shared-secret material.
-    unsafe {
-      sample_ntt_pair_block_neon(buf0, out0, filled0, buf1, out1, filled1);
+  cfg_select! {
+    all(
+      target_arch = "aarch64",
+      target_os = "linux",
+      not(miri),
+      not(feature = "portable-only")
+    ) => {{
+      // SAFETY: aarch64 NEON SampleNTT candidate extraction because:
+      // 1. NEON/Advanced SIMD is baseline for supported aarch64 Linux targets.
+      // 2. `buf0` and `buf1` are fixed SHAKE128 rate blocks, and the NEON helper only reads complete
+      //    48-byte chunks within those blocks.
+      // 3. `out0`/`out1` writes stay in-bounds: the NEON path falls back to the scalar bounded parser
+      //    whenever a full block could overflow either output polynomial.
+      // 4. Rejection branches and write positions depend only on public matrix-A samples, not secret key,
+      //    noise, message, or shared-secret material.
+      unsafe {
+        sample_ntt_pair_block_neon(buf0, out0, filled0, buf1, out1, filled1);
+      }
+    }}
+    _ => {
+      sample_ntt_pair_block_scalar(buf0, out0, filled0, buf1, out1, filled1);
     }
-  }
-
-  #[cfg(not(all(
-    target_arch = "aarch64",
-    target_os = "linux",
-    not(miri),
-    not(feature = "portable-only")
-  )))]
-  {
-    sample_ntt_pair_block_scalar(buf0, out0, filled0, buf1, out1, filled1);
   }
 }
 
@@ -2427,30 +2415,24 @@ fn sample_ntt_triple_from_xof_into(mut readers: [Shake128XofReader; 3], out: [&m
   while filled[0] < N && filled[1] < N && filled[2] < N {
     let [reader0, reader1, reader2] = &mut readers;
 
-    #[cfg(all(
-      target_arch = "aarch64",
-      target_endian = "little",
-      not(miri),
-      not(feature = "portable-only")
-    ))]
-    {
-      Shake128XofReader::with_triple_rate_block(reader0, reader1, reader2, |state0, state1, state2| {
-        sample_ntt_triple_state_block([state0, state1, state2], [out0, out1, out2], &mut filled);
-      });
-    }
-
-    #[cfg(not(all(
-      target_arch = "aarch64",
-      target_endian = "little",
-      not(miri),
-      not(feature = "portable-only")
-    )))]
-    {
-      let [buf0, buf1, buf2] = &mut bufs;
-      Shake128XofReader::squeeze_triple(reader0, reader1, reader2, buf0, buf1, buf2);
-      sample_ntt_block_public(&bufs[0], out0, &mut filled[0]);
-      sample_ntt_block_public(&bufs[1], out1, &mut filled[1]);
-      sample_ntt_block_public(&bufs[2], out2, &mut filled[2]);
+    cfg_select! {
+      all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        not(miri),
+        not(feature = "portable-only")
+      ) => {
+        Shake128XofReader::with_triple_rate_block(reader0, reader1, reader2, |state0, state1, state2| {
+          sample_ntt_triple_state_block([state0, state1, state2], [out0, out1, out2], &mut filled);
+        });
+      }
+      _ => {{
+        let [buf0, buf1, buf2] = &mut bufs;
+        Shake128XofReader::squeeze_triple(reader0, reader1, reader2, buf0, buf1, buf2);
+        sample_ntt_block_public(&bufs[0], out0, &mut filled[0]);
+        sample_ntt_block_public(&bufs[1], out1, &mut filled[1]);
+        sample_ntt_block_public(&bufs[2], out2, &mut filled[2]);
+      }}
     }
   }
 
@@ -2476,27 +2458,27 @@ fn sample_ntt_quad_from_xof_into(mut readers: [Shake128XofReader; 4], out: [&mut
   while filled[0] < N && filled[1] < N && filled[2] < N && filled[3] < N {
     let [reader0, reader1, reader2, reader3] = &mut readers;
 
-    #[cfg(all(
-      target_arch = "aarch64",
-      target_endian = "little",
-      not(miri),
-      not(feature = "portable-only")
-    ))]
-    {
-      Shake128XofReader::with_quad_rate_block(reader0, reader1, reader2, reader3, |state0, state1, state2, state3| {
-        sample_ntt_quad_state_block([state0, state1, state2, state3], [out0, out1, out2, out3], &mut filled);
-      });
-    }
-
-    #[cfg(not(all(
-      target_arch = "aarch64",
-      target_endian = "little",
-      not(miri),
-      not(feature = "portable-only")
-    )))]
-    {
-      reader0.squeeze_quad(reader1, reader2, reader3, &mut bufs);
-      sample_ntt_quad_block(&bufs, [out0, out1, out2, out3], &mut filled);
+    cfg_select! {
+      all(
+        target_arch = "aarch64",
+        target_endian = "little",
+        not(miri),
+        not(feature = "portable-only")
+      ) => {
+        Shake128XofReader::with_quad_rate_block(
+          reader0,
+          reader1,
+          reader2,
+          reader3,
+          |state0, state1, state2, state3| {
+            sample_ntt_quad_state_block([state0, state1, state2, state3], [out0, out1, out2, out3], &mut filled);
+          },
+        );
+      }
+      _ => {
+        reader0.squeeze_quad(reader1, reader2, reader3, &mut bufs);
+        sample_ntt_quad_block(&bufs, [out0, out1, out2, out3], &mut filled);
+      }
     }
   }
 
@@ -2592,42 +2574,42 @@ impl<'a> SampleNttProduct<'a> {
 
   #[inline(always)]
   fn absorb_block(&mut self, buf: &[u8; SHAKE128_RATE_BYTES], acc: &mut Poly) {
-    #[cfg(all(target_arch = "aarch64", not(miri), not(feature = "portable-only")))]
-    {
-      // SAFETY: aarch64 NEON fused SampleNTT block dispatch because:
-      // 1. This function only compiles on aarch64 with the portable-only escape hatch disabled.
-      // 2. NEON/Advanced SIMD is baseline for supported aarch64 rscrypto targets.
-      // 3. `buf` is one fixed SHAKE128 rate block and `self` owns its 16-coefficient staging chunk.
-      // 4. The memory access schedule depends only on public ML-KEM dimensions and rejection outcomes
-      //    from public matrix sampling, not secret coefficient values.
-      unsafe {
-        sample_ntt_product_absorb_block_neon(self, buf, acc);
-      }
-    }
-
-    #[cfg(all(
-      target_arch = "x86_64",
-      target_feature = "sse2",
-      not(miri),
-      not(feature = "portable-only")
-    ))]
-    {
-      if use_x86_sample_ntt_simd() {
-        // SAFETY: x86_64 AVX2 fused SampleNTT block dispatch because:
-        // 1. Runtime capability detection confirmed AVX2, SSE4.1, and SSSE3 before entering the
-        //    target-feature function.
-        // 2. `buf` is one fixed SHAKE128 rate block and `self` owns its 16-coefficient staging chunk.
-        // 3. The borrow checker guarantees `acc` is not aliased by the read-only multiplicand in `self`.
+    cfg_select! {
+      all(target_arch = "aarch64", not(miri), not(feature = "portable-only")) => {{
+        // SAFETY: aarch64 NEON fused SampleNTT block dispatch because:
+        // 1. This function only compiles on aarch64 with the portable-only escape hatch disabled.
+        // 2. NEON/Advanced SIMD is baseline for supported aarch64 rscrypto targets.
+        // 3. `buf` is one fixed SHAKE128 rate block and `self` owns its 16-coefficient staging chunk.
         // 4. The memory access schedule depends only on public ML-KEM dimensions and rejection outcomes
         //    from public matrix sampling, not secret coefficient values.
         unsafe {
-          return sample_ntt_product_absorb_block_avx2(self, buf, acc);
+          sample_ntt_product_absorb_block_neon(self, buf, acc);
         }
+      }}
+      _ => {
+        #[cfg(all(
+          target_arch = "x86_64",
+          target_feature = "sse2",
+          not(miri),
+          not(feature = "portable-only")
+        ))]
+        {
+          if use_x86_sample_ntt_simd() {
+            // SAFETY: x86_64 AVX2 fused SampleNTT block dispatch because:
+            // 1. Runtime capability detection confirmed AVX2, SSE4.1, and SSSE3 before entering the
+            //    target-feature function.
+            // 2. `buf` is one fixed SHAKE128 rate block and `self` owns its 16-coefficient staging chunk.
+            // 3. The borrow checker guarantees `acc` is not aliased by the read-only multiplicand in `self`.
+            // 4. The memory access schedule depends only on public ML-KEM dimensions and rejection outcomes
+            //    from public matrix sampling, not secret coefficient values.
+            unsafe {
+              return sample_ntt_product_absorb_block_avx2(self, buf, acc);
+            }
+          }
+        }
+        self.absorb_block_scalar(buf, acc);
       }
     }
-
-    #[cfg(not(all(target_arch = "aarch64", not(miri), not(feature = "portable-only"))))]
-    self.absorb_block_scalar(buf, acc);
   }
 
   #[cfg(not(all(target_arch = "aarch64", not(miri), not(feature = "portable-only"))))]
@@ -2773,99 +2755,98 @@ unsafe fn sample_ntt_product_absorb_rate_ptr_neon(
   rate_ptr: *const u8,
   acc: &mut Poly,
 ) {
-  #[cfg(target_os = "linux")]
-  {
-    const MAX_CANDIDATES: usize = (SHAKE128_RATE_BYTES / 3) * 2;
-    const SCRATCH_CANDIDATES: usize = MAX_CANDIDATES.strict_add(SAMPLE_NTT_ACC_CHUNK_COEFFS);
+  cfg_select! {
+    target_os = "linux" => {{
+      const MAX_CANDIDATES: usize = (SHAKE128_RATE_BYTES / 3) * 2;
+      const SCRATCH_CANDIDATES: usize = MAX_CANDIDATES.strict_add(SAMPLE_NTT_ACC_CHUNK_COEFFS);
 
-    if product.is_done() {
-      return;
-    }
-
-    let prefix_len = product.chunk_len;
-    let base_offset = product.filled.strict_sub(prefix_len);
-    let mut accepted = core::mem::MaybeUninit::<[u16; SCRATCH_CANDIDATES]>::uninit();
-    let accepted_ptr = accepted.as_mut_ptr().cast::<u16>();
-
-    if prefix_len != 0 {
-      // SAFETY: carry partial accepted chunk into scratch because:
-      // 1. `prefix_len == product.chunk_len`, and staging chunks are always shorter than the fixed
-      //    16-coefficient chunk width.
-      // 2. `accepted_ptr` points to `SCRATCH_CANDIDATES >= 16` writable u16 slots.
-      // 3. The source and local scratch destination cannot overlap.
-      unsafe {
-        core::ptr::copy_nonoverlapping(product.chunk.as_ptr(), accepted_ptr, prefix_len);
-      }
-    }
-
-    // SAFETY: aarch64 compact rejection parser because:
-    // 1. `rate_ptr` names a readable SHAKE128 rate block. Callers pass either a `[u8; 168]` buffer or
-    //    the first 168 bytes of an initialized Keccak state on little-endian aarch64.
-    // 2. `accepted_ptr.add(prefix_len)` has room for every candidate the block can produce plus the
-    //    assembly's fixed 8-lane compact stores.
-    // 3. Rejection and write positions depend only on public matrix-A samples.
-    let accepted_len = unsafe { aarch64::sample_ntt_rej_uniform_block_asm(accepted_ptr.add(prefix_len), rate_ptr) };
-    debug_assert!(accepted_len <= MAX_CANDIDATES);
-
-    let take = accepted_len.min(N.strict_sub(product.filled));
-    let total_len = prefix_len.strict_add(take);
-    let full_len = total_len.strict_sub(total_len % SAMPLE_NTT_ACC_CHUNK_COEFFS);
-
-    let mut chunk_start = 0usize;
-    while chunk_start < full_len {
-      let coeff_offset = base_offset.strict_add(chunk_start);
-      // SAFETY: compacted accepted-candidate chunk multiply because:
-      // 1. `chunk_start + 16 <= full_len <= total_len`, so the pointer names 16 initialized accepted
-      //    coefficients in `accepted_ptr`.
-      // 2. `coeff_offset` starts at the prior full-chunk boundary and advances in 16-coefficient steps;
-      //    `take` is capped at the remaining polynomial length, keeping every chunk in bounds.
-      // 3. `accepted_ptr` is local scratch and cannot alias `acc` or `product.rhs`.
-      // 4. This function is already gated by `#[target_feature(enable = "neon")]`.
-      unsafe {
-        multiply_ntts_add_assign_chunk_neon_ptr(acc, accepted_ptr.add(chunk_start), product.rhs, coeff_offset);
-      }
-      chunk_start = chunk_start.strict_add(SAMPLE_NTT_ACC_CHUNK_COEFFS);
-    }
-
-    let remainder_len = total_len.strict_sub(full_len);
-    if remainder_len != 0 {
-      // SAFETY: carry tail accepted coefficients back into staging because:
-      // 1. `remainder_len < 16`, so the destination prefix of `product.chunk` is in bounds.
-      // 2. `full_len..total_len` lies inside the initialized prefix/new-accepted region of
-      //    `accepted_ptr`.
-      // 3. The local scratch source cannot overlap the product staging array.
-      unsafe {
-        core::ptr::copy_nonoverlapping(accepted_ptr.add(full_len), product.chunk.as_mut_ptr(), remainder_len);
-      }
-    }
-    product.chunk_len = remainder_len;
-    product.filled = product.filled.strict_add(take);
-  }
-
-  #[cfg(not(target_os = "linux"))]
-  {
-    let mut offset = 0usize;
-    while offset.strict_add(2) < SHAKE128_RATE_BYTES {
-      // SAFETY: `offset + 2 < SHAKE128_RATE_BYTES`, and the caller guarantees `rate_ptr` names one
-      // full readable SHAKE128 rate block.
-      let (b0, b1, b2) = unsafe {
-        (
-          *rate_ptr.add(offset),
-          *rate_ptr.add(offset.strict_add(1)),
-          *rate_ptr.add(offset.strict_add(2)),
-        )
-      };
-      let d1 = u16::from(b0) | (u16::from(b1 & 0x0f) << 8);
-      let d2 = (u16::from(b1) >> 4) | (u16::from(b2) << 4);
-
-      sample_ntt_product_absorb_candidate_neon!(product, d1, acc);
-      sample_ntt_product_absorb_candidate_neon!(product, d2, acc);
       if product.is_done() {
-        break;
+        return;
       }
 
-      offset = offset.strict_add(3);
-    }
+      let prefix_len = product.chunk_len;
+      let base_offset = product.filled.strict_sub(prefix_len);
+      let mut accepted = core::mem::MaybeUninit::<[u16; SCRATCH_CANDIDATES]>::uninit();
+      let accepted_ptr = accepted.as_mut_ptr().cast::<u16>();
+
+      if prefix_len != 0 {
+        // SAFETY: carry partial accepted chunk into scratch because:
+        // 1. `prefix_len == product.chunk_len`, and staging chunks are always shorter than the fixed
+        //    16-coefficient chunk width.
+        // 2. `accepted_ptr` points to `SCRATCH_CANDIDATES >= 16` writable u16 slots.
+        // 3. The source and local scratch destination cannot overlap.
+        unsafe {
+          core::ptr::copy_nonoverlapping(product.chunk.as_ptr(), accepted_ptr, prefix_len);
+        }
+      }
+
+      // SAFETY: aarch64 compact rejection parser because:
+      // 1. `rate_ptr` names a readable SHAKE128 rate block. Callers pass either a `[u8; 168]` buffer or
+      //    the first 168 bytes of an initialized Keccak state on little-endian aarch64.
+      // 2. `accepted_ptr.add(prefix_len)` has room for every candidate the block can produce plus the
+      //    assembly's fixed 8-lane compact stores.
+      // 3. Rejection and write positions depend only on public matrix-A samples.
+      let accepted_len = unsafe { aarch64::sample_ntt_rej_uniform_block_asm(accepted_ptr.add(prefix_len), rate_ptr) };
+      debug_assert!(accepted_len <= MAX_CANDIDATES);
+
+      let take = accepted_len.min(N.strict_sub(product.filled));
+      let total_len = prefix_len.strict_add(take);
+      let full_len = total_len.strict_sub(total_len % SAMPLE_NTT_ACC_CHUNK_COEFFS);
+
+      let mut chunk_start = 0usize;
+      while chunk_start < full_len {
+        let coeff_offset = base_offset.strict_add(chunk_start);
+        // SAFETY: compacted accepted-candidate chunk multiply because:
+        // 1. `chunk_start + 16 <= full_len <= total_len`, so the pointer names 16 initialized accepted
+        //    coefficients in `accepted_ptr`.
+        // 2. `coeff_offset` starts at the prior full-chunk boundary and advances in 16-coefficient steps;
+        //    `take` is capped at the remaining polynomial length, keeping every chunk in bounds.
+        // 3. `accepted_ptr` is local scratch and cannot alias `acc` or `product.rhs`.
+        // 4. This function is already gated by `#[target_feature(enable = "neon")]`.
+        unsafe {
+          multiply_ntts_add_assign_chunk_neon_ptr(acc, accepted_ptr.add(chunk_start), product.rhs, coeff_offset);
+        }
+        chunk_start = chunk_start.strict_add(SAMPLE_NTT_ACC_CHUNK_COEFFS);
+      }
+
+      let remainder_len = total_len.strict_sub(full_len);
+      if remainder_len != 0 {
+        // SAFETY: carry tail accepted coefficients back into staging because:
+        // 1. `remainder_len < 16`, so the destination prefix of `product.chunk` is in bounds.
+        // 2. `full_len..total_len` lies inside the initialized prefix/new-accepted region of
+        //    `accepted_ptr`.
+        // 3. The local scratch source cannot overlap the product staging array.
+        unsafe {
+          core::ptr::copy_nonoverlapping(accepted_ptr.add(full_len), product.chunk.as_mut_ptr(), remainder_len);
+        }
+      }
+      product.chunk_len = remainder_len;
+      product.filled = product.filled.strict_add(take);
+    }}
+    _ => {{
+      let mut offset = 0usize;
+      while offset.strict_add(2) < SHAKE128_RATE_BYTES {
+        // SAFETY: `offset + 2 < SHAKE128_RATE_BYTES`, and the caller guarantees `rate_ptr` names one
+        // full readable SHAKE128 rate block.
+        let (b0, b1, b2) = unsafe {
+          (
+            *rate_ptr.add(offset),
+            *rate_ptr.add(offset.strict_add(1)),
+            *rate_ptr.add(offset.strict_add(2)),
+          )
+        };
+        let d1 = u16::from(b0) | (u16::from(b1 & 0x0f) << 8);
+        let d2 = (u16::from(b1) >> 4) | (u16::from(b2) << 4);
+
+        sample_ntt_product_absorb_candidate_neon!(product, d1, acc);
+        sample_ntt_product_absorb_candidate_neon!(product, d2, acc);
+        if product.is_done() {
+          break;
+        }
+
+        offset = offset.strict_add(3);
+      }
+    }}
   }
 }
 
@@ -3052,55 +3033,54 @@ fn sample_ntt_quad_mul_accumulate_from_xof(mut readers: [Shake128XofReader; 4], 
   not(feature = "portable-only")
 )))]
 fn sample_ntt_quad_block(bufs: &[[u8; SHAKE128_RATE_BYTES]; 4], out: [&mut Poly; 4], filled: &mut [usize; 4]) {
-  #[cfg(all(target_arch = "aarch64", not(miri), not(feature = "portable-only")))]
-  {
-    let [out0, out1, out2, out3] = out;
-    // SAFETY: aarch64 NEON SampleNTT quad extraction because:
-    // 1. NEON/Advanced SIMD is baseline for supported aarch64 rscrypto targets.
-    // 2. `bufs` contains four fixed SHAKE128 rate blocks, and the helper only reads complete 48-byte
-    //    chunks within those blocks.
-    // 3. Each output write stays in-bounds: the NEON path falls back to the scalar bounded parser
-    //    whenever a full block could overflow any output polynomial.
-    // 4. Rejection branches and write positions depend only on public matrix-A samples, not secret key,
-    //    noise, message, or shared-secret material.
-    unsafe {
-      sample_ntt_quad_block_neon(bufs, [out0, out1, out2, out3], filled);
-    }
-  }
-
-  #[cfg(not(all(target_arch = "aarch64", not(miri), not(feature = "portable-only"))))]
-  {
-    let [out0, out1, out2, out3] = out;
-
-    #[cfg(all(
-      target_arch = "x86_64",
-      target_feature = "sse2",
-      not(miri),
-      not(feature = "portable-only")
-    ))]
-    {
-      if use_x86_sample_ntt_simd() {
-        // SAFETY: x86_64 SIMD SampleNTT quad dispatch because:
-        // 1. Runtime capability detection confirmed AVX2, SSE4.1, and SSSE3 before entering the
-        //    target-feature function.
-        // 2. Each input is a fixed SHAKE128 rate block.
-        // 3. Each helper call caps writes to its matching polynomial's remaining capacity.
-        // 4. All output polynomials are distinct mutable borrows, and rejection depends only on public
-        //    matrix-A XOF bytes.
-        unsafe {
-          sample_ntt_block_avx2(&bufs[0], out0, &mut filled[0]);
-          sample_ntt_block_avx2(&bufs[1], out1, &mut filled[1]);
-          sample_ntt_block_avx2(&bufs[2], out2, &mut filled[2]);
-          sample_ntt_block_avx2(&bufs[3], out3, &mut filled[3]);
-        }
-        return;
+  cfg_select! {
+    all(target_arch = "aarch64", not(miri), not(feature = "portable-only")) => {{
+      let [out0, out1, out2, out3] = out;
+      // SAFETY: aarch64 NEON SampleNTT quad extraction because:
+      // 1. NEON/Advanced SIMD is baseline for supported aarch64 rscrypto targets.
+      // 2. `bufs` contains four fixed SHAKE128 rate blocks, and the helper only reads complete 48-byte
+      //    chunks within those blocks.
+      // 3. Each output write stays in-bounds: the NEON path falls back to the scalar bounded parser
+      //    whenever a full block could overflow any output polynomial.
+      // 4. Rejection branches and write positions depend only on public matrix-A samples, not secret key,
+      //    noise, message, or shared-secret material.
+      unsafe {
+        sample_ntt_quad_block_neon(bufs, [out0, out1, out2, out3], filled);
       }
-    }
+    }}
+    _ => {{
+      let [out0, out1, out2, out3] = out;
 
-    sample_ntt_block(&bufs[0], out0, &mut filled[0]);
-    sample_ntt_block(&bufs[1], out1, &mut filled[1]);
-    sample_ntt_block(&bufs[2], out2, &mut filled[2]);
-    sample_ntt_block(&bufs[3], out3, &mut filled[3]);
+      #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "sse2",
+        not(miri),
+        not(feature = "portable-only")
+      ))]
+      {
+        if use_x86_sample_ntt_simd() {
+          // SAFETY: x86_64 SIMD SampleNTT quad dispatch because:
+          // 1. Runtime capability detection confirmed AVX2, SSE4.1, and SSSE3 before entering the
+          //    target-feature function.
+          // 2. Each input is a fixed SHAKE128 rate block.
+          // 3. Each helper call caps writes to its matching polynomial's remaining capacity.
+          // 4. All output polynomials are distinct mutable borrows, and rejection depends only on public
+          //    matrix-A XOF bytes.
+          unsafe {
+            sample_ntt_block_avx2(&bufs[0], out0, &mut filled[0]);
+            sample_ntt_block_avx2(&bufs[1], out1, &mut filled[1]);
+            sample_ntt_block_avx2(&bufs[2], out2, &mut filled[2]);
+            sample_ntt_block_avx2(&bufs[3], out3, &mut filled[3]);
+          }
+          return;
+        }
+      }
+
+      sample_ntt_block(&bufs[0], out0, &mut filled[0]);
+      sample_ntt_block(&bufs[1], out1, &mut filled[1]);
+      sample_ntt_block(&bufs[2], out2, &mut filled[2]);
+      sample_ntt_block(&bufs[3], out3, &mut filled[3]);
+    }}
   }
 }
 
@@ -3190,84 +3170,83 @@ unsafe fn sample_ntt_triple_block_neon_ptrs(rate_ptrs: [*const u8; 3], out: [&mu
     || N.strict_sub(filled[1]) < MAX_CANDIDATES
     || N.strict_sub(filled[2]) < MAX_CANDIDATES
   {
-    #[cfg(target_os = "linux")]
-    {
+    cfg_select! {
+      target_os = "linux" => {{
+        let n0 = filled[0];
+        let n1 = filled[1];
+        let n2 = filled[2];
+        let caps = [N.strict_sub(n0), N.strict_sub(n1), N.strict_sub(n2)];
+        // SAFETY: bounded aarch64 triple SampleNTT tail parsing because:
+        // 1. The caller guarantees each pointer names one full readable SHAKE128 rate block.
+        // 2. `caps` is the exact writable capacity of each polynomial tail.
+        // 3. Each destination polynomial is a distinct mutable borrow, and each write starts at the
+        //    matching current fill offset.
+        // 4. The assembly caps each lane's writes to its capacity and returns per-lane counts.
+        // 5. Rejection branches and write positions depend only on public matrix-A XOF bytes.
+        let [count0, count1, count2] = unsafe {
+          aarch64::sample_ntt_rej_uniform_triple_block_bounded_asm(
+            out0.as_mut_ptr().add(n0),
+            rate_ptrs[0],
+            out1.as_mut_ptr().add(n1),
+            rate_ptrs[1],
+            out2.as_mut_ptr().add(n2),
+            rate_ptrs[2],
+            caps,
+          )
+        };
+        debug_assert!(count0 <= caps[0] && count1 <= caps[1] && count2 <= caps[2]);
+        *filled = [n0.strict_add(count0), n1.strict_add(count1), n2.strict_add(count2)];
+      }}
+      _ => {{
+        // SAFETY: Bounded pointer-backed scalar parsing because:
+        // 1. The caller guarantees each pointer names one full readable SHAKE128 rate block.
+        // 2. `sample_ntt_block_ptr` reads only offsets `< SHAKE128_RATE_BYTES`.
+        // 3. Each destination polynomial and `filled` counter is distinct for the duration of its call.
+        // 4. Rejection branches depend only on public matrix-A samples, not secret material.
+        unsafe {
+          sample_ntt_block_ptr(rate_ptrs[0], out0, &mut filled[0]);
+          sample_ntt_block_ptr(rate_ptrs[1], out1, &mut filled[1]);
+          sample_ntt_block_ptr(rate_ptrs[2], out2, &mut filled[2]);
+        }
+      }}
+    }
+    return;
+  }
+
+  cfg_select! {
+    target_os = "linux" => {{
       let n0 = filled[0];
       let n1 = filled[1];
       let n2 = filled[2];
-      let caps = [N.strict_sub(n0), N.strict_sub(n1), N.strict_sub(n2)];
-      // SAFETY: bounded aarch64 triple SampleNTT tail parsing because:
-      // 1. The caller guarantees each pointer names one full readable SHAKE128 rate block.
-      // 2. `caps` is the exact writable capacity of each polynomial tail.
-      // 3. Each destination polynomial is a distinct mutable borrow, and each write starts at the
-      //    matching current fill offset.
-      // 4. The assembly caps each lane's writes to its capacity and returns per-lane counts.
-      // 5. Rejection branches and write positions depend only on public matrix-A XOF bytes.
+      // SAFETY: aarch64 compact triple SampleNTT block parsing because:
+      // 1. Each pointer names one full 168-byte SHAKE128 rate block.
+      // 2. The preflight above reserves capacity for all 112 candidates each block can produce.
+      // 3. Each destination polynomial is a distinct mutable borrow.
+      // 4. Rejection branches and write positions depend only on public matrix-A XOF bytes.
       let [count0, count1, count2] = unsafe {
-        aarch64::sample_ntt_rej_uniform_triple_block_bounded_asm(
+        aarch64::sample_ntt_rej_uniform_triple_block_asm(
           out0.as_mut_ptr().add(n0),
           rate_ptrs[0],
           out1.as_mut_ptr().add(n1),
           rate_ptrs[1],
           out2.as_mut_ptr().add(n2),
           rate_ptrs[2],
-          caps,
         )
       };
-      debug_assert!(count0 <= caps[0] && count1 <= caps[1] && count2 <= caps[2]);
+      debug_assert!(count0 <= MAX_CANDIDATES && count1 <= MAX_CANDIDATES && count2 <= MAX_CANDIDATES);
       *filled = [n0.strict_add(count0), n1.strict_add(count1), n2.strict_add(count2)];
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-      // SAFETY: Bounded pointer-backed scalar parsing because:
+    }}
+    _ => {{
+      // SAFETY: scalar pointer parsing after capacity preflight because:
       // 1. The caller guarantees each pointer names one full readable SHAKE128 rate block.
       // 2. `sample_ntt_block_ptr` reads only offsets `< SHAKE128_RATE_BYTES`.
       // 3. Each destination polynomial and `filled` counter is distinct for the duration of its call.
-      // 4. Rejection branches depend only on public matrix-A samples, not secret material.
       unsafe {
         sample_ntt_block_ptr(rate_ptrs[0], out0, &mut filled[0]);
         sample_ntt_block_ptr(rate_ptrs[1], out1, &mut filled[1]);
         sample_ntt_block_ptr(rate_ptrs[2], out2, &mut filled[2]);
       }
-    }
-    return;
-  }
-
-  #[cfg(target_os = "linux")]
-  {
-    let n0 = filled[0];
-    let n1 = filled[1];
-    let n2 = filled[2];
-    // SAFETY: aarch64 compact triple SampleNTT block parsing because:
-    // 1. Each pointer names one full 168-byte SHAKE128 rate block.
-    // 2. The preflight above reserves capacity for all 112 candidates each block can produce.
-    // 3. Each destination polynomial is a distinct mutable borrow.
-    // 4. Rejection branches and write positions depend only on public matrix-A XOF bytes.
-    let [count0, count1, count2] = unsafe {
-      aarch64::sample_ntt_rej_uniform_triple_block_asm(
-        out0.as_mut_ptr().add(n0),
-        rate_ptrs[0],
-        out1.as_mut_ptr().add(n1),
-        rate_ptrs[1],
-        out2.as_mut_ptr().add(n2),
-        rate_ptrs[2],
-      )
-    };
-    debug_assert!(count0 <= MAX_CANDIDATES && count1 <= MAX_CANDIDATES && count2 <= MAX_CANDIDATES);
-    *filled = [n0.strict_add(count0), n1.strict_add(count1), n2.strict_add(count2)];
-  }
-
-  #[cfg(not(target_os = "linux"))]
-  {
-    // SAFETY: scalar pointer parsing after capacity preflight because:
-    // 1. The caller guarantees each pointer names one full readable SHAKE128 rate block.
-    // 2. `sample_ntt_block_ptr` reads only offsets `< SHAKE128_RATE_BYTES`.
-    // 3. Each destination polynomial and `filled` counter is distinct for the duration of its call.
-    unsafe {
-      sample_ntt_block_ptr(rate_ptrs[0], out0, &mut filled[0]);
-      sample_ntt_block_ptr(rate_ptrs[1], out1, &mut filled[1]);
-      sample_ntt_block_ptr(rate_ptrs[2], out2, &mut filled[2]);
-    }
+    }}
   }
 }
 
@@ -3287,76 +3266,75 @@ unsafe fn sample_ntt_quad_block_neon_ptrs(rate_ptrs: [*const u8; 4], out: [&mut 
     || N.strict_sub(filled[2]) < MAX_CANDIDATES
     || N.strict_sub(filled[3]) < MAX_CANDIDATES
   {
-    #[cfg(target_os = "linux")]
-    {
-      // SAFETY: bounded aarch64 SampleNTT tail parsing because:
-      // 1. The caller guarantees each pointer names one full readable SHAKE128 rate block.
-      // 2. The helper caps writes to each polynomial's remaining capacity.
-      // 3. Each destination polynomial and `filled` counter is distinct for the duration of its call.
-      // 4. Rejection branches and write positions depend only on public matrix-A XOF bytes.
-      unsafe {
-        sample_ntt_block_asm_bounded(rate_ptrs[0], out0, &mut filled[0]);
-        sample_ntt_block_asm_bounded(rate_ptrs[1], out1, &mut filled[1]);
-        sample_ntt_block_asm_bounded(rate_ptrs[2], out2, &mut filled[2]);
-        sample_ntt_block_asm_bounded(rate_ptrs[3], out3, &mut filled[3]);
-      }
+    cfg_select! {
+      target_os = "linux" => {{
+        // SAFETY: bounded aarch64 SampleNTT tail parsing because:
+        // 1. The caller guarantees each pointer names one full readable SHAKE128 rate block.
+        // 2. The helper caps writes to each polynomial's remaining capacity.
+        // 3. Each destination polynomial and `filled` counter is distinct for the duration of its call.
+        // 4. Rejection branches and write positions depend only on public matrix-A XOF bytes.
+        unsafe {
+          sample_ntt_block_asm_bounded(rate_ptrs[0], out0, &mut filled[0]);
+          sample_ntt_block_asm_bounded(rate_ptrs[1], out1, &mut filled[1]);
+          sample_ntt_block_asm_bounded(rate_ptrs[2], out2, &mut filled[2]);
+          sample_ntt_block_asm_bounded(rate_ptrs[3], out3, &mut filled[3]);
+        }
+      }}
+      _ => {{
+        // SAFETY: Bounded pointer-backed scalar parsing because:
+        // 1. The caller guarantees each pointer names one full readable SHAKE128 rate block.
+        // 2. `sample_ntt_block_ptr` reads only offsets `< SHAKE128_RATE_BYTES`.
+        // 3. Each destination polynomial and `filled` counter is distinct for the duration of its call.
+        // 4. Rejection branches depend only on public matrix-A samples, not secret material.
+        unsafe {
+          sample_ntt_block_ptr(rate_ptrs[0], out0, &mut filled[0]);
+          sample_ntt_block_ptr(rate_ptrs[1], out1, &mut filled[1]);
+          sample_ntt_block_ptr(rate_ptrs[2], out2, &mut filled[2]);
+          sample_ntt_block_ptr(rate_ptrs[3], out3, &mut filled[3]);
+        }
+      }}
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-      // SAFETY: Bounded pointer-backed scalar parsing because:
+    return;
+  }
+
+  cfg_select! {
+    target_os = "linux" => {{
+      let n0 = filled[0];
+      let n1 = filled[1];
+      let n2 = filled[2];
+      let n3 = filled[3];
+      // SAFETY: aarch64 compact assembly SampleNTT block parsing because:
+      // 1. Each pointer names one full 168-byte SHAKE128 rate block.
+      // 2. The preflight above reserves capacity for all 112 candidates each block can produce.
+      // 3. Each destination polynomial is a distinct mutable borrow.
+      // 4. Rejection branches and write positions depend only on public matrix-A XOF bytes.
+      let (count0, count1, count2, count3) = unsafe {
+        (
+          aarch64::sample_ntt_rej_uniform_block_asm(out0.as_mut_ptr().add(n0), rate_ptrs[0]),
+          aarch64::sample_ntt_rej_uniform_block_asm(out1.as_mut_ptr().add(n1), rate_ptrs[1]),
+          aarch64::sample_ntt_rej_uniform_block_asm(out2.as_mut_ptr().add(n2), rate_ptrs[2]),
+          aarch64::sample_ntt_rej_uniform_block_asm(out3.as_mut_ptr().add(n3), rate_ptrs[3]),
+        )
+      };
+      *filled = [
+        n0.strict_add(count0),
+        n1.strict_add(count1),
+        n2.strict_add(count2),
+        n3.strict_add(count3),
+      ];
+    }}
+    _ => {{
+      // SAFETY: scalar pointer parsing after capacity preflight because:
       // 1. The caller guarantees each pointer names one full readable SHAKE128 rate block.
       // 2. `sample_ntt_block_ptr` reads only offsets `< SHAKE128_RATE_BYTES`.
       // 3. Each destination polynomial and `filled` counter is distinct for the duration of its call.
-      // 4. Rejection branches depend only on public matrix-A samples, not secret material.
       unsafe {
         sample_ntt_block_ptr(rate_ptrs[0], out0, &mut filled[0]);
         sample_ntt_block_ptr(rate_ptrs[1], out1, &mut filled[1]);
         sample_ntt_block_ptr(rate_ptrs[2], out2, &mut filled[2]);
         sample_ntt_block_ptr(rate_ptrs[3], out3, &mut filled[3]);
       }
-    }
-    return;
-  }
-
-  #[cfg(target_os = "linux")]
-  {
-    let n0 = filled[0];
-    let n1 = filled[1];
-    let n2 = filled[2];
-    let n3 = filled[3];
-    // SAFETY: aarch64 compact assembly SampleNTT block parsing because:
-    // 1. Each pointer names one full 168-byte SHAKE128 rate block.
-    // 2. The preflight above reserves capacity for all 112 candidates each block can produce.
-    // 3. Each destination polynomial is a distinct mutable borrow.
-    // 4. Rejection branches and write positions depend only on public matrix-A XOF bytes.
-    let (count0, count1, count2, count3) = unsafe {
-      (
-        aarch64::sample_ntt_rej_uniform_block_asm(out0.as_mut_ptr().add(n0), rate_ptrs[0]),
-        aarch64::sample_ntt_rej_uniform_block_asm(out1.as_mut_ptr().add(n1), rate_ptrs[1]),
-        aarch64::sample_ntt_rej_uniform_block_asm(out2.as_mut_ptr().add(n2), rate_ptrs[2]),
-        aarch64::sample_ntt_rej_uniform_block_asm(out3.as_mut_ptr().add(n3), rate_ptrs[3]),
-      )
-    };
-    *filled = [
-      n0.strict_add(count0),
-      n1.strict_add(count1),
-      n2.strict_add(count2),
-      n3.strict_add(count3),
-    ];
-  }
-
-  #[cfg(not(target_os = "linux"))]
-  {
-    // SAFETY: scalar pointer parsing after capacity preflight because:
-    // 1. The caller guarantees each pointer names one full readable SHAKE128 rate block.
-    // 2. `sample_ntt_block_ptr` reads only offsets `< SHAKE128_RATE_BYTES`.
-    // 3. Each destination polynomial and `filled` counter is distinct for the duration of its call.
-    unsafe {
-      sample_ntt_block_ptr(rate_ptrs[0], out0, &mut filled[0]);
-      sample_ntt_block_ptr(rate_ptrs[1], out1, &mut filled[1]);
-      sample_ntt_block_ptr(rate_ptrs[2], out2, &mut filled[2]);
-      sample_ntt_block_ptr(rate_ptrs[3], out3, &mut filled[3]);
-    }
+    }}
   }
 }
 
@@ -3821,23 +3799,26 @@ fn ntt(poly: &mut Poly) {
   ntt_scalar(poly);
 }
 
-#[cfg(all(target_arch = "aarch64", not(miri), not(feature = "portable-only")))]
-fn ntt_to_montgomery_product_domain(poly: &mut Poly) {
-  // SAFETY: aarch64 NEON NTT-to-product-domain dispatch because:
-  // 1. This function only compiles on aarch64 with the portable-only escape hatch disabled.
-  // 2. NEON/Advanced SIMD is baseline for supported aarch64 rscrypto targets.
-  // 3. `poly` is a fixed 256-coefficient polynomial matching the kernel contract.
-  // 4. The memory access schedule depends only on public ML-KEM dimensions, not on coefficient
-  //    values.
-  unsafe {
-    ntt_to_montgomery_product_domain_neon(poly);
+cfg_select! {
+  all(target_arch = "aarch64", not(miri), not(feature = "portable-only")) => {
+    fn ntt_to_montgomery_product_domain(poly: &mut Poly) {
+      // SAFETY: aarch64 NEON NTT-to-product-domain dispatch because:
+      // 1. This function only compiles on aarch64 with the portable-only escape hatch disabled.
+      // 2. NEON/Advanced SIMD is baseline for supported aarch64 rscrypto targets.
+      // 3. `poly` is a fixed 256-coefficient polynomial matching the kernel contract.
+      // 4. The memory access schedule depends only on public ML-KEM dimensions, not on coefficient
+      //    values.
+      unsafe {
+        ntt_to_montgomery_product_domain_neon(poly);
+      }
+    }
   }
-}
-
-#[cfg(not(all(target_arch = "aarch64", not(miri), not(feature = "portable-only"))))]
-fn ntt_to_montgomery_product_domain(poly: &mut Poly) {
-  ntt(poly);
-  poly_to_montgomery_product_domain(poly);
+  _ => {
+    fn ntt_to_montgomery_product_domain(poly: &mut Poly) {
+      ntt(poly);
+      poly_to_montgomery_product_domain(poly);
+    }
+  }
 }
 
 #[cfg(any(
@@ -4145,31 +4126,30 @@ fn multiply_ntts_add_assign_chunk_scalar(
 
 #[cfg(all(target_arch = "aarch64", not(miri), not(feature = "portable-only")))]
 fn multiply_ntts_add_assign(acc: &mut Poly, a: &Poly, b: &Poly) {
-  #[cfg(target_os = "macos")]
-  {
-    // SAFETY: aarch64 Darwin base-multiply assembly dispatch because:
-    // 1. This function only compiles on aarch64 macOS with the portable-only escape hatch disabled.
-    // 2. Advanced SIMD is baseline for supported aarch64 macOS targets.
-    // 3. `acc`, `a`, and `b` are fixed 256-coefficient arrays matching the assembly ABI.
-    // 4. The borrow checker guarantees `acc` is not aliased by `a` or `b`; inputs are read-only.
-    // 5. The assembly memory schedule is fixed and independent of secret coefficient values.
-    unsafe {
-      aarch64::basemul_accumulate_asm(acc, a, b);
-    }
-  }
-
-  #[cfg(not(target_os = "macos"))]
-  {
-    // SAFETY: aarch64 NEON multiply-accumulate dispatch because:
-    // 1. This function only compiles on aarch64 with the portable-only escape hatch disabled.
-    // 2. NEON/Advanced SIMD is baseline for supported aarch64 rscrypto targets.
-    // 3. `acc`, `a`, and `b` are fixed 256-coefficient arrays, which is the exact shape required by the
-    //    kernel.
-    // 4. The borrow checker guarantees `acc` is not aliased by `a` or `b`; `a` and `b` are read-only.
-    // 5. The kernel's memory access schedule is fixed and independent of secret coefficient values.
-    unsafe {
-      multiply_ntts_add_assign_neon(acc, a, b);
-    }
+  cfg_select! {
+    target_os = "macos" => {{
+      // SAFETY: aarch64 Darwin base-multiply assembly dispatch because:
+      // 1. This function only compiles on aarch64 macOS with the portable-only escape hatch disabled.
+      // 2. Advanced SIMD is baseline for supported aarch64 macOS targets.
+      // 3. `acc`, `a`, and `b` are fixed 256-coefficient arrays matching the assembly ABI.
+      // 4. The borrow checker guarantees `acc` is not aliased by `a` or `b`; inputs are read-only.
+      // 5. The assembly memory schedule is fixed and independent of secret coefficient values.
+      unsafe {
+        aarch64::basemul_accumulate_asm(acc, a, b);
+      }
+    }}
+    _ => {{
+      // SAFETY: aarch64 NEON multiply-accumulate dispatch because:
+      // 1. This function only compiles on aarch64 with the portable-only escape hatch disabled.
+      // 2. NEON/Advanced SIMD is baseline for supported aarch64 rscrypto targets.
+      // 3. `acc`, `a`, and `b` are fixed 256-coefficient arrays, which is the exact shape required by the
+      //    kernel.
+      // 4. The borrow checker guarantees `acc` is not aliased by `a` or `b`; `a` and `b` are read-only.
+      // 5. The kernel's memory access schedule is fixed and independent of secret coefficient values.
+      unsafe {
+        multiply_ntts_add_assign_neon(acc, a, b);
+      }
+    }}
   }
 }
 
@@ -6013,33 +5993,32 @@ fn poly_to_montgomery_product_domain_scalar(poly: &mut Poly) {
 }
 
 fn poly_from_montgomery_product_domain(poly: &mut Poly) {
-  #[cfg(all(target_arch = "aarch64", not(miri), not(feature = "portable-only")))]
-  {
-    // SAFETY: aarch64 NEON product-domain exit dispatch because:
-    // 1. This function only compiles on aarch64 with the portable-only escape hatch disabled.
-    // 2. NEON/Advanced SIMD is baseline for supported aarch64 rscrypto targets.
-    // 3. `poly` is a fixed 256-coefficient polynomial matching the kernel contract.
-    // 4. `MONT_R_SQUARED_MOD_Q` is the public ML-KEM conversion constant.
-    // 5. The memory access schedule depends only on public ML-KEM dimensions, not on coefficient
-    //    values.
-    unsafe {
-      from_montgomery_product_domain_neon(poly);
-    }
-  }
-
-  #[cfg(not(all(target_arch = "aarch64", not(miri), not(feature = "portable-only"))))]
-  {
-    #[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
-    if use_s390x_vector_arithmetic() {
-      // SAFETY: runtime dispatch verified the s390x z/Vector facility, and `poly` is a full
-      // fixed-size ML-KEM polynomial.
+  cfg_select! {
+    all(target_arch = "aarch64", not(miri), not(feature = "portable-only")) => {{
+      // SAFETY: aarch64 NEON product-domain exit dispatch because:
+      // 1. This function only compiles on aarch64 with the portable-only escape hatch disabled.
+      // 2. NEON/Advanced SIMD is baseline for supported aarch64 rscrypto targets.
+      // 3. `poly` is a fixed 256-coefficient polynomial matching the kernel contract.
+      // 4. `MONT_R_SQUARED_MOD_Q` is the public ML-KEM conversion constant.
+      // 5. The memory access schedule depends only on public ML-KEM dimensions, not on coefficient
+      //    values.
       unsafe {
-        s390x::from_montgomery_product_domain_vector(poly);
+        from_montgomery_product_domain_neon(poly);
       }
-      return;
-    }
+    }}
+    _ => {
+      #[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
+      if use_s390x_vector_arithmetic() {
+        // SAFETY: runtime dispatch verified the s390x z/Vector facility, and `poly` is a full
+        // fixed-size ML-KEM polynomial.
+        unsafe {
+          s390x::from_montgomery_product_domain_vector(poly);
+        }
+        return;
+      }
 
-    poly_from_montgomery_product_domain_scalar(poly);
+      poly_from_montgomery_product_domain_scalar(poly);
+    }
   }
 }
 
@@ -6321,36 +6300,35 @@ fn compress_encode_compare_5(input: &Poly, expected: &[u8]) -> u8 {
 fn compress_encode_compare_10(input: &Poly, expected: &[u8]) -> u8 {
   debug_assert_eq!(expected.len(), 320);
 
-  #[cfg(all(target_arch = "aarch64", not(miri), not(feature = "portable-only")))]
-  {
-    // SAFETY: aarch64 NEON compare dispatch because:
-    // 1. `input` is a fixed 256-coefficient polynomial and `expected` length is checked above.
-    // 2. Advanced SIMD is baseline for supported aarch64 rscrypto targets.
-    // 3. The helper uses fixed public loop bounds and fixed-stride loads.
-    // 4. The compare accumulates all byte differences without secret-dependent early exit.
-    unsafe { compress_encode_compare_10_neon(input, expected) }
-  }
+  cfg_select! {
+    all(target_arch = "aarch64", not(miri), not(feature = "portable-only")) => {{
+      // SAFETY: aarch64 NEON compare dispatch because:
+      // 1. `input` is a fixed 256-coefficient polynomial and `expected` length is checked above.
+      // 2. Advanced SIMD is baseline for supported aarch64 rscrypto targets.
+      // 3. The helper uses fixed public loop bounds and fixed-stride loads.
+      // 4. The compare accumulates all byte differences without secret-dependent early exit.
+      unsafe { compress_encode_compare_10_neon(input, expected) }
+    }}
+    _ => {{
+      let mut diff = 0u8;
+      for i in 0usize..64 {
+        let j = i.strict_mul(4);
+        let k = i.strict_mul(5);
+        let [t0, t1, t2, t3] = compress_values_4::<10>([
+          input[j],
+          input[j.strict_add(1)],
+          input[j.strict_add(2)],
+          input[j.strict_add(3)],
+        ]);
 
-  #[cfg(not(all(target_arch = "aarch64", not(miri), not(feature = "portable-only"))))]
-  {
-    let mut diff = 0u8;
-    for i in 0usize..64 {
-      let j = i.strict_mul(4);
-      let k = i.strict_mul(5);
-      let [t0, t1, t2, t3] = compress_values_4::<10>([
-        input[j],
-        input[j.strict_add(1)],
-        input[j.strict_add(2)],
-        input[j.strict_add(3)],
-      ]);
-
-      diff |= low_byte(t0) ^ expected[k];
-      diff |= low_byte((t0 >> 8) | (t1 << 2)) ^ expected[k.strict_add(1)];
-      diff |= low_byte((t1 >> 6) | (t2 << 4)) ^ expected[k.strict_add(2)];
-      diff |= low_byte((t2 >> 4) | (t3 << 6)) ^ expected[k.strict_add(3)];
-      diff |= low_byte(t3 >> 2) ^ expected[k.strict_add(4)];
-    }
-    ct_zero_mask_u8(diff)
+        diff |= low_byte(t0) ^ expected[k];
+        diff |= low_byte((t0 >> 8) | (t1 << 2)) ^ expected[k.strict_add(1)];
+        diff |= low_byte((t1 >> 6) | (t2 << 4)) ^ expected[k.strict_add(2)];
+        diff |= low_byte((t2 >> 4) | (t3 << 6)) ^ expected[k.strict_add(3)];
+        diff |= low_byte(t3 >> 2) ^ expected[k.strict_add(4)];
+      }
+      ct_zero_mask_u8(diff)
+    }}
   }
 }
 
@@ -7054,13 +7032,9 @@ fn signed_to_mod_q(value: i16) -> u16 {
 
 #[inline]
 fn div_q_compress_u32(value: u32) -> u32 {
-  #[cfg(target_arch = "s390x")]
-  {
-    div_q_compress_u32_ct(value)
-  }
-  #[cfg(not(target_arch = "s390x"))]
-  {
-    low_u32(u64::from(value).strict_mul(u64::from(Q_COMPRESS_DIV_RECIP)) >> Q_COMPRESS_DIV_SHIFT)
+  cfg_select! {
+    target_arch = "s390x" => div_q_compress_u32_ct(value),
+    _ => low_u32(u64::from(value).strict_mul(u64::from(Q_COMPRESS_DIV_RECIP)) >> Q_COMPRESS_DIV_SHIFT),
   }
 }
 
@@ -7069,15 +7043,13 @@ fn mul_u32_secret(a: u32, b: u32) -> u32 {
   debug_assert!(u16::try_from(a).is_ok());
   debug_assert!(u16::try_from(b).is_ok());
 
-  #[cfg(target_arch = "s390x")]
-  {
-    // IBM Z integer multiply latency is operand-dependent; keep secret-fed products on a fixed
-    // shift/add path and verify the generated CT artifact.
-    mul_u32_16_ct(a, b)
-  }
-  #[cfg(not(target_arch = "s390x"))]
-  {
-    a.wrapping_mul(b)
+  cfg_select! {
+    target_arch = "s390x" => {
+      // IBM Z integer multiply latency is operand-dependent; keep secret-fed products on a fixed
+      // shift/add path and verify the generated CT artifact.
+      mul_u32_16_ct(a, b)
+    }
+    _ => a.wrapping_mul(b),
   }
 }
 
@@ -7093,13 +7065,9 @@ fn mul_i32_secret(a: i32, b: i32) -> i32 {
   debug_assert!((i32::from(i16::MIN)..=i32::from(i16::MAX)).contains(&a));
   debug_assert!((i32::from(i16::MIN)..=i32::from(i16::MAX)).contains(&b));
 
-  #[cfg(target_arch = "s390x")]
-  {
-    mul_i32_16_ct(a, b)
-  }
-  #[cfg(not(target_arch = "s390x"))]
-  {
-    a.wrapping_mul(b)
+  cfg_select! {
+    target_arch = "s390x" => mul_i32_16_ct(a, b),
+    _ => a.wrapping_mul(b),
   }
 }
 
@@ -7168,14 +7136,12 @@ fn add_q_if_borrowed(value: u32) -> u32 {
 #[inline]
 fn opaque_s390x_bit(value: u32) -> u32 {
   let value = value & 1;
-  #[cfg(target_arch = "s390x")]
-  {
-    // Prevent LLVM from recovering secret-dependent branches from mask arithmetic on IBM Z.
-    core::hint::black_box(value)
-  }
-  #[cfg(not(target_arch = "s390x"))]
-  {
-    value
+  cfg_select! {
+    target_arch = "s390x" => {
+      // Prevent LLVM from recovering secret-dependent branches from mask arithmetic on IBM Z.
+      core::hint::black_box(value)
+    }
+    _ => value,
   }
 }
 
