@@ -162,47 +162,30 @@ fn digest_standard_websocket_key_with(
 
 #[inline(always)]
 fn compress_compile_time(state: &mut [u32; 5], block: &[u8; BLOCK_LEN]) {
-  #[cfg(all(
-    not(miri),
-    not(feature = "portable-only"),
-    target_arch = "aarch64",
-    any(target_os = "macos", target_feature = "sha2")
-  ))]
-  {
-    // SAFETY: This function is reachable only when the Apple AArch64 target
-    // contract or a static `sha2` target feature guarantees SHA instructions.
-    unsafe { aarch64::compress(state, block) }
-  }
-
-  #[cfg(all(
-    not(miri),
-    not(feature = "portable-only"),
-    all(target_arch = "x86_64", target_feature = "sse2"),
-    target_feature = "sha",
-    target_feature = "ssse3",
-    target_feature = "sse4.1"
-  ))]
-  {
-    // SAFETY: The compile-time cfg above establishes every target feature
-    // required by the x86_64 SHA-NI kernel.
-    unsafe { x86_64::compress(state, block) }
-  }
-
-  #[cfg(not(all(
-    not(miri),
-    not(feature = "portable-only"),
-    any(
-      all(target_arch = "aarch64", any(target_os = "macos", target_feature = "sha2")),
-      all(
-        all(target_arch = "x86_64", target_feature = "sse2"),
-        target_feature = "sha",
-        target_feature = "ssse3",
-        target_feature = "sse4.1"
-      )
-    )
-  )))]
-  {
-    compress_portable(state, block);
+  cfg_select! {
+    all(
+      not(miri),
+      not(feature = "portable-only"),
+      target_arch = "aarch64",
+      any(target_os = "macos", target_feature = "sha2")
+    ) => {{
+      // SAFETY: This function is reachable only when the Apple AArch64 target
+      // contract or a static `sha2` target feature guarantees SHA instructions.
+      unsafe { aarch64::compress(state, block) }
+    }}
+    all(
+      not(miri),
+      not(feature = "portable-only"),
+      all(target_arch = "x86_64", target_feature = "sse2"),
+      target_feature = "sha",
+      target_feature = "ssse3",
+      target_feature = "sse4.1"
+    ) => {{
+      // SAFETY: The compile-time cfg above establishes every target feature
+      // required by the x86_64 SHA-NI kernel.
+      unsafe { x86_64::compress(state, block) }
+    }}
+    _ => compress_portable(state, block),
   }
 }
 
