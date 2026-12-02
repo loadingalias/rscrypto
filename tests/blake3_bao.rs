@@ -1,5 +1,6 @@
 #![cfg(all(feature = "blake3", feature = "std"))]
 
+use core::assert_matches;
 use std::io::{self, Read};
 
 use rscrypto::hashes::expert::bao::Decoder;
@@ -76,10 +77,7 @@ fn rejected(encoding: &[u8], root: &[u8; 32], original: &[u8]) {
   let error = decoder
     .read_to_end(&mut output)
     .expect_err("corrupt encoding must fail");
-  assert!(matches!(
-    error.kind(),
-    io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
-  ));
+  assert_matches!(error.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof);
   assert!(original.starts_with(&output), "unverified bytes escaped");
   let mut untouched = [0xa5; 33];
   assert_eq!(

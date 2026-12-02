@@ -1,5 +1,6 @@
 use super::{fields, hex};
 use alloc::vec;
+use core::assert_matches;
 
 use rustls::crypto::CipherSuite;
 use rustls::crypto::{cipher::AeadKey, cipher::Iv, tls13::OkmBlock};
@@ -134,10 +135,10 @@ fn hkdf_extract_import_scatter_and_bounds_match_aws_lc() {
         peer.expand_block(&[b"block"]).as_ref()
       );
       let mut excessive = vec![0xa5; size.strict_mul(255).strict_add(1)];
-      assert!(matches!(
+      assert_matches!(
         ours.expand_slice(&[b"info"], &mut excessive),
         Err(rustls::crypto::tls13::OutputLengthError)
-      ));
+      );
       assert!(excessive.iter().all(|&byte| byte == 0xa5));
     }
   }
@@ -200,20 +201,20 @@ fn quic_packets_match_aws_lc_and_reject_corruption() {
               2 => (number, &b"tamper"[..], path),
               _ => (number, &b"header"[..], path ^ 1),
             };
-            assert!(matches!(
+            assert_matches!(
               ours.local.packet.decrypt_in_place(pn, header, &mut invalid, Some(path)),
               Err(Error::DecryptError)
-            ));
+            );
             assert!(invalid[..len].iter().all(|&byte| byte == 0));
           }
         }
       }
     }
     for len in 0..16 {
-      assert!(matches!(
+      assert_matches!(
         ours.local.packet.decrypt_in_place(0, b"", &mut vec![0; len], None),
         Err(Error::DecryptError)
-      ));
+      );
     }
     let mut payload = [0x55; 8];
     assert!(matches!(
@@ -259,13 +260,13 @@ fn header_protection_matches_aws_lc_and_rejects_invalid_slices_atomically() {
       let mut first = 0xc3; // Encodes a four-byte packet number.
       let mut pn = vec![0x42; pn_len];
       let before = pn.clone();
-      assert!(matches!(
+      assert_matches!(
         ours
           .local
           .header
           .encrypt_in_place(&vec![0; sample_len], &mut first, &mut pn),
         Err(Error::General(_))
-      ));
+      );
       assert_eq!((first, pn), (0xc3, before));
     }
   }

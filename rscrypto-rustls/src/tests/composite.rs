@@ -10,6 +10,7 @@
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::assert_matches;
 
 use rscrypto::{
   CompositeMlDsaError, MlDsa65EcdsaP256, MlDsa65EcdsaP256SecretKey, MlDsa65Ed25519, MlDsa65Ed25519SecretKey,
@@ -381,10 +382,10 @@ fn bouncy_castle_composite_certificate_chains() {
     for index in [leaf.len().strict_sub(bits[1..].len()), leaf.len().strict_sub(1)] {
       let mut altered = leaf.to_vec();
       altered[index] ^= 1;
-      assert!(matches!(
+      assert_matches!(
         check(&altered),
         Err(Error::InvalidCertificate(rustls::error::CertificateError::BadSignature))
-      ));
+      );
     }
   }
 }

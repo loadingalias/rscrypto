@@ -5,6 +5,7 @@
 //! chain must give the same result and the same error.
 
 use alloc::{format, sync::Arc, vec::Vec};
+use core::assert_matches;
 use core::time::Duration;
 
 use rustls::client::WebPkiServerVerifier;
@@ -306,14 +307,14 @@ fn ecdsa_and_mldsa_anchor_keys_are_retained() {
     assert_eq!(server.retained_anchor_bytes(), expected, "{kind:?}");
     assert_eq!(client.retained_anchor_bytes(), expected, "{kind:?}");
   }
-  assert!(matches!(
+  assert_matches!(
     PreparedServerVerifier::new(Arc::new(RootCertStore::empty())),
     Err(rustls::client::VerifierBuilderError::NoRootAnchors)
-  ));
-  assert!(matches!(
+  );
+  assert_matches!(
     PreparedClientVerifier::new(Arc::new(RootCertStore::empty())),
     Err(rustls::server::VerifierBuilderError::NoRootAnchors)
-  ));
+  );
 }
 
 #[test]
@@ -558,12 +559,12 @@ fn prepared_verifiers_match_webpki_revocation_results_and_errors() {
     .with_crls(malformed.clone())
     .build()
     .map(|_| ());
-  assert!(matches!(
+  assert_matches!(
     expected,
     Err(rustls::client::VerifierBuilderError::InvalidCrl(
       CertRevocationListError::ParseError
     ))
-  ));
+  );
   for prepare in [true, false] {
     let server = PreparedServerVerifier::builder(crl_roots());
     let server = if prepare {

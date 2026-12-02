@@ -1,3 +1,4 @@
+use core::assert_matches;
 use core::fmt::Debug;
 
 fn assert_debug_snapshot(value: &impl Debug, expected: &str) {
@@ -444,7 +445,7 @@ fn secret_input_error_snapshots_do_not_echo_input_bytes() {
     assert_debug_snapshot(&error, "Entropy(..)");
     assert_eq!(error.to_string(), "password-record entropy source failed");
     assert!(core::error::Error::source(&error).is_none());
-    assert!(matches!(error, rscrypto::PasswordHashError::Entropy(_)));
+    assert_matches!(error, rscrypto::PasswordHashError::Entropy(_));
   }
 
   #[cfg(feature = "ecdsa-p256")]

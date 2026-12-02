@@ -410,6 +410,7 @@ fn a_child_generator_keeps_its_root_origin() {
 #[cfg(all(feature = "rsa", feature = "os-entropy"))]
 #[test]
 fn a_forked_signing_workspace_refreshes_from_its_blinding_source() {
+  use core::assert_matches;
   use rscrypto::{RsaPkcs1v15Profile, RsaPrivateKey, RsaPublicKeyPolicy, RsaSignatureProfile};
 
   let key =
@@ -435,8 +436,8 @@ fn a_forked_signing_workspace_refreshes_from_its_blinding_source() {
   // The first signature draws the epoch's factor: a candidate and an inverse
   // mask at least, and more when rejection sampling redraws. The second
   // signature squares the pair and draws nothing.
-  assert!(matches!(sign(&mut workspace, &mut signature), (Ok(()), 2..)));
-  assert!(matches!(sign(&mut workspace, &mut signature), (Ok(()), 0)));
+  assert_matches!(sign(&mut workspace, &mut signature), (Ok(()), 2..));
+  assert_matches!(sign(&mut workspace, &mut signature), (Ok(()), 0));
   let code = fork_child(|| match sign(&mut workspace, &mut signature) {
     (Ok(()), 2..) => 0,
     (Ok(()), _) => 1,

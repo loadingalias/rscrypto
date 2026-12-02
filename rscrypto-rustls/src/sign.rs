@@ -418,6 +418,7 @@ mod curve {
   #[cfg(all(test, feature = "ecdsa-p256", feature = "ecdsa-p384"))]
   #[test]
   fn ecdsa_partial_entropy_failure_is_opaque() {
+    use core::assert_matches;
     let p256 = EcdsaP256SecretKey::from_pkcs8_der(include_bytes!("../tests/vectors/credentials/p256-leaf-key.der"))
       .expect("fixture key");
     let p384 = EcdsaP384SecretKey::from_pkcs8_der(include_bytes!("../tests/vectors/credentials/p384-leaf-key.der"))
@@ -433,7 +434,7 @@ mod curve {
       }),
     ];
     for result in errors {
-      assert!(matches!(result, Err(Error::General(message)) if message == "TLS signing failed"));
+      assert_matches!(result, Err(Error::General(message)) if message == "TLS signing failed");
     }
   }
 }
@@ -691,6 +692,7 @@ mod rsa {
   #[cfg(test)]
   #[test]
   fn rsa_schemes_match_an_independent_signer_and_fail_closed_on_entropy() {
+    use core::assert_matches;
     use rustls::pki_types::PrivatePkcs8KeyDer;
 
     let fixtures: [(&[u8], &[u8]); 2] = [
@@ -808,7 +810,7 @@ mod rsa {
           } else {
             signer.sign_with(b"message", fill, fail)
           };
-          assert!(matches!(result, Err(Error::General(message)) if message == "TLS signing failed"));
+          assert_matches!(result, Err(Error::General(message)) if message == "TLS signing failed");
           assert_eq!(idle_workspaces(&key), 0, "{scheme:?}");
           signer.shared.give_back(held);
           Box::new(signer).sign(b"message").expect("sign after entropy failure");

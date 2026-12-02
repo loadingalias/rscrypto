@@ -111,6 +111,7 @@ impl_tls_signer!(CompositeMlDsaError::RandomGenerationFailed);
 #[cfg(test)]
 #[test]
 fn partial_entropy_failure_is_opaque_and_key_stays_usable() {
+  use core::assert_matches;
   let fill = |out: &mut [u8]| {
     out.fill(0x5a);
     Ok(())
@@ -155,7 +156,7 @@ fn partial_entropy_failure_is_opaque_and_key_stays_usable() {
         out[..17].fill(0x42);
         Err(CompositeMlDsaError::RandomGenerationFailed)
       });
-      assert!(matches!(result, Err(Error::General(message)) if message == "TLS signing failed"));
+      assert_matches!(result, Err(Error::General(message)) if message == "TLS signing failed");
       let signer = key.choose_scheme(&[key.secret.scheme()]).expect("scheme");
       assert!(verify(&signer.sign(b"message").expect("sign after failure")));
     }

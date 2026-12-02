@@ -1,4 +1,5 @@
 use alloc::sync::Arc;
+use core::assert_matches;
 use rustls::Error;
 use rustls::crypto::SignatureScheme;
 use rustls::pki_types::{
@@ -62,7 +63,7 @@ fn selected_entropy_controls_key_loading_and_signing_without_fallback() {
     let calls = SOURCE.calls.load(Ordering::Relaxed);
     let loaded = provider.load_private_key(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(der.to_vec())));
     if matches!(kind, Credential::P256 | Credential::P384) {
-      assert!(matches!(loaded, Err(Error::FailedToGetRandomBytes)));
+      assert_matches!(loaded, Err(Error::FailedToGetRandomBytes));
       assert_eq!(SOURCE.calls.load(Ordering::Relaxed), calls.strict_add(1));
     } else {
       assert!(loaded.is_ok(), "this key import does not require entropy");
@@ -87,7 +88,7 @@ fn selected_entropy_controls_key_loading_and_signing_without_fallback() {
         .verify_signature(public, MESSAGE, &signature.expect("Ed25519 needs no entropy"))
         .expect("independent Ed25519 verification");
     } else {
-      assert!(matches!(signature, Err(Error::General(message)) if message == "TLS signing failed"));
+      assert_matches!(signature, Err(Error::General(message)) if message == "TLS signing failed");
       assert_eq!(SOURCE.calls.load(Ordering::Relaxed), calls.strict_add(1));
     }
     SOURCE.failing.store(false, Ordering::Relaxed);
@@ -237,10 +238,10 @@ fn all_fourteen_verifiers_accept_independent_signatures_and_reject_corruption() 
       (*key, MESSAGE, &trailing),
       (*key, MESSAGE, &signature[..signature.len().strict_sub(1)]),
     ] {
-      assert!(matches!(
+      assert_matches!(
         algorithm.verify_signature(key, message, signature),
         Err(InvalidSignature)
-      ));
+      );
     }
     exercised = exercised.strict_add(1);
   }
@@ -341,10 +342,10 @@ fn loaded_signing_keys_match_spki_and_independent_verifiers() {
       verifier
         .verify_signature(public, MESSAGE, &signature)
         .expect("ring verifies provider signature");
-      assert!(matches!(
+      assert_matches!(
         verifier.verify_signature(public, b"changed", &signature),
         Err(InvalidSignature)
-      ));
+      );
       if matches!(kind, Credential::Ed25519) {
         assert_eq!(signature, fixture!("ed25519.sig"));
       }
@@ -371,7 +372,7 @@ fn loaded_signing_keys_match_spki_and_independent_verifiers() {
       ),
       certified.key,
     );
-    assert!(matches!(mismatched, Err(Error::InconsistentKeys(_))));
+    assert_matches!(mismatched, Err(Error::InconsistentKeys(_)));
   }
 }
 
@@ -414,7 +415,7 @@ fn alternate_private_key_encodings_and_invalid_containers() {
       let error = crate::tests::key_provider()
         .load_private_key(PrivatePkcs8KeyDer::from(malformed.to_vec()).into())
         .expect_err("reject malformed key");
-      assert!(matches!(error, Error::General(message) if message == "invalid or unsupported TLS private key"));
+      assert_matches!(error, Error::General(message) if message == "invalid or unsupported TLS private key");
     }
   }
 }
@@ -462,10 +463,10 @@ fn rsa_signing_keys_load_from_2048_bits_unless_the_policy_requires_3072() {
       .expect("OpenSSL RSA-2048 signature");
   }
   let strict = sign::Provider::new(&crate::tests::RANDOM).rsa_key_sizes(RsaSigningKeySizes::Bits3072To8192);
-  assert!(matches!(
+  assert_matches!(
     strict.load_private_key(rsa2048()),
     Err(Error::General(message)) if message == "invalid or unsupported TLS private key"
-  ));
+  );
   strict.load_private_key(rsa3072()).expect("strict loads RSA-3072");
   sign::Provider::new(&crate::tests::RANDOM)
     .rsa_key_sizes(RsaSigningKeySizes::Bits2048To8192)
@@ -512,10 +513,7 @@ fn required_pq_refuses_classical_peers_in_both_roles() {
   ] {
     let (client, server) = tls::configs(client, server, Credential::P256, false);
     let (mut client, mut server) = tls::connections_from_configs(Arc::new(client), Arc::new(server));
-    assert!(matches!(
-      tls::drive(&mut client, &mut server),
-      Err(Error::PeerIncompatible(_))
-    ));
+    assert_matches!(tls::drive(&mut client, &mut server), Err(Error::PeerIncompatible(_)));
     assert!(client.connection.is_handshaking() && server.connection.is_handshaking());
   }
 }

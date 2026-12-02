@@ -1,6 +1,7 @@
 #![cfg(feature = "aes-siv")]
 
 use aes_siv::{KeyInit as _, siv::Aes128Siv};
+use core::assert_matches;
 use rscrypto::{
   AesSivCmac256, AesSivCmac256Key, AesSivCmac256Nonce, AesSivCmac256NonceError, AesSivCmac256Tag,
   aead::{OpenError, SealError},
@@ -142,10 +143,10 @@ fn structural_errors_do_not_mutate_output() {
   assert_eq!(out, [0xAA; 8]);
   assert_eq!(cipher.open(nonce, b"", &[0u8; 20], &mut out), Err(OpenError::buffer()));
   assert_eq!(out, [0xAA; 8]);
-  assert!(matches!(
+  assert_matches!(
     AesSivCmac256::tag_from_slice(&[0u8; 15]),
     Err(err) if err == rscrypto::aead::AeadBufferError::new()
-  ));
+  );
   assert_eq!(
     AesSivCmac256::tag_from_slice(&[0u8; 16]).map(AesSivCmac256Tag::to_bytes),
     Ok([0u8; 16])

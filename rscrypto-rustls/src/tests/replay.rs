@@ -1,6 +1,7 @@
 //! TLS 1.3 handshakes that draw from scoped generator streams.
 
 use alloc::sync::Arc;
+use core::assert_matches;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::Mutex;
@@ -298,5 +299,5 @@ fn a_connection_built_outside_a_scope_fails() {
     Arc::new(StepTime(AtomicU64::new(T0))),
   );
   let result = Arc::new(client).connect(server_name()).build(&mut Vec::new());
-  assert!(matches!(result, Err(Error::FailedToGetRandomBytes)), "{result:?}");
+  assert_matches!(result, Err(Error::FailedToGetRandomBytes), "{result:?}");
 }

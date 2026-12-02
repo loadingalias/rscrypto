@@ -1,4 +1,5 @@
 use alloc::{vec, vec::Vec};
+use core::assert_matches;
 use rustls::Tls12CipherSuite;
 use rustls::crypto::cipher::EncodableVersion;
 use rustls::enums::ProtocolVersion;
@@ -123,23 +124,23 @@ fn records_match_independent_peers_and_reject_every_corruption() {
             for position in [0, last / 2, last] {
               let mut corrupt = expected[5..].to_vec();
               corrupt[position] ^= 1;
-              assert!(matches!(
+              assert_matches!(
                 decrypter.decrypt(inbound(typ, &mut corrupt), seq),
                 Err(Error::DecryptError)
-              ));
+              );
               assert!(corrupt[body.clone()].iter().all(|&byte| byte == 0));
             }
             // The sequence number and content type are authenticated.
             let mut wrong_seq = expected[5..].to_vec();
-            assert!(matches!(
+            assert_matches!(
               decrypter.decrypt(inbound(typ, &mut wrong_seq), seq ^ 1),
               Err(Error::DecryptError)
-            ));
+            );
             let mut wrong_type = expected[5..].to_vec();
-            assert!(matches!(
+            assert_matches!(
               decrypter.decrypt(inbound(ContentType::ChangeCipherSpec, &mut wrong_type), seq),
               Err(Error::DecryptError)
-            ));
+            );
           }
         }
       }
@@ -188,25 +189,25 @@ fn malformed_records_and_key_material_fail_before_releasing_data() {
     let mut decrypter = ours.decrypter(key(&shape), fixed);
     // Too short for the explicit nonce and tag.
     let mut short = vec![0; overhead.strict_sub(1)];
-    assert!(matches!(
+    assert_matches!(
       decrypter.decrypt(inbound(ContentType::ApplicationData, &mut short), 0),
       Err(Error::DecryptError)
-    ));
+    );
     // RFC 5246 §6.2.3: plaintext above 2^14 bytes is an overflow, rejected unopened.
     let mut oversized = vec![0x5a; MAX_FRAGMENT_LEN.strict_add(1).strict_add(overhead)];
-    assert!(matches!(
+    assert_matches!(
       decrypter.decrypt(inbound(ContentType::ApplicationData, &mut oversized), 0),
       Err(Error::PeerSentOversizedRecord)
-    ));
+    );
     assert!(oversized.iter().all(|&byte| byte == 0x5a));
 
     let mut encrypter = ours.encrypter(key(&shape), fixed, explicit);
     let large = vec![0; MAX_FRAGMENT_LEN.strict_add(1)];
     let mut out = vec![0xa5; 3];
-    assert!(matches!(
+    assert_matches!(
       encrypter.encrypt(message(&large), 0, &mut out),
       Err(Error::EncryptError)
-    ));
+    );
     assert_eq!(out, [0xa5; 3]);
 
     // Key or IV lengths outside the key-block shape reject every record.
@@ -219,17 +220,17 @@ fn malformed_records_and_key_material_fail_before_releasing_data() {
     }
     for mut invalid in invalid {
       let mut out = vec![0xa5; 3];
-      assert!(matches!(
+      assert_matches!(
         invalid.encrypt(message(b"plaintext"), 0, &mut out),
         Err(Error::EncryptError)
-      ));
+      );
       assert_eq!(out, [0xa5; 3]);
     }
     let mut invalid = ours.decrypter(wrong_key(&shape), fixed);
     let mut record = vec![0; overhead.strict_add(4)];
-    assert!(matches!(
+    assert_matches!(
       invalid.decrypt(inbound(ContentType::ApplicationData, &mut record), 0),
       Err(Error::DecryptError)
-    ));
+    );
   }
 }

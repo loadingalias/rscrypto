@@ -1,5 +1,6 @@
 use super::*;
 use alloc::{vec, vec::Vec};
+use core::assert_matches;
 use serde_json::Value;
 
 fn hex(value: &Value) -> Vec<u8> {
@@ -735,7 +736,7 @@ fn entropy_failure_clears_the_signature_and_leaves_the_key_usable() {
     seeds[0] = 1;
     Err(SlhDsaError::RandomGenerationFailed)
   });
-  assert!(matches!(failed, Err(SlhDsaError::RandomGenerationFailed)));
+  assert_matches!(failed, Err(SlhDsaError::RandomGenerationFailed));
 }
 
 #[test]

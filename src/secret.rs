@@ -476,6 +476,7 @@ mod tests {
   #[cfg(feature = "alloc")]
   #[test]
   fn secret_vec_fill_distinguishes_failures() {
+    use core::assert_matches;
     let protected = SecretVec::try_fill_with(3, |bytes| {
       assert_eq!(bytes, &[0, 0, 0]);
       bytes.copy_from_slice(&[1, 2, 3]);
@@ -489,7 +490,7 @@ mod tests {
       Err(23u8)
     })
     .expect_err("filler failure must remain distinct");
-    assert!(matches!(err, SecretVecConstructionError::Fill(23)));
+    assert_matches!(err, SecretVecConstructionError::Fill(23));
 
     let mut called = false;
     let err = SecretVec::try_fill_with(usize::MAX, |_| {
@@ -497,7 +498,7 @@ mod tests {
       Ok::<(), u8>(())
     })
     .expect_err("capacity overflow must remain distinct");
-    assert!(matches!(err, SecretVecConstructionError::Allocation(_)));
+    assert_matches!(err, SecretVecConstructionError::Allocation(_));
     assert!(!called);
   }
 

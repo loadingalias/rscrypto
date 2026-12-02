@@ -1,6 +1,7 @@
 use super::*;
 use crate::tests::{Fixed, fields, hex};
 use alloc::{format, vec, vec::Vec};
+use core::assert_matches;
 use rustls::Error;
 use rustls::crypto::cipher::{AeadKey as RustlsAeadKey, Iv};
 use rustls::crypto::tls13::OkmBlock;
@@ -268,26 +269,23 @@ fn address_tokens_match_independent_peer_and_fail_closed() {
     for position in positions {
       let mut corrupt = token.clone();
       corrupt[position] ^= 1;
-      assert!(matches!(key.open(&mut corrupt, AAD), Err(Error::DecryptError)));
+      assert_matches!(key.open(&mut corrupt, AAD), Err(Error::DecryptError));
       assert!(
         corrupt[..length].iter().all(|&byte| byte == 0),
         "rejected plaintext is cleared"
       );
     }
-    assert!(matches!(
+    assert_matches!(
       key.open(&mut token.clone(), b"198.51.100.1:4433"),
       Err(Error::DecryptError)
-    ));
-    assert!(matches!(other.open(&mut token.clone(), AAD), Err(Error::DecryptError)));
+    );
+    assert_matches!(other.open(&mut token.clone(), AAD), Err(Error::DecryptError));
   }
 
   // Bounds fail before entropy is drawn or any byte changes.
   let draws = source.draws().len();
   let mut oversized = vec![0x33; AddressTokenKey::MAX_PLAINTEXT_LEN.strict_add(1)];
-  assert!(matches!(
-    key.seal(&source, &mut oversized, AAD),
-    Err(Error::EncryptError)
-  ));
+  assert_matches!(key.seal(&source, &mut oversized, AAD), Err(Error::EncryptError));
   assert_eq!(oversized, vec![0x33; AddressTokenKey::MAX_PLAINTEXT_LEN.strict_add(1)]);
   assert_eq!(source.draws().len(), draws);
   for length in (0..AddressTokenKey::OVERHEAD).chain([AddressTokenKey::MAX_PLAINTEXT_LEN
@@ -295,7 +293,7 @@ fn address_tokens_match_independent_peer_and_fail_closed() {
     .strict_add(1)])
   {
     let mut token = vec![0x44; length];
-    assert!(matches!(key.open(&mut token, AAD), Err(Error::DecryptError)));
+    assert_matches!(key.open(&mut token, AAD), Err(Error::DecryptError));
     assert!(
       token.iter().all(|&byte| byte == 0x44),
       "length rejection leaves the token unchanged"
@@ -306,10 +304,7 @@ fn address_tokens_match_independent_peer_and_fail_closed() {
   let failing = Source::failing_at(1);
   let key = AddressTokenKey::generate(&failing).expect("first draw succeeds");
   let mut data = vec![0x66; 9];
-  assert!(matches!(
-    key.seal(&failing, &mut data, AAD),
-    Err(Error::FailedToGetRandomBytes)
-  ));
+  assert_matches!(key.seal(&failing, &mut data, AAD), Err(Error::FailedToGetRandomBytes));
   assert_eq!(data, vec![0x66; 9]);
   assert_eq!(lengths(&failing), [32, 16]);
   AddressTokenKey::generate(&Source::failing_at(0)).expect_err("failed source");
@@ -463,10 +458,10 @@ fn load_balancer_first_octet_carries_rotation_and_low_bits() {
       lengths.encode(&[1, 2], &[3; 6], &Failing).expect("encode").as_slice()[1..]
     );
   }
-  assert!(matches!(
+  assert_matches!(
     random.encode(&[1, 2], &[3; 6], &Failing),
     Err(Error::FailedToGetRandomBytes)
-  ));
+  );
 }
 
 /// Encoding refuses a server ID or nonce of the wrong length before it draws entropy, so a short
@@ -481,10 +476,7 @@ fn load_balancer_encode_refuses_wrong_lengths() {
     (&[1, 2], &[0; 5]),
     (&[1, 2], &[0; 7]),
   ] {
-    assert!(matches!(
-      config.encode(server_id, nonce, &source),
-      Err(Error::EncryptError)
-    ));
+    assert_matches!(config.encode(server_id, nonce, &source), Err(Error::EncryptError));
   }
   assert!(source.draws().is_empty(), "no entropy before the length check");
   assert!(

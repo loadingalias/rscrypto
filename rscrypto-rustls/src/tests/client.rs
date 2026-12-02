@@ -1,4 +1,5 @@
 use alloc::sync::Arc;
+use core::assert_matches;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use rustls::crypto::kx::NamedGroup;
@@ -124,18 +125,18 @@ fn client_provider_offers_the_catalog_and_uses_only_the_caller_source() {
     .connect(ServerName::try_from("localhost").expect("name"))
     .build(&mut Vec::new());
   SOURCE.failing.store(false, Ordering::Relaxed);
-  assert!(matches!(result, Err(Error::FailedToGetRandomBytes)));
+  assert_matches!(result, Err(Error::FailedToGetRandomBytes));
 }
 
 #[test]
 fn client_provider_loads_no_keys_and_builds_no_ticketers() {
   let provider = CLIENT.provider();
   let (_, _, key) = tls::credentials(credential());
-  assert!(matches!(
+  assert_matches!(
     provider
       .key_provider
       .load_private_key(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.to_vec()))),
     Err(Error::General(_))
-  ));
-  assert!(matches!(provider.ticketer_factory.ticketer(), Err(Error::General(_))));
+  );
+  assert_matches!(provider.ticketer_factory.ticketer(), Err(Error::General(_)));
 }

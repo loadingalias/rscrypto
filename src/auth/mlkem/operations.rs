@@ -6118,7 +6118,8 @@ fn compress_values_4<const D: usize>(values: [u16; 4]) -> [u16; 4] {
 ///
 /// The caller must ensure the active CPU supports AArch64 NEON and preserve the ML-KEM coefficient-domain invariants of the calling transform.
 fn compress_values_4_neon<const D: i32>(values: [u16; 4]) -> [u16; 4] {
-  debug_assert!(matches!(D, 1 | 4 | 5 | 10 | 11));
+  use core::debug_assert_matches;
+  debug_assert_matches!(D, 1 | 4 | 5 | 10 | 11);
 
   // SAFETY: fixed-size NEON load/store around local arrays because:
   // 1. `values` is a stack-owned `[u16; 4]`, so `vld1_u16` reads exactly four in-bounds lanes.
@@ -6142,7 +6143,8 @@ fn compress_values_4_neon<const D: i32>(values: [u16; 4]) -> [u16; 4] {
 ///
 /// The caller must ensure the active CPU supports AArch64 NEON and preserve the ML-KEM coefficient-domain invariants of the calling transform.
 fn compress_lanes_4_neon<const D: i32>(lanes: uint16x4_t) -> uint16x4_t {
-  debug_assert!(matches!(D, 1 | 4 | 5 | 10 | 11));
+  use core::debug_assert_matches;
+  debug_assert_matches!(D, 1 | 4 | 5 | 10 | 11);
   let numerators = vaddq_u32(vshll_n_u16::<D>(lanes), vdupq_n_u32(Q_HALF));
   let recip = vdup_n_u32(Q_COMPRESS_DIV_RECIP);
   let lo = vshrq_n_u64::<Q_COMPRESS_DIV_SHIFT>(vmull_u32(vget_low_u32(numerators), recip));

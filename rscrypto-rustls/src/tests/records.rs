@@ -1,4 +1,5 @@
 use alloc::{boxed::Box, collections::BTreeMap, vec, vec::Vec};
+use core::assert_matches;
 use rustls::crypto::cipher::EncodableVersion;
 use rustls::enums::ProtocolVersion;
 
@@ -209,7 +210,7 @@ fn record_framing_fragmentation_and_failure_match_aws_lc() {
         assert_eq!(opened.version, EncodableVersion::Legacy(ProtocolVersion::TLSv1_3));
         let mut corrupt = expected[5..].to_vec();
         *corrupt.last_mut().expect("tag") ^= 1;
-        assert!(matches!(
+        assert_matches!(
           decrypt.decrypt(
             Record::new(
               ContentType::ApplicationData,
@@ -219,7 +220,7 @@ fn record_framing_fragmentation_and_failure_match_aws_lc() {
             seq
           ),
           Err(Error::DecryptError)
-        ));
+        );
         assert!(corrupt[..len.strict_add(1)].iter().all(|&byte| byte == 0));
       }
     }
@@ -235,10 +236,7 @@ fn record_length_and_invalid_key_reject_before_releasing_plaintext() {
     payload: (&b"plaintext"[..]).into(),
   };
   let mut out = vec![0xa5; 3];
-  assert!(matches!(
-    invalid.encrypt(message(), 0, &mut out),
-    Err(Error::EncryptError)
-  ));
+  assert_matches!(invalid.encrypt(message(), 0, &mut out), Err(Error::EncryptError));
   assert_eq!(out, [0xa5; 3]);
   assert!(matches!(
     AES_128_GCM.extract_keys(AeadKey::from([0; 32]), Iv::from([0; 12])),
@@ -248,10 +246,7 @@ fn record_length_and_invalid_key_reject_before_releasing_plaintext() {
   // is appended.
   let mut short_iv = AES_256_GCM.encrypter(AeadKey::from([0; 32]), Iv::new(&[0; 8]).expect("IV"));
   let mut out = vec![0xa5; 3];
-  assert!(matches!(
-    short_iv.encrypt(message(), 0, &mut out),
-    Err(Error::EncryptError)
-  ));
+  assert_matches!(short_iv.encrypt(message(), 0, &mut out), Err(Error::EncryptError));
   assert_eq!(out, [0xa5; 3]);
   let mut encrypt = AES_256_GCM.encrypter(AeadKey::from([0; 32]), Iv::from([0; 12]));
   let mut valid = Vec::new();
@@ -262,7 +257,7 @@ fn record_length_and_invalid_key_reject_before_releasing_plaintext() {
     EncodableVersion::Legacy(ProtocolVersion::TLSv1_2),
     InboundOpaque(&mut valid[5..]),
   );
-  assert!(matches!(short_iv.decrypt(inbound, 0), Err(Error::DecryptError)));
+  assert_matches!(short_iv.decrypt(inbound, 0), Err(Error::DecryptError));
   let large = vec![0; 16_385];
   let large_message = Record {
     typ: ContentType::ApplicationData,
@@ -270,10 +265,7 @@ fn record_length_and_invalid_key_reject_before_releasing_plaintext() {
     payload: large.as_slice().into(),
   };
   let mut out = Vec::new();
-  assert!(matches!(
-    encrypt.encrypt(large_message, 0, &mut out),
-    Err(Error::EncryptError)
-  ));
+  assert_matches!(encrypt.encrypt(large_message, 0, &mut out), Err(Error::EncryptError));
   assert!(out.is_empty());
 }
 

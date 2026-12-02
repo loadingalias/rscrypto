@@ -1,3 +1,4 @@
+use core::assert_matches;
 use rustls::Error;
 use rustls::crypto::hpke::{EncapsulatedSecret, Hpke, HpkePrivateKey, HpkePublicKey};
 use rustls::crypto::{GetRandomFailed, SecureRandom};
@@ -33,28 +34,28 @@ fn invalid_hpke_inputs_fail_and_an_unauthenticated_message_preserves_the_sequenc
   let (public, private) = OURS.generate_key_pair()?;
   let (enc, ciphertext) = PEER.seal(b"info", b"outer", b"inner", &public)?;
   for bytes in [vec![0; 31], vec![0; 32], vec![0; 33]] {
-    assert!(matches!(
+    assert_matches!(
       OURS.setup_sealer(b"info", &HpkePublicKey(bytes.clone())),
       Err(Error::EncryptError)
-    ));
-    assert!(matches!(
+    );
+    assert_matches!(
       OURS.setup_opener(&EncapsulatedSecret(bytes), b"info", &private),
       Err(Error::DecryptError)
-    ));
+    );
   }
   for length in [31, 33] {
-    assert!(matches!(
+    assert_matches!(
       OURS.setup_opener(&enc, b"info", &HpkePrivateKey::from(vec![0; length])),
       Err(Error::DecryptError)
-    ));
+    );
   }
-  assert!(matches!(
+  assert_matches!(
     OURS.open(&enc, b"wrong", b"outer", &ciphertext, &private),
     Err(Error::DecryptError)
-  ));
+  );
   let mut opener = OURS.setup_opener(&enc, b"info", &private)?;
-  assert!(matches!(opener.open(b"changed", &ciphertext), Err(Error::DecryptError)));
-  assert!(matches!(opener.open(b"outer", &[]), Err(Error::DecryptError)));
+  assert_matches!(opener.open(b"changed", &ciphertext), Err(Error::DecryptError));
+  assert_matches!(opener.open(b"outer", &[]), Err(Error::DecryptError));
   assert_eq!(opener.open(b"outer", &ciphertext)?, b"inner");
   Ok(())
 }
@@ -71,10 +72,7 @@ fn incomplete_entropy_aborts_encapsulation_and_recipient_key_generation() -> Res
   }
   let suite = X25519HkdfSha256Aes128Gcm::new(&Interrupted);
   let (public, _) = PEER.generate_key_pair()?;
-  assert!(matches!(
-    suite.setup_sealer(b"info", &public),
-    Err(Error::FailedToGetRandomBytes)
-  ));
+  assert_matches!(suite.setup_sealer(b"info", &public), Err(Error::FailedToGetRandomBytes));
   assert!(matches!(suite.generate_key_pair(), Err(Error::FailedToGetRandomBytes)));
   Ok(())
 }
@@ -108,7 +106,7 @@ fn a_server_without_ech_sees_the_public_name_and_the_client_rejects_the_connecti
     .build(&mut output)?;
   let mut client = Peer::new(conn, output);
   let mut server = Peer::new(Connection::new(Arc::new(server))?, Vec::new());
-  assert!(matches!(tls::drive(&mut client, &mut server), Err(Error::RejectedEch(rejection)) if !rejection.can_retry()));
+  assert_matches!(tls::drive(&mut client, &mut server), Err(Error::RejectedEch(rejection)) if !rejection.can_retry());
   assert_eq!(
     server.connection.side().server_name().map(AsRef::as_ref),
     Some("localhost")

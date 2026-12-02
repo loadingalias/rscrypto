@@ -1,3 +1,4 @@
+use core::assert_matches;
 use core::hash::Hasher as _;
 
 use rscrypto::aead::expert::header_protection::{
@@ -933,7 +934,7 @@ struct AeadCase {
 fn wycheproof_aead_cases(json: &'static str) -> impl Iterator<Item = AeadCase> {
   json.split("\"tcId\"").skip(1).map(|test| {
     let result = json_string(test, "result");
-    assert!(matches!(result, "valid" | "invalid"), "Wycheproof AEAD result {result}");
+    assert_matches!(result, "valid" | "invalid", "Wycheproof AEAD result {result}");
     AeadCase {
       key: hex_vec(json_string(test, "key")),
       nonce: hex_vec(json_string(test, "iv")),

@@ -4,6 +4,7 @@
 //! representative range checks, dispatch, and fallback semantics.
 
 use core::arch::global_asm;
+use core::debug_assert_matches;
 
 #[cfg(target_os = "linux")]
 global_asm!(include_str!("asm/rscrypto_rsa_aarch64_linux_elf.s"));
@@ -54,7 +55,7 @@ pub(super) fn mont_reduce_cios_words(
   words: usize,
   t: &mut [u64],
 ) {
-  debug_assert!(matches!(words, 48 | 64 | 128));
+  debug_assert_matches!(words, 48 | 64 | 128);
   debug_assert_eq!(out.len(), words);
   debug_assert_eq!(value.len(), words);
   debug_assert_eq!(modulus.len(), words);

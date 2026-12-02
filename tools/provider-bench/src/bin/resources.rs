@@ -2,6 +2,7 @@
 
 extern crate alloc;
 
+use core::assert_matches;
 use alloc::sync::Arc;
 use core::{
   alloc::{GlobalAlloc, Layout},
@@ -332,10 +333,10 @@ fn main() {
       .try_recv()
       .expect("destroyed connection returns its permit");
   }
-  assert!(matches!(
+  assert_matches!(
     permits.lock().expect("admission lock").try_recv(),
     Err(mpsc::TryRecvError::Empty)
-  ));
+  );
 
   let signing_key = signing_key_resources(&args[0], workload == Workload::CompactKey);
 
