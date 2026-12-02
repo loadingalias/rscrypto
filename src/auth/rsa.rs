@@ -1186,15 +1186,18 @@ impl Drop for SecretI31 {
   }
 }
 
-/// Blinding-inverse workspace for the selected inverse.
-///
-/// RISC-V and IBM Z use the 31-bit batched inverse, whose multiply is selected per target in
-/// `private_i31_mul_u64_low`. Other targets use 62-bit batched divsteps.
-#[cfg(any(target_arch = "riscv32", target_arch = "riscv64", target_arch = "s390x"))]
-type RsaPrivateInverseScratch = RsaPrivateI31InverseScratch;
-
-#[cfg(not(any(target_arch = "riscv32", target_arch = "riscv64", target_arch = "s390x")))]
-type RsaPrivateInverseScratch = RsaPrivateS62InverseScratch;
+cfg_select! {
+  any(target_arch = "riscv32", target_arch = "riscv64", target_arch = "s390x") => {
+    /// Blinding-inverse workspace for the selected inverse.
+    ///
+    /// RISC-V and IBM Z use the 31-bit batched inverse, whose multiply is selected per target in
+    /// `private_i31_mul_u64_low`. Other targets use 62-bit batched divsteps.
+    type RsaPrivateInverseScratch = RsaPrivateI31InverseScratch;
+  }
+  _ => {
+    type RsaPrivateInverseScratch = RsaPrivateS62InverseScratch;
+  }
+}
 
 #[cfg(any(test, target_arch = "riscv32", target_arch = "riscv64", target_arch = "s390x"))]
 struct RsaPrivateI31InverseScratch {

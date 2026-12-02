@@ -83,47 +83,35 @@ pub(super) fn private_exponentiate_representative(
 
 /// IFMA workspace words for CRT primes of up to `max_limb_count` limbs; zero without the backend.
 pub(super) fn private_ifma_workspace_words(max_limb_count: usize) -> usize {
-  #[cfg(all(
-    target_arch = "x86_64",
-    target_feature = "sse2",
-    not(feature = "portable-only"),
-    not(miri)
-  ))]
-  let words = rsa_x86_64_ifma::max_workspace_words(max_limb_count);
-  #[cfg(not(all(
-    target_arch = "x86_64",
-    target_feature = "sse2",
-    not(feature = "portable-only"),
-    not(miri)
-  )))]
-  let words = {
-    let _ = max_limb_count;
-    0
-  };
-  words
+  cfg_select! {
+    all(
+      target_arch = "x86_64",
+      target_feature = "sse2",
+      not(feature = "portable-only"),
+      not(miri)
+    ) => rsa_x86_64_ifma::max_workspace_words(max_limb_count),
+    _ => {
+      let _ = max_limb_count;
+      0
+    }
+  }
 }
 
 /// Paired NEON workspace words for CRT primes of up to `max_limb_count` limbs; zero without the
 /// engine.
 pub(super) fn private_pair_workspace_words(max_limb_count: usize) -> usize {
-  #[cfg(all(
-    target_arch = "aarch64",
-    target_vendor = "apple",
-    not(feature = "portable-only"),
-    not(miri)
-  ))]
-  let words = rsa_aarch64_pair::max_workspace_words(max_limb_count);
-  #[cfg(not(all(
-    target_arch = "aarch64",
-    target_vendor = "apple",
-    not(feature = "portable-only"),
-    not(miri)
-  )))]
-  let words = {
-    let _ = max_limb_count;
-    0
-  };
-  words
+  cfg_select! {
+    all(
+      target_arch = "aarch64",
+      target_vendor = "apple",
+      not(feature = "portable-only"),
+      not(miri)
+    ) => rsa_aarch64_pair::max_workspace_words(max_limb_count),
+    _ => {
+      let _ = max_limb_count;
+      0
+    }
+  }
 }
 
 /// Both CRT exponentiations, `input^exponent mod prime` for each component.
@@ -397,24 +385,21 @@ pub(super) fn private_exponentiate_representative_with_scratch(
       .ok_or(RsaPrivateOpError::RepresentativeOutOfRange)?;
     // A balanced CRT prime's 32-entry table fits the existing allocation. Check actual capacity
     // so direct exponentiation and wider components retain the 16-entry fallback when necessary.
-    #[cfg(all(
-      target_arch = "aarch64",
-      target_os = "linux",
-      not(feature = "portable-only"),
-      not(miri)
-    ))]
-    let five_bit_supported = rsa_aarch64_mont::supports(limbs);
-    #[cfg(not(all(
-      target_arch = "aarch64",
-      target_os = "linux",
-      not(feature = "portable-only"),
-      not(miri)
-    )))]
-    let five_bit_supported = cfg!(any(
-      target_arch = "powerpc64",
-      target_arch = "s390x",
-      target_arch = "riscv64"
-    ));
+    let five_bit_supported = cfg_select! {
+      all(
+        target_arch = "aarch64",
+        target_os = "linux",
+        not(feature = "portable-only"),
+        not(miri)
+      ) => rsa_aarch64_mont::supports(limbs),
+      _ => {
+        cfg!(any(
+          target_arch = "powerpc64",
+          target_arch = "s390x",
+          target_arch = "riscv64"
+        ))
+      }
+    };
     let use_five_bit = five_bit_supported && scratch.table.as_slice().len() >= limbs.strict_mul(32);
     let RsaPrivateExponentWorkspace {
       t,

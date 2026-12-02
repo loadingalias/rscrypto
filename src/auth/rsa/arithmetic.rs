@@ -1201,41 +1201,41 @@ pub(super) fn mont_mul_cios(out: &mut [u64], a: &[u64], b: &[u64], modulus: &Rsa
 /// wrapping operations avoid an overflow branch on secret carries.
 #[inline(always)]
 pub(super) fn mont_mac(acc: u64, a: u64, b: u64, carry: u64) -> (u64, u64) {
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), not(miri)))]
-  {
-    let low: u64;
-    let high: u64;
-    // SAFETY: These baseline POWER64 integer instructions compute the same full-width sum
-    // proved above. Both additions consume their carry through XER before the next ADDC
-    // replaces it; the final high word cannot overflow. All operands and the XER clobber are
-    // declared. The block has no memory accesses, stack, calls or branches.
-    unsafe {
-      core::arch::asm!(
-        "mulld {low}, {a}, {b}",
-        "mulhdu {high}, {a}, {b}",
-        "addc {low}, {low}, {acc}",
-        "addze {high}, {high}",
-        "addc {low}, {low}, {carry}",
-        "addze {high}, {high}",
-        a = in(reg) a,
-        b = in(reg) b,
-        acc = in(reg) acc,
-        carry = in(reg) carry,
-        low = out(reg) low,
-        high = out(reg) high,
-        out("xer") _,
-        options(pure, nomem, nostack),
-      );
-    }
-    (low, high)
+  cfg_select! {
+    all(target_arch = "powerpc64", not(feature = "portable-only"), not(miri)) => {{
+      let low: u64;
+      let high: u64;
+      // SAFETY: These baseline POWER64 integer instructions compute the same full-width sum
+      // proved above. Both additions consume their carry through XER before the next ADDC
+      // replaces it; the final high word cannot overflow. All operands and the XER clobber are
+      // declared. The block has no memory accesses, stack, calls or branches.
+      unsafe {
+        core::arch::asm!(
+          "mulld {low}, {a}, {b}",
+          "mulhdu {high}, {a}, {b}",
+          "addc {low}, {low}, {acc}",
+          "addze {high}, {high}",
+          "addc {low}, {low}, {carry}",
+          "addze {high}, {high}",
+          a = in(reg) a,
+          b = in(reg) b,
+          acc = in(reg) acc,
+          carry = in(reg) carry,
+          low = out(reg) low,
+          high = out(reg) high,
+          out("xer") _,
+          options(pure, nomem, nostack),
+        );
+      }
+      (low, high)
+    }}
+    _ => split_u128(
+      u128::from(a)
+        .strict_mul(u128::from(b))
+        .wrapping_add(u128::from(acc))
+        .wrapping_add(u128::from(carry)),
+    ),
   }
-  #[cfg(not(all(target_arch = "powerpc64", not(feature = "portable-only"), not(miri))))]
-  split_u128(
-    u128::from(a)
-      .strict_mul(u128::from(b))
-      .wrapping_add(u128::from(acc))
-      .wrapping_add(u128::from(carry)),
-  )
 }
 
 /// Montgomery multiplication by CIOS: each row adds `a·b_i`, then adds `q·n` and shifts down one

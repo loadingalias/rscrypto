@@ -71,29 +71,23 @@ pub(crate) fn diag_rsa_private_exponentiate_crt_pair_with_scratch(
 /// IFMA kernel on this host.
 #[must_use]
 pub(crate) fn diag_rsa_private_crt_pair_uses_ifma(key: &RsaPrivateKey, scratch: &RsaPrivateScratch) -> bool {
-  #[cfg(all(
-    target_arch = "x86_64",
-    target_feature = "sse2",
-    not(feature = "portable-only"),
-    not(miri)
-  ))]
-  let uses_ifma = private_crt_pair_ifma_shape(
-    &key.components.prime_p_modulus,
-    &key.components.prime_q_modulus,
-    &scratch.exponent_scratch,
-  )
-  .is_some();
-  #[cfg(not(all(
-    target_arch = "x86_64",
-    target_feature = "sse2",
-    not(feature = "portable-only"),
-    not(miri)
-  )))]
-  let uses_ifma = {
-    let _ = (key, scratch);
-    false
-  };
-  uses_ifma
+  cfg_select! {
+    all(
+      target_arch = "x86_64",
+      target_feature = "sse2",
+      not(feature = "portable-only"),
+      not(miri)
+    ) => private_crt_pair_ifma_shape(
+      &key.components.prime_p_modulus,
+      &key.components.prime_q_modulus,
+      &scratch.exponent_scratch,
+    )
+    .is_some(),
+    _ => {
+      let _ = (key, scratch);
+      false
+    }
+  }
 }
 
 /// Derive a blinding-factor inverse for RSA side-channel diagnostics.
@@ -157,29 +151,23 @@ pub(crate) fn diag_rsa_private_select_window_power_8(table: &[u64; 128], window:
 /// NEON engine on this host.
 #[must_use]
 pub(crate) fn diag_rsa_private_crt_pair_uses_neon_pair(key: &RsaPrivateKey, scratch: &RsaPrivateScratch) -> bool {
-  #[cfg(all(
-    target_arch = "aarch64",
-    target_vendor = "apple",
-    not(feature = "portable-only"),
-    not(miri)
-  ))]
-  let uses_pair = private_crt_pair_neon_shape(
-    &key.components.prime_p_modulus,
-    &key.components.prime_q_modulus,
-    &scratch.exponent_scratch,
-  )
-  .is_some();
-  #[cfg(not(all(
-    target_arch = "aarch64",
-    target_vendor = "apple",
-    not(feature = "portable-only"),
-    not(miri)
-  )))]
-  let uses_pair = {
-    let _ = (key, scratch);
-    false
-  };
-  uses_pair
+  cfg_select! {
+    all(
+      target_arch = "aarch64",
+      target_vendor = "apple",
+      not(feature = "portable-only"),
+      not(miri)
+    ) => private_crt_pair_neon_shape(
+      &key.components.prime_p_modulus,
+      &key.components.prime_q_modulus,
+      &scratch.exponent_scratch,
+    )
+    .is_some(),
+    _ => {
+      let _ = (key, scratch);
+      false
+    }
+  }
 }
 
 pub(crate) use super::component_test::check as diag_rsa_private_component_validation_32;
@@ -268,10 +256,12 @@ fn private_crt_pair_diagnostic_matches_independent_modpow() {
   let mut scratch = key.private_scratch();
   // Production dispatch runs these cases on the interleaved IFMA pair kernel exactly when the host
   // has AVX-512F and AVX-512 IFMA.
-  #[cfg(all(target_arch = "x86_64", not(feature = "portable-only")))]
-  let ifma_host = std::arch::is_x86_feature_detected!("avx512f") && std::arch::is_x86_feature_detected!("avx512ifma");
-  #[cfg(not(all(target_arch = "x86_64", not(feature = "portable-only"))))]
-  let ifma_host = false;
+  let ifma_host = cfg_select! {
+    all(target_arch = "x86_64", not(feature = "portable-only")) => {
+      std::arch::is_x86_feature_detected!("avx512f") && std::arch::is_x86_feature_detected!("avx512ifma")
+    }
+    _ => false,
+  };
   assert_eq!(diag_rsa_private_crt_pair_uses_ifma(&key, &scratch), ifma_host);
   // And on the paired NEON engine on every Apple AArch64 host.
   let apple_host = cfg!(all(

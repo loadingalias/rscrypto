@@ -19,10 +19,12 @@ pub(super) fn private_modular_inverse_odd(
       return Err(RsaPrivateOpError::InvalidBlindingFactor);
     }
 
-    #[cfg(any(target_arch = "riscv32", target_arch = "riscv64", target_arch = "s390x"))]
-    let result = private_modular_inverse_odd_i31(modulus, input, out, scratch);
-    #[cfg(not(any(target_arch = "riscv32", target_arch = "riscv64", target_arch = "s390x")))]
-    let result = private_modular_inverse_odd_s62(modulus, input, out, scratch);
+    let result = cfg_select! {
+      any(target_arch = "riscv32", target_arch = "riscv64", target_arch = "s390x") => {
+        private_modular_inverse_odd_i31(modulus, input, out, scratch)
+      }
+      _ => private_modular_inverse_odd_s62(modulus, input, out, scratch),
+    };
 
     scratch.clear();
     if result.is_err() {
