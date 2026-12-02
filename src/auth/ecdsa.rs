@@ -1710,14 +1710,9 @@ fn mul_u64_wide(lhs: u64, rhs: u64) -> (u64, u64) {
 
 #[inline(always)]
 fn mul_u64_low(lhs: u64, rhs: u64) -> u64 {
-  #[cfg(any(target_arch = "riscv32", target_arch = "riscv64", target_arch = "s390x"))]
-  {
-    mul_u64_wide(lhs, rhs).0
-  }
-
-  #[cfg(not(any(target_arch = "riscv32", target_arch = "riscv64", target_arch = "s390x")))]
-  {
-    lhs.wrapping_mul(rhs)
+  cfg_select! {
+    any(target_arch = "riscv32", target_arch = "riscv64", target_arch = "s390x") => mul_u64_wide(lhs, rhs).0,
+    _ => lhs.wrapping_mul(rhs),
   }
 }
 
@@ -1874,22 +1869,19 @@ impl<const L: usize> Uint<L> {
   }
 
   fn add_raw(&self, other: &Self) -> (Self, u64) {
-    #[cfg(target_arch = "s390x")]
-    {
-      self.add_raw_s390x(other)
-    }
-
-    #[cfg(not(target_arch = "s390x"))]
-    {
-      let mut out = [0u64; L];
-      let mut carry = 0u64;
-      for ((out_limb, &left), &right) in out.iter_mut().zip(self.0.iter()).zip(other.0.iter()) {
-        let (sum, overflow0) = left.overflowing_add(right);
-        let (sum, overflow1) = sum.overflowing_add(carry);
-        *out_limb = sum;
-        carry = u64::from(overflow0 | overflow1);
-      }
-      (Self(out), carry)
+    cfg_select! {
+      target_arch = "s390x" => self.add_raw_s390x(other),
+      _ => {{
+        let mut out = [0u64; L];
+        let mut carry = 0u64;
+        for ((out_limb, &left), &right) in out.iter_mut().zip(self.0.iter()).zip(other.0.iter()) {
+          let (sum, overflow0) = left.overflowing_add(right);
+          let (sum, overflow1) = sum.overflowing_add(carry);
+          *out_limb = sum;
+          carry = u64::from(overflow0 | overflow1);
+        }
+        (Self(out), carry)
+      }}
     }
   }
 
@@ -1909,22 +1901,19 @@ impl<const L: usize> Uint<L> {
   }
 
   fn sub_raw(&self, other: &Self) -> (Self, u64) {
-    #[cfg(target_arch = "s390x")]
-    {
-      self.sub_raw_s390x(other)
-    }
-
-    #[cfg(not(target_arch = "s390x"))]
-    {
-      let mut out = [0u64; L];
-      let mut borrow = 0u64;
-      for ((out_limb, &left), &right) in out.iter_mut().zip(self.0.iter()).zip(other.0.iter()) {
-        let (diff, overflow0) = left.overflowing_sub(right);
-        let (diff, overflow1) = diff.overflowing_sub(borrow);
-        *out_limb = diff;
-        borrow = u64::from(overflow0 | overflow1);
-      }
-      (Self(out), borrow)
+    cfg_select! {
+      target_arch = "s390x" => self.sub_raw_s390x(other),
+      _ => {{
+        let mut out = [0u64; L];
+        let mut borrow = 0u64;
+        for ((out_limb, &left), &right) in out.iter_mut().zip(self.0.iter()).zip(other.0.iter()) {
+          let (diff, overflow0) = left.overflowing_sub(right);
+          let (diff, overflow1) = diff.overflowing_sub(borrow);
+          *out_limb = diff;
+          borrow = u64::from(overflow0 | overflow1);
+        }
+        (Self(out), borrow)
+      }}
     }
   }
 
@@ -2630,51 +2619,51 @@ fn sign_digest_with_nonce<const L: usize>(
   sign_digest_with_r_point(curve, secret_scalar, nonce, digest, r_point)
 }
 
-#[cfg(any(
-  all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
-  all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))
-))]
-fn sign_digest_with_nonce_backend<const L: usize>(
-  curve: &Curve<L>,
-  secret_scalar: &SecretScalar<L>,
-  nonce: &SecretScalar<L>,
-  digest: &[u8],
-) -> Option<Result<(Uint<L>, Uint<L>), EcdsaError>> {
-  #[cfg(feature = "ecdsa-p256")]
-  if is_p256_curve(curve) {
-    let mut scalar_words = ZeroizingWords::zeroed();
-    scalar_words.as_mut_array().copy_from_slice(&nonce.words()[..4]);
-    let out = super::p256_core::scalar_mul_generator_words(scalar_words.as_array());
-    let mut r_words = [0u64; L];
-    r_words.copy_from_slice(&out[..4]);
-    let r = Uint(r_words).reduce_once_ct(curve.scalar_modulus.value);
-    return Some(sign_digest_with_r(curve, secret_scalar, nonce, digest, r));
+cfg_select! {
+  any(
+    all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
+    all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))
+  ) => {
+    fn sign_digest_with_nonce_backend<const L: usize>(
+      curve: &Curve<L>,
+      secret_scalar: &SecretScalar<L>,
+      nonce: &SecretScalar<L>,
+      digest: &[u8],
+    ) -> Option<Result<(Uint<L>, Uint<L>), EcdsaError>> {
+      #[cfg(feature = "ecdsa-p256")]
+      if is_p256_curve(curve) {
+        let mut scalar_words = ZeroizingWords::zeroed();
+        scalar_words.as_mut_array().copy_from_slice(&nonce.words()[..4]);
+        let out = super::p256_core::scalar_mul_generator_words(scalar_words.as_array());
+        let mut r_words = [0u64; L];
+        r_words.copy_from_slice(&out[..4]);
+        let r = Uint(r_words).reduce_once_ct(curve.scalar_modulus.value);
+        return Some(sign_digest_with_r(curve, secret_scalar, nonce, digest, r));
+      }
+
+      if is_p384_curve(curve) {
+        let mut scalar_words = ZeroizingWords::zeroed();
+        scalar_words.as_mut_array().copy_from_slice(&nonce.words()[..6]);
+        let nonce6 = SecretScalar::new(Uint(*scalar_words.as_array()));
+        let r = p384_scalar_mul_basepoint_r_platform(&nonce6);
+        let mut r_words = [0u64; L];
+        r_words.copy_from_slice(&r.0);
+        return Some(sign_digest_with_r(curve, secret_scalar, nonce, digest, Uint(r_words)));
+      }
+
+      None
+    }
   }
-
-  if is_p384_curve(curve) {
-    let mut scalar_words = ZeroizingWords::zeroed();
-    scalar_words.as_mut_array().copy_from_slice(&nonce.words()[..6]);
-    let nonce6 = SecretScalar::new(Uint(*scalar_words.as_array()));
-    let r = p384_scalar_mul_basepoint_r_platform(&nonce6);
-    let mut r_words = [0u64; L];
-    r_words.copy_from_slice(&r.0);
-    return Some(sign_digest_with_r(curve, secret_scalar, nonce, digest, Uint(r_words)));
+  _ => {
+    fn sign_digest_with_nonce_backend<const L: usize>(
+      _curve: &Curve<L>,
+      _secret_scalar: &SecretScalar<L>,
+      _nonce: &SecretScalar<L>,
+      _digest: &[u8],
+    ) -> Option<Result<(Uint<L>, Uint<L>), EcdsaError>> {
+      None
+    }
   }
-
-  None
-}
-
-#[cfg(not(any(
-  all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
-  all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))
-)))]
-fn sign_digest_with_nonce_backend<const L: usize>(
-  _curve: &Curve<L>,
-  _secret_scalar: &SecretScalar<L>,
-  _nonce: &SecretScalar<L>,
-  _digest: &[u8],
-) -> Option<Result<(Uint<L>, Uint<L>), EcdsaError>> {
-  None
 }
 
 fn scalar_mul_basepoint_affine<const L: usize>(curve: &Curve<L>, scalar: &SecretScalar<L>) -> Affine<L> {
@@ -2701,13 +2690,9 @@ fn sign_digest_with_nonce_blinded<const L: usize>(
     scalar_blind.value(),
     curve.scalar_modulus,
   ));
-  #[cfg(target_arch = "s390x")]
-  {
-    sign_digest_with_r_product_blinded(curve, nonce, scalar_blind, digest, r, rd)
-  }
-  #[cfg(not(target_arch = "s390x"))]
-  {
-    sign_digest_with_r_product(curve, nonce, digest, r, rd)
+  cfg_select! {
+    target_arch = "s390x" => sign_digest_with_r_product_blinded(curve, nonce, scalar_blind, digest, r, rd),
+    _ => sign_digest_with_r_product(curve, nonce, digest, r, rd),
   }
 }
 
@@ -2860,58 +2845,67 @@ fn reduce_digest_for_scalar<const L: usize>(digest: &[u8], modulus: Uint<L>) -> 
   Uint::from_be_slice_mod(digest, modulus)
 }
 
-#[cfg(target_arch = "s390x")]
-fn reduce_wide_order_nonzero<const L: usize, const N: usize>(bytes: &[u8; N], modulus: &'static Modulus<L>) -> Uint<L> {
-  reduce_wide_order_nonzero_fold_ct(bytes, modulus)
-}
-
-#[cfg(not(target_arch = "s390x"))]
-fn reduce_wide_order_nonzero<const L: usize, const N: usize>(bytes: &[u8; N], modulus: &'static Modulus<L>) -> Uint<L> {
-  #[cfg(any(
-    all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      not(feature = "portable-only"),
-      not(miri)
-    ),
-    all(
-      target_arch = "x86_64",
-      any(target_os = "linux", target_os = "windows"),
-      not(feature = "portable-only"),
-      not(miri)
-    )
-  ))]
-  {
-    if N == 64 && is_p256_order_modulus(modulus) {
-      let mut fixed = ZeroizingBytes::zeroed();
-      fixed.as_mut_array().copy_from_slice(bytes);
-      let reduced_words = ZeroizingWords::new(ecdsa_platform_asm::p256_reduce_order_64(fixed.as_array()));
-      let mut out = [0u64; L];
-      out.copy_from_slice(reduced_words.as_array());
-      let reduced = Uint(out);
-      return Uint::select(reduced, Uint::ONE, reduced.ct_is_zero_mask());
+cfg_select! {
+  target_arch = "s390x" => {
+    fn reduce_wide_order_nonzero<const L: usize, const N: usize>(
+      bytes: &[u8; N],
+      modulus: &'static Modulus<L>,
+    ) -> Uint<L> {
+      reduce_wide_order_nonzero_fold_ct(bytes, modulus)
     }
   }
+  _ => {
+    fn reduce_wide_order_nonzero<const L: usize, const N: usize>(
+      bytes: &[u8; N],
+      modulus: &'static Modulus<L>,
+    ) -> Uint<L> {
+      #[cfg(any(
+        all(
+          target_arch = "aarch64",
+          any(target_os = "macos", target_os = "linux"),
+          not(feature = "portable-only"),
+          not(miri)
+        ),
+        all(
+          target_arch = "x86_64",
+          any(target_os = "linux", target_os = "windows"),
+          not(feature = "portable-only"),
+          not(miri)
+        )
+      ))]
+      {
+        if N == 64 && is_p256_order_modulus(modulus) {
+          let mut fixed = ZeroizingBytes::zeroed();
+          fixed.as_mut_array().copy_from_slice(bytes);
+          let reduced_words = ZeroizingWords::new(ecdsa_platform_asm::p256_reduce_order_64(fixed.as_array()));
+          let mut out = [0u64; L];
+          out.copy_from_slice(reduced_words.as_array());
+          let reduced = Uint(out);
+          return Uint::select(reduced, Uint::ONE, reduced.ct_is_zero_mask());
+        }
+      }
 
-  #[cfg(all(
-    target_arch = "aarch64",
-    any(target_os = "macos", target_os = "linux"),
-    not(feature = "portable-only"),
-    not(miri)
-  ))]
-  {
-    if N == 96 && is_p384_order_modulus(modulus) {
-      let mut fixed = ZeroizingBytes::zeroed();
-      fixed.as_mut_array().copy_from_slice(bytes);
-      let reduced_words = ZeroizingWords::new(ecdsa_platform_asm::p384_reduce_order_96(fixed.as_array()));
-      let mut out = [0u64; L];
-      out.copy_from_slice(reduced_words.as_array());
-      let reduced = Uint(out);
-      return Uint::select(reduced, Uint::ONE, reduced.ct_is_zero_mask());
+      #[cfg(all(
+        target_arch = "aarch64",
+        any(target_os = "macos", target_os = "linux"),
+        not(feature = "portable-only"),
+        not(miri)
+      ))]
+      {
+        if N == 96 && is_p384_order_modulus(modulus) {
+          let mut fixed = ZeroizingBytes::zeroed();
+          fixed.as_mut_array().copy_from_slice(bytes);
+          let reduced_words = ZeroizingWords::new(ecdsa_platform_asm::p384_reduce_order_96(fixed.as_array()));
+          let mut out = [0u64; L];
+          out.copy_from_slice(reduced_words.as_array());
+          let reduced = Uint(out);
+          return Uint::select(reduced, Uint::ONE, reduced.ct_is_zero_mask());
+        }
+      }
+
+      reduce_wide_order_nonzero_owned(bytes, modulus)
     }
   }
-
-  reduce_wide_order_nonzero_owned(bytes, modulus)
 }
 
 #[cfg(any(test, not(target_arch = "s390x")))]
@@ -2940,21 +2934,24 @@ fn reduce_wide_order_nonzero_owned<const L: usize, const N: usize>(
   Uint::select(acc, Uint::ONE, acc.ct_is_zero_mask())
 }
 
-#[cfg(target_arch = "s390x")]
-fn signing_blinds<const L: usize, const N: usize>(
-  bytes: &[u8; N],
-  modulus: &'static Modulus<L>,
-) -> (SecretScalar<L>, SecretScalar<L>) {
-  scalar_blind_pair(bytes, modulus)
-}
-
-#[cfg(not(target_arch = "s390x"))]
-fn signing_blinds<const L: usize, const N: usize>(
-  bytes: &[u8; N],
-  modulus: &'static Modulus<L>,
-) -> (SecretScalar<L>, SecretScalar<L>) {
-  let value = reduce_wide_order_nonzero(bytes, modulus);
-  (SecretScalar::new(value), SecretScalar::new(value))
+cfg_select! {
+  target_arch = "s390x" => {
+    fn signing_blinds<const L: usize, const N: usize>(
+      bytes: &[u8; N],
+      modulus: &'static Modulus<L>,
+    ) -> (SecretScalar<L>, SecretScalar<L>) {
+      scalar_blind_pair(bytes, modulus)
+    }
+  }
+  _ => {
+    fn signing_blinds<const L: usize, const N: usize>(
+      bytes: &[u8; N],
+      modulus: &'static Modulus<L>,
+    ) -> (SecretScalar<L>, SecretScalar<L>) {
+      let value = reduce_wide_order_nonzero(bytes, modulus);
+      (SecretScalar::new(value), SecretScalar::new(value))
+    }
+  }
 }
 
 #[cfg(any(test, target_arch = "s390x"))]
@@ -3103,13 +3100,9 @@ fn scalar_mul_basepoint_backend<const L: usize>(curve: &Curve<L>, scalar: &Secre
     return Some(p384_scalar_mul_basepoint_platform(curve, scalar));
   }
 
-  #[cfg(feature = "ecdsa-p256")]
-  {
-    scalar_mul_basepoint_affine_backend(curve, scalar).map(Jacobian::from_affine)
-  }
-  #[cfg(not(feature = "ecdsa-p256"))]
-  {
-    None
+  cfg_select! {
+    feature = "ecdsa-p256" => scalar_mul_basepoint_affine_backend(curve, scalar).map(Jacobian::from_affine),
+    _ => None,
   }
 }
 
@@ -3184,78 +3177,75 @@ fn p384_scalar_mul_basepoint_platform<const L: usize>(curve: &Curve<L>, scalar: 
   jacobian_from_p384_words(curve.field_modulus, &words)
 }
 
-#[cfg(any(
-  all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
-  all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))
-))]
-fn p384_scalar_mul_basepoint_r_platform(scalar: &SecretScalar<6>) -> Uint<6> {
-  #[cfg(all(
-    feature = "ecdsa-p384",
-    target_arch = "x86_64",
-    any(target_os = "linux", target_os = "windows"),
-    not(feature = "portable-only"),
-    not(miri)
-  ))]
-  let x = p384_scalar_mul_basepoint_affine_x86(&P384, scalar).x;
-  #[cfg(not(all(
-    feature = "ecdsa-p384",
-    target_arch = "x86_64",
-    any(target_os = "linux", target_os = "windows"),
-    not(feature = "portable-only"),
-    not(miri)
-  )))]
-  let x = p384_scalar_mul_basepoint_platform(&P384, scalar).to_affine_x_ct(P384_FIELD_MINUS_TWO);
-  x.to_uint().reduce_once_ct(P384_ORDER_MODULUS.value)
-}
-
-#[cfg(not(any(
-  all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
-  all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))
-)))]
-fn scalar_mul_basepoint_backend<const L: usize>(_curve: &Curve<L>, _scalar: &SecretScalar<L>) -> Option<Jacobian<L>> {
-  None
-}
-
-#[cfg(any(
-  all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
-  all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))
-))]
-fn scalar_mul_basepoint_affine_backend<const L: usize>(
-  curve: &Curve<L>,
-  scalar: &SecretScalar<L>,
-) -> Option<Affine<L>> {
-  #[cfg(feature = "ecdsa-p256")]
-  if is_p256_curve(curve) {
-    let mut scalar_words = ZeroizingWords::zeroed();
-    scalar_words.as_mut_array().copy_from_slice(&scalar.words()[..4]);
-    let out = super::p256_core::scalar_mul_generator_words(scalar_words.as_array());
-    return Some(affine_from_words(curve.field_modulus, &out));
+cfg_select! {
+  any(
+    all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
+    all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))
+  ) => {
+    fn p384_scalar_mul_basepoint_r_platform(scalar: &SecretScalar<6>) -> Uint<6> {
+      let x = cfg_select! {
+        all(
+          feature = "ecdsa-p384",
+          target_arch = "x86_64",
+          any(target_os = "linux", target_os = "windows"),
+          not(feature = "portable-only"),
+          not(miri)
+        ) => p384_scalar_mul_basepoint_affine_x86(&P384, scalar).x,
+        _ => p384_scalar_mul_basepoint_platform(&P384, scalar).to_affine_x_ct(P384_FIELD_MINUS_TWO),
+      };
+      x.to_uint().reduce_once_ct(P384_ORDER_MODULUS.value)
+    }
   }
-
-  #[cfg(all(
-    feature = "ecdsa-p384",
-    target_arch = "x86_64",
-    any(target_os = "linux", target_os = "windows"),
-    not(feature = "portable-only"),
-    not(miri)
-  ))]
-  if is_p384_curve(curve) {
-    return Some(p384_scalar_mul_basepoint_affine_x86(curve, scalar));
+  _ => {
+    fn scalar_mul_basepoint_backend<const L: usize>(
+      _curve: &Curve<L>,
+      _scalar: &SecretScalar<L>,
+    ) -> Option<Jacobian<L>> {
+      None
+    }
   }
-
-  let _ = (curve, scalar);
-  None
 }
 
-#[cfg(not(any(
-  all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
-  all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))
-)))]
-fn scalar_mul_basepoint_affine_backend<const L: usize>(
-  _curve: &Curve<L>,
-  _scalar: &SecretScalar<L>,
-) -> Option<Affine<L>> {
-  None
+cfg_select! {
+  any(
+    all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
+    all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))
+  ) => {
+    fn scalar_mul_basepoint_affine_backend<const L: usize>(
+      curve: &Curve<L>,
+      scalar: &SecretScalar<L>,
+    ) -> Option<Affine<L>> {
+      #[cfg(feature = "ecdsa-p256")]
+      if is_p256_curve(curve) {
+        let mut scalar_words = ZeroizingWords::zeroed();
+        scalar_words.as_mut_array().copy_from_slice(&scalar.words()[..4]);
+        let out = super::p256_core::scalar_mul_generator_words(scalar_words.as_array());
+        return Some(affine_from_words(curve.field_modulus, &out));
+      }
+
+      #[cfg(all(
+        feature = "ecdsa-p384",
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows"),
+        not(feature = "portable-only"),
+        not(miri)
+      ))]
+      if is_p384_curve(curve) {
+        return Some(p384_scalar_mul_basepoint_affine_x86(curve, scalar));
+      }
+
+      let _ = (curve, scalar);
+      None
+    }
+  }
+  _ => {
+    fn scalar_mul_basepoint_affine_backend<const L: usize>(
+      _curve: &Curve<L>,
+      _scalar: &SecretScalar<L>,
+    ) -> Option<Affine<L>> {
+      None
+    }
+  }
 }
 
 fn is_p256_curve<const L: usize>(curve: &Curve<L>) -> bool {
@@ -3719,36 +3709,23 @@ fn montgomery_mul<const L: usize>(lhs: Uint<L>, rhs: Uint<L>, modulus: &'static 
   if is_p384_field_modulus(modulus) {
     let lhs = [lhs.0[0], lhs.0[1], lhs.0[2], lhs.0[3], lhs.0[4], lhs.0[5]];
     let rhs = [rhs.0[0], rhs.0[1], rhs.0[2], rhs.0[3], rhs.0[4], rhs.0[5]];
-    #[cfg(any(
-      all(
-        target_arch = "aarch64",
-        any(target_os = "macos", target_os = "linux"),
-        not(feature = "portable-only"),
-        not(miri)
-      ),
-      all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows"),
-        not(feature = "portable-only"),
-        not(miri)
-      )
-    ))]
-    let reduced = ecdsa_platform_asm::p384_field_mul(&lhs, &rhs);
-    #[cfg(not(any(
-      all(
-        target_arch = "aarch64",
-        any(target_os = "macos", target_os = "linux"),
-        not(feature = "portable-only"),
-        not(miri)
-      ),
-      all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows"),
-        not(feature = "portable-only"),
-        not(miri)
-      )
-    )))]
-    let reduced = ecdsa_p384_field::mul(lhs, rhs);
+    let reduced = cfg_select! {
+      any(
+        all(
+          target_arch = "aarch64",
+          any(target_os = "macos", target_os = "linux"),
+          not(feature = "portable-only"),
+          not(miri)
+        ),
+        all(
+          target_arch = "x86_64",
+          any(target_os = "linux", target_os = "windows"),
+          not(feature = "portable-only"),
+          not(miri)
+        )
+      ) => ecdsa_platform_asm::p384_field_mul(&lhs, &rhs),
+      _ => ecdsa_p384_field::mul(lhs, rhs),
+    };
     let mut out = [0u64; L];
     out.copy_from_slice(&reduced);
     return Uint(out);
@@ -3816,36 +3793,23 @@ fn montgomery_square<const L: usize>(value: Uint<L>, modulus: &'static Modulus<L
 
   if is_p384_field_modulus(modulus) {
     let value = [value.0[0], value.0[1], value.0[2], value.0[3], value.0[4], value.0[5]];
-    #[cfg(any(
-      all(
-        target_arch = "aarch64",
-        any(target_os = "macos", target_os = "linux"),
-        not(feature = "portable-only"),
-        not(miri)
-      ),
-      all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows"),
-        not(feature = "portable-only"),
-        not(miri)
-      )
-    ))]
-    let reduced = ecdsa_platform_asm::p384_field_square(&value);
-    #[cfg(not(any(
-      all(
-        target_arch = "aarch64",
-        any(target_os = "macos", target_os = "linux"),
-        not(feature = "portable-only"),
-        not(miri)
-      ),
-      all(
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows"),
-        not(feature = "portable-only"),
-        not(miri)
-      )
-    )))]
-    let reduced = ecdsa_p384_field::square(value);
+    let reduced = cfg_select! {
+      any(
+        all(
+          target_arch = "aarch64",
+          any(target_os = "macos", target_os = "linux"),
+          not(feature = "portable-only"),
+          not(miri)
+        ),
+        all(
+          target_arch = "x86_64",
+          any(target_os = "linux", target_os = "windows"),
+          not(feature = "portable-only"),
+          not(miri)
+        )
+      ) => ecdsa_platform_asm::p384_field_square(&value),
+      _ => ecdsa_p384_field::square(value),
+    };
     let mut out = [0u64; L];
     out.copy_from_slice(&reduced);
     Uint(out)
@@ -4164,45 +4128,43 @@ fn sub_p256_field_once(limbs: [u64; 5]) -> Uint<4> {
 
 #[inline(always)]
 fn adc_limb(lhs: u64, rhs: u64, carry: u64) -> (u64, u64) {
-  #[cfg(target_arch = "s390x")]
-  {
-    let low = u64::from(low_u32(lhs))
-      .strict_add(u64::from(low_u32(rhs)))
-      .strict_add(carry);
-    let high = (lhs >> 32).strict_add(rhs >> 32).strict_add(low >> 32);
-    (u64::from(low_u32(low)) | (u64::from(low_u32(high)) << 32), high >> 32)
-  }
-
-  #[cfg(not(target_arch = "s390x"))]
-  {
-    let (result, overflow0) = lhs.overflowing_add(rhs);
-    let (result, overflow1) = result.overflowing_add(carry);
-    (result, u64::from(overflow0 | overflow1))
+  cfg_select! {
+    target_arch = "s390x" => {{
+      let low = u64::from(low_u32(lhs))
+        .strict_add(u64::from(low_u32(rhs)))
+        .strict_add(carry);
+      let high = (lhs >> 32).strict_add(rhs >> 32).strict_add(low >> 32);
+      (u64::from(low_u32(low)) | (u64::from(low_u32(high)) << 32), high >> 32)
+    }}
+    _ => {{
+      let (result, overflow0) = lhs.overflowing_add(rhs);
+      let (result, overflow1) = result.overflowing_add(carry);
+      (result, u64::from(overflow0 | overflow1))
+    }}
   }
 }
 
 #[inline(always)]
 fn sbb_limb(lhs: u64, rhs: u64, borrow: u64) -> (u64, u64) {
-  #[cfg(target_arch = "s390x")]
-  {
-    let low = i64::from(low_u32(lhs))
-      .strict_sub(i64::from(low_u32(rhs)))
-      .strict_sub(i64::from(low_u32(borrow)));
-    let low_borrow = (low >> 63) & 1;
-    let high = i64::from(low_u32(lhs >> 32))
-      .strict_sub(i64::from(low_u32(rhs >> 32)))
-      .strict_sub(low_borrow);
-    (
-      u64::from(low_u32_signed(low)) | (u64::from(low_u32_signed(high)) << 32),
-      u64::from(low_u32_signed((high >> 63) & 1)),
-    )
-  }
-
-  #[cfg(not(target_arch = "s390x"))]
-  {
-    let (diff, overflow0) = lhs.overflowing_sub(rhs);
-    let (diff, overflow1) = diff.overflowing_sub(borrow);
-    (diff, u64::from(overflow0 | overflow1))
+  cfg_select! {
+    target_arch = "s390x" => {{
+      let low = i64::from(low_u32(lhs))
+        .strict_sub(i64::from(low_u32(rhs)))
+        .strict_sub(i64::from(low_u32(borrow)));
+      let low_borrow = (low >> 63) & 1;
+      let high = i64::from(low_u32(lhs >> 32))
+        .strict_sub(i64::from(low_u32(rhs >> 32)))
+        .strict_sub(low_borrow);
+      (
+        u64::from(low_u32_signed(low)) | (u64::from(low_u32_signed(high)) << 32),
+        u64::from(low_u32_signed((high >> 63) & 1)),
+      )
+    }}
+    _ => {{
+      let (diff, overflow0) = lhs.overflowing_sub(rhs);
+      let (diff, overflow1) = diff.overflowing_sub(borrow);
+      (diff, u64::from(overflow0 | overflow1))
+    }}
   }
 }
 
