@@ -63,10 +63,10 @@ impl<K: AesKey> GcmSiv<K> {
     let backend = select_backend(primitive, crate::platform::arch(), crate::platform::caps());
 
     Self {
-      #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-      master_ek: expand_riscv(key, backend),
-      #[cfg(not(all(target_arch = "riscv64", not(feature = "portable-only"))))]
-      master_ek: K::expand(key),
+      master_ek: cfg_select! {
+        all(target_arch = "riscv64", not(feature = "portable-only")) => expand_riscv(key, backend),
+        _ => K::expand(key),
+      },
       #[cfg(any(
         target_arch = "aarch64",
         all(target_arch = "powerpc64", not(feature = "portable-only")),
@@ -913,22 +913,14 @@ macro_rules! define_aes_gcm_siv {
       type Tag = $tag;
 
       fn new(key: &Self::Key) -> Self {
-        #[cfg(any(
-          target_arch = "aarch64",
-          all(target_arch = "powerpc64", not(feature = "portable-only")),
-          all(target_arch = "riscv64", not(feature = "portable-only")),
-          all(target_arch = "s390x", not(feature = "portable-only")),
-          all(target_arch = "x86_64", target_feature = "sse2")
-        ))]
-        let inner = GcmSiv::new(key.as_bytes(), AeadPrimitive::$name);
-        #[cfg(not(any(
-          target_arch = "aarch64",
-          all(target_arch = "powerpc64", not(feature = "portable-only")),
-          all(target_arch = "riscv64", not(feature = "portable-only")),
-          all(target_arch = "s390x", not(feature = "portable-only")),
-          all(target_arch = "x86_64", target_feature = "sse2")
-        )))]
-        let inner = GcmSiv::new(key.as_bytes());
+        let inner = cfg_select! {
+          any(target_arch = "aarch64", all(target_arch = "powerpc64", not(feature = "portable-only")), all(target_arch = "riscv64", not(feature = "portable-only")), all(target_arch = "s390x", not(feature = "portable-only")), all(target_arch = "x86_64", target_feature = "sse2")) => {
+            GcmSiv::new(key.as_bytes(), AeadPrimitive::$name)
+          }
+          _ => {
+            GcmSiv::new(key.as_bytes())
+          }
+        };
         Self { inner }
       }
 
