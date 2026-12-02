@@ -247,14 +247,9 @@ unsafe fn xor_keystream_host(key: &[u8; KEY_SIZE], initial_counter: u32, nonce: 
 
 #[inline]
 fn current_caps() -> Caps {
-  #[cfg(feature = "std")]
-  {
-    crate::platform::caps()
-  }
-
-  #[cfg(not(feature = "std"))]
-  {
-    crate::platform::caps_static()
+  cfg_select! {
+    feature = "std" => crate::platform::caps(),
+    _ => crate::platform::caps_static(),
   }
 }
 
