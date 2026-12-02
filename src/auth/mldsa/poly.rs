@@ -752,63 +752,14 @@ impl Drop for Poly {
 
 #[inline]
 pub(super) fn select(a: u32, b: u32, bit: u32) -> u32 {
-  let mask = opaque_mask(0u32.wrapping_sub(bit));
-  a ^ ((a ^ b) & mask)
-}
-
-/// Keep selection values opaque where LLVM otherwise introduces secret-dependent
-/// branches. The register barrier adds no addressable secret owner. It remains
-/// enabled in portable-only builds: it protects arithmetic and sampling, not dispatch.
-#[inline]
-pub(super) fn opaque_mask(value: u32) -> u32 {
-  cfg_select! {
-    all(target_arch = "x86_64", not(miri)) => {{
-      let mut value = value;
-      // SAFETY: The empty assembly preserves this general-purpose register and
-      // flags, accesses no memory, and does not touch the stack or require an ISA
-      // extension. The explicit 32-bit operand matches the value's width.
-      unsafe {
-        core::arch::asm!("/* {0:e} */", inout(reg) value, options(nomem, nostack, preserves_flags));
-      }
-      value
-    }}
-    all(target_arch = "aarch64", not(miri)) => {{
-      let mut value = value;
-      // SAFETY: The empty assembly preserves this general-purpose register and
-      // flags, accesses no memory, and does not touch the stack or require an ISA
-      // extension. The `w` operand names the 32-bit view matching the value.
-      unsafe {
-        core::arch::asm!("/* {0:w} */", inout(reg) value, options(nomem, nostack, preserves_flags));
-      }
-      value
-    }}
-    all(
-      any(
-        target_arch = "powerpc64",
-        target_arch = "s390x",
-        target_arch = "riscv64",
-        target_arch = "riscv32"
-      ),
-      not(miri)
-    ) => {{
-      let mut value = value;
-      // SAFETY: This empty assembly uses one general-purpose register. It leaves
-      // its value and flags unchanged, accesses no memory, and does not touch the
-      // stack. No CPU extension, alignment, or pointer precondition is needed.
-      unsafe {
-        core::arch::asm!("/* {0} */", inout(reg) value, options(nomem, nostack, preserves_flags));
-      }
-      value
-    }}
-    _ => value,
-  }
+  ct::select_word(a, b, 0u32.wrapping_sub(bit))
 }
 
 /// Reduce an input in [0, 2q) with one masked subtraction.
 #[inline]
 pub(super) fn reduce(x: u32) -> u32 {
   let difference = x.wrapping_sub(Q);
-  difference.wrapping_add(opaque_mask(0u32.wrapping_sub(difference >> 31)) & Q)
+  difference.wrapping_add(ct::opaque(0u32.wrapping_sub(difference >> 31)) & Q)
 }
 
 // The vector backends replace every AArch64 NEON caller outside tests and diagnostics.

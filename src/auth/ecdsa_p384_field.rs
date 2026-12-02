@@ -6,6 +6,8 @@
 //! Fiat-Crypto authors. It is kept private to this module and wrapped by
 //! small `mul`/`square` helpers below.
 
+use crate::traits::ct;
+
 #[inline(always)]
 fn fiat_p384_addcarryx_u64(carry: u8, lhs: u64, rhs: u64) -> (u64, u8) {
   let (sum, overflow0) = lhs.overflowing_add(rhs);
@@ -27,11 +29,8 @@ fn fiat_p384_mulx_u64(arg1: u64, arg2: u64) -> (u64, u64) {
 
 #[inline(always)]
 fn fiat_p384_cmovznz_u64(choice: u8, zero: u64, nonzero: u64) -> u64 {
-  let mask = u64::from(choice).wrapping_neg();
-  #[cfg(any(target_arch = "riscv32", target_arch = "riscv64", target_arch = "s390x"))]
   // SECURITY: RISC-V and IBM Z codegen otherwise branches on the secret reduction borrow.
-  let mask = core::hint::black_box(mask);
-  (mask & nonzero) | (!mask & zero)
+  ct::select_word(zero, nonzero, u64::from(choice).wrapping_neg())
 }
 
 fn fiat_p384_mul(arg1: &[u64; 6], arg2: &[u64; 6]) -> [u64; 6] {

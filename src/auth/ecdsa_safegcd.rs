@@ -204,7 +204,7 @@ fn divstep(state: &mut DivstepState, modulus: &[u32; MAX_DIGITS], digits: usize)
 
   let delta_plus_one = state.delta.wrapping_add(1);
   let one_minus_delta = 1u32.wrapping_sub(state.delta);
-  state.delta = select_word(delta_plus_one, one_minus_delta, swap);
+  state.delta = ct::select_word(delta_plus_one, one_minus_delta, selection_mask(swap));
 
   select_digits(&mut state.next_f, &state.f, &state.g, swap, signed_digits);
 
@@ -232,26 +232,17 @@ fn divstep(state: &mut DivstepState, modulus: &[u32; MAX_DIGITS], digits: usize)
 
 #[inline(always)]
 fn selection_mask(choice: u32) -> u32 {
-  let mask = 0u32.wrapping_sub(choice & 1);
-  #[cfg(any(target_arch = "riscv32", target_arch = "riscv64", target_arch = "s390x"))]
   // SECURITY: Keep the divstep choices opaque. RISC-V codegen otherwise branches on the
   // sign of the final `f`, and IBM Z codegen replaces digit selection with secret-dependent
   // branches and addresses.
-  let mask = core::hint::black_box(mask);
-  mask
-}
-
-#[inline(always)]
-fn select_word(lhs: u32, rhs: u32, choice: u32) -> u32 {
-  let mask = selection_mask(choice);
-  lhs ^ (mask & (lhs ^ rhs))
+  ct::opaque(0u32.wrapping_sub(choice & 1))
 }
 
 #[inline(always)]
 fn select_digits<const N: usize>(out: &mut [u32; N], lhs: &[u32; N], rhs: &[u32; N], choice: u32, digits: usize) {
   let mask = selection_mask(choice);
   for i in 0..digits {
-    out[i] = lhs[i] ^ (mask & (lhs[i] ^ rhs[i]));
+    out[i] = ct::select_word(lhs[i], rhs[i], mask);
   }
 }
 
@@ -259,7 +250,7 @@ fn select_digits<const N: usize>(out: &mut [u32; N], lhs: &[u32; N], rhs: &[u32;
 fn select_digits_in_place<const N: usize>(out: &mut [u32; N], lhs: &[u32; N], choice: u32, digits: usize) {
   let mask = selection_mask(choice);
   for i in 0..digits {
-    out[i] = lhs[i] ^ (mask & (lhs[i] ^ out[i]));
+    out[i] = ct::select_word(lhs[i], out[i], mask);
   }
 }
 

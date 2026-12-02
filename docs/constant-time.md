@@ -1636,6 +1636,13 @@ Ordinary equality is allowed for public values, such as nonces, encoded public k
 ciphertext lengths, and signature inputs.
 Where a comparison must stay opaque until explicit declassification, secret owners return a `CtDecision`.
 
+Secret masks and selections pass through one register barrier, `ct::opaque` in `src/traits/ct.rs`,
+on every target. An empty `asm!` holds the value in a register, so LLVM cannot turn a mask into a
+branch, a conditional load, or an early exit, and the value does not pass through memory.
+`ct::select` and `ct::select_word` apply it to every bitwise selection.
+WASM has no stable `asm!` and uses `black_box`, which stores the value in linear memory.
+The barrier does not establish a timing claim: the linked-binary evidence of each lane does.
+
 These operations are outside the constant-time claims on purpose:
 
 - unkeyed hashes, checksums, and XOFs on public data;
@@ -1738,13 +1745,12 @@ The report records the tick, the calls per sample, and the median ticks of each 
 
 ### ECDSA
 
-ECDSA hardening keeps masked point selection on AArch64 and Windows,
-masked selection in portable P-256, and table traversal with fixed bounds.
-RISC-V generator-table loads stay unconditional under LLVM optimization.
-On RISC-V and IBM Z, the Fiat P-384 field multiply and square keep their final reduction mask opaque.
+ECDSA hardening keeps masked point selection and table traversal with fixed bounds,
+and generator-table loads stay unconditional under LLVM optimization.
+The Fiat P-384 field multiply and square keep their final reduction mask opaque.
 Without that barrier, RISC-V LLVM branched on the secret reduction borrow in each field operation.
 CT 44887249434 at `e4b2e395` then failed `ecdsa_p384_default_public_key_fixed_vs_random_secret` on RISC-V (t = −11.5).
-On RISC-V and IBM Z, the safegcd order inversion also keeps its selection mask opaque.
+The safegcd order inversion also keeps its selection mask opaque.
 Without that barrier, RISC-V LLVM branched on the sign of the final `f` when it chose the P-256 and P-384 inverse.
 The complete linked-binary closure found that branch; DudeCT did not, because it skips a few cycles once per inversion.
 These changes keep signature behavior the same.

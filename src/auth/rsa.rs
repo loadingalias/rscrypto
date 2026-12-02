@@ -1676,8 +1676,7 @@ fn clear_output_on_error<T, E>(result: Result<T, E>, out: &mut [u8]) -> Result<T
 fn ct_select_usize(zero: usize, one: usize, choice: u8) -> usize {
   // SECURITY: Keep the secret-derived mask opaque so LLVM cannot lower the
   // selection to a branch on targets without a conditional move, such as RISC-V.
-  let mask = core::hint::black_box(0usize.wrapping_sub(usize::from(choice & 1)));
-  (zero & !mask) | (one & mask)
+  ct::select_word(zero, one, 0usize.wrapping_sub(usize::from(choice & 1)))
 }
 
 #[cfg(not(any(target_arch = "riscv32", target_arch = "riscv64", target_arch = "s390x")))]
@@ -1750,12 +1749,12 @@ mod component_test {
   ///
   /// Returns 1 when `component` is canonical (nonzero first byte), below `upper_bound`, distinct
   /// from `other`, and odd, else 0. Each check is an arithmetic bit, and the bits pass through
-  /// `black_box` before the conjunction: without conditional moves, as on IBM Z's baseline CPU,
+  /// `ct::opaque` before the conjunction: without conditional moves, as on IBM Z's baseline CPU,
   /// LLVM otherwise lowers the conjunction to branches on the secret checks.
   pub(crate) fn check(component: &[u8; 32], upper_bound: &[u8; 32], other: &[u8; 32]) -> u8 {
-    let canonical = core::hint::black_box(ct_nonzero_u8(component[0]));
-    let less_than_bound = core::hint::black_box(ct_unsigned_be_lt_same_len(component, upper_bound));
-    let distinct = core::hint::black_box(u8::from(!ct_slices_eq_public_shape(component, other)));
+    let canonical = ct::opaque(ct_nonzero_u8(component[0]));
+    let less_than_bound = ct::opaque(ct_unsigned_be_lt_same_len(component, upper_bound));
+    let distinct = ct::opaque(u8::from(!ct_slices_eq_public_shape(component, other)));
     let odd = component[31] & 1;
     canonical & less_than_bound & distinct & odd
   }

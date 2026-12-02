@@ -16,6 +16,9 @@
 use core::arch::x86_64::{__m256i, _mm256_loadu_si256};
 
 #[cfg(target_arch = "x86_64")]
+use crate::traits::ct;
+
+#[cfg(target_arch = "x86_64")]
 use super::{
   field::FieldElement,
   field_avx2::{FieldElement2625x4, Lanes, Shuffle},
@@ -317,16 +320,16 @@ fn cached_from_affine(cp: &CachedPoint, constants: &FieldElement2625x4) -> Cache
 #[inline(never)]
 #[target_feature(enable = "avx2")]
 fn select_signed_cached_avx2(table: &[[[i64; 4]; 5]; 8], digit: i8, identity: &CachedPointAvx2) -> CachedPointAvx2 {
-  let abs = core::hint::black_box(ct_abs_i8(digit));
+  let abs = ct::opaque(ct_abs_i8(digit));
   let mut limbs = FieldElement51x4(load_cached_raw(&table[0]));
   for (expected, candidate) in (2u8..=8).zip(&table[1..]) {
-    let mask = core::hint::black_box(ct_eq_mask_u8(abs, expected));
+    let mask = ct::opaque(ct_eq_mask_u8(abs, expected));
     limbs = limbs.select_mask(&FieldElement51x4(load_cached_raw(candidate)), mask);
   }
   let selected = CachedPointAvx2(FieldElement2625x4::from_radix51_lanes(limbs.0));
-  let selected = select_cached_avx2(&selected, identity, core::hint::black_box(ct_eq_mask_u8(abs, 0)));
+  let selected = select_cached_avx2(&selected, identity, ct::opaque(ct_eq_mask_u8(abs, 0)));
   let neg = selected.neg();
-  select_cached_avx2(&selected, &neg, core::hint::black_box(ct_negative_mask_i8(digit)))
+  select_cached_avx2(&selected, &neg, ct::opaque(ct_negative_mask_i8(digit)))
 }
 
 /// Add a signed wNAF digit from an affine cached odd-multiples table.
@@ -745,15 +748,15 @@ fn hamburg_constants_ifma() -> FieldElement51x4 {
 #[inline(never)]
 #[target_feature(enable = "avx2")]
 fn select_signed_cached_ifma(table: &[[[i64; 4]; 5]; 8], digit: i8, identity: &CachedPointIfma) -> CachedPointIfma {
-  let abs = core::hint::black_box(ct_abs_i8(digit));
+  let abs = ct::opaque(ct_abs_i8(digit));
   let mut selected = *identity;
   for (expected, candidate) in (1u8..=8).zip(table) {
     let cached = load_cached_ifma_raw(candidate);
-    let mask = core::hint::black_box(ct_eq_mask_u8(abs, expected));
+    let mask = ct::opaque(ct_eq_mask_u8(abs, expected));
     selected = select_cached_ifma(&selected, &cached, mask);
   }
   let neg = selected.neg();
-  select_cached_ifma(&selected, &neg, core::hint::black_box(ct_negative_mask_i8(digit)))
+  select_cached_ifma(&selected, &neg, ct::opaque(ct_negative_mask_i8(digit)))
 }
 
 /// Add a signed digit from a runtime CachedPointIfma table.

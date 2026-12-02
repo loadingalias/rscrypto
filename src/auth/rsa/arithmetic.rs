@@ -546,12 +546,10 @@ pub(super) fn private_valid_blinding_factor(factor: &[u8], modulus: &[u8]) -> bo
     return false;
   }
   let mut nonzero = 0u8;
-  let mut borrow = 0u16;
+  let mut borrow = false;
   for index in (0..factor.len()).rev() {
     nonzero |= factor[index];
-    let (difference, first_borrow) = u16::from(factor[index]).overflowing_sub(u16::from(modulus[index]));
-    let (_, carry_borrow) = difference.overflowing_sub(borrow);
-    borrow = u16::from(first_borrow) | u16::from(carry_borrow);
+    (_, borrow) = u16::from(factor[index]).borrowing_sub(u16::from(modulus[index]), borrow);
   }
   ct_nonzero_u64(u64::from(nonzero)) & u64::from(borrow) == 1
 }
@@ -937,13 +935,11 @@ pub(super) fn cmp_limbs(a: &[u64], b: &[u64]) -> core::cmp::Ordering {
 
 pub(super) fn ct_limbs_lt(left: &[u64], right: &[u64]) -> bool {
   debug_assert_eq!(left.len(), right.len());
-  let mut borrow = 0u64;
+  let mut borrow = false;
   for (&left_limb, &right_limb) in left.iter().zip(right) {
-    let (difference, limb_borrow) = left_limb.overflowing_sub(right_limb);
-    let (_, carry_borrow) = difference.overflowing_sub(borrow);
-    borrow = u64::from(limb_borrow) | u64::from(carry_borrow);
+    (_, borrow) = left_limb.borrowing_sub(right_limb, borrow);
   }
-  borrow == 1
+  borrow
 }
 
 fn limb_bit_len(limbs: &[u64]) -> usize {
@@ -1006,14 +1002,11 @@ pub(super) fn ct_nonzero_u64(value: u64) -> u64 {
 
 pub(super) fn sub_modulus_in_place(value: &mut [u64], modulus: &[u64]) -> u64 {
   debug_assert_eq!(value.len(), modulus.len());
-  let mut borrow = 0u64;
+  let mut borrow = false;
   for index in 0..value.len() {
-    let (tmp, b1) = value[index].overflowing_sub(modulus[index]);
-    let (tmp, b2) = tmp.overflowing_sub(borrow);
-    value[index] = tmp;
-    borrow = u64::from(b1) | u64::from(b2);
+    (value[index], borrow) = value[index].borrowing_sub(modulus[index], borrow);
   }
-  borrow
+  u64::from(borrow)
 }
 
 fn add_modulus_masked(value: &mut [u64], modulus: &[u64], choice: u64) {
@@ -1021,14 +1014,10 @@ fn add_modulus_masked(value: &mut [u64], modulus: &[u64], choice: u64) {
   // SECURITY: Keep the complete mask opaque to discourage LLVM from splitting
   // restoration by secret carry or borrow. Target-specific binary and timing evidence is
   // still required for this optimization barrier.
-  let mask = core::hint::black_box(0u64.wrapping_sub(choice & 1));
-  let mut carry = 0u64;
+  let mask = ct::opaque(0u64.wrapping_sub(choice & 1));
+  let mut carry = false;
   for index in 0..value.len() {
-    let addend = modulus[index] & mask;
-    let (sum, overflow) = value[index].overflowing_add(addend);
-    let (sum, carry_overflow) = sum.overflowing_add(carry);
-    value[index] = sum;
-    carry = u64::from(overflow) | u64::from(carry_overflow);
+    (value[index], carry) = value[index].carrying_add(modulus[index] & mask, carry);
   }
 }
 
@@ -1043,15 +1032,12 @@ fn add_mod_in_place(value: &mut [u64], addend: &[u64], modulus: &[u64]) {
   debug_assert_eq!(value.len(), addend.len());
   debug_assert_eq!(value.len(), modulus.len());
 
-  let mut carry = 0u64;
+  let mut carry = false;
   for index in 0..value.len() {
-    let (sum, overflow) = value[index].overflowing_add(addend[index]);
-    let (sum, carry_overflow) = sum.overflowing_add(carry);
-    value[index] = sum;
-    carry = u64::from(overflow) | u64::from(carry_overflow);
+    (value[index], carry) = value[index].carrying_add(addend[index], carry);
   }
 
-  subtract_modulus_if_needed(value, modulus, carry);
+  subtract_modulus_if_needed(value, modulus, u64::from(carry));
 }
 
 pub(super) fn double_mod_in_place(value: &mut [u64], modulus: &[u64]) {
@@ -1374,7 +1360,7 @@ fn mont_reduce_wide_portable_at_width<const WIDTH: usize>(
   debug_assert_eq!(wide.len(), n.strict_mul(2));
   let limbs = &modulus.limbs[..n];
 
-  let mut top = 0u64;
+  let mut top = false;
   for row in 0..n {
     let q = wide[row].wrapping_mul(modulus.n0);
     let mut carry = 0u64;
@@ -1382,15 +1368,12 @@ fn mont_reduce_wide_portable_at_width<const WIDTH: usize>(
     for (limb, &modulus_limb) in wide[row..end].iter_mut().zip(limbs) {
       (*limb, carry) = mont_mac(*limb, q, modulus_limb, carry);
     }
-    // limb + carry + top is below 2^65, so at most one of the two additions carries.
-    let (sum, overflow0) = wide[end].overflowing_add(carry);
-    let (sum, overflow1) = sum.overflowing_add(top);
-    wide[end] = sum;
-    top = u64::from(overflow0 | overflow1);
+    // limb + carry + top is below 2^65, so one carry bit holds the overflow.
+    (wide[end], top) = wide[end].carrying_add(carry, top);
   }
 
   out.copy_from_slice(&wide[n..]);
-  subtract_modulus_if_needed(out, limbs, top);
+  subtract_modulus_if_needed(out, limbs, u64::from(top));
 }
 
 fn mont_reduce_cios(out: &mut [u64], value: &[u64], modulus: &RsaPublicModulus, t: &mut [u64]) {

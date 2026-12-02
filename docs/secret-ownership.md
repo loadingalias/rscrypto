@@ -466,6 +466,14 @@ outside this claim. Keyed and derive-key readers do not enter this path.
 - Returned chaining values remain owned by their callers. Arithmetic locals and compiler-created
   copies retain the documented machine-code evidence boundary.
 
+### WASM register-barrier copies
+
+- WASM has no stable `asm!`, so `ct::opaque` uses `black_box` there (owner decision, 2026-12-02).
+- Each call stores one barriered word in a shadow-stack slot of linear memory: a selection mask, a
+  selection bit, a window digit, or an accumulated comparison difference.
+- Nothing clears these slots. Native targets hold the word in a register and create no copy.
+- This adds no public secret owner or serialization path.
+
 ### BLAKE3 root-output scratch
 
 - Shared root-output helpers own decoded block words and compression-output scratch.

@@ -186,7 +186,7 @@ macro_rules! define_kmac {
         });
 
         ct::zeroize(&mut block);
-        if core::hint::black_box(diff) == 0 {
+        if ct::opaque(diff) == 0 {
           Ok(())
         } else {
           Err(VerificationError::new())

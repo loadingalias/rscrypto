@@ -256,7 +256,7 @@ fn decapsulation_key_hash_matches<const DK_PKE_BYTES: usize, const EK_BYTES: usi
 ) -> bool {
   let ek_end = DK_PKE_BYTES.strict_add(EK_BYTES);
   let expected = h(&dk[DK_PKE_BYTES..ek_end]);
-  ct_eq_mask(&expected, &dk[ek_end..ek_end.strict_add(HASH_BYTES)]) == 0xff
+  ct::public_len_eq(&expected, &dk[ek_end..ek_end.strict_add(HASH_BYTES)]).declassify()
 }
 
 #[inline]
@@ -313,7 +313,7 @@ pub(super) fn check_decapsulation_key_pair<
       &ciphertext,
       &mut recovered,
     );
-    let consistent = ct_eq_mask(&expected, &recovered) == 0xff;
+    let consistent = ct::fixed_eq(&expected, &recovered).declassify();
     ct::zeroize(&mut expected);
     ct::zeroize(&mut recovered);
     if consistent {
@@ -740,11 +740,9 @@ fn decapsulate_with<const CT_BYTES: usize>(
     let mut k_bar = j(z, c);
     let mut match_mask = compare(&m_prime, r_prime);
     // SECURITY: riscv64 LLVM lowered this masked selection to a branch on the
-    // ciphertext comparison. Keep the mask opaque so the selection stays bitwise;
-    // binary CT evidence is still required.
-    let accept_mask = core::hint::black_box(match_mask);
+    // ciphertext comparison before it went through `ct::select_word`.
     for ((out, &accepted), &rejected) in shared.iter_mut().zip(k_prime).zip(&k_bar) {
-      *out = (accepted & accept_mask) | (rejected & !accept_mask);
+      *out = ct::select_word(rejected, accepted, match_mask);
     }
 
     ct::zeroize(&mut m_prime);
@@ -7088,7 +7086,7 @@ fn div_q_compress_u32_ct(value: u32) -> u32 {
     remainder = (remainder << 1) | ((value >> bit) & 1);
     let reduced = remainder.wrapping_sub(Q_U32);
     let borrow = reduced >> 31;
-    let ge = opaque_s390x_bit(borrow ^ 1);
+    let ge = ct::opaque(borrow ^ 1);
     remainder = add_q_if_borrowed(reduced);
     quotient |= ge << bit;
   }
@@ -7098,19 +7096,8 @@ fn div_q_compress_u32_ct(value: u32) -> u32 {
 #[inline]
 fn add_q_if_borrowed(value: u32) -> u32 {
   let borrow = value >> 31;
-  value.wrapping_add(0u32.wrapping_sub(opaque_s390x_bit(borrow)) & Q_U32)
-}
-
-#[inline]
-fn opaque_s390x_bit(value: u32) -> u32 {
-  let value = value & 1;
-  cfg_select! {
-    target_arch = "s390x" => {
-      // Prevent LLVM from recovering secret-dependent branches from mask arithmetic on IBM Z.
-      core::hint::black_box(value)
-    }
-    _ => value,
-  }
+  // SECURITY: IBM Z LLVM recovered secret-dependent branches from this mask arithmetic.
+  value.wrapping_add(0u32.wrapping_sub(ct::opaque(borrow)) & Q_U32)
 }
 
 #[inline]

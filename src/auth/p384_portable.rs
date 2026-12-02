@@ -156,15 +156,9 @@ impl Uint {
   /// Return `p` when `mask` is all ones and zero when it is all zeros.
   #[inline(always)]
   fn masked_field_modulus(mask: u64) -> Self {
-    #[cfg(any(
-      target_arch = "riscv32",
-      target_arch = "riscv64",
-      target_arch = "s390x",
-      target_arch = "x86_64"
-    ))]
     // SECURITY: RISC-V LLVM lowered the masked low limb to a branch around a
     // move. Keep the secret-derived mask opaque, as in `Self::select`.
-    let mask = core::hint::black_box(mask);
+    let mask = ct::opaque(mask);
     let p = FIELD_MODULUS.0;
     Self([p[0] & mask, p[1] & mask, p[2] & mask, mask, mask, mask])
   }
@@ -205,21 +199,7 @@ impl Uint {
 
   #[inline(always)]
   fn select(left: Self, right: Self, mask: u64) -> Self {
-    #[cfg(any(
-      target_arch = "riscv32",
-      target_arch = "riscv64",
-      target_arch = "s390x",
-      target_arch = "x86_64"
-    ))]
-    // SECURITY: Keep the mask opaque so the tested LLVM builds retain bitwise
-    // selection instead of branching on a secret-derived mask. Binary CT evidence is
-    // still required; black_box is not a language-level constant-time guarantee.
-    let mask = core::hint::black_box(mask);
-    let mut out = [0u64; LIMBS];
-    for ((dst, left), right) in out.iter_mut().zip(left.0).zip(right.0) {
-      *dst = left ^ (mask & (left ^ right));
-    }
-    Self(out)
+    Self(ct::select(left.0, right.0, mask))
   }
 
   /// Return `candidate` when `mask` is all ones and zero when it is all zeros.
@@ -551,18 +531,18 @@ impl Affine {
     // SECURITY: Keep every equality mask opaque so LLVM retains the full
     // table scan instead of loading from a secret-derived address.
     let first = &table[0];
-    let mask = core::hint::black_box(mask_equal_usize(magnitude, 1));
+    let mask = ct::opaque(mask_equal_usize(magnitude, 1));
     let mut x = Uint::masked(&first.x.0.0, mask);
     let mut y = Uint::masked(&first.y.0.0, mask);
     for (candidate, entry) in table[1..].iter().zip(2..) {
-      let mask = core::hint::black_box(mask_equal_usize(magnitude, entry));
+      let mask = ct::opaque(mask_equal_usize(magnitude, entry));
       x.accumulate_masked(&candidate.x.0.0, mask);
       y.accumulate_masked(&candidate.y.0.0, mask);
     }
     let y = FieldElement::from_montgomery(y);
     // SECURITY: Keep the sign mask opaque. Otherwise LLVM can lower this
     // select to a branch on the digit's sign bit.
-    let negate = core::hint::black_box(0u64.wrapping_sub(u64::from(sign & 1)));
+    let negate = ct::opaque(0u64.wrapping_sub(u64::from(sign & 1)));
     (
       Self {
         x: FieldElement::from_montgomery(x),
@@ -608,7 +588,7 @@ impl Affine {
     {
       // SECURITY: Keep the equality mask opaque so LLVM retains the full
       // table scan instead of loading from a secret-derived address.
-      let mask = core::hint::black_box(mask_equal_usize(digit, index));
+      let mask = ct::opaque(mask_equal_usize(digit, index));
       x.accumulate_masked(&candidate_x.0, mask);
       y.accumulate_masked(&candidate_y.0, mask);
     }
@@ -973,7 +953,7 @@ fn ct_mul_u64_wide(left: u64, right: u64) -> (u64, u64) {
     // These targets lower ordinary wide multiplication through instructions or
     // helpers whose latency is operand-dependent. Keep the radix-16 authority
     // fixed-work and prevent LLVM from recognizing it as an ordinary product.
-    let digit = core::hint::black_box(multiplier & 0xf);
+    let digit = ct::opaque(multiplier & 0xf);
     for bit in 0..4 {
       let mask = 0u64.wrapping_sub((digit >> bit) & 1);
       let (next_low, carry) = adc_limb(product_low, multiplicand_low & mask, 0);
@@ -1009,7 +989,7 @@ impl Riscv64MulLimb {
     const HIGH_BIT: u64 = 1 << 63;
     let padding_mask = 0u64.wrapping_sub((value >> 63) ^ 1);
     Self {
-      normalized: core::hint::black_box(value | HIGH_BIT),
+      normalized: ct::opaque(value | HIGH_BIT),
       padding_mask,
       shift_low: value << 63,
       shift_high: value >> 1,

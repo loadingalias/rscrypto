@@ -8,7 +8,6 @@ use core::fmt;
 #[cfg(feature = "ed25519")]
 use super::scalar;
 use super::{field::FieldElement, scalar_radix_16};
-#[cfg(feature = "ed25519")]
 use crate::traits::ct;
 
 #[path = "basepoint_tables.rs"]
@@ -425,7 +424,7 @@ impl ExtendedPoint {
       | ct::fixed_eq(&rhs_z, &zero).into_u8()
       | (!ct::fixed_eq(&lhs_x, &rhs_x)).into_u8()
       | (!ct::fixed_eq(&lhs_y, &rhs_y)).into_u8();
-    core::hint::black_box(diff) == 0
+    ct::opaque(diff) == 0
   }
 
   /// Construct from raw field elements (no validation).
@@ -500,7 +499,7 @@ fn select_cached(lhs: &CachedPoint, rhs: &CachedPoint, mask: u64) -> CachedPoint
 #[inline(always)]
 #[must_use]
 fn select_signed_cached(table: &[CachedPoint; 8], digit: i8) -> CachedPoint {
-  let abs = core::hint::black_box(ct_abs_i8(digit));
+  let abs = ct::opaque(ct_abs_i8(digit));
   let mut selected = CachedPoint::IDENTITY;
   for (expected, candidate) in (1u8..=8).zip(table) {
     let candidate = CachedPoint {
@@ -508,12 +507,12 @@ fn select_signed_cached(table: &[CachedPoint; 8], digit: i8) -> CachedPoint {
       y_minus_x: volatile_copy_field(&candidate.y_minus_x),
       t2d: volatile_copy_field(&candidate.t2d),
     };
-    let mask = core::hint::black_box(ct_eq_mask_u8(abs, expected));
+    let mask = ct::opaque(ct_eq_mask_u8(abs, expected));
     selected = select_cached(&selected, &candidate, mask);
   }
 
   let neg = selected.neg();
-  select_cached(&selected, &neg, core::hint::black_box(ct_negative_mask_i8(digit)))
+  select_cached(&selected, &neg, ct::opaque(ct_negative_mask_i8(digit)))
 }
 
 /// Add a signed digit from a projective cached table (runtime table).

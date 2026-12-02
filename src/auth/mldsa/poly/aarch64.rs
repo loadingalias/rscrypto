@@ -681,7 +681,7 @@ pub(in crate::auth::mldsa) unsafe fn challenge_first_candidate(
   let first = (position << 8) | u32::from(vmaxvq_u8(found));
   // Eligible positions are at most 220, so a minimum position of 0xff means none.
   let none = (position ^ 0xff).wrapping_sub(1) >> 31;
-  first | super::opaque_mask(0u32.wrapping_sub(none))
+  first | crate::traits::ct::opaque(0u32.wrapping_sub(none))
 }
 
 /// Write `sign` at byte coefficient `j` and return the byte it replaces.

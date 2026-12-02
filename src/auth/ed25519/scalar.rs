@@ -703,10 +703,7 @@ fn sub_raw(lhs: &Scalar, rhs: &Scalar) -> (Scalar, bool) {
   let mut borrow = false;
 
   for (dst, (&left, &right)) in out.iter_mut().zip(lhs.iter().zip(rhs.iter())) {
-    let (mid, borrow1) = left.overflowing_sub(right);
-    let (diff, borrow2) = mid.overflowing_sub(u64::from(borrow));
-    *dst = diff;
-    borrow = borrow1 || borrow2;
+    (*dst, borrow) = left.borrowing_sub(right, borrow);
   }
 
   (out, borrow)

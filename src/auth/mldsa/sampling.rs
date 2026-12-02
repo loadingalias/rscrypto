@@ -61,7 +61,7 @@ const fn equal_bit(left: u32, right: u32) -> u32 {
 fn mask_u64(choice: u32) -> u64 {
   // Each caller supplies one bit. Hide that range before widening so LLVM
   // cannot replace word selections with branches on secret sampler state.
-  0u64.wrapping_sub(u64::from(super::poly::opaque_mask(choice)))
+  0u64.wrapping_sub(u64::from(crate::traits::ct::opaque(choice)))
 }
 
 #[inline]

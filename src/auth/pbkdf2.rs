@@ -545,7 +545,7 @@ macro_rules! define_pbkdf2_sha2 {
 
         ct::zeroize(&mut block_out);
 
-        if core::hint::black_box(acc) == 0 {
+        if ct::opaque(acc) == 0 {
           Ok(())
         } else {
           Err(VerificationError::new())

@@ -141,6 +141,258 @@ impl core::ops::Not for CtDecision {
   feature = "x25519",
   feature = "xchacha20poly1305"
 ))]
+mod barrier {
+  /// A machine word that [`opaque`] can hold in a register.
+  pub(crate) trait Word: Copy + core::ops::BitAnd<Output = Self> + core::ops::BitXor<Output = Self> {
+    /// See [`opaque`].
+    fn opaque(self) -> Self;
+  }
+
+  /// Hold `$value` in one register through an empty `asm!`. A target without stable `asm!` uses
+  /// `black_box`, and Miri, which runs no `asm!`, passes the value through.
+  macro_rules! register_barrier {
+    ($value:expr, $x86_class:ident $x86:literal, $aarch64:literal) => {
+      cfg_select! {
+        miri => $value,
+        not(any(
+          target_arch = "x86_64",
+          target_arch = "aarch64",
+          target_arch = "arm",
+          target_arch = "riscv32",
+          target_arch = "riscv64",
+          target_arch = "powerpc64",
+          target_arch = "s390x"
+        )) => core::hint::black_box($value),
+        _ => {{
+          let mut value = $value;
+          // SAFETY: the assembly is a comment that names one register. It leaves the register and the
+          // flags unchanged, touches no memory or stack, and needs no CPU extension.
+          unsafe {
+            cfg_select! {
+              target_arch = "x86_64" => {
+                core::arch::asm!($x86, inout($x86_class) value, options(pure, nomem, nostack, preserves_flags))
+              }
+              target_arch = "aarch64" => {
+                core::arch::asm!($aarch64, inout(reg) value, options(pure, nomem, nostack, preserves_flags))
+              }
+              _ => core::arch::asm!("/* {0} */", inout(reg) value, options(pure, nomem, nostack, preserves_flags)),
+            }
+          }
+          value
+        }}
+      }
+    };
+  }
+
+  impl Word for u8 {
+    #[inline(always)]
+    fn opaque(self) -> Self {
+      register_barrier!(self, reg_byte "/* {0} */", "/* {0:w} */")
+    }
+  }
+
+  impl Word for u32 {
+    #[inline(always)]
+    fn opaque(self) -> Self {
+      register_barrier!(self, reg "/* {0:e} */", "/* {0:w} */")
+    }
+  }
+
+  impl Word for u64 {
+    #[inline(always)]
+    fn opaque(self) -> Self {
+      cfg_select! {
+        all(any(target_arch = "arm", target_arch = "riscv32"), not(miri)) => {{
+          // A 32-bit register holds each half.
+          let [b0, b1, b2, b3, b4, b5, b6, b7] = self.to_le_bytes();
+          let low = u32::from_le_bytes([b0, b1, b2, b3]).opaque();
+          let high = u32::from_le_bytes([b4, b5, b6, b7]).opaque();
+          u64::from(low) | (u64::from(high) << 32)
+        }}
+        _ => register_barrier!(self, reg "/* {0} */", "/* {0} */"),
+      }
+    }
+  }
+
+  impl Word for usize {
+    #[inline(always)]
+    fn opaque(self) -> Self {
+      register_barrier!(self, reg "/* {0} */", "/* {0} */")
+    }
+  }
+
+  /// Return `value` unchanged, but opaque to the optimizer.
+  ///
+  /// An empty `asm!` holds the value in a register, so LLVM cannot relate the output to the input. A
+  /// mask that passes through it stays bitwise arithmetic: LLVM cannot turn it into a branch, a
+  /// conditional load, or an early exit, and the value does not pass through memory as it does with
+  /// `black_box`. WASM has no stable `asm!` and uses `black_box`, which stores the value in linear
+  /// memory (owner decision, 2026-12-02). Miri passes the value through. Source shape is not a
+  /// constant-time guarantee: `ct.toml` owns each claim and its binary evidence.
+  #[inline(always)]
+  pub(crate) fn opaque<T: Word>(value: T) -> T {
+    value.opaque()
+  }
+
+  /// Return `right` when `mask` is all ones and `left` when it is zero.
+  #[cfg(any(
+    feature = "ecdsa-p256",
+    feature = "ecdsa-p384",
+    all(
+      feature = "p256-ecdh",
+      any(
+        test,
+        feature = "portable-only",
+        miri,
+        not(any(
+          all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
+          all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))
+        ))
+      )
+    ),
+    feature = "ml-dsa",
+    feature = "ml-kem",
+    feature = "rsa"
+  ))]
+  #[inline(always)]
+  pub(crate) fn select_word<T: Word>(left: T, right: T, mask: T) -> T {
+    left ^ (opaque(mask) & (left ^ right))
+  }
+
+  /// Return `right` when `mask` is all ones and `left` when it is zero, word by word.
+  #[cfg(any(
+    feature = "ecdsa-p256",
+    feature = "ecdsa-p384",
+    feature = "p256-ecdh",
+    feature = "p384-ecdh",
+    feature = "ed25519",
+    all(
+      feature = "x25519",
+      any(
+        test,
+        miri,
+        not(any(
+          all(
+            target_arch = "aarch64",
+            any(target_os = "macos", target_os = "linux"),
+            not(feature = "portable-only")
+          ),
+          all(
+            target_arch = "x86_64",
+            any(target_os = "linux", target_os = "windows"),
+            not(feature = "portable-only")
+          )
+        ))
+      )
+    )
+  ))]
+  #[inline(always)]
+  pub(crate) fn select<T: Word, const N: usize>(left: [T; N], right: [T; N], mask: T) -> [T; N] {
+    let mask = opaque(mask);
+    core::array::from_fn(|i| left[i] ^ (mask & (left[i] ^ right[i])))
+  }
+}
+#[cfg(any(
+  test,
+  feature = "aegis256",
+  feature = "aes-gcm",
+  feature = "aes-gcm-siv",
+  feature = "aes-siv",
+  feature = "argon2",
+  feature = "ascon-aead",
+  feature = "blake3",
+  feature = "chacha20poly1305",
+  feature = "ecdsa-p256",
+  feature = "ecdsa-p384",
+  feature = "ed25519",
+  feature = "hmac",
+  feature = "hmac-sha3",
+  feature = "kmac",
+  feature = "ml-dsa",
+  feature = "ml-kem",
+  feature = "p256-ecdh",
+  feature = "p384-ecdh",
+  feature = "poly1305",
+  feature = "rsa",
+  feature = "scrypt",
+  feature = "x25519",
+  feature = "xchacha20poly1305"
+))]
+pub(crate) use barrier::opaque;
+#[cfg(any(
+  feature = "ecdsa-p256",
+  feature = "ecdsa-p384",
+  feature = "p256-ecdh",
+  feature = "p384-ecdh",
+  feature = "ed25519",
+  all(
+    feature = "x25519",
+    any(
+      test,
+      miri,
+      not(any(
+        all(
+          target_arch = "aarch64",
+          any(target_os = "macos", target_os = "linux"),
+          not(feature = "portable-only")
+        ),
+        all(
+          target_arch = "x86_64",
+          any(target_os = "linux", target_os = "windows"),
+          not(feature = "portable-only")
+        )
+      ))
+    )
+  )
+))]
+pub(crate) use barrier::select;
+#[cfg(any(
+  feature = "ecdsa-p256",
+  feature = "ecdsa-p384",
+  all(
+    feature = "p256-ecdh",
+    any(
+      test,
+      feature = "portable-only",
+      miri,
+      not(any(
+        all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
+        all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))
+      ))
+    )
+  ),
+  feature = "ml-dsa",
+  feature = "ml-kem",
+  feature = "rsa"
+))]
+pub(crate) use barrier::select_word;
+
+#[cfg(any(
+  test,
+  feature = "aegis256",
+  feature = "aes-gcm",
+  feature = "aes-gcm-siv",
+  feature = "aes-siv",
+  feature = "argon2",
+  feature = "ascon-aead",
+  feature = "blake3",
+  feature = "chacha20poly1305",
+  feature = "ecdsa-p256",
+  feature = "ecdsa-p384",
+  feature = "ed25519",
+  feature = "hmac",
+  feature = "hmac-sha3",
+  feature = "kmac",
+  feature = "ml-dsa",
+  feature = "ml-kem",
+  feature = "p256-ecdh",
+  feature = "p384-ecdh",
+  feature = "poly1305",
+  feature = "rsa",
+  feature = "scrypt",
+  feature = "x25519",
+  feature = "xchacha20poly1305"
+))]
 #[inline(always)]
 fn byte_difference(left: &[u8], right: &[u8]) -> u64 {
   let mut difference = 0u64;
@@ -191,9 +443,9 @@ fn byte_difference(left: &[u8], right: &[u8]) -> u64 {
 #[inline(always)]
 pub(crate) fn fixed_eq<const N: usize>(left: &[u8; N], right: &[u8; N]) -> CtDecision {
   // SECURITY: Keep the accumulated word opaque before declassification. LLVM can otherwise fold
-  // equality into target-specific vector reductions; exact binary evidence still owns the
-  // constant-time claim.
-  CtDecision::from_difference(core::hint::black_box(byte_difference(left, right)))
+  // equality into target-specific vector reductions or an early exit; exact binary evidence still
+  // owns the constant-time claim.
+  CtDecision::from_difference(opaque(byte_difference(left, right)))
 }
 
 /// Compare two byte slices whose lengths are public protocol inputs.
@@ -214,7 +466,9 @@ pub(crate) fn public_len_eq(left: &[u8], right: &[u8]) -> CtDecision {
   if left.len() != right.len() {
     return CtDecision::from_difference(1);
   }
-  CtDecision::from_difference(byte_difference(left, right))
+  // SECURITY: as in `fixed_eq`. Without the barrier, LLVM lowered ML-KEM's `into_mask() == 0xff`
+  // to an early-exit word compare on x86-64 and RISC-V.
+  CtDecision::from_difference(opaque(byte_difference(left, right)))
 }
 
 /// Volatile-zero a byte slice without emitting a compiler fence.

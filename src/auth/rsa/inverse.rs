@@ -411,7 +411,7 @@ fn private_i31_ct_mul_u64_low(lhs: u64, rhs: u64) -> u64 {
     // Keep LLVM from recognizing this fixed-work product and lowering it back
     // to a target multiply. The CT artifact gate independently rejects scalar
     // multiply in RV32 evidence closures.
-    let selected_bit = core::hint::black_box(multiplier & 1);
+    let selected_bit = ct::opaque(multiplier & 1);
     product = product.wrapping_add(multiplicand & 0u64.wrapping_sub(selected_bit));
     multiplicand <<= 1;
     multiplier >>= 1;
@@ -426,7 +426,7 @@ fn private_i31_ct_mul_u32_low(lhs: u32, rhs: u32) -> u32 {
   let mut multiplicand = lhs;
   let mut multiplier = rhs;
   for _ in 0..u32::BITS {
-    let selected_bit = core::hint::black_box(multiplier & 1);
+    let selected_bit = ct::opaque(multiplier & 1);
     product = product.wrapping_add(multiplicand & 0u32.wrapping_sub(selected_bit));
     multiplicand <<= 1;
     multiplier >>= 1;
@@ -445,7 +445,7 @@ fn private_i31_mul_u64_low_riscv64(lhs: u64, rhs: u64) -> u64 {
   const HIGH_BIT: u64 = 1 << 63;
   let lhs_padding = (lhs >> 63) ^ 1;
   let rhs_padding = (rhs >> 63) ^ 1;
-  let product = core::hint::black_box(lhs | HIGH_BIT).wrapping_mul(core::hint::black_box(rhs | HIGH_BIT));
+  let product = ct::opaque(lhs | HIGH_BIT).wrapping_mul(ct::opaque(rhs | HIGH_BIT));
   product ^ ((((lhs_padding & rhs) ^ (rhs_padding & lhs)) & 1) << 63)
 }
 

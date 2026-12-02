@@ -924,7 +924,7 @@ fn private_select_window_power_portable(out: &mut [u64], table: &[u64], start: u
   for index in 0..entry_count {
     let entry_start = usize::from(index).strict_mul(limbs);
     let entry = &table[entry_start.strict_add(start)..entry_start.strict_add(limbs)];
-    let mask = core::hint::black_box(private_choice_eq_mask_u8(window, index));
+    let mask = ct::opaque(private_choice_eq_mask_u8(window, index));
     for (dst, limb) in out.iter_mut().zip(entry) {
       // SAFETY: Volatile table read is used as a compiler barrier because:
       // 1. `limb` is a valid shared reference to one fixed-window table limb.

@@ -528,8 +528,8 @@ where
     let before_separator = seen_separator ^ 1;
     // SECURITY: Keep the octet classes opaque so LLVM cannot branch on the
     // decoded data block, as it did for the PKCS#1 v1.5 separator scan on RISC-V.
-    let is_zero = core::hint::black_box(u8::from(byte == 0));
-    let is_one = core::hint::black_box(u8::from(byte == 1));
+    let is_zero = ct::opaque(u8::from(byte == 0));
+    let is_one = ct::opaque(u8::from(byte == 1));
     let separator_at_index = before_separator & is_one;
     let invalid_before_separator = before_separator & ((is_zero | is_one) ^ 1);
     bad |= invalid_before_separator;

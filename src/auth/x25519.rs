@@ -411,7 +411,7 @@ fn is_all_zero(bytes: &[u8; POINT_LENGTH]) -> bool {
   for &byte in bytes {
     acc |= byte;
   }
-  core::hint::black_box(acc) == 0
+  ct::opaque(acc) == 0
 }
 
 #[cfg(test)]

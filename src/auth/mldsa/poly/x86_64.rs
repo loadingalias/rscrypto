@@ -520,7 +520,7 @@ pub(in crate::auth::mldsa) unsafe fn challenge_first_candidate(
   let first = _mm_cvtsi128_si32(_mm_minpos_epu16(first)).cast_unsigned() & 0xffff;
   // An eligible packed value is at most 220 << 8 | 255, so 0xffff means none.
   let none = (first ^ 0xffff).wrapping_sub(1) >> 31;
-  first | super::opaque_mask(0u32.wrapping_sub(none))
+  first | crate::traits::ct::opaque(0u32.wrapping_sub(none))
 }
 
 /// Write `sign` at coefficient `j` and return the coefficient it replaces.

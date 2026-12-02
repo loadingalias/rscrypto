@@ -20,6 +20,8 @@
 
 use core::fmt;
 
+use crate::traits::ct;
+
 const FIELD_LIMBS: usize = 5;
 
 const RADIX_BITS: u32 = 51;
@@ -198,23 +200,13 @@ impl FieldElement {
     // add chains, then conditional subtraction of the modulus.
     let reduced = carry_propagate(carry_propagate(self.0));
     let candidate = subtract_modulus(reduced);
-    let use_candidate = u64::MAX.wrapping_mul(u64::from(candidate.1));
-    // SECURITY: LLVM otherwise lowers this secret reduction mask to branches
-    // on RISC-V and IBM Z. Keep the mask opaque; target-specific binary CT
-    // evidence is still required because `black_box` is not a CT guarantee.
-    #[cfg(any(target_arch = "riscv32", target_arch = "riscv64", target_arch = "s390x"))]
-    let use_candidate = core::hint::black_box(use_candidate);
-    let keep_reduced = !use_candidate;
-    let [r0, r1, r2, r3, r4] = reduced;
-    let [c0, c1, c2, c3, c4] = candidate.0;
-
-    Self([
-      (c0 & use_candidate) | (r0 & keep_reduced),
-      (c1 & use_candidate) | (r1 & keep_reduced),
-      (c2 & use_candidate) | (r2 & keep_reduced),
-      (c3 & use_candidate) | (r3 & keep_reduced),
-      (c4 & use_candidate) | (r4 & keep_reduced),
-    ])
+    // SECURITY: LLVM lowered this secret reduction mask to branches on RISC-V and IBM Z before it
+    // went through `ct::select`.
+    Self(ct::select(
+      reduced,
+      candidate.0,
+      u64::MAX.wrapping_mul(u64::from(candidate.1)),
+    ))
   }
 
   /// Decode a canonical 32-byte field element.

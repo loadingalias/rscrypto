@@ -112,13 +112,9 @@ pub(super) fn absorb_block(acc: [u64; 3], m0: u64, m1: u64, hibit: u64, r0: u64,
   // 5·(top >> 2) < 2^63.6.
   let fold = (top >> 2).wrapping_add(top & !3);
   let (v0, carry0) = a0.overflowing_add(m0);
-  let (v1, carry1) = a1.overflowing_add(m1);
-  let (v1, carry2) = v1.overflowing_add(u64::from(carry0));
-  // At most one of the two carries out of the middle word is set, so v2 <= 3 + 1 + 1.
-  let v2 = (top & 3)
-    .wrapping_add(hibit)
-    .wrapping_add(u64::from(carry1))
-    .wrapping_add(u64::from(carry2));
+  let (v1, carry1) = a1.carrying_add(m1, carry0);
+  // v2 <= 3 + 1 + 1.
+  let v2 = (top & 3).wrapping_add(hibit).wrapping_add(u64::from(carry1));
   let (t0, carry3) = v0.overflowing_add(fold);
   let (t1, carry4) = v1.overflowing_add(u64::from(carry3));
   // t2 <= 6.
@@ -170,13 +166,9 @@ pub(super) fn times(x: [u64; 3], y: radix26::Limbs) -> [u64; 3] {
 #[inline(always)]
 pub(super) fn sum(x: [u64; 3], y: [u64; 3]) -> [u64; 3] {
   let (s0, carry0) = x[0].overflowing_add(y[0]);
-  let (s1, carry1) = x[1].overflowing_add(y[1]);
-  let (s1, carry2) = s1.overflowing_add(u64::from(carry0));
-  // Top words <= 4 each and at most one carry: the top stays below 10.
-  let s2 = x[2]
-    .wrapping_add(y[2])
-    .wrapping_add(u64::from(carry1))
-    .wrapping_add(u64::from(carry2));
+  let (s1, carry1) = x[1].carrying_add(y[1], carry0);
+  // Top words <= 4 each and one carry: the top stays below 10.
+  let s2 = x[2].wrapping_add(y[2]).wrapping_add(u64::from(carry1));
   normalize([s0, s1, s2])
 }
 

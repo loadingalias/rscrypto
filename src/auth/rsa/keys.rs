@@ -1314,7 +1314,7 @@ fn keygen_invert_public_exponent(lambda: &mut [u64]) {
 #[cfg(feature = "os-entropy")]
 fn keygen_ct_mask(choice: u64) -> u64 {
   // SECURITY: An opaque mask keeps LLVM from turning a secret selection into a branch.
-  core::hint::black_box(0u64.wrapping_sub(choice & 1))
+  ct::opaque(0u64.wrapping_sub(choice & 1))
 }
 
 /// Swap `left` and `right` when `choice` is 1.

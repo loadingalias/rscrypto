@@ -207,7 +207,7 @@ pub(super) fn decode_pkcs1v15_implicit_rejection(
     let before_separator = seen_separator ^ 1;
     // SECURITY: RISC-V LLVM lowered `before_separator & (byte == 0)` to a
     // branch on the plaintext octet. Keep the comparison result opaque.
-    let is_zero = core::hint::black_box(u8::from(byte == 0));
+    let is_zero = ct::opaque(u8::from(byte == 0));
     let separator_at_index = before_separator & is_zero;
     separator = ct_select_usize(separator, index, separator_at_index);
     seen_separator |= separator_at_index;
@@ -225,7 +225,7 @@ pub(super) fn decode_pkcs1v15_implicit_rejection(
 
   // SECURITY: Keep the decision opaque so LLVM cannot unswitch these loops or
   // lower the selection to branches on the padding result.
-  let use_alternative = core::hint::black_box(0u8.wrapping_sub(bad & 1));
+  let use_alternative = ct::opaque(0u8.wrapping_sub(bad & 1));
   for (chosen, &byte) in alternative.iter_mut().zip(encoded) {
     *chosen = byte ^ (use_alternative & (byte ^ *chosen));
   }
@@ -241,7 +241,7 @@ pub(super) fn decode_pkcs1v15_implicit_rejection(
   let mut bit = 0u32;
   while (1usize << bit) <= max_len {
     let step = 1usize << bit;
-    let take = core::hint::black_box(0u8.wrapping_sub(((shift >> bit) & 1).to_le_bytes()[0]));
+    let take = ct::opaque(0u8.wrapping_sub(((shift >> bit) & 1).to_le_bytes()[0]));
     for index in 0..max_len {
       let source = match index.checked_add(step) {
         Some(source) if source < max_len => window[source],

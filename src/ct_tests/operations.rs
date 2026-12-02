@@ -823,6 +823,34 @@ kem_ct_harness!(
   MlKem1024Ciphertext,
   MlKemError
 );
+macro_rules! kem_key_pair_ct_harness {
+  ($($entry:ident: $decapsulation_key:ty;)+) => {$(
+    /// Import an expanded-form PKCS #8 decapsulation key through the constant-time C ABI harness.
+    /// Its pairwise consistency check compares two shared secrets, and no other root reaches it.
+    ///
+    /// # Safety
+    ///
+    /// `der` must be valid for reads of `<$decapsulation_key>::PKCS8_DER_LENGTH` initialized bytes
+    /// for the duration of the call.
+    #[unsafe(no_mangle)]
+    pub(crate) unsafe extern "C" fn $entry(der: *const u8) -> u8 {
+      // SAFETY: Copies the PKCS #8 key from FFI memory because:
+      // 1. `read_array` rejects a null pointer before reading.
+      // 2. The function contract requires exactly `<$decapsulation_key>::PKCS8_DER_LENGTH` readable
+      //    bytes.
+      // 3. The returned array is owned by this harness function before use.
+      let Some(der) = (unsafe { read_array::<{ <$decapsulation_key>::PKCS8_DER_LENGTH }>(der) }) else {
+        return STATUS_ERR;
+      };
+      if <$decapsulation_key>::from_pkcs8_der(&der).is_ok() { STATUS_OK } else { STATUS_ERR }
+    }
+  )+};
+}
+kem_key_pair_ct_harness! {
+  ct_entry_mlkem512_check_key_pair: MlKem512DecapsulationKey;
+  ct_entry_mlkem768_check_key_pair: MlKem768DecapsulationKey;
+  ct_entry_mlkem1024_check_key_pair: MlKem1024DecapsulationKey;
+}
 kem_ct_harness!(
   ct_entry_xwing_keygen,
   ct_entry_xwing_encapsulate,

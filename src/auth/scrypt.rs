@@ -959,11 +959,7 @@ fn scrypt_verify(
   ct::zeroize(&mut actual);
 
   let success = !hash_failed & bytes_match.declassify();
-  if core::hint::black_box(success) {
-    Ok(())
-  } else {
-    Err(VerificationError::new())
-  }
+  if success { Ok(()) } else { Err(VerificationError::new()) }
 }
 
 // ─── Public API ─────────────────────────────────────────────────────────────
@@ -1211,7 +1207,7 @@ impl ScryptPassword {
     )
     .map_err(|_| VerificationError::new())?;
     let verified = ct::fixed_eq(actual.as_array(), &approved.expected);
-    if !core::hint::black_box(verified.declassify()) {
+    if !verified.declassify() {
       return Err(VerificationError::new());
     }
     if approved.params == self.generation && approved.salt_len as usize == PASSWORD_SALT_LEN {

@@ -1586,12 +1586,9 @@ impl fmt::Debug for EcdsaP384Signature {
 
 #[inline(always)]
 fn mask_nonzero_u64(value: u64) -> u64 {
-  let mask = 0u64.wrapping_sub((value | value.wrapping_neg()) >> 63);
-  #[cfg(target_arch = "s390x")]
   // SECURITY: IBM Z codegen otherwise short-circuits combinations of carry,
   // zero, and infinity masks before they reach the opaque arithmetic selectors.
-  let mask = core::hint::black_box(mask);
-  mask
+  ct::opaque(0u64.wrapping_sub((value | value.wrapping_neg()) >> 63))
 }
 
 #[inline(always)]
@@ -1640,7 +1637,7 @@ fn ct_mul_u64_wide(lhs: u64, rhs: u64) -> (u64, u64) {
     //
     // Keep LLVM from recognizing the radix-16 product and lowering it back to a target multiply.
     // The CT artifact gate independently rejects scalar multiply in RV32 and IBM Z ECDSA closures.
-    let digit = core::hint::black_box(multiplier & 0xf);
+    let digit = ct::opaque(multiplier & 0xf);
     for bit in 0..4 {
       let mask = 0u64.wrapping_sub((digit >> bit) & 1);
       let (next_lo, carry) = adc_limb(product_lo, multiplicand_lo & mask, 0);
@@ -1669,8 +1666,8 @@ fn ct_mul_u64_wide_riscv64(lhs: u64, rhs: u64) -> (u64, u64) {
   // All ones when normalization added 2^63 to the operand.
   let lhs_padding = 0u64.wrapping_sub((lhs >> 63) ^ 1);
   let rhs_padding = 0u64.wrapping_sub((rhs >> 63) ^ 1);
-  let lhs_normalized = core::hint::black_box(lhs | HIGH_BIT);
-  let rhs_normalized = core::hint::black_box(rhs | HIGH_BIT);
+  let lhs_normalized = ct::opaque(lhs | HIGH_BIT);
+  let rhs_normalized = ct::opaque(rhs | HIGH_BIT);
   let (low, high) = split_u128(u128::from(lhs_normalized).strict_mul(u128::from(rhs_normalized)));
 
   // (lhs + 2^63·a)(rhs + 2^63·b) = lhs·rhs + 2^63·(a·rhs + b·lhs) + 2^126·a·b, where `a` and `b`
@@ -1981,22 +1978,7 @@ impl<const L: usize> Uint<L> {
   }
 
   fn select(lhs: Self, rhs: Self, mask: u64) -> Self {
-    #[cfg(any(
-      target_arch = "riscv32",
-      target_arch = "riscv64",
-      target_arch = "s390x",
-      all(target_arch = "x86_64", target_os = "windows")
-    ))]
-    // SECURITY: Keep the mask opaque on the tested RISC-V, IBM Z, and Windows
-    // compilers, which otherwise lower masked selection to secret-dependent
-    // branches. This barrier still requires target-specific binary and timing
-    // evidence.
-    let mask = core::hint::black_box(mask);
-    let mut out = [0u64; L];
-    for ((dst, &left), &right) in out.iter_mut().zip(lhs.0.iter()).zip(rhs.0.iter()) {
-      *dst = left ^ (mask & (left ^ right));
-    }
-    Self(out)
+    Self(ct::select(lhs.0, rhs.0, mask))
   }
 
   fn inv_mod_vartime(&self, modulus: Self) -> Self {
@@ -2340,13 +2322,9 @@ impl<const L: usize> Jacobian<L> {
   }
 
   fn select(lhs: Self, rhs: Self, mask: u64) -> Self {
-    #[cfg(target_arch = "aarch64")]
-    // SECURITY: Keep LLVM from replacing masked point selection with branches
-    // on secret comb digits or the accumulator's infinity state.
-    let mask = core::hint::black_box(mask);
     let lhs_infinity = 0u64.wrapping_sub(u64::from(lhs.infinity));
     let rhs_infinity = 0u64.wrapping_sub(u64::from(rhs.infinity));
-    let selected_infinity = lhs_infinity ^ (mask & (lhs_infinity ^ rhs_infinity));
+    let selected_infinity = ct::select_word(lhs_infinity, rhs_infinity, mask);
     Self {
       x: FieldElement::select(lhs.x, rhs.x, mask),
       y: FieldElement::select(lhs.y, rhs.y, mask),
@@ -3460,11 +3438,6 @@ fn select_signing_generator_affine_ct<const L: usize>(curve: &Curve<L>, digit: u
     .enumerate()
   {
     let mask = mask_eq_usize(digit, index);
-    #[cfg(target_arch = "riscv64")]
-    // SECURITY: LLVM 23 otherwise branches on the secret digit and loads only
-    // the matching table entry. Keep the mask opaque so every entry is read.
-    // Target-specific generated-code and native timing evidence remain required.
-    let mask = core::hint::black_box(mask);
     x = Uint::select(x, Uint(candidate_x.0), mask);
     y = Uint::select(y, Uint(candidate_y.0), mask);
   }

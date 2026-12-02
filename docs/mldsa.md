@@ -333,8 +333,8 @@ All paths use the same canonical coefficients and generated roots.
 - IBM Z and POWER share one four-lane transform schedule.
   The widening products and masked reductions use original register-only assembly.
   This prevents compiler scalarization and reduction branches that depend on coefficients.
-- Register barriers protect scalar reduction and selection on IBM Z and RISC-V,
-  also with `portable-only`.
+- The register barrier `ct::opaque` protects scalar reduction and selection on every target,
+  also with `portable-only`. WASM uses `black_box`.
 - Without `portable-only`, public matrix expansion groups four SHAKE128 streams on capable Linux
   x86-64. ML-DSA-65 groups three on Linux AArch64 with SHA-3 instructions. Those paths use four or
   three public polynomial buffers. macOS AArch64 and the remaining supported native configurations

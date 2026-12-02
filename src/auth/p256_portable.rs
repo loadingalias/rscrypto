@@ -18,15 +18,6 @@ use super::ecdsa_generator_tables::{
 #[cfg(feature = "p256-ecdh")]
 use core::cmp::Ordering;
 
-#[cfg(any(
-  all(test, feature = "p256-ecdh"),
-  feature = "portable-only",
-  miri,
-  not(any(
-    all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
-    all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))
-  ))
-))]
 use crate::traits::ct;
 
 #[cfg(feature = "p256-ecdh")]
@@ -227,19 +218,11 @@ impl Uint {
   fn zero_mask(self) -> u64 {
     // SECURITY: IBM Z LLVM folded `infinity | zero_mask(y)` into a branch on a
     // secret coordinate. Return the mask opaque, as `select` receives it.
-    opaque_mask(mask_zero(self.0.into_iter().fold(0u64, |acc, limb| acc | limb)))
+    ct::opaque(mask_zero(self.0.into_iter().fold(0u64, |acc, limb| acc | limb)))
   }
 
   fn select(left: Self, right: Self, mask: u64) -> Self {
-    // SECURITY: Keep the mask opaque so the tested LLVM builds retain bitwise
-    // selection instead of branching on a secret digit. Binary CT evidence is
-    // still required; black_box is not a language-level constant-time guarantee.
-    let mask = opaque_mask(mask);
-    let mut out = [0u64; 4];
-    for ((dst, left), right) in out.iter_mut().zip(left.0).zip(right.0) {
-      *dst = left ^ (mask & (left ^ right));
-    }
-    Self(out)
+    Self(ct::select(left.0, right.0, mask))
   }
 
   #[cfg(any(
@@ -296,7 +279,7 @@ impl Scalar {
       value = value.strict_add(carry);
       // SECURITY: IBM Z LLVM lowered the digit correction to a branch on the
       // secret window value. Keep the borrow bit opaque so it stays arithmetic.
-      let negative = core::hint::black_box(16u32.wrapping_sub(value) >> 31);
+      let negative = ct::opaque(16u32.wrapping_sub(value) >> 31);
       *digit = value.wrapping_sub(negative << 5).to_le_bytes()[0];
       carry = negative;
     }
@@ -547,7 +530,7 @@ impl Affine {
           let candidate_y = table_y[index];
           // SECURITY: Keep the equality mask opaque so LLVM retains the full
           // table scan instead of loading from a secret-derived address.
-          let mask = core::hint::black_box(mask_equal_usize(digit, index));
+          let mask = ct::opaque(mask_equal_usize(digit, index));
           x[0] |= candidate_x.0[0] & mask;
           x[1] |= candidate_x.0[1] & mask;
           x[2] |= candidate_x.0[2] & mask;
@@ -632,15 +615,13 @@ impl Projective {
   }
 
   fn select(left: Self, right: Self, mask: u64) -> Self {
-    // SECURITY: RISC-V LLVM lowered the masked infinity word to a branch on the
-    // secret window digit in `select_signed`. Keep the mask opaque, as in
-    // `Uint::select`.
-    let mask = opaque_mask(mask);
     Self {
       x: FieldElement::select(left.x, right.x, mask),
       y: FieldElement::select(left.y, right.y, mask),
       z: FieldElement::select(left.z, right.z, mask),
-      infinity_mask: left.infinity_mask ^ (mask & (left.infinity_mask ^ right.infinity_mask)),
+      // SECURITY: RISC-V LLVM lowered this masked word to a branch on the secret window digit in
+      // `select_signed` before it went through `ct::select_word`.
+      infinity_mask: ct::select_word(left.infinity_mask, right.infinity_mask, mask),
     }
   }
 
@@ -1130,23 +1111,6 @@ pub(super) fn agree(bytes: &[u8; FIELD_BYTES], public: PublicPoint) -> [u8; FIEL
   shared
 }
 
-/// Hide a secret selection mask from LLVM on the targets where it otherwise
-/// lowers masked selection to branches.
-///
-/// `black_box` is not a language-level constant-time guarantee; binary CT
-/// evidence for each target is still required.
-#[inline(always)]
-fn opaque_mask(mask: u64) -> u64 {
-  #[cfg(any(
-    target_arch = "riscv32",
-    target_arch = "riscv64",
-    target_arch = "s390x",
-    target_arch = "x86_64"
-  ))]
-  let mask = core::hint::black_box(mask);
-  mask
-}
-
 include!("nist_limbs.rs");
 
 #[inline(always)]
@@ -1175,7 +1139,7 @@ fn ct_mul_u64_wide(left: u64, right: u64) -> (u64, u64) {
     // These targets lower ordinary wide multiplication through instructions or
     // helpers whose latency is operand-dependent. Keep the radix-16 authority
     // fixed-work and prevent LLVM from recognizing it as an ordinary product.
-    let digit = core::hint::black_box(multiplier & 0xf);
+    let digit = ct::opaque(multiplier & 0xf);
     for bit in 0..4 {
       let mask = 0u64.wrapping_sub((digit >> bit) & 1);
       let (next_low, carry) = adc_limb(product_low, multiplicand_low & mask, 0);
@@ -1206,7 +1170,7 @@ impl Riscv64MulLimb {
     const HIGH_BIT: u64 = 1 << 63;
     let padding_mask = 0u64.wrapping_sub((value >> 63) ^ 1);
     Self {
-      normalized: core::hint::black_box(value | HIGH_BIT),
+      normalized: ct::opaque(value | HIGH_BIT),
       padding_mask,
       shift_low: value << 63,
       shift_high: value >> 1,
