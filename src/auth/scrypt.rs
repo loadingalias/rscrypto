@@ -299,13 +299,16 @@ impl KernelId {
   }
 }
 
-/// All compiled-in kernels, in preference order.
-#[cfg(all(target_arch = "x86_64", not(miri), not(feature = "portable-only")))]
-pub const ALL_KERNELS: &[KernelId] = &[KernelId::X86Sse2, KernelId::Portable];
-
-/// All compiled-in kernels, in preference order.
-#[cfg(not(all(target_arch = "x86_64", not(miri), not(feature = "portable-only"))))]
-pub const ALL_KERNELS: &[KernelId] = &[KernelId::Portable];
+cfg_select! {
+  all(target_arch = "x86_64", not(miri), not(feature = "portable-only")) => {
+    /// All compiled-in kernels, in preference order.
+    pub const ALL_KERNELS: &[KernelId] = &[KernelId::X86Sse2, KernelId::Portable];
+  }
+  _ => {
+    /// All compiled-in kernels, in preference order.
+    pub const ALL_KERNELS: &[KernelId] = &[KernelId::Portable];
+  }
+}
 
 /// Capabilities required for `kernel`.
 #[must_use]
@@ -320,13 +323,9 @@ pub const fn required_caps(kernel: KernelId) -> crate::platform::Caps {
 /// Runtime dispatch for the active scrypt BlockMix backend.
 #[inline]
 fn active_kernel() -> KernelId {
-  #[cfg(all(target_arch = "x86_64", not(miri), not(feature = "portable-only")))]
-  {
-    KernelId::X86Sse2
-  }
-  #[cfg(not(all(target_arch = "x86_64", not(miri), not(feature = "portable-only"))))]
-  {
-    KernelId::Portable
+  cfg_select! {
+    all(target_arch = "x86_64", not(miri), not(feature = "portable-only")) => KernelId::X86Sse2,
+    _ => KernelId::Portable,
   }
 }
 
