@@ -563,21 +563,15 @@ mod tests {
 
     let input = data(INTERNAL_BUFFER_SIZE * 4 + 64);
     let secret = custom_default_secret(42);
-    #[cfg(target_arch = "x86_64")]
-    let kernels = &[Xxh3KernelId::Avx2, Xxh3KernelId::Avx512][..];
-    #[cfg(target_arch = "aarch64")]
-    let kernels = &[Xxh3KernelId::Neon][..];
-    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
-    let kernels = &[Xxh3KernelId::Vsx][..];
-    #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
-    let kernels = &[Xxh3KernelId::Vector][..];
-    #[cfg(not(any(
-      target_arch = "x86_64",
-      target_arch = "aarch64",
-      all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"),
-      all(target_arch = "s390x", not(feature = "portable-only"))
-    )))]
-    let kernels = &[][..];
+    let kernels = cfg_select! {
+      target_arch = "x86_64" => &[Xxh3KernelId::Avx2, Xxh3KernelId::Avx512][..],
+      target_arch = "aarch64" => &[Xxh3KernelId::Neon][..],
+      all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little") => {
+        &[Xxh3KernelId::Vsx][..]
+      }
+      all(target_arch = "s390x", not(feature = "portable-only")) => &[Xxh3KernelId::Vector][..],
+      _ => &[][..],
+    };
 
     let caps = crate::platform::caps();
     for &kernel in kernels {
@@ -654,21 +648,15 @@ mod tests {
     use super::super::kernels::Xxh3KernelId;
     use super::super::kernels::{hash64_long_fn, hash128_long_fn, required_caps};
 
-    #[cfg(target_arch = "x86_64")]
-    let kernels = &[Xxh3KernelId::Avx2, Xxh3KernelId::Avx512][..];
-    #[cfg(target_arch = "aarch64")]
-    let kernels = &[Xxh3KernelId::Neon][..];
-    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
-    let kernels = &[Xxh3KernelId::Vsx][..];
-    #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
-    let kernels = &[Xxh3KernelId::Vector][..];
-    #[cfg(not(any(
-      target_arch = "x86_64",
-      target_arch = "aarch64",
-      all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"),
-      all(target_arch = "s390x", not(feature = "portable-only"))
-    )))]
-    let kernels = &[][..];
+    let kernels = cfg_select! {
+      target_arch = "x86_64" => &[Xxh3KernelId::Avx2, Xxh3KernelId::Avx512][..],
+      target_arch = "aarch64" => &[Xxh3KernelId::Neon][..],
+      all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little") => {
+        &[Xxh3KernelId::Vsx][..]
+      }
+      all(target_arch = "s390x", not(feature = "portable-only")) => &[Xxh3KernelId::Vector][..],
+      _ => &[][..],
+    };
 
     let input = data(2113);
     let caps = crate::platform::caps();

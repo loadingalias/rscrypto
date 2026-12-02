@@ -241,143 +241,113 @@ pub(crate) fn hash64_with_seed(seed: u64, data: &[u8]) -> u64 {
   hash64_long(seed, data)
 }
 
-#[cfg(all(
-  target_arch = "x86_64",
-  target_feature = "sse2",
-  target_feature = "avx512f",
-  target_feature = "avx2"
-))]
-#[inline(always)]
-fn hash64_long_default(data: &[u8]) -> u64 {
-  if use_zen5_xxh3_64_avx2_short_long(data.len(), crate::platform::caps) {
-    super::x86_64_avx2::xxh3_64_long_default(data)
-  } else {
-    super::x86_64_avx512::xxh3_64_long_default(data)
-  }
-}
-
-#[cfg(all(
-  target_arch = "x86_64",
-  target_feature = "sse2",
-  target_feature = "avx512f",
-  not(target_feature = "avx2")
-))]
-#[inline(always)]
-fn hash64_long_default(data: &[u8]) -> u64 {
-  super::x86_64_avx512::xxh3_64_long_default(data)
-}
-
-#[cfg(all(
-  target_arch = "x86_64",
-  target_feature = "sse2",
-  target_feature = "avx2",
-  not(target_feature = "avx512f")
-))]
-#[inline(always)]
-fn hash64_long_default(data: &[u8]) -> u64 {
-  super::x86_64_avx2::xxh3_64_long_default(data)
-}
-
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-#[inline(always)]
-fn hash64_long_default(data: &[u8]) -> u64 {
-  super::aarch64_neon::xxh3_64_long_default(data)
-}
-
-#[cfg(target_arch = "riscv64")]
-#[inline(always)]
-fn hash64_long_default(data: &[u8]) -> u64 {
-  super::xxh3_64_long_default(data)
-}
-
-#[cfg(not(any(
+cfg_select! {
   all(
     target_arch = "x86_64",
     target_feature = "sse2",
-    any(target_feature = "avx512f", target_feature = "avx2")
-  ),
-  all(target_arch = "aarch64", target_feature = "neon"),
-  target_arch = "riscv64"
-)))]
-#[inline(always)]
-fn hash64_long_default(data: &[u8]) -> u64 {
-  let d = active();
-  (d.long64)(data, 0)
-}
-
-/// Long-path dispatch (>240B).
-///
-/// When target SIMD features are known at compile time (e.g., `-C target-cpu=native`),
-/// calls the SIMD kernel directly — matching xxhash-rust's zero-overhead compile-time
-/// dispatch model. This eliminates the `OnceCache` load + indirect function pointer
-/// call that otherwise dominates at near-boundary sizes (256B).
-///
-/// Falls back to runtime dispatch when features are unknown at compile time,
-/// using the dedicated long-path entry point that skips redundant ≤240B length
-/// checks in the kernel.
-#[cfg(all(
-  target_arch = "x86_64",
-  target_feature = "sse2",
-  target_feature = "avx512f",
-  target_feature = "avx2"
-))]
-#[inline(always)]
-fn hash64_long(seed: u64, data: &[u8]) -> u64 {
-  if use_zen5_xxh3_64_avx2_short_long(data.len(), crate::platform::caps) {
-    super::x86_64_avx2::xxh3_64_long(data, seed)
-  } else {
-    super::x86_64_avx512::xxh3_64_long(data, seed)
+    target_feature = "avx512f",
+    target_feature = "avx2"
+  ) => {
+    #[inline(always)]
+    fn hash64_long_default(data: &[u8]) -> u64 {
+      if use_zen5_xxh3_64_avx2_short_long(data.len(), crate::platform::caps) {
+        super::x86_64_avx2::xxh3_64_long_default(data)
+      } else {
+        super::x86_64_avx512::xxh3_64_long_default(data)
+      }
+    }
+  }
+  all(target_arch = "x86_64", target_feature = "sse2", target_feature = "avx512f") => {
+    #[inline(always)]
+    fn hash64_long_default(data: &[u8]) -> u64 {
+      super::x86_64_avx512::xxh3_64_long_default(data)
+    }
+  }
+  all(target_arch = "x86_64", target_feature = "sse2", target_feature = "avx2") => {
+    #[inline(always)]
+    fn hash64_long_default(data: &[u8]) -> u64 {
+      super::x86_64_avx2::xxh3_64_long_default(data)
+    }
+  }
+  all(target_arch = "aarch64", target_feature = "neon") => {
+    #[inline(always)]
+    fn hash64_long_default(data: &[u8]) -> u64 {
+      super::aarch64_neon::xxh3_64_long_default(data)
+    }
+  }
+  target_arch = "riscv64" => {
+    #[inline(always)]
+    fn hash64_long_default(data: &[u8]) -> u64 {
+      super::xxh3_64_long_default(data)
+    }
+  }
+  _ => {
+    #[inline(always)]
+    fn hash64_long_default(data: &[u8]) -> u64 {
+      let d = active();
+      (d.long64)(data, 0)
+    }
   }
 }
 
-#[cfg(all(
-  target_arch = "x86_64",
-  target_feature = "sse2",
-  target_feature = "avx512f",
-  not(target_feature = "avx2")
-))]
-#[inline(always)]
-fn hash64_long(seed: u64, data: &[u8]) -> u64 {
-  super::x86_64_avx512::xxh3_64_long(data, seed)
-}
-
-#[cfg(all(
-  target_arch = "x86_64",
-  target_feature = "sse2",
-  target_feature = "avx2",
-  not(target_feature = "avx512f")
-))]
-#[inline(always)]
-fn hash64_long(seed: u64, data: &[u8]) -> u64 {
-  super::x86_64_avx2::xxh3_64_long(data, seed)
-}
-
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-#[inline(always)]
-fn hash64_long(seed: u64, data: &[u8]) -> u64 {
-  super::aarch64_neon::xxh3_64_long(data, seed)
-}
-
-// The retired RVV path lost to portable at 256 B–64 KiB on SpacemiT K1.
-// Bypass runtime dispatch on RISC-V.
-#[cfg(target_arch = "riscv64")]
-#[inline(always)]
-fn hash64_long(seed: u64, data: &[u8]) -> u64 {
-  super::xxh3_64_long(data, seed)
-}
-
-#[cfg(not(any(
+// Long-path dispatch (>240B).
+//
+// When target SIMD features are known at compile time (e.g., `-C target-cpu=native`),
+// calls the SIMD kernel directly — matching xxhash-rust's zero-overhead compile-time
+// dispatch model. This eliminates the `OnceCache` load + indirect function pointer
+// call that otherwise dominates at near-boundary sizes (256B).
+//
+// Falls back to runtime dispatch when features are unknown at compile time,
+// using the dedicated long-path entry point that skips redundant ≤240B length
+// checks in the kernel.
+cfg_select! {
   all(
     target_arch = "x86_64",
     target_feature = "sse2",
-    any(target_feature = "avx512f", target_feature = "avx2")
-  ),
-  all(target_arch = "aarch64", target_feature = "neon"),
-  target_arch = "riscv64"
-)))]
-#[inline(always)]
-fn hash64_long(seed: u64, data: &[u8]) -> u64 {
-  hash64_long_runtime(seed, data)
+    target_feature = "avx512f",
+    target_feature = "avx2"
+  ) => {
+    #[inline(always)]
+    fn hash64_long(seed: u64, data: &[u8]) -> u64 {
+      if use_zen5_xxh3_64_avx2_short_long(data.len(), crate::platform::caps) {
+        super::x86_64_avx2::xxh3_64_long(data, seed)
+      } else {
+        super::x86_64_avx512::xxh3_64_long(data, seed)
+      }
+    }
+  }
+  all(target_arch = "x86_64", target_feature = "sse2", target_feature = "avx512f") => {
+    #[inline(always)]
+    fn hash64_long(seed: u64, data: &[u8]) -> u64 {
+      super::x86_64_avx512::xxh3_64_long(data, seed)
+    }
+  }
+  all(target_arch = "x86_64", target_feature = "sse2", target_feature = "avx2") => {
+    #[inline(always)]
+    fn hash64_long(seed: u64, data: &[u8]) -> u64 {
+      super::x86_64_avx2::xxh3_64_long(data, seed)
+    }
+  }
+  all(target_arch = "aarch64", target_feature = "neon") => {
+    #[inline(always)]
+    fn hash64_long(seed: u64, data: &[u8]) -> u64 {
+      super::aarch64_neon::xxh3_64_long(data, seed)
+    }
+  }
+  // The retired RVV path lost to portable at 256 B–64 KiB on SpacemiT K1.
+  // Bypass runtime dispatch on RISC-V.
+  target_arch = "riscv64" => {
+    #[inline(always)]
+    fn hash64_long(seed: u64, data: &[u8]) -> u64 {
+      super::xxh3_64_long(data, seed)
+    }
+  }
+  _ => {
+    #[inline(always)]
+    fn hash64_long(seed: u64, data: &[u8]) -> u64 {
+      hash64_long_runtime(seed, data)
+    }
+  }
 }
 
 #[cfg(not(any(
@@ -428,93 +398,73 @@ pub(crate) fn hash128_with_seed(seed: u64, data: &[u8]) -> u128 {
   hash128_long(seed, data)
 }
 
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2", target_feature = "avx512f"))]
-#[inline(always)]
-fn hash128_long_default(data: &[u8]) -> u128 {
-  super::x86_64_avx512::xxh3_128_long_default(data)
+cfg_select! {
+  all(target_arch = "x86_64", target_feature = "sse2", target_feature = "avx512f") => {
+    #[inline(always)]
+    fn hash128_long_default(data: &[u8]) -> u128 {
+      super::x86_64_avx512::xxh3_128_long_default(data)
+    }
+  }
+  all(target_arch = "x86_64", target_feature = "sse2", target_feature = "avx2") => {
+    #[inline(always)]
+    fn hash128_long_default(data: &[u8]) -> u128 {
+      super::x86_64_avx2::xxh3_128_long_default(data)
+    }
+  }
+  all(target_arch = "aarch64", target_feature = "neon") => {
+    #[inline(always)]
+    fn hash128_long_default(data: &[u8]) -> u128 {
+      super::aarch64_neon::xxh3_128_long_default(data)
+    }
+  }
+  target_arch = "riscv64" => {
+    #[inline(always)]
+    fn hash128_long_default(data: &[u8]) -> u128 {
+      super::xxh3_128_long_default(data)
+    }
+  }
+  _ => {
+    #[inline(always)]
+    fn hash128_long_default(data: &[u8]) -> u128 {
+      let d = active();
+      (d.long128)(data, 0)
+    }
+  }
 }
 
-#[cfg(all(
-  target_arch = "x86_64",
-  target_feature = "sse2",
-  target_feature = "avx2",
-  not(target_feature = "avx512f")
-))]
-#[inline(always)]
-fn hash128_long_default(data: &[u8]) -> u128 {
-  super::x86_64_avx2::xxh3_128_long_default(data)
-}
-
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-#[inline(always)]
-fn hash128_long_default(data: &[u8]) -> u128 {
-  super::aarch64_neon::xxh3_128_long_default(data)
-}
-
-#[cfg(target_arch = "riscv64")]
-#[inline(always)]
-fn hash128_long_default(data: &[u8]) -> u128 {
-  super::xxh3_128_long_default(data)
-}
-
-#[cfg(not(any(
-  all(
-    target_arch = "x86_64",
-    target_feature = "sse2",
-    any(target_feature = "avx512f", target_feature = "avx2")
-  ),
-  all(target_arch = "aarch64", target_feature = "neon"),
-  target_arch = "riscv64"
-)))]
-#[inline(always)]
-fn hash128_long_default(data: &[u8]) -> u128 {
-  let d = active();
-  (d.long128)(data, 0)
-}
-
-/// See [`hash64_long`] for the compile-time dispatch rationale.
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2", target_feature = "avx512f"))]
-#[inline(always)]
-fn hash128_long(seed: u64, data: &[u8]) -> u128 {
-  super::x86_64_avx512::xxh3_128_long(data, seed)
-}
-
-#[cfg(all(
-  target_arch = "x86_64",
-  target_feature = "sse2",
-  target_feature = "avx2",
-  not(target_feature = "avx512f")
-))]
-#[inline(always)]
-fn hash128_long(seed: u64, data: &[u8]) -> u128 {
-  super::x86_64_avx2::xxh3_128_long(data, seed)
-}
-
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
-#[inline(always)]
-fn hash128_long(seed: u64, data: &[u8]) -> u128 {
-  super::aarch64_neon::xxh3_128_long(data, seed)
-}
-
-// RISC-V: see hash64_long comment.
-#[cfg(target_arch = "riscv64")]
-#[inline(always)]
-fn hash128_long(seed: u64, data: &[u8]) -> u128 {
-  super::xxh3_128_long(data, seed)
-}
-
-#[cfg(not(any(
-  all(
-    target_arch = "x86_64",
-    target_feature = "sse2",
-    any(target_feature = "avx512f", target_feature = "avx2")
-  ),
-  all(target_arch = "aarch64", target_feature = "neon"),
-  target_arch = "riscv64"
-)))]
-#[inline(always)]
-fn hash128_long(seed: u64, data: &[u8]) -> u128 {
-  hash128_long_runtime(seed, data)
+// See `hash64_long` for the compile-time dispatch rationale.
+cfg_select! {
+  all(target_arch = "x86_64", target_feature = "sse2", target_feature = "avx512f") => {
+    #[inline(always)]
+    fn hash128_long(seed: u64, data: &[u8]) -> u128 {
+      super::x86_64_avx512::xxh3_128_long(data, seed)
+    }
+  }
+  all(target_arch = "x86_64", target_feature = "sse2", target_feature = "avx2") => {
+    #[inline(always)]
+    fn hash128_long(seed: u64, data: &[u8]) -> u128 {
+      super::x86_64_avx2::xxh3_128_long(data, seed)
+    }
+  }
+  all(target_arch = "aarch64", target_feature = "neon") => {
+    #[inline(always)]
+    fn hash128_long(seed: u64, data: &[u8]) -> u128 {
+      super::aarch64_neon::xxh3_128_long(data, seed)
+    }
+  }
+  // RISC-V: see hash64_long comment.
+  target_arch = "riscv64" => {
+    #[inline(always)]
+    fn hash128_long(seed: u64, data: &[u8]) -> u128 {
+      super::xxh3_128_long(data, seed)
+    }
+  }
+  _ => {
+    #[inline(always)]
+    fn hash128_long(seed: u64, data: &[u8]) -> u128 {
+      hash128_long_runtime(seed, data)
+    }
+  }
 }
 
 #[cfg(not(any(
