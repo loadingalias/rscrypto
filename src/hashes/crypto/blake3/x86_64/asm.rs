@@ -15,97 +15,109 @@ global_asm!(include_str!("asm/rscrypto_blake3_avx2_x86-64.s"), macho = const cfg
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 global_asm!(include_str!("asm/rscrypto_blake3_avx512_x86-64.s"), macho = const cfg!(target_os = "macos") as u8);
 
-#[cfg(target_os = "windows")]
-global_asm!(include_str!("asm/rscrypto_blake3_avx2_x86-64_windows_msvc.s"));
-#[cfg(target_os = "windows")]
-global_asm!(include_str!("asm/rscrypto_blake3_avx512_x86-64_windows_msvc.s"));
+cfg_select! {
+  target_os = "windows" => {
+    global_asm!(include_str!("asm/rscrypto_blake3_avx2_x86-64_windows_msvc.s"));
+    global_asm!(include_str!("asm/rscrypto_blake3_avx512_x86-64_windows_msvc.s"));
+    // On Windows, we intentionally call the upstream-derived assembly using the
+    // SysV64 calling convention, to avoid the (very expensive) Windows x64 ABI
+    // callee-saved XMM/YMM register requirements. This is safe because these
+    // entrypoints are internal to rscrypto and are only called from our own code.
+    unsafe extern "sysv64" {
+      fn rscrypto_blake3_hash_many_avx2(
+        inputs: *const *const u8,
+        num_inputs: usize,
+        blocks: usize,
+        key: *const u32,
+        counter: u64,
+        increment_counter: bool,
+        flags: u8,
+        flags_start: u8,
+        flags_end: u8,
+        out: *mut u8,
+      );
 
-// On Windows, we intentionally call the upstream-derived assembly using the
-// SysV64 calling convention, to avoid the (very expensive) Windows x64 ABI
-// callee-saved XMM/YMM register requirements. This is safe because these
-// entrypoints are internal to rscrypto and are only called from our own code.
-#[cfg(target_os = "windows")]
-unsafe extern "sysv64" {
-  fn rscrypto_blake3_hash_many_avx2(
-    inputs: *const *const u8,
-    num_inputs: usize,
-    blocks: usize,
-    key: *const u32,
-    counter: u64,
-    increment_counter: bool,
-    flags: u8,
-    flags_start: u8,
-    flags_end: u8,
-    out: *mut u8,
-  );
+      fn rscrypto_blake3_hash_many_avx512(
+        inputs: *const *const u8,
+        num_inputs: usize,
+        blocks: usize,
+        key: *const u32,
+        counter: u64,
+        increment_counter: bool,
+        flags: u8,
+        flags_start: u8,
+        flags_end: u8,
+        out: *mut u8,
+      );
 
-  fn rscrypto_blake3_hash_many_avx512(
-    inputs: *const *const u8,
-    num_inputs: usize,
-    blocks: usize,
-    key: *const u32,
-    counter: u64,
-    increment_counter: bool,
-    flags: u8,
-    flags_start: u8,
-    flags_end: u8,
-    out: *mut u8,
-  );
+      fn rscrypto_blake3_xof_many_avx512(
+        cv: *const u32,
+        block: *const u8,
+        block_len: u8,
+        counter: u64,
+        flags: u8,
+        out: *mut u8,
+        outblocks: usize,
+      );
 
-  fn rscrypto_blake3_xof_many_avx512(
-    cv: *const u32,
-    block: *const u8,
-    block_len: u8,
-    counter: u64,
-    flags: u8,
-    out: *mut u8,
-    outblocks: usize,
-  );
+      fn rscrypto_blake3_compress_in_place_avx512(
+        cv: *mut u32,
+        block: *const u8,
+        counter: u64,
+        block_len: u8,
+        flags: u8,
+      );
 
-  fn rscrypto_blake3_compress_in_place_avx512(cv: *mut u32, block: *const u8, counter: u64, block_len: u8, flags: u8);
+    }
+  }
+  _ => {
+    unsafe extern "C" {
+      fn rscrypto_blake3_hash_many_avx2(
+        inputs: *const *const u8,
+        num_inputs: usize,
+        blocks: usize,
+        key: *const u32,
+        counter: u64,
+        increment_counter: bool,
+        flags: u8,
+        flags_start: u8,
+        flags_end: u8,
+        out: *mut u8,
+      );
 
-}
+      fn rscrypto_blake3_hash_many_avx512(
+        inputs: *const *const u8,
+        num_inputs: usize,
+        blocks: usize,
+        key: *const u32,
+        counter: u64,
+        increment_counter: bool,
+        flags: u8,
+        flags_start: u8,
+        flags_end: u8,
+        out: *mut u8,
+      );
 
-#[cfg(not(target_os = "windows"))]
-unsafe extern "C" {
-  fn rscrypto_blake3_hash_many_avx2(
-    inputs: *const *const u8,
-    num_inputs: usize,
-    blocks: usize,
-    key: *const u32,
-    counter: u64,
-    increment_counter: bool,
-    flags: u8,
-    flags_start: u8,
-    flags_end: u8,
-    out: *mut u8,
-  );
+      fn rscrypto_blake3_xof_many_avx512(
+        cv: *const u32,
+        block: *const u8,
+        block_len: u8,
+        counter: u64,
+        flags: u8,
+        out: *mut u8,
+        outblocks: usize,
+      );
 
-  fn rscrypto_blake3_hash_many_avx512(
-    inputs: *const *const u8,
-    num_inputs: usize,
-    blocks: usize,
-    key: *const u32,
-    counter: u64,
-    increment_counter: bool,
-    flags: u8,
-    flags_start: u8,
-    flags_end: u8,
-    out: *mut u8,
-  );
+      fn rscrypto_blake3_compress_in_place_avx512(
+        cv: *mut u32,
+        block: *const u8,
+        counter: u64,
+        block_len: u8,
+        flags: u8,
+      );
 
-  fn rscrypto_blake3_xof_many_avx512(
-    cv: *const u32,
-    block: *const u8,
-    block_len: u8,
-    counter: u64,
-    flags: u8,
-    out: *mut u8,
-    outblocks: usize,
-  );
-
-  fn rscrypto_blake3_compress_in_place_avx512(cv: *mut u32, block: *const u8, counter: u64, block_len: u8, flags: u8);
-
+    }
+  }
 }
 
 /// Raw parameters for an x86 BLAKE3 hash-many assembly call.

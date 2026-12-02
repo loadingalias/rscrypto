@@ -718,224 +718,225 @@ pub(crate) fn root_output_blocks_bytes_into_inline(
 
   while !out.is_empty() {
     let blocks_remaining = out.len() / (2 * OUT_LEN);
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
-    let _ = blocks_remaining;
-
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    {
-      #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-      if id == Blake3KernelId::X86Avx512 {
-        // SAFETY: AVX-512 dispatch proves the assembly feature preconditions because:
-        // 1. `id == X86Avx512` is selected only after `required_caps(X86Avx512)`.
-        // 2. `out` length is a multiple of 64 and has `blocks_remaining` blocks.
-        // 3. `chaining_value` and `block_words` are fixed-size readable arrays.
-        // 4. `root_output_blocks` debug-checks `block_len` and `flags` for the ABI.
-        unsafe {
-          super::x86_64::avx512::root_output_blocks(
-            chaining_value,
-            block_words,
-            output_block_counter,
-            block_len,
-            flags,
-            out.as_mut_ptr(),
-            blocks_remaining,
-          );
+    cfg_select! {
+      all(target_arch = "x86_64", target_feature = "sse2") => {
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        if id == Blake3KernelId::X86Avx512 {
+          // SAFETY: AVX-512 dispatch proves the assembly feature preconditions because:
+          // 1. `id == X86Avx512` is selected only after `required_caps(X86Avx512)`.
+          // 2. `out` length is a multiple of 64 and has `blocks_remaining` blocks.
+          // 3. `chaining_value` and `block_words` are fixed-size readable arrays.
+          // 4. `root_output_blocks` debug-checks `block_len` and `flags` for the ABI.
+          unsafe {
+            super::x86_64::avx512::root_output_blocks(
+              chaining_value,
+              block_words,
+              output_block_counter,
+              block_len,
+              flags,
+              out.as_mut_ptr(),
+              blocks_remaining,
+            );
+          }
+          return;
         }
-        return;
+
+        match id {
+          Blake3KernelId::X86Avx512 if blocks_remaining >= 16 => {
+            // SAFETY: dispatch only selects this kernel when the required CPU
+            // features are present, and `out` has at least 16 output blocks.
+            unsafe {
+              super::x86_64::avx512::root_output_blocks16(
+                chaining_value,
+                block_words,
+                output_block_counter,
+                block_len,
+                flags,
+                out.as_mut_ptr(),
+              );
+            }
+            output_block_counter = output_block_counter.wrapping_add(16);
+            out = &mut out[16 * 2 * OUT_LEN..];
+            continue;
+          }
+          Blake3KernelId::X86Avx512 if blocks_remaining >= 8 => {
+            // SAFETY: AVX-512 implies AVX2 on the supported targets.
+            unsafe {
+              super::x86_64::avx2::root_output_blocks8(
+                chaining_value,
+                block_words,
+                output_block_counter,
+                block_len,
+                flags,
+                out.as_mut_ptr(),
+              );
+            }
+            output_block_counter = output_block_counter.wrapping_add(8);
+            out = &mut out[8 * 2 * OUT_LEN..];
+            continue;
+          }
+          Blake3KernelId::X86Avx512 if blocks_remaining >= 4 => {
+            // SAFETY: AVX-512 implies SSE4.1 on the supported targets.
+            unsafe {
+              super::x86_64::sse41::root_output_blocks4(
+                chaining_value,
+                block_words,
+                output_block_counter,
+                block_len,
+                flags,
+                out.as_mut_ptr(),
+              );
+            }
+            output_block_counter = output_block_counter.wrapping_add(4);
+            out = &mut out[4 * 2 * OUT_LEN..];
+            continue;
+          }
+          Blake3KernelId::X86Avx512 if blocks_remaining >= 2 => {
+            // SAFETY: dispatch validates AVX-512 availability.
+            unsafe {
+              super::x86_64::avx512::root_output_blocks2(
+                chaining_value,
+                block_words,
+                output_block_counter,
+                block_len,
+                flags,
+                out.as_mut_ptr(),
+              );
+            }
+            output_block_counter = output_block_counter.wrapping_add(2);
+            out = &mut out[2 * 2 * OUT_LEN..];
+            continue;
+          }
+          Blake3KernelId::X86Avx512 => {
+            let block_out = root_output_tail_block_mut(out);
+            root_output_block_words_inline(
+              id,
+              chaining_value,
+              block_words,
+              output_block_counter,
+              block_len,
+              flags,
+              block_out,
+            );
+            output_block_counter = output_block_counter.wrapping_add(1);
+            out = &mut out[2 * OUT_LEN..];
+            continue;
+          }
+          Blake3KernelId::X86Avx2 if blocks_remaining >= 8 => {
+            // SAFETY: dispatch validates AVX2 availability.
+            unsafe {
+              super::x86_64::avx2::root_output_blocks8(
+                chaining_value,
+                block_words,
+                output_block_counter,
+                block_len,
+                flags,
+                out.as_mut_ptr(),
+              );
+            }
+            output_block_counter = output_block_counter.wrapping_add(8);
+            out = &mut out[8 * 2 * OUT_LEN..];
+            continue;
+          }
+          Blake3KernelId::X86Avx2 if blocks_remaining >= 4 => {
+            // SAFETY: AVX2 implies SSE4.1 on the supported targets.
+            unsafe {
+              super::x86_64::sse41::root_output_blocks4(
+                chaining_value,
+                block_words,
+                output_block_counter,
+                block_len,
+                flags,
+                out.as_mut_ptr(),
+              );
+            }
+            output_block_counter = output_block_counter.wrapping_add(4);
+            out = &mut out[4 * 2 * OUT_LEN..];
+            continue;
+          }
+          Blake3KernelId::X86Avx2 if blocks_remaining >= 2 => {
+            // SAFETY: dispatch validates AVX2 availability.
+            unsafe {
+              super::x86_64::avx2::root_output_blocks2(
+                chaining_value,
+                block_words,
+                output_block_counter,
+                block_len,
+                flags,
+                out.as_mut_ptr(),
+              );
+            }
+            output_block_counter = output_block_counter.wrapping_add(2);
+            out = &mut out[2 * 2 * OUT_LEN..];
+            continue;
+          }
+          Blake3KernelId::X86Avx2 => {
+            let block_out = root_output_tail_block_mut(out);
+            root_output_block_words_inline(
+              id,
+              chaining_value,
+              block_words,
+              output_block_counter,
+              block_len,
+              flags,
+              block_out,
+            );
+            output_block_counter = output_block_counter.wrapping_add(1);
+            out = &mut out[2 * OUT_LEN..];
+            continue;
+          }
+          Blake3KernelId::X86Sse41 if blocks_remaining >= 4 => {
+            // SAFETY: dispatch validates SSE4.1 availability.
+            unsafe {
+              super::x86_64::sse41::root_output_blocks4(
+                chaining_value,
+                block_words,
+                output_block_counter,
+                block_len,
+                flags,
+                out.as_mut_ptr(),
+              );
+            }
+            output_block_counter = output_block_counter.wrapping_add(4);
+            out = &mut out[4 * 2 * OUT_LEN..];
+            continue;
+          }
+          Blake3KernelId::X86Sse41 if blocks_remaining >= 2 => {
+            // SAFETY: dispatch validates SSE4.1 availability.
+            unsafe {
+              super::x86_64::sse41::root_output_blocks2(
+                chaining_value,
+                block_words,
+                output_block_counter,
+                block_len,
+                flags,
+                out.as_mut_ptr(),
+              );
+            }
+            output_block_counter = output_block_counter.wrapping_add(2);
+            out = &mut out[2 * 2 * OUT_LEN..];
+            continue;
+          }
+          Blake3KernelId::X86Sse41 => {
+            let block_out = root_output_tail_block_mut(out);
+            root_output_block_words_inline(
+              id,
+              chaining_value,
+              block_words,
+              output_block_counter,
+              block_len,
+              flags,
+              block_out,
+            );
+            output_block_counter = output_block_counter.wrapping_add(1);
+            out = &mut out[2 * OUT_LEN..];
+            continue;
+          }
+          _ => {}
+        }
       }
-
-      match id {
-        Blake3KernelId::X86Avx512 if blocks_remaining >= 16 => {
-          // SAFETY: dispatch only selects this kernel when the required CPU
-          // features are present, and `out` has at least 16 output blocks.
-          unsafe {
-            super::x86_64::avx512::root_output_blocks16(
-              chaining_value,
-              block_words,
-              output_block_counter,
-              block_len,
-              flags,
-              out.as_mut_ptr(),
-            );
-          }
-          output_block_counter = output_block_counter.wrapping_add(16);
-          out = &mut out[16 * 2 * OUT_LEN..];
-          continue;
-        }
-        Blake3KernelId::X86Avx512 if blocks_remaining >= 8 => {
-          // SAFETY: AVX-512 implies AVX2 on the supported targets.
-          unsafe {
-            super::x86_64::avx2::root_output_blocks8(
-              chaining_value,
-              block_words,
-              output_block_counter,
-              block_len,
-              flags,
-              out.as_mut_ptr(),
-            );
-          }
-          output_block_counter = output_block_counter.wrapping_add(8);
-          out = &mut out[8 * 2 * OUT_LEN..];
-          continue;
-        }
-        Blake3KernelId::X86Avx512 if blocks_remaining >= 4 => {
-          // SAFETY: AVX-512 implies SSE4.1 on the supported targets.
-          unsafe {
-            super::x86_64::sse41::root_output_blocks4(
-              chaining_value,
-              block_words,
-              output_block_counter,
-              block_len,
-              flags,
-              out.as_mut_ptr(),
-            );
-          }
-          output_block_counter = output_block_counter.wrapping_add(4);
-          out = &mut out[4 * 2 * OUT_LEN..];
-          continue;
-        }
-        Blake3KernelId::X86Avx512 if blocks_remaining >= 2 => {
-          // SAFETY: dispatch validates AVX-512 availability.
-          unsafe {
-            super::x86_64::avx512::root_output_blocks2(
-              chaining_value,
-              block_words,
-              output_block_counter,
-              block_len,
-              flags,
-              out.as_mut_ptr(),
-            );
-          }
-          output_block_counter = output_block_counter.wrapping_add(2);
-          out = &mut out[2 * 2 * OUT_LEN..];
-          continue;
-        }
-        Blake3KernelId::X86Avx512 => {
-          let block_out = root_output_tail_block_mut(out);
-          root_output_block_words_inline(
-            id,
-            chaining_value,
-            block_words,
-            output_block_counter,
-            block_len,
-            flags,
-            block_out,
-          );
-          output_block_counter = output_block_counter.wrapping_add(1);
-          out = &mut out[2 * OUT_LEN..];
-          continue;
-        }
-        Blake3KernelId::X86Avx2 if blocks_remaining >= 8 => {
-          // SAFETY: dispatch validates AVX2 availability.
-          unsafe {
-            super::x86_64::avx2::root_output_blocks8(
-              chaining_value,
-              block_words,
-              output_block_counter,
-              block_len,
-              flags,
-              out.as_mut_ptr(),
-            );
-          }
-          output_block_counter = output_block_counter.wrapping_add(8);
-          out = &mut out[8 * 2 * OUT_LEN..];
-          continue;
-        }
-        Blake3KernelId::X86Avx2 if blocks_remaining >= 4 => {
-          // SAFETY: AVX2 implies SSE4.1 on the supported targets.
-          unsafe {
-            super::x86_64::sse41::root_output_blocks4(
-              chaining_value,
-              block_words,
-              output_block_counter,
-              block_len,
-              flags,
-              out.as_mut_ptr(),
-            );
-          }
-          output_block_counter = output_block_counter.wrapping_add(4);
-          out = &mut out[4 * 2 * OUT_LEN..];
-          continue;
-        }
-        Blake3KernelId::X86Avx2 if blocks_remaining >= 2 => {
-          // SAFETY: dispatch validates AVX2 availability.
-          unsafe {
-            super::x86_64::avx2::root_output_blocks2(
-              chaining_value,
-              block_words,
-              output_block_counter,
-              block_len,
-              flags,
-              out.as_mut_ptr(),
-            );
-          }
-          output_block_counter = output_block_counter.wrapping_add(2);
-          out = &mut out[2 * 2 * OUT_LEN..];
-          continue;
-        }
-        Blake3KernelId::X86Avx2 => {
-          let block_out = root_output_tail_block_mut(out);
-          root_output_block_words_inline(
-            id,
-            chaining_value,
-            block_words,
-            output_block_counter,
-            block_len,
-            flags,
-            block_out,
-          );
-          output_block_counter = output_block_counter.wrapping_add(1);
-          out = &mut out[2 * OUT_LEN..];
-          continue;
-        }
-        Blake3KernelId::X86Sse41 if blocks_remaining >= 4 => {
-          // SAFETY: dispatch validates SSE4.1 availability.
-          unsafe {
-            super::x86_64::sse41::root_output_blocks4(
-              chaining_value,
-              block_words,
-              output_block_counter,
-              block_len,
-              flags,
-              out.as_mut_ptr(),
-            );
-          }
-          output_block_counter = output_block_counter.wrapping_add(4);
-          out = &mut out[4 * 2 * OUT_LEN..];
-          continue;
-        }
-        Blake3KernelId::X86Sse41 if blocks_remaining >= 2 => {
-          // SAFETY: dispatch validates SSE4.1 availability.
-          unsafe {
-            super::x86_64::sse41::root_output_blocks2(
-              chaining_value,
-              block_words,
-              output_block_counter,
-              block_len,
-              flags,
-              out.as_mut_ptr(),
-            );
-          }
-          output_block_counter = output_block_counter.wrapping_add(2);
-          out = &mut out[2 * 2 * OUT_LEN..];
-          continue;
-        }
-        Blake3KernelId::X86Sse41 => {
-          let block_out = root_output_tail_block_mut(out);
-          root_output_block_words_inline(
-            id,
-            chaining_value,
-            block_words,
-            output_block_counter,
-            block_len,
-            flags,
-            block_out,
-          );
-          output_block_counter = output_block_counter.wrapping_add(1);
-          out = &mut out[2 * OUT_LEN..];
-          continue;
-        }
-        _ => {}
+      _ => {
+        let _ = blocks_remaining;
       }
     }
 
@@ -1151,25 +1152,24 @@ pub(crate) fn parent_cvs_many_from_cvs_inline(
     return;
   }
 
-  #[cfg(target_endian = "little")]
-  {
-    // Fast path on little-endian targets: SIMD parent kernels naturally produce
-    // little-endian bytes; reinterpreting avoids bytes<->words churn.
-    // SAFETY: `[u32; 8]` and `[u8; OUT_LEN]` are layout-compatible (32 bytes),
-    // and both slices keep identical element counts.
-    let children_bytes: &[[u8; OUT_LEN]] =
-      unsafe { core::slice::from_raw_parts(children.as_ptr().cast(), children.len()) };
-    // SAFETY: same layout argument as above for mutable outputs.
-    let out_bytes: &mut [[u8; OUT_LEN]] =
-      unsafe { core::slice::from_raw_parts_mut(out.as_mut_ptr().cast(), out.len()) };
-    parent_cvs_many_from_bytes_inline(id, children_bytes, key_words, flags, out_bytes);
-  }
-
-  #[cfg(not(target_endian = "little"))]
-  {
-    // Big-endian fallback keeps explicit LE conversion.
-    for (pair, out_cv) in children.as_chunks::<2>().0.iter().zip(out.iter_mut()) {
-      *out_cv = parent_cv_inline(id, pair[0], pair[1], key_words, flags);
+  cfg_select! {
+    target_endian = "little" => {{
+      // Fast path on little-endian targets: SIMD parent kernels naturally produce
+      // little-endian bytes; reinterpreting avoids bytes<->words churn.
+      // SAFETY: `[u32; 8]` and `[u8; OUT_LEN]` are layout-compatible (32 bytes),
+      // and both slices keep identical element counts.
+      let children_bytes: &[[u8; OUT_LEN]] =
+        unsafe { core::slice::from_raw_parts(children.as_ptr().cast(), children.len()) };
+      // SAFETY: same layout argument as above for mutable outputs.
+      let out_bytes: &mut [[u8; OUT_LEN]] =
+        unsafe { core::slice::from_raw_parts_mut(out.as_mut_ptr().cast(), out.len()) };
+      parent_cvs_many_from_bytes_inline(id, children_bytes, key_words, flags, out_bytes);
+    }}
+    _ => {
+      // Big-endian fallback keeps explicit LE conversion.
+      for (pair, out_cv) in children.as_chunks::<2>().0.iter().zip(out.iter_mut()) {
+        *out_cv = parent_cv_inline(id, pair[0], pair[1], key_words, flags);
+      }
     }
   }
 }
@@ -1248,75 +1248,74 @@ pub(crate) fn parent_cvs_many_from_bytes_inline(
     }
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     Blake3KernelId::X86Avx512 => {
-      #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-      {
-        let parent_flags = PARENT | flags;
-        const DEGREE: usize = 16;
-        reduce_parent_blocks_lanes::<DEGREE, _, _, _>(
-          out.len(),
-          |idx| children[2usize.strict_mul(idx)].as_ptr(),
-          |ptrs, rem, tmp| {
-            if rem == 15 && avx512_owned_hash_many_available() {
-              // SAFETY: Use the owned AVX-512 parent tail because:
-              // 1. Dispatch selected the AVX-512 kernel.
-              // 2. `avx512_owned_hash_many_available()` checked the additional AVX512DQ requirement.
-              // 3. `ptrs` contains 16 valid 64-byte parent block pointers; the final lane may duplicate the last
-              //    real parent block.
-              // 4. `tmp` has space for all 16 OUT_LEN-byte outputs.
+      cfg_select! {
+        any(target_os = "linux", target_os = "macos", target_os = "windows") => {{
+          let parent_flags = PARENT | flags;
+          const DEGREE: usize = 16;
+          reduce_parent_blocks_lanes::<DEGREE, _, _, _>(
+            out.len(),
+            |idx| children[2usize.strict_mul(idx)].as_ptr(),
+            |ptrs, rem, tmp| {
+              if rem == 15 && avx512_owned_hash_many_available() {
+                // SAFETY: Use the owned AVX-512 parent tail because:
+                // 1. Dispatch selected the AVX-512 kernel.
+                // 2. `avx512_owned_hash_many_available()` checked the additional AVX512DQ requirement.
+                // 3. `ptrs` contains 16 valid 64-byte parent block pointers; the final lane may duplicate the last
+                //    real parent block.
+                // 4. `tmp` has space for all 16 OUT_LEN-byte outputs.
+                unsafe {
+                  super::x86_64::avx512::hash16_owned(super::x86_64::HashManyRequest {
+                    inputs: ptrs,
+                    blocks: 1,
+                    key: &key_words,
+                    counter: 0,
+                    increment_counter: false,
+                    flags: parent_flags,
+                    flags_start: 0,
+                    flags_end: 0,
+                    out: tmp.as_mut_ptr().cast::<u8>(),
+                  });
+                }
+                return;
+              }
+              // SAFETY: AVX-512 is available per dispatch; pointers are valid for
+              // one parent block each, `rem <= DEGREE`, and output is large enough.
               unsafe {
-                super::x86_64::avx512::hash16_owned(super::x86_64::HashManyRequest {
-                  inputs: ptrs,
+                super::x86_64::asm::hash_many_avx512(super::x86_64::asm::HashManyRequest {
+                  inputs: ptrs.as_ptr(),
+                  num_inputs: rem,
                   blocks: 1,
-                  key: &key_words,
+                  key: key_words.as_ptr(),
                   counter: 0,
                   increment_counter: false,
-                  flags: parent_flags,
+                  flags: assembly_flags(parent_flags),
                   flags_start: 0,
                   flags_end: 0,
                   out: tmp.as_mut_ptr().cast::<u8>(),
                 });
               }
-              return;
-            }
-            // SAFETY: AVX-512 is available per dispatch; pointers are valid for
-            // one parent block each, `rem <= DEGREE`, and output is large enough.
-            unsafe {
-              super::x86_64::asm::hash_many_avx512(super::x86_64::asm::HashManyRequest {
-                inputs: ptrs.as_ptr(),
-                num_inputs: rem,
-                blocks: 1,
-                key: key_words.as_ptr(),
-                counter: 0,
-                increment_counter: false,
-                flags: assembly_flags(parent_flags),
-                flags_start: 0,
-                flags_end: 0,
-                out: tmp.as_mut_ptr().cast::<u8>(),
-              });
-            }
-          },
-          |idx, bytes| out[idx] = *bytes,
-        );
-        return;
-      }
-
-      #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-      {
-        // Keep AVX-512 semantics on non-asm targets as well: run the parent
-        // fold through the AVX-512 per-parent entrypoint instead of delegating
-        // into AVX2.
-        for (pair, out_cv) in children.as_chunks::<2>().0.iter().zip(out.iter_mut()) {
-          let left = words8_from_le_bytes_32(&pair[0]);
-          let right = words8_from_le_bytes_32(&pair[1]);
-          *out_cv = super::words8_to_le_bytes(&parent_cv_inline(
-            Blake3KernelId::X86Avx512,
-            left,
-            right,
-            key_words,
-            flags,
-          ));
+            },
+            |idx, bytes| out[idx] = *bytes,
+          );
+          return;
+        }}
+        _ => {
+          // Keep AVX-512 semantics on non-asm targets as well: run the parent
+          // fold through the AVX-512 per-parent entrypoint instead of delegating
+          // into AVX2.
+          for (pair, out_cv) in children.as_chunks::<2>().0.iter().zip(out.iter_mut()) {
+            let left = words8_from_le_bytes_32(&pair[0]);
+            let right = words8_from_le_bytes_32(&pair[1]);
+            *out_cv = super::words8_to_le_bytes(&parent_cv_inline(
+              Blake3KernelId::X86Avx512,
+              left,
+              right,
+              key_words,
+              flags,
+            ));
+          }
+          return;
         }
-        return;
       }
     }
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
@@ -1426,30 +1425,65 @@ pub(crate) fn parent_cvs_many_from_bytes_inline(
         out.len(),
         |idx| children[2usize.strict_mul(idx)].as_ptr(),
         |ptrs, _rem, tmp| {
-          #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-          {
-            let rem = _rem;
-            if rem == 1 {
-              // SAFETY: Use the owned AVX2 one-parent tail because:
-              // 1. Dispatch selected the AVX2 kernel, so AVX2 is available.
-              // 2. `ptrs[0]` points to one packed 64-byte parent block.
-              // 3. `tmp[0]` is writable for one OUT_LEN-byte parent CV.
-              // 4. The manually maintained AVX2 tail policy routes one parent through the serial owned kernel.
-              unsafe {
-                parent_one_avx2_owned_serial_from_block(ptrs[0], key_words, flags, &mut tmp[0]);
+          cfg_select! {
+            any(target_os = "linux", target_os = "macos", target_os = "windows") => {{
+              let rem = _rem;
+              if rem == 1 {
+                // SAFETY: Use the owned AVX2 one-parent tail because:
+                // 1. Dispatch selected the AVX2 kernel, so AVX2 is available.
+                // 2. `ptrs[0]` points to one packed 64-byte parent block.
+                // 3. `tmp[0]` is writable for one OUT_LEN-byte parent CV.
+                // 4. The manually maintained AVX2 tail policy routes one parent through the serial owned kernel.
+                unsafe {
+                  parent_one_avx2_owned_serial_from_block(ptrs[0], key_words, flags, &mut tmp[0]);
+                }
+                return;
               }
-              return;
-            }
-            if rem == super::x86_64::avx2::DEGREE || matches!(rem, 5..=7) {
-              // SAFETY: Use the owned AVX2 parent batch because:
-              // 1. Dispatch selected the AVX2 kernel, so AVX2 is available.
-              // 2. `ptrs` contains 8 valid 64-byte parent block pointers; sub-degree batches duplicate the final
-              //    real parent block in unused lanes.
-              // 3. `tmp` has space for 8 OUT_LEN-byte outputs.
-              // 4. The `rem` guard keeps 2/3/4 generic-reducer tails on assembly and promotes only 5/6/7, which
-              //    won on Sapphire Rapids. Exact 2/3/8 parent reductions use direct fast paths above.
+              if rem == super::x86_64::avx2::DEGREE || matches!(rem, 5..=7) {
+                // SAFETY: Use the owned AVX2 parent batch because:
+                // 1. Dispatch selected the AVX2 kernel, so AVX2 is available.
+                // 2. `ptrs` contains 8 valid 64-byte parent block pointers; sub-degree batches duplicate the final
+                //    real parent block in unused lanes.
+                // 3. `tmp` has space for 8 OUT_LEN-byte outputs.
+                // 4. The `rem` guard keeps 2/3/4 generic-reducer tails on assembly and promotes only 5/6/7, which
+                //    won on Sapphire Rapids. Exact 2/3/8 parent reductions use direct fast paths above.
+                unsafe {
+                  super::x86_64::avx2::hash8_owned(super::x86_64::HashManyRequest {
+                    inputs: ptrs,
+                    blocks: 1,
+                    key: &key_words,
+                    counter: 0,
+                    increment_counter: false,
+                    flags: parent_flags,
+                    flags_start: 0,
+                    flags_end: 0,
+                    out: tmp.as_mut_ptr().cast::<u8>(),
+                  });
+                }
+                return;
+              }
+              // SAFETY: `id` is AVX2, so required AVX2 features are present per
+              // dispatch. Each pointer is valid for one 64-byte parent block.
+              // `rem <= DEGREE`, and `tmp` is large enough.
               unsafe {
-                super::x86_64::avx2::hash8_owned(super::x86_64::HashManyRequest {
+                super::x86_64::asm::hash_many_avx2(super::x86_64::asm::HashManyRequest {
+                  inputs: ptrs.as_ptr(),
+                  num_inputs: rem,
+                  blocks: 1,
+                  key: key_words.as_ptr(),
+                  counter: 0,
+                  increment_counter: false,
+                  flags: assembly_flags(parent_flags),
+                  flags_start: 0,
+                  flags_end: 0,
+                  out: tmp.as_mut_ptr().cast::<u8>(),
+                });
+              }
+            }}
+            _ => {{
+              // SAFETY: AVX2 is available for this wrapper; pointers and outputs are valid.
+              unsafe {
+                super::x86_64::avx2::hash8(super::x86_64::HashManyRequest {
                   inputs: ptrs,
                   blocks: 1,
                   key: &key_words,
@@ -1459,45 +1493,9 @@ pub(crate) fn parent_cvs_many_from_bytes_inline(
                   flags_start: 0,
                   flags_end: 0,
                   out: tmp.as_mut_ptr().cast::<u8>(),
-                });
-              }
-              return;
-            }
-            // SAFETY: `id` is AVX2, so required AVX2 features are present per
-            // dispatch. Each pointer is valid for one 64-byte parent block.
-            // `rem <= DEGREE`, and `tmp` is large enough.
-            unsafe {
-              super::x86_64::asm::hash_many_avx2(super::x86_64::asm::HashManyRequest {
-                inputs: ptrs.as_ptr(),
-                num_inputs: rem,
-                blocks: 1,
-                key: key_words.as_ptr(),
-                counter: 0,
-                increment_counter: false,
-                flags: assembly_flags(parent_flags),
-                flags_start: 0,
-                flags_end: 0,
-                out: tmp.as_mut_ptr().cast::<u8>(),
-              });
-            }
-          }
-
-          #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-          {
-            // SAFETY: AVX2 is available for this wrapper; pointers and outputs are valid.
-            unsafe {
-              super::x86_64::avx2::hash8(super::x86_64::HashManyRequest {
-                inputs: ptrs,
-                blocks: 1,
-                key: &key_words,
-                counter: 0,
-                increment_counter: false,
-                flags: parent_flags,
-                flags_start: 0,
-                flags_end: 0,
-                out: tmp.as_mut_ptr().cast::<u8>(),
-              })
-            };
+                })
+              };
+            }}
           }
         },
         |idx, bytes| out[idx] = *bytes,
@@ -1557,22 +1555,22 @@ pub(crate) const fn required_caps(id: Blake3KernelId) -> Caps {
     // extract/insert helpers. On targets where we don't ship the asm backend,
     // we must require AVX-512DQ for correctness.
     Blake3KernelId::X86Avx512 => {
-      #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-      {
-        x86::AVX512F
-          .union(x86::AVX512VL)
-          .union(x86::AVX2)
-          .union(x86::SSE41)
-          .union(x86::SSSE3)
-      }
-      #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-      {
-        x86::AVX512F
-          .union(x86::AVX512VL)
-          .union(x86::AVX512DQ)
-          .union(x86::AVX2)
-          .union(x86::SSE41)
-          .union(x86::SSSE3)
+      cfg_select! {
+        any(target_os = "linux", target_os = "macos", target_os = "windows") => {{
+          x86::AVX512F
+            .union(x86::AVX512VL)
+            .union(x86::AVX2)
+            .union(x86::SSE41)
+            .union(x86::SSSE3)
+        }}
+        _ => {{
+          x86::AVX512F
+            .union(x86::AVX512VL)
+            .union(x86::AVX512DQ)
+            .union(x86::AVX2)
+            .union(x86::SSE41)
+            .union(x86::SSSE3)
+        }}
       }
     }
     #[cfg(target_arch = "aarch64")]
@@ -3092,17 +3090,17 @@ unsafe fn x86_compress_cv_avx512_wrapper(
   block_len: u32,
   flags: u32,
 ) -> [u32; 8] {
-  #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-  {
-    // SAFETY: dispatch guarantees AVX-512 availability; caller guarantees `block` is readable for 64
-    // bytes.
-    unsafe { super::x86_64::asm::compress_in_place_avx512(cv, block, counter, block_len, flags) }
-  }
-  #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-  {
-    // SAFETY: dispatch guarantees AVX-512 availability; caller guarantees `block` is readable for 64
-    // bytes.
-    unsafe { super::x86_64::compress_cv_avx512_bytes(cv, block, counter, block_len, flags) }
+  cfg_select! {
+    any(target_os = "linux", target_os = "macos", target_os = "windows") => {{
+      // SAFETY: dispatch guarantees AVX-512 availability; caller guarantees `block` is readable for 64
+      // bytes.
+      unsafe { super::x86_64::asm::compress_in_place_avx512(cv, block, counter, block_len, flags) }
+    }}
+    _ => {{
+      // SAFETY: dispatch guarantees AVX-512 availability; caller guarantees `block` is readable for 64
+      // bytes.
+      unsafe { super::x86_64::compress_cv_avx512_bytes(cv, block, counter, block_len, flags) }
+    }}
   }
 }
 
@@ -3447,157 +3445,159 @@ unsafe fn hash_many_contiguous_avx2_inner(
         input.add(7 * CHUNK_LEN),
       ]
     };
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    // SAFETY: Use the owned AVX2 full-batch kernel because:
-    // 1. Dispatch selects this wrapper only after AVX2 support is available.
-    // 2. `ptrs` point to `DEGREE` in-bounds full-chunk inputs.
-    // 3. `out` is valid for `DEGREE * OUT_LEN` bytes.
-    // 4. Sub-degree tails are handled below by the explicit per-degree policy.
-    unsafe {
-      super::x86_64::avx2::hash8_owned(super::x86_64::HashManyRequest {
-        inputs: &ptrs,
-        blocks: CHUNK_LEN / BLOCK_LEN,
-        key,
-        counter,
-        increment_counter: true,
-        flags,
-        flags_start: CHUNK_START,
-        flags_end: super::CHUNK_END,
-        out,
-      });
-      input = input.add(super::x86_64::avx2::DEGREE.strict_mul(CHUNK_LEN));
-      out = out.add(super::x86_64::avx2::DEGREE.strict_mul(OUT_LEN));
-    }
-
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-    unsafe {
-      // SAFETY: dispatch selects this kernel only when AVX2 is available; the
-      // caller guarantees `input`/`out` cover the full `num_chunks` buffer.
-      // SAFETY: AVX2 is available for this wrapper, `ptrs` are in-bounds for
-      // full chunks, and `out` is large enough for `DEGREE * OUT_LEN` bytes.
-      super::x86_64::avx2::hash8(super::x86_64::HashManyRequest {
-        inputs: &ptrs,
-        blocks: CHUNK_LEN / BLOCK_LEN,
-        key,
-        counter,
-        increment_counter: true,
-        flags,
-        flags_start: CHUNK_START,
-        flags_end: super::CHUNK_END,
-        out,
-      });
-      input = input.add(super::x86_64::avx2::DEGREE.strict_mul(CHUNK_LEN));
-      out = out.add(super::x86_64::avx2::DEGREE.strict_mul(OUT_LEN));
+    cfg_select! {
+      any(target_os = "linux", target_os = "macos", target_os = "windows") => {
+        // SAFETY: Use the owned AVX2 full-batch kernel because:
+        // 1. Dispatch selects this wrapper only after AVX2 support is available.
+        // 2. `ptrs` point to `DEGREE` in-bounds full-chunk inputs.
+        // 3. `out` is valid for `DEGREE * OUT_LEN` bytes.
+        // 4. Sub-degree tails are handled below by the explicit per-degree policy.
+        unsafe {
+          super::x86_64::avx2::hash8_owned(super::x86_64::HashManyRequest {
+            inputs: &ptrs,
+            blocks: CHUNK_LEN / BLOCK_LEN,
+            key,
+            counter,
+            increment_counter: true,
+            flags,
+            flags_start: CHUNK_START,
+            flags_end: super::CHUNK_END,
+            out,
+          });
+          input = input.add(super::x86_64::avx2::DEGREE.strict_mul(CHUNK_LEN));
+          out = out.add(super::x86_64::avx2::DEGREE.strict_mul(OUT_LEN));
+        }
+      }
+      _ => {
+        unsafe {
+          // SAFETY: dispatch selects this kernel only when AVX2 is available; the
+          // caller guarantees `input`/`out` cover the full `num_chunks` buffer.
+          // SAFETY: AVX2 is available for this wrapper, `ptrs` are in-bounds for
+          // full chunks, and `out` is large enough for `DEGREE * OUT_LEN` bytes.
+          super::x86_64::avx2::hash8(super::x86_64::HashManyRequest {
+            inputs: &ptrs,
+            blocks: CHUNK_LEN / BLOCK_LEN,
+            key,
+            counter,
+            increment_counter: true,
+            flags,
+            flags_start: CHUNK_START,
+            flags_end: super::CHUNK_END,
+            out,
+          });
+          input = input.add(super::x86_64::avx2::DEGREE.strict_mul(CHUNK_LEN));
+          out = out.add(super::x86_64::avx2::DEGREE.strict_mul(OUT_LEN));
+        }
+      }
     }
     counter = counter.wrapping_add(super::x86_64::avx2::DEGREE as u64);
     num_chunks = num_chunks.strict_sub(super::x86_64::avx2::DEGREE);
   }
 
   if num_chunks != 0 {
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    {
-      debug_assert!(num_chunks < super::x86_64::avx2::DEGREE);
-      if num_chunks == 1 {
-        // SAFETY: Use the owned AVX2 one-chunk tail because:
-        // 1. This wrapper is only selected after AVX2 dispatch.
-        // 2. `input` is readable for one full chunk.
-        // 3. `out` is writable for one OUT_LEN-byte CV.
-        // 4. The manually maintained AVX2 tail policy routes one chunk through the serial owned kernel.
-        unsafe {
-          hash_one_chunk_avx2_owned_serial(input, key, counter, flags, out);
+    cfg_select! {
+      any(target_os = "linux", target_os = "macos", target_os = "windows") => {{
+        debug_assert!(num_chunks < super::x86_64::avx2::DEGREE);
+        if num_chunks == 1 {
+          // SAFETY: Use the owned AVX2 one-chunk tail because:
+          // 1. This wrapper is only selected after AVX2 dispatch.
+          // 2. `input` is readable for one full chunk.
+          // 3. `out` is writable for one OUT_LEN-byte CV.
+          // 4. The manually maintained AVX2 tail policy routes one chunk through the serial owned kernel.
+          unsafe {
+            hash_one_chunk_avx2_owned_serial(input, key, counter, flags, out);
+          }
+          return;
         }
-        return;
-      }
-      if num_chunks == 2 {
-        // SAFETY: Use the owned AVX2 two-chunk tail because:
-        // 1. This wrapper is only selected after AVX2 dispatch.
-        // 2. `input` is readable for two full chunks.
-        // 3. `out` is writable for two OUT_LEN-byte CVs.
-        // 4. The manually maintained AVX2 tail policy routes two chunks through the owned pair kernel.
-        unsafe {
-          super::x86_64::avx2::hash2_chunks_owned(input, key, counter, flags, out);
+        if num_chunks == 2 {
+          // SAFETY: Use the owned AVX2 two-chunk tail because:
+          // 1. This wrapper is only selected after AVX2 dispatch.
+          // 2. `input` is readable for two full chunks.
+          // 3. `out` is writable for two OUT_LEN-byte CVs.
+          // 4. The manually maintained AVX2 tail policy routes two chunks through the owned pair kernel.
+          unsafe {
+            super::x86_64::avx2::hash2_chunks_owned(input, key, counter, flags, out);
+          }
+          return;
         }
-        return;
-      }
-      if matches!(num_chunks, 3 | 5..=7) {
-        // The manually maintained tail policy uses duplicate lanes for
-        // 3/5/6/7 contiguous chunks and keeps four on assembly.
-        // SAFETY: Routing this shape-specific AVX2 tail because:
-        // 1. This wrapper is only selected after AVX2 dispatch.
-        // 2. `input` is readable for `num_chunks * CHUNK_LEN`.
-        // 3. `out` is writable for `num_chunks * OUT_LEN`.
-        // 4. The `matches!` guard restricts `num_chunks` to the configured duplicate-lane shapes.
-        unsafe {
-          hash_many_avx2_owned_duplicate_tail(input, num_chunks, key, counter, flags, out);
+        if matches!(num_chunks, 3 | 5..=7) {
+          // The manually maintained tail policy uses duplicate lanes for
+          // 3/5/6/7 contiguous chunks and keeps four on assembly.
+          // SAFETY: Routing this shape-specific AVX2 tail because:
+          // 1. This wrapper is only selected after AVX2 dispatch.
+          // 2. `input` is readable for `num_chunks * CHUNK_LEN`.
+          // 3. `out` is writable for `num_chunks * OUT_LEN`.
+          // 4. The `matches!` guard restricts `num_chunks` to the configured duplicate-lane shapes.
+          unsafe {
+            hash_many_avx2_owned_duplicate_tail(input, num_chunks, key, counter, flags, out);
+          }
+          return;
         }
-        return;
-      }
 
-      // Use the upstream-grade AVX2 asm `hash_many` backend for the remaining
-      // sub-degree tails. Passing `num_inputs = num_chunks` avoids wasting lanes
-      // for the four-chunk shape assigned to assembly by the tail policy.
-      let mut ptrs = [input; super::x86_64::avx2::DEGREE];
-      for (i, ptr) in ptrs.iter_mut().enumerate().take(num_chunks) {
-        // SAFETY: `i < num_chunks` and the caller guarantees `input` is valid
-        // for `num_chunks * CHUNK_LEN` bytes.
-        *ptr = unsafe { input.add(i.strict_mul(CHUNK_LEN)) };
-      }
-      // SAFETY: AVX2 is available for this kernel per dispatch. `ptrs` points
-      // to `num_chunks` valid chunk inputs, and `out` is valid for
-      // `num_chunks * OUT_LEN` bytes.
-      unsafe {
-        super::x86_64::asm::hash_many_avx2(super::x86_64::asm::HashManyRequest {
-          inputs: ptrs.as_ptr(),
-          num_inputs: num_chunks,
-          blocks: CHUNK_LEN / BLOCK_LEN,
-          key: key.as_ptr(),
-          counter,
-          increment_counter: true,
-          flags: assembly_flags(flags),
-          flags_start: assembly_flags(CHUNK_START),
-          flags_end: assembly_flags(super::CHUNK_END),
-          out,
-        });
-      }
-    }
+        // Use the upstream-grade AVX2 asm `hash_many` backend for the remaining
+        // sub-degree tails. Passing `num_inputs = num_chunks` avoids wasting lanes
+        // for the four-chunk shape assigned to assembly by the tail policy.
+        let mut ptrs = [input; super::x86_64::avx2::DEGREE];
+        for (i, ptr) in ptrs.iter_mut().enumerate().take(num_chunks) {
+          // SAFETY: `i < num_chunks` and the caller guarantees `input` is valid
+          // for `num_chunks * CHUNK_LEN` bytes.
+          *ptr = unsafe { input.add(i.strict_mul(CHUNK_LEN)) };
+        }
+        // SAFETY: AVX2 is available for this kernel per dispatch. `ptrs` points
+        // to `num_chunks` valid chunk inputs, and `out` is valid for
+        // `num_chunks * OUT_LEN` bytes.
+        unsafe {
+          super::x86_64::asm::hash_many_avx2(super::x86_64::asm::HashManyRequest {
+            inputs: ptrs.as_ptr(),
+            num_inputs: num_chunks,
+            blocks: CHUNK_LEN / BLOCK_LEN,
+            key: key.as_ptr(),
+            counter,
+            increment_counter: true,
+            flags: assembly_flags(flags),
+            flags_start: assembly_flags(CHUNK_START),
+            flags_end: assembly_flags(super::CHUNK_END),
+            out,
+          });
+        }
+      }}
+      _ => {{
+        // Non-Linux fallback: hash an 8-lane batch with duplicated final pointers
+        // and copy only the needed outputs.
+        // SAFETY: `num_chunks != 0`, and `input` is valid for `num_chunks * CHUNK_LEN` bytes.
+        let last = unsafe { input.add(num_chunks.strict_sub(1).strict_mul(CHUNK_LEN)) };
+        // SAFETY: all pointers are within the caller-provided `input` buffer.
+        let ptrs = unsafe {
+          [
+            input,
+            if num_chunks > 1 { input.add(CHUNK_LEN) } else { last },
+            if num_chunks > 2 { input.add(2 * CHUNK_LEN) } else { last },
+            if num_chunks > 3 { input.add(3 * CHUNK_LEN) } else { last },
+            if num_chunks > 4 { input.add(4 * CHUNK_LEN) } else { last },
+            if num_chunks > 5 { input.add(5 * CHUNK_LEN) } else { last },
+            if num_chunks > 6 { input.add(6 * CHUNK_LEN) } else { last },
+            last,
+          ]
+        };
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-    {
-      // Non-Linux fallback: hash an 8-lane batch with duplicated final pointers
-      // and copy only the needed outputs.
-      // SAFETY: `num_chunks != 0`, and `input` is valid for `num_chunks * CHUNK_LEN` bytes.
-      let last = unsafe { input.add(num_chunks.strict_sub(1).strict_mul(CHUNK_LEN)) };
-      // SAFETY: all pointers are within the caller-provided `input` buffer.
-      let ptrs = unsafe {
-        [
-          input,
-          if num_chunks > 1 { input.add(CHUNK_LEN) } else { last },
-          if num_chunks > 2 { input.add(2 * CHUNK_LEN) } else { last },
-          if num_chunks > 3 { input.add(3 * CHUNK_LEN) } else { last },
-          if num_chunks > 4 { input.add(4 * CHUNK_LEN) } else { last },
-          if num_chunks > 5 { input.add(5 * CHUNK_LEN) } else { last },
-          if num_chunks > 6 { input.add(6 * CHUNK_LEN) } else { last },
-          last,
-        ]
-      };
-
-      let mut tmp = [0u8; super::x86_64::avx2::DEGREE * OUT_LEN];
-      // SAFETY: AVX2 is available for this wrapper, `ptrs` are in-bounds for
-      // full chunks, and `tmp`/`out` are large enough for the copied outputs.
-      unsafe {
-        super::x86_64::avx2::hash8(super::x86_64::HashManyRequest {
-          inputs: &ptrs,
-          blocks: CHUNK_LEN / BLOCK_LEN,
-          key,
-          counter,
-          increment_counter: true,
-          flags,
-          flags_start: CHUNK_START,
-          flags_end: super::CHUNK_END,
-          out: tmp.as_mut_ptr(),
-        });
-        core::ptr::copy_nonoverlapping(tmp.as_ptr(), out, num_chunks.strict_mul(OUT_LEN));
-      }
+        let mut tmp = [0u8; super::x86_64::avx2::DEGREE * OUT_LEN];
+        // SAFETY: AVX2 is available for this wrapper, `ptrs` are in-bounds for
+        // full chunks, and `tmp`/`out` are large enough for the copied outputs.
+        unsafe {
+          super::x86_64::avx2::hash8(super::x86_64::HashManyRequest {
+            inputs: &ptrs,
+            blocks: CHUNK_LEN / BLOCK_LEN,
+            key,
+            counter,
+            increment_counter: true,
+            flags,
+            flags_start: CHUNK_START,
+            flags_end: super::CHUNK_END,
+            out: tmp.as_mut_ptr(),
+          });
+          core::ptr::copy_nonoverlapping(tmp.as_ptr(), out, num_chunks.strict_mul(OUT_LEN));
+        }
+      }}
     }
   }
 }
@@ -3734,143 +3734,145 @@ unsafe fn hash_many_contiguous_avx512_wrapper(
 ) {
   let mut input = input;
   while num_chunks >= super::x86_64::avx512::DEGREE {
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    // SAFETY: this wrapper is only selected when AVX-512 is available (checked
-    // by dispatch), the constructed `ptrs` all stay in-bounds for full chunks,
-    // and `out` is valid for `DEGREE * OUT_LEN` bytes.
-    unsafe {
-      let ptrs = [
-        input,
-        input.add(CHUNK_LEN),
-        input.add(2 * CHUNK_LEN),
-        input.add(3 * CHUNK_LEN),
-        input.add(4 * CHUNK_LEN),
-        input.add(5 * CHUNK_LEN),
-        input.add(6 * CHUNK_LEN),
-        input.add(7 * CHUNK_LEN),
-        input.add(8 * CHUNK_LEN),
-        input.add(9 * CHUNK_LEN),
-        input.add(10 * CHUNK_LEN),
-        input.add(11 * CHUNK_LEN),
-        input.add(12 * CHUNK_LEN),
-        input.add(13 * CHUNK_LEN),
-        input.add(14 * CHUNK_LEN),
-        input.add(15 * CHUNK_LEN),
-      ];
-      super::x86_64::asm::hash_many_avx512(super::x86_64::asm::HashManyRequest {
-        inputs: ptrs.as_ptr(),
-        num_inputs: super::x86_64::avx512::DEGREE,
-        blocks: CHUNK_LEN / BLOCK_LEN,
-        key: key.as_ptr(),
-        counter,
-        increment_counter: true,
-        flags: assembly_flags(flags),
-        flags_start: assembly_flags(CHUNK_START),
-        flags_end: assembly_flags(super::CHUNK_END),
-        out,
-      });
-      input = input.add(super::x86_64::avx512::DEGREE.strict_mul(CHUNK_LEN));
-      out = out.add(super::x86_64::avx512::DEGREE.strict_mul(OUT_LEN));
-    }
-
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-    unsafe {
-      // SAFETY: dispatch selects this kernel only when AVX-512 is available;
-      // the caller guarantees `input`/`out` cover the full `num_chunks` buffer.
-      super::x86_64::avx512::hash16_contiguous(input, key, counter, flags, out);
-      input = input.add(super::x86_64::avx512::DEGREE.strict_mul(CHUNK_LEN));
-      out = out.add(super::x86_64::avx512::DEGREE.strict_mul(OUT_LEN));
+    cfg_select! {
+      any(target_os = "linux", target_os = "macos", target_os = "windows") => {
+        // SAFETY: this wrapper is only selected when AVX-512 is available (checked
+        // by dispatch), the constructed `ptrs` all stay in-bounds for full chunks,
+        // and `out` is valid for `DEGREE * OUT_LEN` bytes.
+        unsafe {
+          let ptrs = [
+            input,
+            input.add(CHUNK_LEN),
+            input.add(2 * CHUNK_LEN),
+            input.add(3 * CHUNK_LEN),
+            input.add(4 * CHUNK_LEN),
+            input.add(5 * CHUNK_LEN),
+            input.add(6 * CHUNK_LEN),
+            input.add(7 * CHUNK_LEN),
+            input.add(8 * CHUNK_LEN),
+            input.add(9 * CHUNK_LEN),
+            input.add(10 * CHUNK_LEN),
+            input.add(11 * CHUNK_LEN),
+            input.add(12 * CHUNK_LEN),
+            input.add(13 * CHUNK_LEN),
+            input.add(14 * CHUNK_LEN),
+            input.add(15 * CHUNK_LEN),
+          ];
+          super::x86_64::asm::hash_many_avx512(super::x86_64::asm::HashManyRequest {
+            inputs: ptrs.as_ptr(),
+            num_inputs: super::x86_64::avx512::DEGREE,
+            blocks: CHUNK_LEN / BLOCK_LEN,
+            key: key.as_ptr(),
+            counter,
+            increment_counter: true,
+            flags: assembly_flags(flags),
+            flags_start: assembly_flags(CHUNK_START),
+            flags_end: assembly_flags(super::CHUNK_END),
+            out,
+          });
+          input = input.add(super::x86_64::avx512::DEGREE.strict_mul(CHUNK_LEN));
+          out = out.add(super::x86_64::avx512::DEGREE.strict_mul(OUT_LEN));
+        }
+      }
+      _ => {
+        unsafe {
+          // SAFETY: dispatch selects this kernel only when AVX-512 is available;
+          // the caller guarantees `input`/`out` cover the full `num_chunks` buffer.
+          super::x86_64::avx512::hash16_contiguous(input, key, counter, flags, out);
+          input = input.add(super::x86_64::avx512::DEGREE.strict_mul(CHUNK_LEN));
+          out = out.add(super::x86_64::avx512::DEGREE.strict_mul(OUT_LEN));
+        }
+      }
     }
     counter = counter.wrapping_add(super::x86_64::avx512::DEGREE as u64);
     num_chunks = num_chunks.strict_sub(super::x86_64::avx512::DEGREE);
   }
 
   if num_chunks != 0 {
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    {
-      debug_assert!(num_chunks < super::x86_64::avx512::DEGREE);
-      // Use the AVX-512 asm `hash_many` backend for the sub-degree tail
-      // (1–15 chunks). The assembly performs its internal cascade with lane
-      // masking.
-      //
-      // The exception is the 15-chunk contiguous tail on AVX512DQ CPUs: the
-      // owned duplicate-lane 16-way batch is the configured exception.
-      if num_chunks == 15 && avx512_owned_hash_many_available() {
-        // SAFETY: Routing this shape-specific AVX-512 tail because:
-        // 1. Dispatch selected the AVX-512 kernel.
-        // 2. `avx512_owned_hash_many_available()` checked the additional AVX512DQ requirement.
-        // 3. `input` is readable for `15 * CHUNK_LEN` bytes.
-        // 4. `out` is writable for `15 * OUT_LEN` bytes.
-        unsafe {
-          hash_many_avx512_owned_duplicate_tail(input, num_chunks, key, counter, flags, out);
+    cfg_select! {
+      any(target_os = "linux", target_os = "macos", target_os = "windows") => {{
+        debug_assert!(num_chunks < super::x86_64::avx512::DEGREE);
+        // Use the AVX-512 asm `hash_many` backend for the sub-degree tail
+        // (1–15 chunks). The assembly performs its internal cascade with lane
+        // masking.
+        //
+        // The exception is the 15-chunk contiguous tail on AVX512DQ CPUs: the
+        // owned duplicate-lane 16-way batch is the configured exception.
+        if num_chunks == 15 && avx512_owned_hash_many_available() {
+          // SAFETY: Routing this shape-specific AVX-512 tail because:
+          // 1. Dispatch selected the AVX-512 kernel.
+          // 2. `avx512_owned_hash_many_available()` checked the additional AVX512DQ requirement.
+          // 3. `input` is readable for `15 * CHUNK_LEN` bytes.
+          // 4. `out` is writable for `15 * OUT_LEN` bytes.
+          unsafe {
+            hash_many_avx512_owned_duplicate_tail(input, num_chunks, key, counter, flags, out);
+          }
+          return;
         }
-        return;
-      }
 
-      let mut ptrs = [input; super::x86_64::avx512::DEGREE];
-      for (i, ptr) in ptrs.iter_mut().enumerate().take(num_chunks) {
-        // SAFETY: `i < num_chunks` and the caller guarantees `input` is valid
-        // for `num_chunks * CHUNK_LEN` bytes.
-        *ptr = unsafe { input.add(i.strict_mul(CHUNK_LEN)) };
-      }
-      // SAFETY: AVX-512 is available for this kernel per dispatch. `ptrs`
-      // points to `num_chunks` valid chunk inputs, and `out` is valid for
-      // `num_chunks * OUT_LEN` bytes.
-      unsafe {
-        super::x86_64::asm::hash_many_avx512(super::x86_64::asm::HashManyRequest {
-          inputs: ptrs.as_ptr(),
-          num_inputs: num_chunks,
-          blocks: CHUNK_LEN / BLOCK_LEN,
-          key: key.as_ptr(),
-          counter,
-          increment_counter: true,
-          flags: assembly_flags(flags),
-          flags_start: assembly_flags(CHUNK_START),
-          flags_end: assembly_flags(super::CHUNK_END),
-          out,
-        });
-      }
-    }
-
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-    {
-      debug_assert!(num_chunks < super::x86_64::avx512::DEGREE);
-      // Keep the AVX-512 hierarchy strict on non-asm targets too: materialize
-      // a full 16-lane contiguous batch and ignore excess outputs.
-      let mut tmp_input = [0u8; super::x86_64::avx512::DEGREE * CHUNK_LEN];
-      let mut tmp_out = [0u8; super::x86_64::avx512::DEGREE * OUT_LEN];
-      for i in 0..num_chunks {
-        // SAFETY: `i < num_chunks`, and the caller guarantees `input` is valid
-        // for `num_chunks * CHUNK_LEN` bytes. `tmp_input` is sized for
-        // `DEGREE * CHUNK_LEN`, so each destination lane is in-bounds.
-        unsafe {
-          core::ptr::copy_nonoverlapping(
-            input.add(i.strict_mul(CHUNK_LEN)),
-            tmp_input.as_mut_ptr().add(i.strict_mul(CHUNK_LEN)),
-            CHUNK_LEN,
-          );
+        let mut ptrs = [input; super::x86_64::avx512::DEGREE];
+        for (i, ptr) in ptrs.iter_mut().enumerate().take(num_chunks) {
+          // SAFETY: `i < num_chunks` and the caller guarantees `input` is valid
+          // for `num_chunks * CHUNK_LEN` bytes.
+          *ptr = unsafe { input.add(i.strict_mul(CHUNK_LEN)) };
         }
-      }
-
-      let last_src_offset = num_chunks.strict_sub(1).strict_mul(CHUNK_LEN);
-      for i in num_chunks..super::x86_64::avx512::DEGREE {
-        // SAFETY: `last_src_offset` points to a previously materialized lane in
-        // `tmp_input`, and destination lane `i` is within the fixed-size buffer.
+        // SAFETY: AVX-512 is available for this kernel per dispatch. `ptrs`
+        // points to `num_chunks` valid chunk inputs, and `out` is valid for
+        // `num_chunks * OUT_LEN` bytes.
         unsafe {
-          core::ptr::copy_nonoverlapping(
-            tmp_input.as_ptr().add(last_src_offset),
-            tmp_input.as_mut_ptr().add(i.strict_mul(CHUNK_LEN)),
-            CHUNK_LEN,
-          );
+          super::x86_64::asm::hash_many_avx512(super::x86_64::asm::HashManyRequest {
+            inputs: ptrs.as_ptr(),
+            num_inputs: num_chunks,
+            blocks: CHUNK_LEN / BLOCK_LEN,
+            key: key.as_ptr(),
+            counter,
+            increment_counter: true,
+            flags: assembly_flags(flags),
+            flags_start: assembly_flags(CHUNK_START),
+            flags_end: assembly_flags(super::CHUNK_END),
+            out,
+          });
         }
-      }
+      }}
+      _ => {{
+        debug_assert!(num_chunks < super::x86_64::avx512::DEGREE);
+        // Keep the AVX-512 hierarchy strict on non-asm targets too: materialize
+        // a full 16-lane contiguous batch and ignore excess outputs.
+        let mut tmp_input = [0u8; super::x86_64::avx512::DEGREE * CHUNK_LEN];
+        let mut tmp_out = [0u8; super::x86_64::avx512::DEGREE * OUT_LEN];
+        for i in 0..num_chunks {
+          // SAFETY: `i < num_chunks`, and the caller guarantees `input` is valid
+          // for `num_chunks * CHUNK_LEN` bytes. `tmp_input` is sized for
+          // `DEGREE * CHUNK_LEN`, so each destination lane is in-bounds.
+          unsafe {
+            core::ptr::copy_nonoverlapping(
+              input.add(i.strict_mul(CHUNK_LEN)),
+              tmp_input.as_mut_ptr().add(i.strict_mul(CHUNK_LEN)),
+              CHUNK_LEN,
+            );
+          }
+        }
 
-      // SAFETY: AVX-512 is available per dispatch, and temporary buffers are
-      // valid for the full 16-lane contiguous contract.
-      unsafe {
-        super::x86_64::avx512::hash16_contiguous(tmp_input.as_ptr(), key, counter, flags, tmp_out.as_mut_ptr());
-        core::ptr::copy_nonoverlapping(tmp_out.as_ptr(), out, num_chunks.strict_mul(OUT_LEN));
-      }
+        let last_src_offset = num_chunks.strict_sub(1).strict_mul(CHUNK_LEN);
+        for i in num_chunks..super::x86_64::avx512::DEGREE {
+          // SAFETY: `last_src_offset` points to a previously materialized lane in
+          // `tmp_input`, and destination lane `i` is within the fixed-size buffer.
+          unsafe {
+            core::ptr::copy_nonoverlapping(
+              tmp_input.as_ptr().add(last_src_offset),
+              tmp_input.as_mut_ptr().add(i.strict_mul(CHUNK_LEN)),
+              CHUNK_LEN,
+            );
+          }
+        }
+
+        // SAFETY: AVX-512 is available per dispatch, and temporary buffers are
+        // valid for the full 16-lane contiguous contract.
+        unsafe {
+          super::x86_64::avx512::hash16_contiguous(tmp_input.as_ptr(), key, counter, flags, tmp_out.as_mut_ptr());
+          core::ptr::copy_nonoverlapping(tmp_out.as_ptr(), out, num_chunks.strict_mul(OUT_LEN));
+        }
+      }}
     }
   }
 }

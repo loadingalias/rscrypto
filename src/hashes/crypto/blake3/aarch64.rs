@@ -1357,18 +1357,22 @@ pub(crate) unsafe fn hash_many_contiguous_neon(
 ) {
   debug_assert!(num_chunks != 0);
 
-  #[cfg(all(target_os = "linux", target_endian = "little"))]
-  let hash4: unsafe fn(*const u8, &[u32; 8], u64, u32, *mut u8) = if num_chunks >= 4
-    && input.addr().is_multiple_of(core::mem::align_of::<u128>())
-    && out.addr().is_multiple_of(core::mem::align_of::<u32>())
-    && crate::platform::caps().has(crate::platform::caps::aarch64::SVE2)
-  {
-    hash4_contiguous_sve2
-  } else {
-    hash4_contiguous_full_chunks_neon_to_out
-  };
-  #[cfg(not(all(target_os = "linux", target_endian = "little")))]
-  let hash4 = hash4_contiguous_full_chunks_neon_to_out;
+  cfg_select! {
+    all(target_os = "linux", target_endian = "little") => {
+      let hash4: unsafe fn(*const u8, &[u32; 8], u64, u32, *mut u8) = if num_chunks >= 4
+        && input.addr().is_multiple_of(core::mem::align_of::<u128>())
+        && out.addr().is_multiple_of(core::mem::align_of::<u32>())
+        && crate::platform::caps().has(crate::platform::caps::aarch64::SVE2)
+      {
+        hash4_contiguous_sve2
+      } else {
+        hash4_contiguous_full_chunks_neon_to_out
+      };
+    }
+    _ => {
+      let hash4 = hash4_contiguous_full_chunks_neon_to_out;
+    }
+  }
 
   // SAFETY: NEON intrinsics and pointer ops are sound: intrinsics require NEON via #[target_feature],
   // pointers are within bounds of caller-provided slices.

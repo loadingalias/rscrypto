@@ -171,16 +171,10 @@ const POWER_VSX_KERNEL: KernelId = KernelId::PowerVsx;
   all(target_arch = "s390x", not(feature = "portable-only")),
   all(target_arch = "powerpc64", not(feature = "portable-only"))
 ))]
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-const DEFAULT_XS: KernelId = KernelId::X86Sse41;
-#[cfg(any(
-  all(target_arch = "x86_64", target_feature = "sse2"),
-  all(target_arch = "riscv64", not(feature = "portable-only")),
-  all(target_arch = "s390x", not(feature = "portable-only")),
-  all(target_arch = "powerpc64", not(feature = "portable-only"))
-))]
-#[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
-const DEFAULT_XS: KernelId = KernelId::Portable;
+const DEFAULT_XS: KernelId = cfg_select! {
+  all(target_arch = "x86_64", target_feature = "sse2") => KernelId::X86Sse41,
+  _ => KernelId::Portable,
+};
 
 #[cfg(any(
   all(target_arch = "x86_64", target_feature = "sse2"),
@@ -188,16 +182,10 @@ const DEFAULT_XS: KernelId = KernelId::Portable;
   all(target_arch = "s390x", not(feature = "portable-only")),
   all(target_arch = "powerpc64", not(feature = "portable-only"))
 ))]
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-const DEFAULT_S: KernelId = KernelId::X86Sse41;
-#[cfg(any(
-  all(target_arch = "x86_64", target_feature = "sse2"),
-  all(target_arch = "riscv64", not(feature = "portable-only")),
-  all(target_arch = "s390x", not(feature = "portable-only")),
-  all(target_arch = "powerpc64", not(feature = "portable-only"))
-))]
-#[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
-const DEFAULT_S: KernelId = KernelId::Portable;
+const DEFAULT_S: KernelId = cfg_select! {
+  all(target_arch = "x86_64", target_feature = "sse2") => KernelId::X86Sse41,
+  _ => KernelId::Portable,
+};
 
 #[cfg(any(
   all(target_arch = "x86_64", target_feature = "sse2"),
@@ -218,14 +206,10 @@ const DEFAULT_L: KernelId = SIMD_KERNEL;
   all(target_arch = "x86_64", target_feature = "sse2"),
   all(target_arch = "riscv64", not(feature = "portable-only"))
 ))]
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-const DEFAULT_STREAM_KERNEL: KernelId = KernelId::X86Avx2;
-#[cfg(any(
-  all(target_arch = "x86_64", target_feature = "sse2"),
-  all(target_arch = "riscv64", not(feature = "portable-only"))
-))]
-#[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
-const DEFAULT_STREAM_KERNEL: KernelId = KernelId::Portable;
+const DEFAULT_STREAM_KERNEL: KernelId = cfg_select! {
+  all(target_arch = "x86_64", target_feature = "sse2") => KernelId::X86Avx2,
+  _ => KernelId::Portable,
+};
 
 #[cfg(any(
   all(target_arch = "x86_64", target_feature = "sse2"),
@@ -446,14 +430,10 @@ const fn default_kind_table() -> DispatchTable {
   all(target_arch = "x86_64", target_feature = "sse2"),
   all(target_arch = "riscv64", not(feature = "portable-only"))
 ))]
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-const DEFAULT_BULK_THRESHOLD: usize = THRESHOLD_AVX2;
-#[cfg(any(
-  all(target_arch = "x86_64", target_feature = "sse2"),
-  all(target_arch = "riscv64", not(feature = "portable-only"))
-))]
-#[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
-const DEFAULT_BULK_THRESHOLD: usize = THRESHOLD_PORTABLE;
+const DEFAULT_BULK_THRESHOLD: usize = cfg_select! {
+  all(target_arch = "x86_64", target_feature = "sse2") => THRESHOLD_AVX2,
+  _ => THRESHOLD_PORTABLE,
+};
 
 #[cfg(any(
   all(target_arch = "x86_64", target_feature = "sse2"),

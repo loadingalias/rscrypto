@@ -103,14 +103,14 @@ mod tests {
   #[test]
   fn all_kernels_match_official_crate_and_streaming_splits() {
     let caps = crate::platform::caps();
-    #[cfg(not(miri))]
-    let lens = [0usize, 1, 2, 3, 63, 64, 65, 1023, 1024, 1025, 2047, 2048, 2049, 10_000];
-    #[cfg(miri)]
-    let lens = [0usize, 1, 63, 64, 65, 1023, 1024, 1025, 2048];
-    #[cfg(not(miri))]
-    let chunks = [1usize, 7, 31, 32, 63, 64, 65, 256, 1024, 4096];
-    #[cfg(miri)]
-    let chunks = [1usize, 31, 32, 63, 64, 65, 256];
+    let lens = cfg_select! {
+      miri => [0usize, 1, 63, 64, 65, 1023, 1024, 1025, 2048],
+      _ => [0usize, 1, 2, 3, 63, 64, 65, 1023, 1024, 1025, 2047, 2048, 2049, 10_000],
+    };
+    let chunks = cfg_select! {
+      miri => [1usize, 31, 32, 63, 64, 65, 256],
+      _ => [1usize, 7, 31, 32, 63, 64, 65, 256, 1024, 4096],
+    };
 
     for &id in ALL {
       if !caps.has(required_caps(id)) {
@@ -289,12 +289,12 @@ mod tests {
   fn oneshot_digest_matches_official_crate() {
     // This exercises the `dispatch::digest` fast path (including the multi-chunk
     // oneshot implementation) rather than the streaming `update` API.
-    #[cfg(not(miri))]
-    let lens = [
-      0usize, 1, 2, 3, 63, 64, 65, 1023, 1024, 1025, 2047, 2048, 2049, 4096, 8192, 65_536, 1_048_576,
-    ];
-    #[cfg(miri)]
-    let lens = [0usize, 1, 63, 64, 65, 1023, 1024, 1025, 4096, 8192];
+    let lens = cfg_select! {
+      miri => [0usize, 1, 63, 64, 65, 1023, 1024, 1025, 4096, 8192],
+      _ => [
+        0usize, 1, 2, 3, 63, 64, 65, 1023, 1024, 1025, 2047, 2048, 2049, 4096, 8192, 65_536, 1_048_576,
+      ],
+    };
 
     for &len in &lens {
       let msg = pattern(len);
@@ -306,10 +306,10 @@ mod tests {
 
   #[test]
   fn oneshot_keyed_and_derive_match_official_crate() {
-    #[cfg(not(miri))]
-    let lens = [0usize, 1, 3, 64, 65, 1024, 4096, 10_000];
-    #[cfg(miri)]
-    let lens = [0usize, 1, 64, 65, 1024, 4096];
+    let lens = cfg_select! {
+      miri => [0usize, 1, 64, 65, 1024, 4096],
+      _ => [0usize, 1, 3, 64, 65, 1024, 4096, 10_000],
+    };
 
     for &len in &lens {
       let msg = pattern(len);

@@ -60,15 +60,19 @@ impl Blake3 {
   #[inline]
   pub(super) fn reader_may_thread_full_buffers(&self, reader_path: bool) -> bool {
     const CHUNKS: usize = super::io::BUFFER_LEN / CHUNK_LEN;
-    #[cfg(all(target_os = "linux", target_endian = "little", target_arch = "aarch64"))]
-    if reader_path
-      && self.parallel_reader_aligned()
-      && control::policy_may_parallelize(control::ParallelPolicyKind::Oneshot, super::io::BUFFER_LEN, CHUNKS)
-    {
-      return true;
+    cfg_select! {
+      all(target_os = "linux", target_endian = "little", target_arch = "aarch64") => {
+        if reader_path
+          && self.parallel_reader_aligned()
+          && control::policy_may_parallelize(control::ParallelPolicyKind::Oneshot, super::io::BUFFER_LEN, CHUNKS)
+        {
+          return true;
+        }
+      }
+      _ => {
+        let _ = reader_path;
+      }
     }
-    #[cfg(not(all(target_os = "linux", target_endian = "little", target_arch = "aarch64")))]
-    let _ = reader_path;
     control::policy_may_parallelize(
       control::streaming_policy_kind_from_flags(self.chunk_state.flags),
       super::io::BUFFER_LEN,

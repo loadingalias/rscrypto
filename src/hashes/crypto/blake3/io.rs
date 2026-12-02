@@ -310,12 +310,16 @@ impl Blake3 {
   /// The update size a reader should give this hasher.
   #[inline]
   pub(super) fn reader_batch(&self, reader_path: bool) -> usize {
-    #[cfg(feature = "parallel")]
-    if self.reader_may_thread_full_buffers(reader_path) {
-      return BUFFER_LEN;
+    cfg_select! {
+      feature = "parallel" => {
+        if self.reader_may_thread_full_buffers(reader_path) {
+          return BUFFER_LEN;
+        }
+      }
+      _ => {
+        let _ = reader_path;
+      }
     }
-    #[cfg(not(feature = "parallel"))]
-    let _ = reader_path;
     SERIAL_BATCH
   }
 

@@ -735,146 +735,147 @@ pub(crate) unsafe fn root_output_blocks16(
   flags: u32,
   out: *mut u8,
 ) {
-  #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-  {
-    let block_len = u8::try_from(block_len).expect("BLAKE3 block length must fit the assembly ABI");
-    let flags = u8::try_from(flags).expect("BLAKE3 flags must fit the assembly ABI");
-    // SAFETY: AVX-512 XOF assembly call because:
-    // 1. This target-feature function requires the AVX-512 features used by the wrapper.
-    // 2. `chaining_value` and `block_words` are fixed-size readable arrays.
-    // 3. The caller guarantees `out` is writable for `16 * 64` bytes.
-    // 4. `block_len` and `flags` were converted without loss to the assembly ABI types.
-    // 5. Counters, block length, flags, and output block count are public values.
-    unsafe {
-      super::asm::xof_many_avx512(
-        chaining_value.as_ptr(),
-        block_words.as_ptr().cast(),
-        block_len,
-        counter,
-        flags,
-        out,
-        16,
-      );
-    }
-  }
+  cfg_select! {
+    any(target_os = "linux", target_os = "macos", target_os = "windows") => {{
+      let block_len = u8::try_from(block_len).expect("BLAKE3 block length must fit the assembly ABI");
+      let flags = u8::try_from(flags).expect("BLAKE3 flags must fit the assembly ABI");
+      // SAFETY: AVX-512 XOF assembly call because:
+      // 1. This target-feature function requires the AVX-512 features used by the wrapper.
+      // 2. `chaining_value` and `block_words` are fixed-size readable arrays.
+      // 3. The caller guarantees `out` is writable for `16 * 64` bytes.
+      // 4. `block_len` and `flags` were converted without loss to the assembly ABI types.
+      // 5. Counters, block length, flags, and output block count are public values.
+      unsafe {
+        super::asm::xof_many_avx512(
+          chaining_value.as_ptr(),
+          block_words.as_ptr().cast(),
+          block_len,
+          counter,
+          flags,
+          out,
+          16,
+        );
+      }
+    }}
+    _ => {{
+      // SAFETY: Running the intrinsic AVX-512 root-output implementation because this function's
+      // target-feature contract provides AVX-512F/VL and AVX2, and the caller provides 16 writable
+      // output blocks.
+      unsafe {
+        let cv_vecs = [
+          set1(chaining_value[0]),
+          set1(chaining_value[1]),
+          set1(chaining_value[2]),
+          set1(chaining_value[3]),
+          set1(chaining_value[4]),
+          set1(chaining_value[5]),
+          set1(chaining_value[6]),
+          set1(chaining_value[7]),
+        ];
 
-  #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-  // SAFETY: Running the intrinsic AVX-512 root-output implementation because this function's
-  // target-feature contract provides AVX-512F/VL and AVX2, and the caller provides 16 writable
-  // output blocks.
-  unsafe {
-    let cv_vecs = [
-      set1(chaining_value[0]),
-      set1(chaining_value[1]),
-      set1(chaining_value[2]),
-      set1(chaining_value[3]),
-      set1(chaining_value[4]),
-      set1(chaining_value[5]),
-      set1(chaining_value[6]),
-      set1(chaining_value[7]),
-    ];
+        let m = [
+          set1(block_words[0]),
+          set1(block_words[1]),
+          set1(block_words[2]),
+          set1(block_words[3]),
+          set1(block_words[4]),
+          set1(block_words[5]),
+          set1(block_words[6]),
+          set1(block_words[7]),
+          set1(block_words[8]),
+          set1(block_words[9]),
+          set1(block_words[10]),
+          set1(block_words[11]),
+          set1(block_words[12]),
+          set1(block_words[13]),
+          set1(block_words[14]),
+          set1(block_words[15]),
+        ];
 
-    let m = [
-      set1(block_words[0]),
-      set1(block_words[1]),
-      set1(block_words[2]),
-      set1(block_words[3]),
-      set1(block_words[4]),
-      set1(block_words[5]),
-      set1(block_words[6]),
-      set1(block_words[7]),
-      set1(block_words[8]),
-      set1(block_words[9]),
-      set1(block_words[10]),
-      set1(block_words[11]),
-      set1(block_words[12]),
-      set1(block_words[13]),
-      set1(block_words[14]),
-      set1(block_words[15]),
-    ];
+        let (counter_low_vec, counter_high_vec) = counter_vec(counter, true);
+        let block_len_vec = set1(block_len);
+        let flags_vec = set1(flags);
 
-    let (counter_low_vec, counter_high_vec) = counter_vec(counter, true);
-    let block_len_vec = set1(block_len);
-    let flags_vec = set1(flags);
+        let iv0 = set1(IV[0]);
+        let iv1 = set1(IV[1]);
+        let iv2 = set1(IV[2]);
+        let iv3 = set1(IV[3]);
 
-    let iv0 = set1(IV[0]);
-    let iv1 = set1(IV[1]);
-    let iv2 = set1(IV[2]);
-    let iv3 = set1(IV[3]);
+        let mut v = [
+          cv_vecs[0],
+          cv_vecs[1],
+          cv_vecs[2],
+          cv_vecs[3],
+          cv_vecs[4],
+          cv_vecs[5],
+          cv_vecs[6],
+          cv_vecs[7],
+          iv0,
+          iv1,
+          iv2,
+          iv3,
+          counter_low_vec,
+          counter_high_vec,
+          block_len_vec,
+          flags_vec,
+        ];
 
-    let mut v = [
-      cv_vecs[0],
-      cv_vecs[1],
-      cv_vecs[2],
-      cv_vecs[3],
-      cv_vecs[4],
-      cv_vecs[5],
-      cv_vecs[6],
-      cv_vecs[7],
-      iv0,
-      iv1,
-      iv2,
-      iv3,
-      counter_low_vec,
-      counter_high_vec,
-      block_len_vec,
-      flags_vec,
-    ];
+        round(&mut v, &m, 0);
+        round(&mut v, &m, 1);
+        round(&mut v, &m, 2);
+        round(&mut v, &m, 3);
+        round(&mut v, &m, 4);
+        round(&mut v, &m, 5);
+        round(&mut v, &m, 6);
 
-    round(&mut v, &m, 0);
-    round(&mut v, &m, 1);
-    round(&mut v, &m, 2);
-    round(&mut v, &m, 3);
-    round(&mut v, &m, 4);
-    round(&mut v, &m, 5);
-    round(&mut v, &m, 6);
+        let out_words = [
+          xor(v[0], v[8]),
+          xor(v[1], v[9]),
+          xor(v[2], v[10]),
+          xor(v[3], v[11]),
+          xor(v[4], v[12]),
+          xor(v[5], v[13]),
+          xor(v[6], v[14]),
+          xor(v[7], v[15]),
+          xor(v[8], cv_vecs[0]),
+          xor(v[9], cv_vecs[1]),
+          xor(v[10], cv_vecs[2]),
+          xor(v[11], cv_vecs[3]),
+          xor(v[12], cv_vecs[4]),
+          xor(v[13], cv_vecs[5]),
+          xor(v[14], cv_vecs[6]),
+          xor(v[15], cv_vecs[7]),
+        ];
 
-    let out_words = [
-      xor(v[0], v[8]),
-      xor(v[1], v[9]),
-      xor(v[2], v[10]),
-      xor(v[3], v[11]),
-      xor(v[4], v[12]),
-      xor(v[5], v[13]),
-      xor(v[6], v[14]),
-      xor(v[7], v[15]),
-      xor(v[8], cv_vecs[0]),
-      xor(v[9], cv_vecs[1]),
-      xor(v[10], cv_vecs[2]),
-      xor(v[11], cv_vecs[3]),
-      xor(v[12], cv_vecs[4]),
-      xor(v[13], cv_vecs[5]),
-      xor(v[14], cv_vecs[6]),
-      xor(v[15], cv_vecs[7]),
-    ];
+        let mut lo0 = [_mm256_setzero_si256(); 8];
+        let mut hi0 = [_mm256_setzero_si256(); 8];
+        let mut lo1 = [_mm256_setzero_si256(); 8];
+        let mut hi1 = [_mm256_setzero_si256(); 8];
 
-    let mut lo0 = [_mm256_setzero_si256(); 8];
-    let mut hi0 = [_mm256_setzero_si256(); 8];
-    let mut lo1 = [_mm256_setzero_si256(); 8];
-    let mut hi1 = [_mm256_setzero_si256(); 8];
+        for i in 0..8 {
+          lo0[i] = _mm512_castsi512_si256(out_words[i]);
+          hi0[i] = _mm512_extracti64x4_epi64(out_words[i], 1);
+          lo1[i] = _mm512_castsi512_si256(out_words[i.strict_add(8)]);
+          hi1[i] = _mm512_extracti64x4_epi64(out_words[i.strict_add(8)], 1);
+        }
 
-    for i in 0..8 {
-      lo0[i] = _mm512_castsi512_si256(out_words[i]);
-      hi0[i] = _mm512_extracti64x4_epi64(out_words[i], 1);
-      lo1[i] = _mm512_castsi512_si256(out_words[i.strict_add(8)]);
-      hi1[i] = _mm512_extracti64x4_epi64(out_words[i.strict_add(8)], 1);
-    }
+        transpose8x8(&mut lo0);
+        transpose8x8(&mut hi0);
+        transpose8x8(&mut lo1);
+        transpose8x8(&mut hi1);
 
-    transpose8x8(&mut lo0);
-    transpose8x8(&mut hi0);
-    transpose8x8(&mut lo1);
-    transpose8x8(&mut hi1);
-
-    for lane in 0usize..8 {
-      let base = out.add(lane.strict_mul(64));
-      storeu256(lo0[lane], base);
-      storeu256(lo1[lane], base.add(32));
-    }
-    for lane in 0usize..8 {
-      let base = out.add(lane.strict_add(8).strict_mul(64));
-      storeu256(hi0[lane], base);
-      storeu256(hi1[lane], base.add(32));
-    }
+        for lane in 0usize..8 {
+          let base = out.add(lane.strict_mul(64));
+          storeu256(lo0[lane], base);
+          storeu256(lo1[lane], base.add(32));
+        }
+        for lane in 0usize..8 {
+          let base = out.add(lane.strict_add(8).strict_mul(64));
+          storeu256(hi0[lane], base);
+          storeu256(hi1[lane], base.add(32));
+        }
+      }
+    }}
   }
 }
 

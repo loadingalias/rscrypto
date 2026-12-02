@@ -86,10 +86,10 @@ static AVAILABLE_PARALLELISM: OnceLock<Option<usize>> = OnceLock::new();
 fn available_parallelism_cached() -> Option<usize> {
   *AVAILABLE_PARALLELISM.get_or_init(|| {
     let std_threads = thread::available_parallelism().ok().map(|v| v.get()).unwrap_or(0);
-    #[cfg(feature = "parallel")]
-    let rayon_threads = rayon::current_num_threads();
-    #[cfg(not(feature = "parallel"))]
-    let rayon_threads = 0usize;
+    let rayon_threads = cfg_select! {
+      feature = "parallel" => rayon::current_num_threads(),
+      _ => 0usize,
+    };
     let threads = core::cmp::max(std_threads, rayon_threads);
     (threads != 0).then_some(threads)
   })

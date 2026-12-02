@@ -802,25 +802,25 @@ pub(crate) unsafe fn chunk_compress_blocks_avx512(
 
     if blocks.len() == BLOCK_LEN {
       let start = if *blocks_compressed == 0 { CHUNK_START } else { 0 };
-      #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-      {
-        *chaining_value = asm::compress_in_place_avx512(
-          chaining_value,
-          blocks.as_ptr(),
-          chunk_counter,
-          BLOCK_LEN_U32,
-          flags | start,
-        );
-      }
-      #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-      {
-        *chaining_value = compress_cv_avx512_bytes(
-          chaining_value,
-          blocks.as_ptr(),
-          chunk_counter,
-          BLOCK_LEN_U32,
-          flags | start,
-        );
+      cfg_select! {
+        any(target_os = "linux", target_os = "macos", target_os = "windows") => {
+          *chaining_value = asm::compress_in_place_avx512(
+            chaining_value,
+            blocks.as_ptr(),
+            chunk_counter,
+            BLOCK_LEN_U32,
+            flags | start,
+          );
+        }
+        _ => {
+          *chaining_value = compress_cv_avx512_bytes(
+            chaining_value,
+            blocks.as_ptr(),
+            chunk_counter,
+            BLOCK_LEN_U32,
+            flags | start,
+          );
+        }
       }
       *blocks_compressed = blocks_compressed.strict_add(1);
       return;
@@ -830,25 +830,25 @@ pub(crate) unsafe fn chunk_compress_blocks_avx512(
     debug_assert!(remainder.is_empty());
     for block_bytes in block_slices {
       let start = if *blocks_compressed == 0 { CHUNK_START } else { 0 };
-      #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-      {
-        *chaining_value = asm::compress_in_place_avx512(
-          chaining_value,
-          block_bytes.as_ptr(),
-          chunk_counter,
-          BLOCK_LEN_U32,
-          flags | start,
-        );
-      }
-      #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-      {
-        *chaining_value = compress_cv_avx512_bytes(
-          chaining_value,
-          block_bytes.as_ptr(),
-          chunk_counter,
-          BLOCK_LEN_U32,
-          flags | start,
-        );
+      cfg_select! {
+        any(target_os = "linux", target_os = "macos", target_os = "windows") => {
+          *chaining_value = asm::compress_in_place_avx512(
+            chaining_value,
+            block_bytes.as_ptr(),
+            chunk_counter,
+            BLOCK_LEN_U32,
+            flags | start,
+          );
+        }
+        _ => {
+          *chaining_value = compress_cv_avx512_bytes(
+            chaining_value,
+            block_bytes.as_ptr(),
+            chunk_counter,
+            BLOCK_LEN_U32,
+            flags | start,
+          );
+        }
       }
       *blocks_compressed = blocks_compressed.strict_add(1);
     }
