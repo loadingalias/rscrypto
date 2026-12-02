@@ -143,58 +143,16 @@ include!("detect/cache_override.rs");
 #[cold]
 #[must_use]
 pub fn detect_uncached() -> Detected {
-  #[cfg(target_arch = "x86_64")]
-  {
-    detect_x86_64()
-  }
-
-  #[cfg(target_arch = "aarch64")]
-  {
-    detect_aarch64()
-  }
-
-  #[cfg(target_arch = "riscv64")]
-  {
-    detect_riscv64()
-  }
-
-  #[cfg(target_arch = "riscv32")]
-  {
-    detect_riscv32()
-  }
-
-  #[cfg(target_arch = "s390x")]
-  {
-    detect_s390x()
-  }
-
-  #[cfg(target_arch = "powerpc64")]
-  {
-    detect_power()
-  }
-
-  #[cfg(target_arch = "wasm32")]
-  {
-    detect_wasm32()
-  }
-
-  #[cfg(target_arch = "wasm64")]
-  {
-    detect_wasm64()
-  }
-
-  #[cfg(not(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "riscv64",
-    target_arch = "riscv32",
-    target_arch = "s390x",
-    target_arch = "powerpc64",
-    target_arch = "wasm32",
-    target_arch = "wasm64"
-  )))]
-  {
-    Detected::portable()
+  cfg_select! {
+    target_arch = "x86_64" => detect_x86_64(),
+    target_arch = "aarch64" => detect_aarch64(),
+    target_arch = "riscv64" => detect_riscv64(),
+    target_arch = "riscv32" => detect_riscv32(),
+    target_arch = "s390x" => detect_s390x(),
+    target_arch = "powerpc64" => detect_power(),
+    target_arch = "wasm32" => detect_wasm32(),
+    target_arch = "wasm64" => detect_wasm64(),
+    _ => Detected::portable(),
   }
 }
 

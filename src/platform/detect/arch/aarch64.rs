@@ -472,34 +472,18 @@ fn probe_dit() -> bool {
     return true;
   }
 
-  #[cfg(any(target_os = "linux", target_os = "android"))]
-  {
-    // linux/arch/arm64/include/uapi/asm/hwcap.h
-    const HWCAP_DIT: u64 = 1 << 24;
-    linux_hwcaps().0 & HWCAP_DIT != 0
-  }
-
-  #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "watchos"))]
-  {
-    apple_sysctl_flag(c"hw.optional.arm.FEAT_DIT")
-  }
-
-  #[cfg(not(any(
-    target_os = "linux",
-    target_os = "android",
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "watchos"
-  )))]
-  {
-    // Without `std`, these targets have no safe probe: a read of an ID register or of DIT can trap.
-    cfg_select! {
-      feature = "std" => {
-        std::arch::is_aarch64_feature_detected!("dit")
-      }
-      _ => false,
+  cfg_select! {
+    any(target_os = "linux", target_os = "android") => {{
+      // linux/arch/arm64/include/uapi/asm/hwcap.h
+      const HWCAP_DIT: u64 = 1 << 24;
+      linux_hwcaps().0 & HWCAP_DIT != 0
+    }}
+    any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "watchos") => {
+      apple_sysctl_flag(c"hw.optional.arm.FEAT_DIT")
     }
+    feature = "std" => std::arch::is_aarch64_feature_detected!("dit"),
+    // Without `std`, the other targets have no safe probe: a read of an ID register or of DIT can trap.
+    _ => false,
   }
 }
 
