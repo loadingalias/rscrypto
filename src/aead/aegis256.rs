@@ -549,61 +549,56 @@ impl Aead for Aegis256 {
     let key = self.key.as_bytes();
     let nonce = nonce.as_bytes();
 
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    let computed = if self.backend == AeadBackend::X86Aesni {
-      // SAFETY: backend resolution confirmed AES-NI + AVX are available.
-      // VEX encoding gives 3-operand VAESENC, eliminating register copies.
-      unsafe { ni::decrypt_fused(key, nonce, aad, buffer) }
-    } else {
-      decrypt_portable(key, nonce, aad, buffer)
+    let computed = cfg_select! {
+      all(target_arch = "x86_64", target_feature = "sse2") => {
+        if self.backend == AeadBackend::X86Aesni {
+          // SAFETY: backend resolution confirmed AES-NI + AVX are available.
+          // VEX encoding gives 3-operand VAESENC, eliminating register copies.
+          unsafe { ni::decrypt_fused(key, nonce, aad, buffer) }
+        } else {
+          decrypt_portable(key, nonce, aad, buffer)
+        }
+      }
+      target_arch = "aarch64" => {
+        if self.backend == AeadBackend::Aarch64Aes {
+          // SAFETY: backend resolution confirmed AES-CE is available.
+          unsafe { ce::decrypt_fused(key, nonce, aad, buffer) }
+        } else {
+          decrypt_portable(key, nonce, aad, buffer)
+        }
+      }
+      all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little") => {
+        if self.backend == AeadBackend::Power8Crypto {
+          // SAFETY: backend resolution confirmed POWER8 crypto is available.
+          unsafe { ppc::decrypt_fused(key, nonce, aad, buffer) }
+        } else {
+          decrypt_portable(key, nonce, aad, buffer)
+        }
+      }
+      all(target_arch = "riscv64", not(feature = "portable-only")) => {
+        if self.backend == AeadBackend::Riscv64VectorCrypto {
+          // SAFETY: backend resolution confirmed vector AES (`zvkned`) is available.
+          unsafe { rv_zvkned::decrypt_fused(key, nonce, aad, buffer) }
+        } else if self.backend == AeadBackend::Riscv64ScalarCrypto {
+          // SAFETY: backend resolution confirmed scalar AES (`zkne`) is available.
+          unsafe { rv_zkne::decrypt_fused(key, nonce, aad, buffer) }
+        } else {
+          decrypt_portable(key, nonce, aad, buffer)
+        }
+      }
+      all(target_arch = "s390x", not(feature = "portable-only")) => {
+        if self.backend == AeadBackend::S390xVperm {
+          // SAFETY: s390x vperm backend call because:
+          // 1. `resolve_backend` selected `S390xVperm` through `select_backend`.
+          // 2. `select_backend` returns `S390xVperm` only when caps include `s390x::VECTOR`.
+          // 3. `key`, `nonce`, `aad`, and `buffer` are valid references from the safe AEAD API.
+          unsafe { s390x_vperm::decrypt_fused(key, nonce, aad, buffer) }
+        } else {
+          decrypt_portable(key, nonce, aad, buffer)
+        }
+      }
+      _ => decrypt_portable(key, nonce, aad, buffer),
     };
-
-    #[cfg(target_arch = "aarch64")]
-    let computed = if self.backend == AeadBackend::Aarch64Aes {
-      // SAFETY: backend resolution confirmed AES-CE is available.
-      unsafe { ce::decrypt_fused(key, nonce, aad, buffer) }
-    } else {
-      decrypt_portable(key, nonce, aad, buffer)
-    };
-
-    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
-    let computed = if self.backend == AeadBackend::Power8Crypto {
-      // SAFETY: backend resolution confirmed POWER8 crypto is available.
-      unsafe { ppc::decrypt_fused(key, nonce, aad, buffer) }
-    } else {
-      decrypt_portable(key, nonce, aad, buffer)
-    };
-
-    #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-    let computed = if self.backend == AeadBackend::Riscv64VectorCrypto {
-      // SAFETY: backend resolution confirmed vector AES (`zvkned`) is available.
-      unsafe { rv_zvkned::decrypt_fused(key, nonce, aad, buffer) }
-    } else if self.backend == AeadBackend::Riscv64ScalarCrypto {
-      // SAFETY: backend resolution confirmed scalar AES (`zkne`) is available.
-      unsafe { rv_zkne::decrypt_fused(key, nonce, aad, buffer) }
-    } else {
-      decrypt_portable(key, nonce, aad, buffer)
-    };
-
-    #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
-    let computed = if self.backend == AeadBackend::S390xVperm {
-      // SAFETY: s390x vperm backend call because:
-      // 1. `resolve_backend` selected `S390xVperm` through `select_backend`.
-      // 2. `select_backend` returns `S390xVperm` only when caps include `s390x::VECTOR`.
-      // 3. `key`, `nonce`, `aad`, and `buffer` are valid references from the safe AEAD API.
-      unsafe { s390x_vperm::decrypt_fused(key, nonce, aad, buffer) }
-    } else {
-      decrypt_portable(key, nonce, aad, buffer)
-    };
-
-    #[cfg(not(any(
-      all(target_arch = "x86_64", target_feature = "sse2"),
-      target_arch = "aarch64",
-      all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"),
-      all(target_arch = "riscv64", not(feature = "portable-only")),
-      all(target_arch = "s390x", not(feature = "portable-only"))
-    )))]
-    let computed = decrypt_portable(key, nonce, aad, buffer);
 
     if !ct::fixed_eq(&computed, tag.as_bytes()).declassify() {
       ct::zeroize(buffer);
