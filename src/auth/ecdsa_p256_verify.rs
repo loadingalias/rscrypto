@@ -79,25 +79,17 @@ fn sbb(lhs: u64, rhs: u64, borrow: u64) -> (u64, u64) {
 impl Fe {
   #[inline(always)]
   fn add(self, rhs: Self) -> Self {
-    #[cfg(all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)))]
-    {
-      Self(aarch64::add(self.0, rhs.0))
-    }
-    #[cfg(not(all(target_arch = "aarch64", not(feature = "portable-only"), not(miri))))]
-    {
-      self.add_portable(rhs)
+    cfg_select! {
+      all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)) => Self(aarch64::add(self.0, rhs.0)),
+      _ => self.add_portable(rhs),
     }
   }
 
   #[inline(always)]
   fn sub(self, rhs: Self) -> Self {
-    #[cfg(all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)))]
-    {
-      Self(aarch64::sub(self.0, rhs.0))
-    }
-    #[cfg(not(all(target_arch = "aarch64", not(feature = "portable-only"), not(miri))))]
-    {
-      self.sub_portable(rhs)
+    cfg_select! {
+      all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)) => Self(aarch64::sub(self.0, rhs.0)),
+      _ => self.sub_portable(rhs),
     }
   }
 
@@ -154,25 +146,17 @@ impl Fe {
 
   #[inline(always)]
   fn mul(self, rhs: Self) -> Self {
-    #[cfg(all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)))]
-    {
-      Self(aarch64::mul(self.0, rhs.0))
-    }
-    #[cfg(not(all(target_arch = "aarch64", not(feature = "portable-only"), not(miri))))]
-    {
-      self.mul_portable(rhs)
+    cfg_select! {
+      all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)) => Self(aarch64::mul(self.0, rhs.0)),
+      _ => self.mul_portable(rhs),
     }
   }
 
   #[inline(always)]
   fn square(self) -> Self {
-    #[cfg(all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)))]
-    {
-      Self(aarch64::square(self.0))
-    }
-    #[cfg(not(all(target_arch = "aarch64", not(feature = "portable-only"), not(miri))))]
-    {
-      self.square_portable()
+    cfg_select! {
+      all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)) => Self(aarch64::square(self.0)),
+      _ => self.square_portable(),
     }
   }
 
