@@ -96,21 +96,21 @@ fn small_sigma1(x: u32) -> u32 {
 /// This matches the `sha2` crate's `rk()` strategy.
 #[inline(always)]
 fn rk(i: usize) -> u32 {
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  {
-    // x86 has short immediates for 32-bit constants; constant-folding the
-    // table is fine and produces tighter code than a load.
-    // SAFETY: i is always in 0..64, and K has exactly 64 elements.
-    unsafe { core::ptr::read(K.0.as_ptr().add(i)) }
-  }
-  #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
-  {
-    let base = core::hint::black_box(K.0.as_ptr());
-    // SAFETY: i is always in 0..64, K has exactly 64 elements, and
-    // `black_box(ptr)` returns the same provenance / value, only opaque
-    // to subsequent constant propagation. The pointer arithmetic stays
-    // within the `K` allocation.
-    unsafe { core::ptr::read(base.add(i)) }
+  cfg_select! {
+    all(target_arch = "x86_64", target_feature = "sse2") => {{
+      // x86 has short immediates for 32-bit constants; constant-folding the
+      // table is fine and produces tighter code than a load.
+      // SAFETY: i is always in 0..64, and K has exactly 64 elements.
+      unsafe { core::ptr::read(K.0.as_ptr().add(i)) }
+    }}
+    _ => {{
+      let base = core::hint::black_box(K.0.as_ptr());
+      // SAFETY: i is always in 0..64, K has exactly 64 elements, and
+      // `black_box(ptr)` returns the same provenance / value, only opaque
+      // to subsequent constant propagation. The pointer arithmetic stays
+      // within the `K` allocation.
+      unsafe { core::ptr::read(base.add(i)) }
+    }}
   }
 }
 
