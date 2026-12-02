@@ -932,40 +932,33 @@ pub(crate) use crate::auth::curve25519_edwards::basepoint_mul_dispatch;
 #[inline]
 #[must_use]
 fn public_key_from_scalar(scalar_bytes: &[u8; SECRET_KEY_LENGTH]) -> Ed25519PublicKey {
-  #[cfg(all(
-    all(target_arch = "x86_64", target_feature = "sse2"),
-    target_os = "linux",
-    not(feature = "portable-only"),
-    not(miri)
-  ))]
-  {
-    let (bytes, point) = x86_64_asm::basepoint_mul_public(scalar_bytes);
-    Ed25519PublicKey::from_basepoint_mul(bytes, point)
-  }
-
-  #[cfg(not(all(
-    all(target_arch = "x86_64", target_feature = "sse2"),
-    target_os = "linux",
-    not(feature = "portable-only"),
-    not(miri)
-  )))]
-  {
-    let point = basepoint_mul_dispatch(scalar_bytes);
-    #[cfg(all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
+  cfg_select! {
+    all(
+      all(target_arch = "x86_64", target_feature = "sse2"),
+      target_os = "linux",
       not(feature = "portable-only"),
       not(miri)
-    ))]
-    let (bytes, point) = aarch64_asm::encode_public_point(point);
-    #[cfg(not(all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      not(feature = "portable-only"),
-      not(miri)
-    )))]
-    let bytes = point.to_bytes().unwrap_or_default();
-    Ed25519PublicKey::from_basepoint_mul(bytes, point)
+    ) => {{
+      let (bytes, point) = x86_64_asm::basepoint_mul_public(scalar_bytes);
+      Ed25519PublicKey::from_basepoint_mul(bytes, point)
+    }}
+    _ => {{
+      let point = basepoint_mul_dispatch(scalar_bytes);
+      cfg_select! {
+        all(
+          target_arch = "aarch64",
+          any(target_os = "macos", target_os = "linux"),
+          not(feature = "portable-only"),
+          not(miri)
+        ) => {
+          let (bytes, point) = aarch64_asm::encode_public_point(point);
+        }
+        _ => {
+          let bytes = point.to_bytes().unwrap_or_default();
+        }
+      }
+      Ed25519PublicKey::from_basepoint_mul(bytes, point)
+    }}
   }
 }
 
