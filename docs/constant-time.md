@@ -24,14 +24,17 @@ Release evidence combines:
 Standalone Poly1305 has a retained `authenticate_once` entry point and required native timing cases
 for 64-byte and 16 KiB messages. They compare zero with random one-time keys through the production
 dispatch, including the short scalar and selected bulk kernels. The entry point is checked against
-the RFC 8439 vector and its pointer/output bounds. This adds generated-code and timing coverage to
-the existing best-effort inventory. It does not promote a general constant-time claim, provide a
-symbolic proof of the new kernels, or cover arbitrary secret messages and standalone verification.
+the RFC 8439 vector and its pointer/output bounds. The BINSEC kernel
+`mac.poly1305_authenticate.block_portable.all` proves the portable one-block update and final reduction.
+`mac.poly1305_authenticate` is `ct-intended` for the one-time key and the accumulator. The message, its
+length, and the tag are public. Standalone tag verification has no timing case.
 
 SipHash (`keyed_hash.siphash`) is also in the best-effort inventory. Its harness entry `ct_entry_siphash_hash`
 reaches the table hasher that `SipRandomState` builds, which hashes a length-prefixed byte key, and the
 SipHash-2-4 one-shot, including the Apple AArch64 `ror` rotation. Required DudeCT cases hash a 20-byte table key
-and a 16 KiB message and compare a zero key with random keys. This evidence does not promote a constant-time claim.
+and a 16 KiB message and compare a zero key with random keys. The BINSEC kernel `keyed_hash.siphash.portable.all`
+proves both hashers over a secret key and a public 15-byte input. `keyed_hash.siphash` is `ct-intended` for the key
+and the keyed state.
 
 Source code that looks branchless is not proof.
 Compiler lowering, inlining, target features, and linking can change machine behavior.
@@ -1608,8 +1611,24 @@ With these waivers, the scanner reports no needs-fix, stale, or unclassified fin
 The tier A profile requires BINSEC evidence where it is practical.
 Poly1305 and SipHash had no kernel of their own. `mac.poly1305_authenticate.block_portable.all` analyzes the
 portable block function that the standalone engine runs. `keyed_hash.siphash.portable.all` analyzes both
-SipHash hashers with a secret key. The two rows stay best effort until a Constant-Time run reports both
-kernels `secure`.
+SipHash hashers with a secret key.
+
+### v0.14 release gate 3, 2026-12-02
+
+Constant-Time 46777711718 ran at `675a916b` on every lane, with `signature.slhdsa.sha2_128s` `ct-intended`.
+
+- Linux x86-64, Windows, IBM Z, POWER, and RISC-V passed.
+- BINSEC reported `mac.poly1305_authenticate.block_portable.all` and `keyed_hash.siphash.portable.all`
+  `secure` on the Linux x86-64 and AArch64 GNU lanes. Both kernels are required.
+- Linux AArch64 GNU and musl failed: 5 waivers of `implicit_rejection_prf` and
+  `encode_pss_with_mask::<Sha256>` went stale. These lanes had not run since the `os-entropy` change of
+  `e05f82c9`, which moved a merged data unit by 8 bytes. `ct-renew` on the artifacts of runs 46073157179
+  and 46777711718 finds each reviewed condition slice unchanged. Each function differs only in its
+  `DIT_STATE`-relative displacements. The 5 waivers take the new slice digests.
+
+`mac.poly1305_authenticate` and `keyed_hash.siphash` are now `ct-intended`. The 22 x86-64 waivers of
+`decode_cpuid_x86_64` and `detect_uncached` name Poly1305. An offline scan of the AArch64 artifacts of
+run 46777711718, with these changes, reports no needs-fix, stale, or unclassified finding.
 
 ## Public decisions and exclusions
 
@@ -1630,9 +1649,10 @@ Authentication failures stay opaque, also when their inputs are public.
 
 ### Best-effort rows
 
-`ct.toml` registers ten primitives with `claim = "best-effort"`.
+`ct.toml` registers eight primitives with `claim = "best-effort"`.
 The owner signed off these ten for v0.13 on 2026-11-20, in three groups.
 `signature.slhdsa.sha2_128s` split from `signature.slhdsa` on 2026-11-28 and became `ct-intended` on 2026-12-01.
+`mac.poly1305_authenticate` and `keyed_hash.siphash` became `ct-intended` on 2026-12-02.
 
 - **Variable time by specification.** These rows stay best effort.
   `password.argon2d_argon2id` and `password.scrypt` use password-derived memory access.
@@ -1640,12 +1660,7 @@ The owner signed off these ten for v0.13 on 2026-11-20, in three groups.
 - **No secret arithmetic to claim.** `public_hashes_and_checksums` takes no secret.
   `signature.ed25519_verify_failure_shape` is public-key work, and only its failure shape is checked.
   `secret_wrappers.exposure_and_display` covers the shape of the wrapper API, not arithmetic.
-- **Constant time by construction, with the claim waiting for evidence.**
-  `mac.poly1305_authenticate` and `keyed_hash.siphash` have required native DudeCT cases.
-  Their cases pass on every lane, and the closure scans of their roots are clean (see
-  [v0.14 release gate 1](#v014-release-gate-1-2026-12-01)).
-  Each row becomes `ct-intended` when its BINSEC kernel also reports `secure` in a Constant-Time run.
-  `signature.slhdsa` covers the other SLH-DSA calls and sets, which have no case or root.
+- **No timing case or root yet.** `signature.slhdsa` covers the other SLH-DSA calls and sets.
 
 ### P-256 ECDH
 

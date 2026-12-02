@@ -3979,9 +3979,9 @@ secret_inputs = ["one-time key", "accumulator"]
 public_inputs = ["message", "message length", "backend capabilities"]
 variable_time_components = ["public message-length loops", "public backend dispatch"]
 permitted_leakage = ["message length", "backend", "returned tag"]
-claim = "best-effort"
+claim = "ct-intended"
 evidence = ["primitive:mac.poly1305_authenticate", "unit:mac.poly1305_authenticate.standalone", "harness:ct_entry_poly1305_authenticate"]
-limitation = "The short and bulk native cases test zero versus random one-time keys on one fixed public message per length. They do not establish a general constant-time claim, symbolic proof, arbitrary secret-message timing, or standalone verification coverage."
+limitation = "The claim covers the one-time key and the accumulator. The message, its length, and the returned tag are public. The short and bulk native cases test zero versus random one-time keys on one fixed public message per length. BINSEC checks the portable engine only; native timing covers the scalar64, wide, NEON, and IFMA backends. Standalone tag verification has no timing case."
 
 [[operation]]
 id = "mac.compute_and_finalize_source_only"
@@ -4926,9 +4926,9 @@ secret_inputs = ["key"]
 public_inputs = ["data", "data length"]
 variable_time_components = ["public-length block loop", "public-length tail load", "entropy-source latency"]
 permitted_leakage = ["data length", "hash output to the caller"]
-claim = "best-effort"
+claim = "ct-intended"
 evidence = ["primitive:keyed_hash.siphash", "unit:keyed_hash.siphash.table_and_one_shot", "harness:ct_entry_siphash_hash"]
-limitation = "SipHash is fixed-width ARX on 64-bit words: the source has no branch or memory index that depends on the key or data bytes, and the tail load branches only on the public length. The short and bulk native cases compare zero and random keys on one fixed public message per length, through the SipRandomState table path and the SipHash-2-4 one-shot; they do not establish a general constant-time claim, symbolic proof, or arbitrary secret-message timing. A hash table that places entries by the output can reveal bucket structure through its own timing; flood resistance rests on the key staying secret, not on hiding table timing."
+limitation = "SipHash is fixed-width ARX on 64-bit words: the source has no branch or memory index that depends on the key or data bytes, and the tail load branches only on the public length. The claim covers the key and the keyed state. The data, its length, and the output are public. The short and bulk native cases compare zero and random keys on one fixed public message per length, through the SipRandomState table path and the SipHash-2-4 one-shot. BINSEC checks one 15-byte input on the portable code. A hash table that places entries by the output can reveal bucket structure through its own timing; flood resistance rests on the key staying secret, not on hiding table timing."
 
 [[operation]]
 id = "public.hash_checksum_and_xof"
@@ -5042,7 +5042,7 @@ symbols = ["ct_entry_secret_bytes32_debug_masked"]
 [[primitive]]
 id = "mac.poly1305_authenticate"
 tier = "A"
-claim = "best-effort"
+claim = "ct-intended"
 features = ["poly1305"]
 variants = ["Poly1305"]
 entrypoints = ["Poly1305::authenticate_once"]
@@ -5051,7 +5051,7 @@ public = ["message", "message_length", "backend_capabilities"]
 may_leak = ["message_length", "backend", "returned_tag"]
 must_not_leak_ref = "common_secret_data"
 required = ["tier_a"]
-notes = "Required short and bulk native timing cases reach the standalone production dispatch, including scalar64, wide, NEON and IFMA where selected. Zero versus random keys probes multiply operands. This adds evidence to the existing best-effort inventory; it does not promote a constant-time claim or establish symbolic proof of the new kernels."
+notes = "Required short and bulk native timing cases reach the standalone production dispatch, including scalar64, wide, NEON and IFMA where selected. Zero versus random keys probe the multiply operands. The BINSEC kernel mac.poly1305_authenticate.block_portable.all checks the portable one-block update and final reduction."
 [primitive.harness]
 status = "covered"
 symbols = ["ct_entry_poly1305_authenticate"]
@@ -5059,7 +5059,7 @@ symbols = ["ct_entry_poly1305_authenticate"]
 [[primitive]]
 id = "keyed_hash.siphash"
 tier = "A"
-claim = "best-effort"
+claim = "ct-intended"
 features = ["siphash"]
 variants = ["SipHash"]
 entrypoints = ["SipRandomState::new", "SipRandomState::build_hasher", "SipHash13 Hasher", "SipHash24::hash"]
@@ -5068,7 +5068,7 @@ public = ["data", "data_length"]
 may_leak = ["input_length", "returned_hash"]
 must_not_leak_ref = "common_secret_data"
 required = ["tier_a"]
-notes = "Required short and bulk native timing cases reach the table hasher that SipRandomState builds, hashing a length-prefixed byte key, and the SipHash-2-4 one-shot, including the AArch64 `ror` rotation where selected. Zero versus random keys probe the keyed state. This adds evidence to the best-effort inventory; it does not promote a constant-time claim."
+notes = "Required short and bulk native timing cases reach the table hasher that SipRandomState builds, hashing a length-prefixed byte key, and the SipHash-2-4 one-shot, including the AArch64 `ror` rotation where selected. Zero versus random keys probe the keyed state. The BINSEC kernel keyed_hash.siphash.portable.all checks the one-shot and the table hasher over a secret key."
 [primitive.harness]
 status = "covered"
 symbols = ["ct_entry_siphash_hash"]
@@ -9734,12 +9734,12 @@ target = "aarch64-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::implicit_rejection::implicit_rejection_prf"
 kind = "select_branch"
-slice_sha256 = "5d00b68c7d87fced6780ecc0a4b95606b8ed70e58507c3ff03142181fdf07098"
+slice_sha256 = "2969af1d1eaebbcb7aa5a86840adf19850ec5e99d35905ee1011505139ef384b"
 source = "src/auth/rsa/implicit_rejection.rs implicit_rejection_prf"
 classification = "public"
 rationale = "Two fixed 32-byte SHA-256 temporaries have stack addresses. The clear loops derive their residual lengths from those addresses and compare the counts with six."
-reviewer = "rscrypto linked assembly review, run 46073157179"
-reviewed_at = "2026-11-27"
+reviewer = "rscrypto linked assembly review, run 46777711718"
+reviewed_at = "2026-12-02"
 
 [[asm_waiver]]
 target = "aarch64-unknown-linux-gnu"
@@ -9758,12 +9758,12 @@ target = "aarch64-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::pss::encode_pss_with_mask::<rscrypto::hashes::crypto::sha256::Sha256>"
 kind = "select_branch"
-slice_sha256 = "72c7f3188de4835b9f5a625ca5cdd6a2e369c424ce5afe8d7ed18a76aa03bcd6"
+slice_sha256 = "bf5694931be3654bc9614b4892afdbf9700379e47ef5806303bd7f1517d3eb8a"
 source = "src/auth/rsa/pss.rs encode_pss_with_mask"
 classification = "public"
 rationale = "The branch compares eight times the output length from X6 with the encoded bit width from X4. The two public widths determine whether the first byte needs a mask."
-reviewer = "rscrypto linked assembly review, run 46073157179"
-reviewed_at = "2026-11-27"
+reviewer = "rscrypto linked assembly review, run 46777711718"
+reviewed_at = "2026-12-02"
 
 [[asm_waiver]]
 target = "aarch64-unknown-linux-gnu"
@@ -10130,36 +10130,36 @@ target = "aarch64-unknown-linux-musl"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::implicit_rejection::implicit_rejection_prf"
 kind = "select_branch"
-slice_sha256 = "ec5dbdd43f9b2c23279f9f8ad91fbc0c30dba5dfcbae9955f98f5b9fa5c2d2b9"
+slice_sha256 = "c06d51fba3d2d6a11223bd554f19117f60feb98168034393baff2498a9cb3739"
 source = "src/auth/rsa/implicit_rejection.rs implicit_rejection_prf"
 classification = "public"
 rationale = "Two fixed 32-byte SHA-256 temporaries have stack addresses. The clear loops derive their residual lengths from those addresses and compare the counts with six."
-reviewer = "rscrypto linked assembly review, run 46073157179"
-reviewed_at = "2026-11-27"
+reviewer = "rscrypto linked assembly review, run 46777711718"
+reviewed_at = "2026-12-02"
 
 [[asm_waiver]]
 target = "aarch64-unknown-linux-musl"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::implicit_rejection::implicit_rejection_prf"
 kind = "select_branch"
-slice_sha256 = "d362a68c9f584c0dfa0e8ecf4701e7128e9724fbc05f5f8cae49ed2a24899efb"
+slice_sha256 = "af28376dd5b93a7166140ec01eeb2c78d6c2f478979b4e22dd0c5e5050633169"
 source = "src/auth/rsa/implicit_rejection.rs implicit_rejection_prf"
 classification = "public"
 rationale = "Two fixed 32-byte SHA-256 temporaries have stack addresses. The clear loops derive their residual lengths from those addresses and compare the counts with six."
-reviewer = "rscrypto linked assembly review, run 46073157179"
-reviewed_at = "2026-11-27"
+reviewer = "rscrypto linked assembly review, run 46777711718"
+reviewed_at = "2026-12-02"
 
 [[asm_waiver]]
 target = "aarch64-unknown-linux-musl"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::pss::encode_pss_with_mask::<rscrypto::hashes::crypto::sha256::Sha256>"
 kind = "select_branch"
-slice_sha256 = "32f5172edbcc28062c06adc73c1e3e77f2c85a0926d1a176c51c2a11e6ab231c"
+slice_sha256 = "a691dea5db318ad748bfc62bc1184e8a1f05338bf6693f0533ec72a49fdebcff"
 source = "src/auth/rsa/pss.rs encode_pss_with_mask"
 classification = "public"
 rationale = "The branch compares eight times the output length from X6 with the encoded bit width from X4. The two public widths determine whether the first byte needs a mask."
-reviewer = "rscrypto linked assembly review, run 46073157179"
-reviewed_at = "2026-11-27"
+reviewer = "rscrypto linked assembly review, run 46777711718"
+reviewed_at = "2026-12-02"
 
 [[asm_waiver]]
 target = "aarch64-unknown-linux-musl"
@@ -10585,7 +10585,7 @@ reviewed_at = "2026-11-27"
 
 [[asm_waiver]]
 target = "x86_64-unknown-linux-gnu"
-primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
+primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "mac.poly1305_authenticate", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
 symbol = "rscrypto::platform::detect::decode_cpuid_x86_64"
 kind = "select_branch"
 slice_sha256 = "8da413f38d1595f4b9dff58e45db6f5559a45d65e8a9312be3c1d77dde466563"
@@ -10597,7 +10597,7 @@ reviewed_at = "2026-11-27"
 
 [[asm_waiver]]
 target = "x86_64-unknown-linux-gnu"
-primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
+primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "mac.poly1305_authenticate", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
 symbol = "rscrypto::platform::detect::decode_cpuid_x86_64"
 kind = "select_branch"
 slice_sha256 = "0f354907df5dde960878901e5cbeb4b7ee01433a1dd9cb2480cb0597d5e5b5df"
@@ -10609,7 +10609,7 @@ reviewed_at = "2026-11-27"
 
 [[asm_waiver]]
 target = "x86_64-unknown-linux-gnu"
-primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
+primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "mac.poly1305_authenticate", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
 symbol = "rscrypto::platform::detect::decode_cpuid_x86_64"
 kind = "select_branch"
 slice_sha256 = "d6b9220bd013dad717ee6ba4a26087676a3d2e8fa62b42ecde4986e2b5078d10"
@@ -10621,7 +10621,7 @@ reviewed_at = "2026-11-27"
 
 [[asm_waiver]]
 target = "x86_64-unknown-linux-gnu"
-primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
+primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "mac.poly1305_authenticate", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
 symbol = "rscrypto::platform::detect::decode_cpuid_x86_64"
 kind = "select_branch"
 slice_sha256 = "3345f0956c7bd6e6a58d849e788445f9d4387efab119e6b6d368b8806b6d4261"
@@ -10633,7 +10633,7 @@ reviewed_at = "2026-11-27"
 
 [[asm_waiver]]
 target = "x86_64-unknown-linux-gnu"
-primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
+primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "mac.poly1305_authenticate", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
 symbol = "rscrypto::platform::detect::decode_cpuid_x86_64"
 kind = "select_branch"
 slice_sha256 = "8f848ae1ba7da97cccb807d05cdbad4fbd76424e6cebcf2520ca3d201a2e297e"
@@ -10645,7 +10645,7 @@ reviewed_at = "2026-11-27"
 
 [[asm_waiver]]
 target = "x86_64-unknown-linux-gnu"
-primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
+primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "mac.poly1305_authenticate", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
 symbol = "rscrypto::platform::detect::decode_cpuid_x86_64"
 kind = "select_branch"
 slice_sha256 = "6a2b7471b9c5f60d445be46c4da388aa6e6883bba28511bc4335e1119bb19272"
@@ -10657,7 +10657,7 @@ reviewed_at = "2026-11-27"
 
 [[asm_waiver]]
 target = "x86_64-unknown-linux-gnu"
-primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
+primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "mac.poly1305_authenticate", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
 symbol = "rscrypto::platform::detect::decode_cpuid_x86_64"
 kind = "select_branch"
 slice_sha256 = "66e4319553f62d72adbb2ee685b50989a6beaafb0aff1cad8d2a482059e3897e"
@@ -10669,7 +10669,7 @@ reviewed_at = "2026-11-27"
 
 [[asm_waiver]]
 target = "x86_64-unknown-linux-gnu"
-primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
+primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "mac.poly1305_authenticate", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
 symbol = "rscrypto::platform::detect::decode_cpuid_x86_64"
 kind = "select_branch"
 slice_sha256 = "9f6538be28603b2047dd9a4545c859acdb10b7d7086989c90f72afd4a9ae5c3a"
@@ -10681,7 +10681,7 @@ reviewed_at = "2026-11-27"
 
 [[asm_waiver]]
 target = "x86_64-unknown-linux-gnu"
-primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
+primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "mac.poly1305_authenticate", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
 symbol = "rscrypto::platform::detect::decode_cpuid_x86_64"
 kind = "select_branch"
 slice_sha256 = "046de6b489695e9bc2629169923487d2254938894f5003c785bbac60cde86a77"
@@ -10693,7 +10693,7 @@ reviewed_at = "2026-11-27"
 
 [[asm_waiver]]
 target = "x86_64-unknown-linux-gnu"
-primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
+primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "mac.poly1305_authenticate", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
 symbol = "rscrypto::platform::detect::decode_cpuid_x86_64"
 kind = "select_branch"
 slice_sha256 = "7fbad50ba41d31932489d561e8523b5acf7d0e296759404b2e3006493d357179"
@@ -10705,7 +10705,7 @@ reviewed_at = "2026-11-27"
 
 [[asm_waiver]]
 target = "x86_64-unknown-linux-gnu"
-primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
+primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "mac.poly1305_authenticate", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
 symbol = "rscrypto::platform::detect::detect_uncached"
 kind = "select_branch"
 slice_sha256 = "c1bcd9fce7414200fea3d7482b428a9583c2ede679d321cd7bf39e76870ecef2"
@@ -12642,7 +12642,7 @@ reviewed_at = "2026-11-28"
 
 [[asm_waiver]]
 target = "x86_64-pc-windows-msvc"
-primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
+primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "mac.poly1305_authenticate", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
 symbol = "rscrypto::platform::detect::decode_cpuid_x86_64"
 kind = "select_branch"
 slice_sha256 = "097c90ac2959edd1e5b7c35462f35fa91cf818f4ff17c8d164504daf43d0bcb8"
@@ -12654,7 +12654,7 @@ reviewed_at = "2026-11-28"
 
 [[asm_waiver]]
 target = "x86_64-pc-windows-msvc"
-primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
+primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "mac.poly1305_authenticate", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
 symbol = "rscrypto::platform::detect::decode_cpuid_x86_64"
 kind = "select_branch"
 slice_sha256 = "5f329b1f53f37f57bea43a138619d8910ba111ac391ac729e7a92aafb3dde648"
@@ -12666,7 +12666,7 @@ reviewed_at = "2026-11-28"
 
 [[asm_waiver]]
 target = "x86_64-pc-windows-msvc"
-primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
+primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "mac.poly1305_authenticate", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
 symbol = "rscrypto::platform::detect::decode_cpuid_x86_64"
 kind = "select_branch"
 slice_sha256 = "683b5991ae6999e83841a7d1ee48ad75b08d5582784f638cf1457748b143fc01"
@@ -12678,7 +12678,7 @@ reviewed_at = "2026-11-28"
 
 [[asm_waiver]]
 target = "x86_64-pc-windows-msvc"
-primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
+primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "mac.poly1305_authenticate", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
 symbol = "rscrypto::platform::detect::decode_cpuid_x86_64"
 kind = "select_branch"
 slice_sha256 = "19151d347173d82b2a6b7223da6c50bb3c89018f170cf342f2ce6166b4f7a5d5"
@@ -12690,7 +12690,7 @@ reviewed_at = "2026-11-28"
 
 [[asm_waiver]]
 target = "x86_64-pc-windows-msvc"
-primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
+primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "mac.poly1305_authenticate", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
 symbol = "rscrypto::platform::detect::decode_cpuid_x86_64"
 kind = "select_branch"
 slice_sha256 = "d4f156d926d8fc1fa93f8ab1fab5c3005f6c6a487dd303a73fe564f403aac108"
@@ -12702,7 +12702,7 @@ reviewed_at = "2026-11-28"
 
 [[asm_waiver]]
 target = "x86_64-pc-windows-msvc"
-primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
+primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "mac.poly1305_authenticate", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
 symbol = "rscrypto::platform::detect::decode_cpuid_x86_64"
 kind = "select_branch"
 slice_sha256 = "b5ec5d6686ad5d78867291d7682f45f5f8ce9871ae9131df34aaa07656432a33"
@@ -12714,7 +12714,7 @@ reviewed_at = "2026-11-28"
 
 [[asm_waiver]]
 target = "x86_64-pc-windows-msvc"
-primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
+primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "mac.poly1305_authenticate", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
 symbol = "rscrypto::platform::detect::decode_cpuid_x86_64"
 kind = "select_branch"
 slice_sha256 = "4e88e60687ddc76673654ba997c009c984f08ae2ed2b3515c8738ca242fdab0e"
@@ -12726,7 +12726,7 @@ reviewed_at = "2026-11-28"
 
 [[asm_waiver]]
 target = "x86_64-pc-windows-msvc"
-primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
+primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "mac.poly1305_authenticate", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
 symbol = "rscrypto::platform::detect::decode_cpuid_x86_64"
 kind = "select_branch"
 slice_sha256 = "3725afbfcfe3c581e67c07d800f5db086d39ca65ec14af12b10910c9bd7f229c"
@@ -12738,7 +12738,7 @@ reviewed_at = "2026-11-28"
 
 [[asm_waiver]]
 target = "x86_64-pc-windows-msvc"
-primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
+primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "mac.poly1305_authenticate", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
 symbol = "rscrypto::platform::detect::decode_cpuid_x86_64"
 kind = "select_branch"
 slice_sha256 = "2cb183832afab63b9ada2fff22cd189c8440a747a0b8325c12f6df1bee981f40"
@@ -12750,7 +12750,7 @@ reviewed_at = "2026-11-28"
 
 [[asm_waiver]]
 target = "x86_64-pc-windows-msvc"
-primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
+primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "mac.poly1305_authenticate", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
 symbol = "rscrypto::platform::detect::decode_cpuid_x86_64"
 kind = "select_branch"
 slice_sha256 = "1e15649a000b8e47730ba925c17aa4c151b57e15318a91fbe68c8e1a363ebbcb"
@@ -12762,7 +12762,7 @@ reviewed_at = "2026-11-28"
 
 [[asm_waiver]]
 target = "x86_64-pc-windows-msvc"
-primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
+primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "mac.poly1305_authenticate", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
 symbol = "rscrypto::platform::detect::detect_uncached"
 kind = "select_branch"
 slice_sha256 = "a19adc5f8552af5dfda892574c5ef2fa88d3269f7ee37118d577d14c6f6acb02"
