@@ -59,59 +59,29 @@ impl Fe {
 
   #[inline(always)]
   fn mul(self, rhs: Self) -> Self {
-    #[cfg(all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)))]
-    {
-      Self(aarch64::mul(self.0, rhs.0))
-    }
-    #[cfg(all(
-      target_arch = "x86_64",
-      any(target_os = "linux", target_os = "windows"),
-      not(feature = "portable-only"),
-      not(miri)
-    ))]
-    {
-      Self(super::ecdsa_platform_asm::p384_field_mul(&self.0, &rhs.0))
-    }
-    #[cfg(not(any(
-      all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)),
+    cfg_select! {
+      all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)) => Self(aarch64::mul(self.0, rhs.0)),
       all(
         target_arch = "x86_64",
         any(target_os = "linux", target_os = "windows"),
         not(feature = "portable-only"),
         not(miri)
-      )
-    )))]
-    {
-      self.mul_portable(rhs)
+      ) => Self(super::ecdsa_platform_asm::p384_field_mul(&self.0, &rhs.0)),
+      _ => self.mul_portable(rhs),
     }
   }
 
   #[inline(always)]
   fn square(self) -> Self {
-    #[cfg(all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)))]
-    {
-      Self(aarch64::square(self.0))
-    }
-    #[cfg(all(
-      target_arch = "x86_64",
-      any(target_os = "linux", target_os = "windows"),
-      not(feature = "portable-only"),
-      not(miri)
-    ))]
-    {
-      Self(super::ecdsa_platform_asm::p384_field_square(&self.0))
-    }
-    #[cfg(not(any(
-      all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)),
+    cfg_select! {
+      all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)) => Self(aarch64::square(self.0)),
       all(
         target_arch = "x86_64",
         any(target_os = "linux", target_os = "windows"),
         not(feature = "portable-only"),
         not(miri)
-      )
-    )))]
-    {
-      self.square_portable()
+      ) => Self(super::ecdsa_platform_asm::p384_field_square(&self.0)),
+      _ => self.square_portable(),
     }
   }
 
