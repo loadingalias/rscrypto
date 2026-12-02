@@ -566,13 +566,13 @@ pub(super) fn fused<'input, 'output, const BLOCK: usize, const UNIT: usize, Stat
       } else {
         batch = InputBatch::new();
         loop {
-          #[cfg(target_arch = "x86_64")]
-          {
-            chunk = batch.extend_x86(chunk);
-          }
-          #[cfg(not(target_arch = "x86_64"))]
-          {
-            chunk = batch.extend(chunk);
+          cfg_select! {
+            target_arch = "x86_64" => {
+              chunk = batch.extend_x86(chunk);
+            }
+            _ => {
+              chunk = batch.extend(chunk);
+            }
           }
           if batch.is_full() || !chunk.is_empty() {
             break;
