@@ -537,52 +537,51 @@ impl Affine {
       &P256_SIGNING_GENERATOR_COMB_SHIFT_25_Y
     };
 
-    #[cfg(target_arch = "riscv64")]
-    {
-      let mut x = [0u64; 4];
-      let mut y = [0u64; 4];
-      let mut index = 0;
-      while index < table_x.len() {
-        let candidate_x = table_x[index];
-        let candidate_y = table_y[index];
-        // SECURITY: Keep the equality mask opaque so LLVM retains the full
-        // table scan instead of loading from a secret-derived address.
-        let mask = core::hint::black_box(mask_equal_usize(digit, index));
-        x[0] |= candidate_x.0[0] & mask;
-        x[1] |= candidate_x.0[1] & mask;
-        x[2] |= candidate_x.0[2] & mask;
-        x[3] |= candidate_x.0[3] & mask;
-        y[0] |= candidate_y.0[0] & mask;
-        y[1] |= candidate_y.0[1] & mask;
-        y[2] |= candidate_y.0[2] & mask;
-        y[3] |= candidate_y.0[3] & mask;
-        index = index.strict_add(1);
-      }
-      (
-        Self {
-          x: FieldElement::from_montgomery(Uint(x)),
-          y: FieldElement::from_montgomery(Uint(y)),
-        },
-        mask_equal_usize(digit, 0),
-      )
-    }
-
-    #[cfg(not(target_arch = "riscv64"))]
-    {
-      let mut x = Uint(table_x[0].0);
-      let mut y = Uint(table_y[0].0);
-      for (index, (&candidate_x, &candidate_y)) in table_x.iter().zip(table_y.iter()).enumerate() {
-        let mask = mask_equal_usize(digit, index);
-        x = Uint::select(x, Uint(candidate_x.0), mask);
-        y = Uint::select(y, Uint(candidate_y.0), mask);
-      }
-      (
-        Self {
-          x: FieldElement::from_montgomery(x),
-          y: FieldElement::from_montgomery(y),
-        },
-        mask_equal_usize(digit, 0),
-      )
+    cfg_select! {
+      target_arch = "riscv64" => {{
+        let mut x = [0u64; 4];
+        let mut y = [0u64; 4];
+        let mut index = 0;
+        while index < table_x.len() {
+          let candidate_x = table_x[index];
+          let candidate_y = table_y[index];
+          // SECURITY: Keep the equality mask opaque so LLVM retains the full
+          // table scan instead of loading from a secret-derived address.
+          let mask = core::hint::black_box(mask_equal_usize(digit, index));
+          x[0] |= candidate_x.0[0] & mask;
+          x[1] |= candidate_x.0[1] & mask;
+          x[2] |= candidate_x.0[2] & mask;
+          x[3] |= candidate_x.0[3] & mask;
+          y[0] |= candidate_y.0[0] & mask;
+          y[1] |= candidate_y.0[1] & mask;
+          y[2] |= candidate_y.0[2] & mask;
+          y[3] |= candidate_y.0[3] & mask;
+          index = index.strict_add(1);
+        }
+        (
+          Self {
+            x: FieldElement::from_montgomery(Uint(x)),
+            y: FieldElement::from_montgomery(Uint(y)),
+          },
+          mask_equal_usize(digit, 0),
+        )
+      }}
+      _ => {{
+        let mut x = Uint(table_x[0].0);
+        let mut y = Uint(table_y[0].0);
+        for (index, (&candidate_x, &candidate_y)) in table_x.iter().zip(table_y.iter()).enumerate() {
+          let mask = mask_equal_usize(digit, index);
+          x = Uint::select(x, Uint(candidate_x.0), mask);
+          y = Uint::select(y, Uint(candidate_y.0), mask);
+        }
+        (
+          Self {
+            x: FieldElement::from_montgomery(x),
+            y: FieldElement::from_montgomery(y),
+          },
+          mask_equal_usize(digit, 0),
+        )
+      }}
     }
   }
 }
@@ -1241,14 +1240,9 @@ fn ct_mul_riscv64_limbs(left: Riscv64MulLimb, right: Riscv64MulLimb) -> (u64, u6
 #[inline(always)]
 #[cfg(not(target_arch = "riscv64"))]
 fn mul_u64_wide(left: u64, right: u64) -> (u64, u64) {
-  #[cfg(any(target_arch = "riscv32", target_arch = "s390x"))]
-  {
-    ct_mul_u64_wide(left, right)
-  }
-
-  #[cfg(not(any(target_arch = "riscv32", target_arch = "s390x")))]
-  {
-    split_u128(u128::from(left).strict_mul(u128::from(right)))
+  cfg_select! {
+    any(target_arch = "riscv32", target_arch = "s390x") => ct_mul_u64_wide(left, right),
+    _ => split_u128(u128::from(left).strict_mul(u128::from(right))),
   }
 }
 
@@ -1411,14 +1405,9 @@ fn montgomery_square_riscv64(value: Uint) -> Uint {
 }
 
 fn montgomery_mul(left: Uint, right: Uint) -> Uint {
-  #[cfg(target_arch = "riscv64")]
-  {
-    montgomery_mul_riscv64(left, right)
-  }
-
-  #[cfg(not(target_arch = "riscv64"))]
-  {
-    montgomery_reduce(multiply_256_wide(left.0, right.0, mac_limb))
+  cfg_select! {
+    target_arch = "riscv64" => montgomery_mul_riscv64(left, right),
+    _ => montgomery_reduce(multiply_256_wide(left.0, right.0, mac_limb)),
   }
 }
 
@@ -1488,14 +1477,9 @@ fn square_256_wide<T: Copy>(value: [T; 4], mul: impl Fn(T, T) -> (u64, u64)) -> 
   ))
 ))]
 fn montgomery_square(value: Uint) -> Uint {
-  #[cfg(target_arch = "riscv64")]
-  {
-    montgomery_square_riscv64(value)
-  }
-
-  #[cfg(not(target_arch = "riscv64"))]
-  {
-    montgomery_reduce(square_256_wide(value.0, mul_u64_wide))
+  cfg_select! {
+    target_arch = "riscv64" => montgomery_square_riscv64(value),
+    _ => montgomery_reduce(square_256_wide(value.0, mul_u64_wide)),
   }
 }
 
