@@ -160,24 +160,27 @@ unsafe fn scramble_acc(acc: &mut [uint64x2_t; 4], secret: *const u8) {
 
 // Prefetch helper
 
-/// Prefetch the next stripe's input data into L1 cache.
-///
-/// Uses `wrapping_add` because the prefetch address may be past the end of the
-/// buffer — `prfm` silently ignores invalid addresses.
-#[inline(always)]
-#[cfg(miri)]
-fn prefetch_stripe(_input_ptr: *const u8) {}
-
-#[inline(always)]
-#[cfg(not(miri))]
-fn prefetch_stripe(input_ptr: *const u8) {
-  // SAFETY: PRFM is a CPU hint; invalid addresses are silently ignored.
-  unsafe {
-    core::arch::asm!(
-      "prfm pldl1keep, [{ptr}]",
-      ptr = in(reg) input_ptr,
-      options(nostack, preserves_flags)
-    );
+cfg_select! {
+  miri => {
+    /// Prefetch the next stripe's input data into L1 cache.
+    ///
+    /// Uses `wrapping_add` because the prefetch address may be past the end of the
+    /// buffer — `prfm` silently ignores invalid addresses.
+    #[inline(always)]
+    fn prefetch_stripe(_input_ptr: *const u8) {}
+  }
+  _ => {
+    #[inline(always)]
+    fn prefetch_stripe(input_ptr: *const u8) {
+      // SAFETY: PRFM is a CPU hint; invalid addresses are silently ignored.
+      unsafe {
+        core::arch::asm!(
+          "prfm pldl1keep, [{ptr}]",
+          ptr = in(reg) input_ptr,
+          options(nostack, preserves_flags)
+        );
+      }
+    }
   }
 }
 

@@ -472,22 +472,25 @@ mod tests {
 
   #[test]
   fn incremental_writes_match_one_shot_across_chunk_boundaries() {
-    #[cfg(not(miri))]
-    let mut lengths: Vec<usize> = (0..=320).collect();
-    #[cfg(not(miri))]
-    lengths.extend([383, 384, 385, 511, 512, 513, 1024, 4096]);
-    #[cfg(miri)]
-    let lengths = [0, 1, 16, 17, 239, 240, 241, 255, 256, 257, 319, 320, 321, 512, 513];
-    #[cfg(not(miri))]
-    let chunk_sizes = [
-      1, 2, 3, 7, 8, 15, 16, 17, 31, 32, 63, 64, 65, 127, 128, 239, 240, 241, 255, 256, 257,
-    ];
-    #[cfg(miri)]
-    let chunk_sizes = [1, 7, 16, 17, 63, 64, 65, 255, 256, 257];
-    #[cfg(not(miri))]
-    let seeds = [0, 1, u64::MAX, 0x243f_6a88_85a3_08d3];
-    #[cfg(miri)]
-    let seeds = [0, 42];
+    cfg_select! {
+      miri => {
+        let lengths = [0, 1, 16, 17, 239, 240, 241, 255, 256, 257, 319, 320, 321, 512, 513];
+      }
+      _ => {
+        let mut lengths: Vec<usize> = (0..=320).collect();
+        lengths.extend([383, 384, 385, 511, 512, 513, 1024, 4096]);
+      }
+    }
+    let chunk_sizes = cfg_select! {
+      miri => [1, 7, 16, 17, 63, 64, 65, 255, 256, 257],
+      _ => [
+        1, 2, 3, 7, 8, 15, 16, 17, 31, 32, 63, 64, 65, 127, 128, 239, 240, 241, 255, 256, 257,
+      ],
+    };
+    let seeds = cfg_select! {
+      miri => [0, 42],
+      _ => [0, 1, u64::MAX, 0x243f_6a88_85a3_08d3],
+    };
 
     for seed in seeds {
       for &len in &lengths {
@@ -524,12 +527,12 @@ mod tests {
 
   #[test]
   fn incremental_128bit_writes_match_one_shot_across_chunk_boundaries() {
-    #[cfg(not(miri))]
-    let lengths = [
-      0, 1, 16, 17, 127, 128, 129, 239, 240, 241, 255, 256, 257, 511, 512, 513, 4096,
-    ];
-    #[cfg(miri)]
-    let lengths = [0, 16, 17, 239, 240, 241, 255, 256, 257, 513];
+    let lengths = cfg_select! {
+      miri => [0, 16, 17, 239, 240, 241, 255, 256, 257, 513],
+      _ => [
+        0, 1, 16, 17, 127, 128, 129, 239, 240, 241, 255, 256, 257, 511, 512, 513, 4096,
+      ],
+    };
     let chunk_sizes = [1, 7, 16, 63, 64, 127, 255, 256, 257];
     let seeds = [0, 1, 0x243f_6a88_85a3_08d3];
 
