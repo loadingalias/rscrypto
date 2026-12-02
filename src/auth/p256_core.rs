@@ -6,29 +6,19 @@ use super::p256_portable::PublicPoint;
 /// Parse and validate one canonical uncompressed SEC1 P-256 public point.
 #[cfg(feature = "p256-ecdh")]
 pub(super) fn public_point_from_sec1(bytes: &[u8]) -> Option<PublicPoint> {
-  #[cfg(all(
-    not(feature = "portable-only"),
-    not(miri),
-    any(
-      all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
-      all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))
-    )
-  ))]
-  {
-    let words = super::p256_portable::parse_sec1_words(bytes)?;
-    super::p256_platform::p256_public_point(&words)
-  }
-
-  #[cfg(not(all(
-    not(feature = "portable-only"),
-    not(miri),
-    any(
-      all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
-      all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))
-    )
-  )))]
-  {
-    PublicPoint::from_sec1_bytes(bytes)
+  cfg_select! {
+    all(
+      not(feature = "portable-only"),
+      not(miri),
+      any(
+        all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
+        all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))
+      )
+    ) => {{
+      let words = super::p256_portable::parse_sec1_words(bytes)?;
+      super::p256_platform::p256_public_point(&words)
+    }}
+    _ => PublicPoint::from_sec1_bytes(bytes),
   }
 }
 
@@ -50,28 +40,16 @@ pub(super) fn public_point_from_sec1(bytes: &[u8]) -> Option<PublicPoint> {
   )
 ))]
 pub(super) fn scalar_mul_generator_words(scalar: &[u64; 4]) -> [u64; 8] {
-  #[cfg(all(
-    not(feature = "portable-only"),
-    not(miri),
-    any(
-      all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
-      all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))
-    )
-  ))]
-  {
-    super::p256_platform::p256_scalarmulbase_generator(scalar)
-  }
-
-  #[cfg(not(all(
-    not(feature = "portable-only"),
-    not(miri),
-    any(
-      all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
-      all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))
-    )
-  )))]
-  {
-    super::p256_portable::scalar_mul_generator_words(scalar)
+  cfg_select! {
+    all(
+      not(feature = "portable-only"),
+      not(miri),
+      any(
+        all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
+        all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows"))
+      )
+    ) => super::p256_platform::p256_scalarmulbase_generator(scalar),
+    _ => super::p256_portable::scalar_mul_generator_words(scalar),
   }
 }
 
