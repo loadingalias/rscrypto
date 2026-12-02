@@ -172,14 +172,12 @@ pub(crate) const fn required_caps(id: Blake2sKernelId) -> Caps {
 #[inline]
 #[must_use]
 pub(crate) const fn prefers_portable(caps: Caps) -> bool {
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  {
-    caps.has(x86::AMD_ZEN5)
-  }
-  #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
-  {
-    let _ = caps;
-    false
+  cfg_select! {
+    all(target_arch = "x86_64", target_feature = "sse2") => caps.has(x86::AMD_ZEN5),
+    _ => {{
+      let _ = caps;
+      false
+    }}
   }
 }
 
@@ -304,13 +302,9 @@ impl core::ops::BitXor for U32x4 {
 /// the expression back into a rotation of the XOR.
 #[inline(always)]
 fn xor_rotate_right(early: u32, late: u32, n: u32) -> u32 {
-  #[cfg(all(target_arch = "aarch64", not(target_vendor = "apple")))]
-  {
-    opaque(early.rotate_right(n)) ^ late.rotate_right(n)
-  }
-  #[cfg(not(all(target_arch = "aarch64", not(target_vendor = "apple"))))]
-  {
-    (early ^ late).rotate_right(n)
+  cfg_select! {
+    all(target_arch = "aarch64", not(target_vendor = "apple")) => opaque(early.rotate_right(n)) ^ late.rotate_right(n),
+    _ => (early ^ late).rotate_right(n),
   }
 }
 
