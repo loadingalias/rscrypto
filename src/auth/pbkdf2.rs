@@ -776,14 +776,9 @@ fn pbkdf2_sha256_new_fast_path(password: &[u8]) -> Option<Pbkdf2Sha256> {
 #[inline]
 #[must_use]
 fn pbkdf2_sha256_spr_prefers_hmac_iter1() -> bool {
-  #[cfg(target_arch = "x86_64")]
-  {
-    crate::platform::caps().has(crate::platform::caps::x86::INTEL_SAPPHIRE_RAPIDS)
-  }
-
-  #[cfg(not(target_arch = "x86_64"))]
-  {
-    false
+  cfg_select! {
+    target_arch = "x86_64" => crate::platform::caps().has(crate::platform::caps::x86::INTEL_SAPPHIRE_RAPIDS),
+    _ => false,
   }
 }
 
@@ -1385,40 +1380,42 @@ mod tests {
 
   #[test]
   fn sha256_matches_oracle() {
-    #[cfg(not(miri))]
-    let cases: &[(&[u8], &[u8], u32, usize)] = &[
-      (b"password", b"salt", 1, 32),
-      (b"password", b"salt", 2, 32),
-      (b"password", b"salt", 4096, 32),
-      (b"password", b"salt", 1, 64),
-      (b"password", b"salt", 100, 64),
-      (b"", b"salt", 1, 32),
-      (b"password", b"", 1, 32),
-      (b"", b"", 1, 32),
-      (b"p", b"s", 1, 1),
-      (b"password", b"salt", 1, 20),
-      (b"password", b"salt", 1, 48),
-      (b"password", b"salt", 1, 96),
-      (b"password", b"salt", 1, 128),
-      // Long salt (multi-block inner hash for U1)
-      (&[0xAA; 100], b"salt", 1, 32),
-      // Long salt spanning SHA-256 blocks
-      (b"password", &[0xBB; 200], 1, 32),
-      // Key longer than block size (hashed first)
-      (&[0xCC; 128], b"salt", 1, 32),
-    ];
-    #[cfg(miri)]
-    let cases: &[(&[u8], &[u8], u32, usize)] = &[
-      (b"password", b"salt", 1, 32),
-      (b"password", b"salt", 2, 32),
-      (b"password", b"salt", 16, 64),
-      (b"", b"", 1, 32),
-      (b"p", b"s", 1, 1),
-      (b"password", b"salt", 1, 96),
-      (&[0xAA; 100], b"salt", 1, 32),
-      (b"password", &[0xBB; 200], 1, 32),
-      (&[0xCC; 128], b"salt", 1, 32),
-    ];
+    let cases: &[(&[u8], &[u8], u32, usize)] = cfg_select! {
+      miri => &[
+        (b"password", b"salt", 1, 32),
+        (b"password", b"salt", 2, 32),
+        (b"password", b"salt", 16, 64),
+        (b"", b"", 1, 32),
+        (b"p", b"s", 1, 1),
+        (b"password", b"salt", 1, 96),
+        (&[0xAA; 100], b"salt", 1, 32),
+        (b"password", &[0xBB; 200], 1, 32),
+        (&[0xCC; 128], b"salt", 1, 32),
+      ],
+      _ => {
+        &[
+          (b"password", b"salt", 1, 32),
+          (b"password", b"salt", 2, 32),
+          (b"password", b"salt", 4096, 32),
+          (b"password", b"salt", 1, 64),
+          (b"password", b"salt", 100, 64),
+          (b"", b"salt", 1, 32),
+          (b"password", b"", 1, 32),
+          (b"", b"", 1, 32),
+          (b"p", b"s", 1, 1),
+          (b"password", b"salt", 1, 20),
+          (b"password", b"salt", 1, 48),
+          (b"password", b"salt", 1, 96),
+          (b"password", b"salt", 1, 128),
+          // Long salt (multi-block inner hash for U1)
+          (&[0xAA; 100], b"salt", 1, 32),
+          // Long salt spanning SHA-256 blocks
+          (b"password", &[0xBB; 200], 1, 32),
+          // Key longer than block size (hashed first)
+          (&[0xCC; 128], b"salt", 1, 32),
+        ]
+      }
+    };
 
     for &(password, salt, iterations, dk_len) in cases {
       let mut expected = vec![0u8; dk_len];
@@ -1442,37 +1439,39 @@ mod tests {
 
   #[test]
   fn sha512_matches_oracle() {
-    #[cfg(not(miri))]
-    let cases: &[(&[u8], &[u8], u32, usize)] = &[
-      (b"password", b"salt", 1, 64),
-      (b"password", b"salt", 2, 64),
-      (b"password", b"salt", 4096, 64),
-      (b"password", b"salt", 1, 128),
-      (b"password", b"salt", 100, 128),
-      (b"", b"salt", 1, 64),
-      (b"password", b"", 1, 64),
-      (b"", b"", 1, 64),
-      (b"p", b"s", 1, 1),
-      (b"password", b"salt", 1, 20),
-      (b"password", b"salt", 1, 48),
-      (b"password", b"salt", 1, 96),
-      (b"password", b"salt", 1, 192),
-      // Long salt
-      (b"password", &[0xBB; 200], 1, 64),
-      // Key longer than block size
-      (&[0xCC; 200], b"salt", 1, 64),
-    ];
-    #[cfg(miri)]
-    let cases: &[(&[u8], &[u8], u32, usize)] = &[
-      (b"password", b"salt", 1, 64),
-      (b"password", b"salt", 2, 64),
-      (b"password", b"salt", 16, 128),
-      (b"", b"", 1, 64),
-      (b"p", b"s", 1, 1),
-      (b"password", b"salt", 1, 192),
-      (b"password", &[0xBB; 200], 1, 64),
-      (&[0xCC; 200], b"salt", 1, 64),
-    ];
+    let cases: &[(&[u8], &[u8], u32, usize)] = cfg_select! {
+      miri => &[
+        (b"password", b"salt", 1, 64),
+        (b"password", b"salt", 2, 64),
+        (b"password", b"salt", 16, 128),
+        (b"", b"", 1, 64),
+        (b"p", b"s", 1, 1),
+        (b"password", b"salt", 1, 192),
+        (b"password", &[0xBB; 200], 1, 64),
+        (&[0xCC; 200], b"salt", 1, 64),
+      ],
+      _ => {
+        &[
+          (b"password", b"salt", 1, 64),
+          (b"password", b"salt", 2, 64),
+          (b"password", b"salt", 4096, 64),
+          (b"password", b"salt", 1, 128),
+          (b"password", b"salt", 100, 128),
+          (b"", b"salt", 1, 64),
+          (b"password", b"", 1, 64),
+          (b"", b"", 1, 64),
+          (b"p", b"s", 1, 1),
+          (b"password", b"salt", 1, 20),
+          (b"password", b"salt", 1, 48),
+          (b"password", b"salt", 1, 96),
+          (b"password", b"salt", 1, 192),
+          // Long salt
+          (b"password", &[0xBB; 200], 1, 64),
+          // Key longer than block size
+          (&[0xCC; 200], b"salt", 1, 64),
+        ]
+      }
+    };
 
     for &(password, salt, iterations, dk_len) in cases {
       let mut expected = vec![0u8; dk_len];
@@ -1748,10 +1747,10 @@ mod tests {
   fn sha256_verify_password_covers_output_lengths_and_mismatch_positions() {
     let password = [0xA5; 97];
     let salt = [0x5A; 200];
-    #[cfg(not(miri))]
-    let output_lengths = 1..=96;
-    #[cfg(miri)]
-    let output_lengths = [1usize, 2, 31, 32, 33, 63, 64, 65, 95, 96].into_iter();
+    let output_lengths = cfg_select! {
+      miri => [1usize, 2, 31, 32, 33, 63, 64, 65, 95, 96].into_iter(),
+      _ => 1..=96,
+    };
 
     for out_len in output_lengths {
       let mut expected = vec![0u8; out_len];
@@ -1775,10 +1774,10 @@ mod tests {
   fn sha512_verify_password_covers_output_lengths_and_mismatch_positions() {
     let password = [0x3C; 193];
     let salt = [0xC3; 260];
-    #[cfg(not(miri))]
-    let output_lengths = 1..=192;
-    #[cfg(miri)]
-    let output_lengths = [1usize, 2, 63, 64, 65, 127, 128, 129, 191, 192].into_iter();
+    let output_lengths = cfg_select! {
+      miri => [1usize, 2, 63, 64, 65, 127, 128, 129, 191, 192].into_iter(),
+      _ => 1..=192,
+    };
 
     for out_len in output_lengths {
       let mut expected = vec![0u8; out_len];
