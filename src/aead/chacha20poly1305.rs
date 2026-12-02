@@ -243,10 +243,10 @@ impl ChaCha20Poly1305 {
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(feature = "portable-only")))]
   #[inline]
   fn x86_64_avx512_available() -> bool {
-    #[cfg(feature = "std")]
-    let caps = crate::platform::caps();
-    #[cfg(not(feature = "std"))]
-    let caps = crate::platform::caps_static();
+    let caps = cfg_select! {
+      feature = "std" => crate::platform::caps(),
+      _ => crate::platform::caps_static(),
+    };
     caps.has(crate::platform::caps::x86::AVX512_READY)
   }
 
@@ -352,10 +352,10 @@ impl ChaCha20Poly1305 {
     aad: &[u8],
     buffer: &mut [u8],
   ) -> Option<Result<ChaCha20Poly1305Tag, SealError>> {
-    #[cfg(feature = "std")]
-    let caps = crate::platform::caps();
-    #[cfg(not(feature = "std"))]
-    let caps = crate::platform::caps_static();
+    let caps = cfg_select! {
+      feature = "std" => crate::platform::caps(),
+      _ => crate::platform::caps_static(),
+    };
 
     if !Self::x86_64_asm_recommended(caps, buffer.len()) {
       return None;
@@ -381,10 +381,10 @@ impl ChaCha20Poly1305 {
     buffer: &mut [u8],
     tag: &ChaCha20Poly1305Tag,
   ) -> Option<Result<(), OpenError>> {
-    #[cfg(feature = "std")]
-    let caps = crate::platform::caps();
-    #[cfg(not(feature = "std"))]
-    let caps = crate::platform::caps_static();
+    let caps = cfg_select! {
+      feature = "std" => crate::platform::caps(),
+      _ => crate::platform::caps_static(),
+    };
 
     if !Self::x86_64_open_asm_recommended(caps, buffer.len()) {
       return None;
@@ -458,10 +458,10 @@ impl ChaCha20Poly1305 {
       return None;
     }
 
-    #[cfg(feature = "std")]
-    let caps = crate::platform::caps();
-    #[cfg(not(feature = "std"))]
-    let caps = crate::platform::caps_static();
+    let caps = cfg_select! {
+      feature = "std" => crate::platform::caps(),
+      _ => crate::platform::caps_static(),
+    };
 
     if !caps.has(aarch64::NEON) {
       return None;
@@ -511,10 +511,10 @@ impl ChaCha20Poly1305 {
       return None;
     }
 
-    #[cfg(feature = "std")]
-    let caps = crate::platform::caps();
-    #[cfg(not(feature = "std"))]
-    let caps = crate::platform::caps_static();
+    let caps = cfg_select! {
+      feature = "std" => crate::platform::caps(),
+      _ => crate::platform::caps_static(),
+    };
 
     if !caps.has(aarch64::NEON) {
       return None;
@@ -722,10 +722,10 @@ impl AeadGather for ChaCha20Poly1305 {
       not(feature = "portable-only")
     ))]
     if out.len() <= X86_64_GATHER_ASM_MAX && {
-      #[cfg(feature = "std")]
-      let caps = crate::platform::caps();
-      #[cfg(not(feature = "std"))]
-      let caps = crate::platform::caps_static();
+      let caps = cfg_select! {
+        feature = "std" => crate::platform::caps(),
+        _ => crate::platform::caps_static(),
+      };
       Self::x86_64_asm_recommended(caps, out.len())
     } {
       // A TLS record's payload span enters the integrated kernel directly; its
@@ -853,10 +853,10 @@ impl ChaCha20Poly1305 {
   ))]
   #[inline]
   fn x86_64_open_asm_selected(len: usize) -> bool {
-    #[cfg(feature = "std")]
-    let caps = crate::platform::caps();
-    #[cfg(not(feature = "std"))]
-    let caps = crate::platform::caps_static();
+    let caps = cfg_select! {
+      feature = "std" => crate::platform::caps(),
+      _ => crate::platform::caps_static(),
+    };
     !Self::x86_64_avx512_available() && Self::x86_64_open_asm_recommended(caps, len)
   }
 
@@ -878,14 +878,16 @@ impl ChaCha20Poly1305 {
       len,
       tag,
     };
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(feature = "portable-only")))]
-    let matched = if Self::x86_64_avx512_available() {
-      x86_64_avx512::with_mac(&poly_key, aad, len, open)
-    } else {
-      poly1305::with_aead_mac(AeadPrimitive::ChaCha20Poly1305, &poly_key, aad, len, open)
+    let matched = cfg_select! {
+      all(target_arch = "x86_64", target_feature = "sse2", not(feature = "portable-only")) => {
+        if Self::x86_64_avx512_available() {
+          x86_64_avx512::with_mac(&poly_key, aad, len, open)
+        } else {
+          poly1305::with_aead_mac(AeadPrimitive::ChaCha20Poly1305, &poly_key, aad, len, open)
+        }
+      }
+      _ => poly1305::with_aead_mac(AeadPrimitive::ChaCha20Poly1305, &poly_key, aad, len, open),
     };
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2", not(feature = "portable-only"))))]
-    let matched = poly1305::with_aead_mac(AeadPrimitive::ChaCha20Poly1305, &poly_key, aad, len, open);
     ct::zeroize(&mut poly_key);
     matched
   }
