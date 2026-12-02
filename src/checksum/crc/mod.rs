@@ -27,28 +27,21 @@
 /// POWER, IBM Z, and RISC-V without `portable-only`.
 macro_rules! engine {
   (if { $($yes:item)* } $(else { $($no:item)* })?) => {
-    $(
-      #[cfg(any(
+    cfg_select! {
+      any(
         target_arch = "aarch64",
         all(target_arch = "x86_64", target_feature = "sse2"),
         all(
           any(target_arch = "powerpc64", target_arch = "riscv64", target_arch = "s390x"),
           not(feature = "portable-only")
         )
-      ))]
-      $yes
-    )*
-    $($(
-      #[cfg(not(any(
-        target_arch = "aarch64",
-        all(target_arch = "x86_64", target_feature = "sse2"),
-        all(
-          any(target_arch = "powerpc64", target_arch = "riscv64", target_arch = "s390x"),
-          not(feature = "portable-only")
-        )
-      )))]
-      $no
-    )*)?
+      ) => {
+        $($yes)*
+      }
+      _ => {
+        $($($no)*)?
+      }
+    }
   };
 }
 
