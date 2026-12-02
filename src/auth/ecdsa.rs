@@ -1692,19 +1692,10 @@ fn ct_mul_u64_wide_riscv64(lhs: u64, rhs: u64) -> (u64, u64) {
 /// Other targets use the hardware multiplier; native timing evidence qualifies each target.
 #[inline(always)]
 fn mul_u64_wide(lhs: u64, rhs: u64) -> (u64, u64) {
-  #[cfg(any(target_arch = "riscv32", target_arch = "s390x"))]
-  {
-    ct_mul_u64_wide(lhs, rhs)
-  }
-
-  #[cfg(target_arch = "riscv64")]
-  {
-    ct_mul_u64_wide_riscv64(lhs, rhs)
-  }
-
-  #[cfg(not(any(target_arch = "riscv32", target_arch = "riscv64", target_arch = "s390x")))]
-  {
-    split_u128(u128::from(lhs).strict_mul(u128::from(rhs)))
+  cfg_select! {
+    any(target_arch = "riscv32", target_arch = "s390x") => ct_mul_u64_wide(lhs, rhs),
+    target_arch = "riscv64" => ct_mul_u64_wide_riscv64(lhs, rhs),
+    _ => split_u128(u128::from(lhs).strict_mul(u128::from(rhs))),
   }
 }
 
