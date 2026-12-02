@@ -74,22 +74,19 @@ impl<T: Copy> OnceCache<T> {
   /// loads only the fields it uses.
   #[inline]
   pub(crate) fn get_or_init<F: FnOnce() -> T>(&self, f: F) -> T {
-    #[cfg(target_has_atomic = "8")]
-    {
-      if self.state.load(Ordering::Acquire) != STATE_READY {
-        self.initialize(f);
+    cfg_select! {
+      target_has_atomic = "8" => {
+        if self.state.load(Ordering::Acquire) != STATE_READY {
+          self.initialize(f);
+        }
+        // SAFETY: Published-slot read because:
+        // 1. This thread observed `STATE_READY` with an Acquire load, here or in `initialize`, or it stored
+        //    `STATE_READY` itself after its own slot write.
+        // 2. The elected writer's one slot write happens-before its Release store of `STATE_READY`.
+        // 3. No write follows publication, so the slot holds an initialized `T`.
+        unsafe { (*self.value.get()).assume_init() }
       }
-      // SAFETY: Published-slot read because:
-      // 1. This thread observed `STATE_READY` with an Acquire load, here or in `initialize`, or it stored
-      //    `STATE_READY` itself after its own slot write.
-      // 2. The elected writer's one slot write happens-before its Release store of `STATE_READY`.
-      // 3. No write follows publication, so the slot holds an initialized `T`.
-      unsafe { (*self.value.get()).assume_init() }
-    }
-
-    #[cfg(not(target_has_atomic = "8"))]
-    {
-      f()
+      _ => f(),
     }
   }
 
