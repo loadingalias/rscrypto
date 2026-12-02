@@ -475,145 +475,148 @@ pub(super) fn mul_in_place_left(left: &mut [u64], right: &[u64], modulus: &[u64]
   reduce(left, t, modulus, k);
 }
 
-/// `value = value²·2^(-64·n) mod modulus` for `value < modulus`; `k` is `-modulus⁻¹ mod 2^256`.
-///
-/// The cross products `a_i·a_j` for `i < j` come first: each 4×4 diagonal block's six products
-/// fill limbs `2s..2s + 8` of `t`, which also clears it, and each block's rows times the limbs
-/// after the block are added by the strip kernel. Doubling and the diagonal squares follow, then
-/// the reduction.
-#[cfg(not(target_os = "linux"))]
-pub(super) fn square_in_place(value: &mut [u64], modulus: &[u64], k: &[u64; 4], t: &mut [u64]) {
-  let n = modulus.len();
-  assert!(supports(n) && value.len() == n);
-  let t = &mut t[..scratch_words(n)];
-  // SAFETY: The diagonal blocks read `value[0..n]` and write `t[0..2n]`, eight limbs per block.
-  // Rectangle strip s reads `value[s..n]` and reads and writes `t[2s + 4..s + n + 4]`, inside
-  // `t[0..2n]`, and the final carry touches `t[2n - 4..2n]`. The block uses no stack, and `n` is
-  // a multiple of four of at least eight, so every counter starts nonzero.
-  unsafe {
-    asm!(
-      // Diagonal blocks: limb 2s is zero and limbs 2s + 1..2s + 8 hold the block's cross products.
-      "mov {t}, {tw}",
-      "mov {a}, {ab}",
-      "lsr {cnt}, {len}, #2",
-      "2:",
-      "ldp {b0}, {b1}, [{a}], #16",
-      "ldp {b2}, {b3}, [{a}], #16",
-      "mul {l1}, {b0}, {b1}",
-      "umulh {aj}, {b0}, {b1}",
-      "mul {l2}, {b0}, {b2}",
-      "umulh {tj}, {b0}, {b2}",
-      "mul {l3}, {b0}, {b3}",
-      "umulh {h0}, {b0}, {b3}",
-      "adds {l2}, {l2}, {aj}",
-      "adcs {l3}, {l3}, {tj}",
-      "adc {h0}, {h0}, xzr",
-      "mul {p0}, {b1}, {b2}",
-      "umulh {aj}, {b1}, {b2}",
-      "mul {p1}, {b1}, {b3}",
-      "umulh {p2}, {b1}, {b3}",
-      "adds {p1}, {p1}, {aj}",
-      "adc {p2}, {p2}, xzr",
-      "mul {h1}, {b2}, {b3}",
-      "umulh {h2}, {b2}, {b3}",
-      "adds {l3}, {l3}, {p0}",
-      "adcs {h0}, {h0}, {p1}",
-      "adcs {p2}, {p2}, {h1}",
-      "adcs {h2}, {h2}, xzr",
-      "cset {h3}, cs",
-      "stp xzr, {l1}, [{t}], #16",
-      "stp {l2}, {l3}, [{t}], #16",
-      "stp {h0}, {p2}, [{t}], #16",
-      "stp {h2}, {h3}, [{t}], #16",
-      "subs {cnt}, {cnt}, #1",
-      "b.ne 2b",
-      // Rectangles: block s's rows times a[s + 4..n] at limb 2s + 4; each carry joins the next window.
-      "mov {carry}, xzr",
-      "add {tw}, {tw}, #32",
-      "add {ab}, {ab}, #32",
-      "sub {len}, {len}, #4",
-      "8:",
-      "ldp {b0}, {b1}, [{ab}, #-32]",
-      "ldp {b2}, {b3}, [{ab}, #-16]",
-      "mov {t}, {tw}",
-      "mov {a}, {ab}",
-      "mov {cnt}, {len}",
-      // The window p0..p3 holds the pending sum for positions j..j + 3.
-      "mov {p0}, xzr",
-      "mov {p1}, xzr",
-      "mov {p2}, xzr",
-      "mov {p3}, xzr",
-      "3:",
-      "ldr {aj}, [{a}], #8",
-      "ldr {tj}, [{t}]",
-      "mul {l0}, {aj}, {b0}",
-      "mul {l1}, {aj}, {b1}",
-      "mul {l2}, {aj}, {b2}",
-      "mul {l3}, {aj}, {b3}",
-      "umulh {h0}, {aj}, {b0}",
-      "umulh {h1}, {aj}, {b1}",
-      "umulh {h2}, {aj}, {b2}",
-      "umulh {h3}, {aj}, {b3}",
-      "adds {l0}, {l0}, {tj}",
-      "adcs {l1}, {l1}, {h0}",
-      "adcs {l2}, {l2}, {h1}",
-      "adcs {l3}, {l3}, {h2}",
-      "adc {h3}, {h3}, xzr",
-      "adds {l0}, {l0}, {p0}",
-      "str {l0}, [{t}], #8",
-      "adcs {p0}, {l1}, {p1}",
-      "adcs {p1}, {l2}, {p2}",
-      "adcs {p2}, {l3}, {p3}",
-      "adc {p3}, {h3}, xzr",
-      "subs {cnt}, {cnt}, #1",
-      "b.ne 3b",
-      // t[n..n + 4] += window + carry; the carry out of position n + 3 replaces it.
-      "ldp {l0}, {l1}, [{t}]",
-      "ldp {l2}, {l3}, [{t}, #16]",
-      "adds {l0}, {l0}, {p0}",
-      "adcs {l1}, {l1}, {p1}",
-      "adcs {l2}, {l2}, {p2}",
-      "adcs {l3}, {l3}, {p3}",
-      "cset {h0}, cs",
-      "adds {l0}, {l0}, {carry}",
-      "adcs {l1}, {l1}, xzr",
-      "adcs {l2}, {l2}, xzr",
-      "adcs {l3}, {l3}, xzr",
-      "cinc {carry}, {h0}, cs",
-      "stp {l0}, {l1}, [{t}]",
-      "stp {l2}, {l3}, [{t}, #16]",
-      "add {tw}, {tw}, #64",
-      "add {ab}, {ab}, #32",
-      "subs {len}, {len}, #4",
-      "b.ne 8b",
-      // The last carry belongs at limb 2n - 4, where tw now points; the cross sum fits 2n limbs.
-      "ldp {l0}, {l1}, [{tw}]",
-      "ldp {l2}, {l3}, [{tw}, #16]",
-      "adds {l0}, {l0}, {carry}",
-      "adcs {l1}, {l1}, xzr",
-      "adcs {l2}, {l2}, xzr",
-      "adc {l3}, {l3}, xzr",
-      "stp {l0}, {l1}, [{tw}]",
-      "stp {l2}, {l3}, [{tw}, #16]",
-      tw = inout(reg) t.as_mut_ptr() => _,
-      ab = inout(reg) value.as_ptr() => _,
-      len = inout(reg) n => _,
-      carry = out(reg) _, t = out(reg) _, a = out(reg) _, cnt = out(reg) _,
-      b0 = out(reg) _, b1 = out(reg) _, b2 = out(reg) _, b3 = out(reg) _,
-      aj = out(reg) _, tj = out(reg) _,
-      l0 = out(reg) _, l1 = out(reg) _, l2 = out(reg) _, l3 = out(reg) _,
-      h0 = out(reg) _, h1 = out(reg) _, h2 = out(reg) _, h3 = out(reg) _,
-      p0 = out(reg) _, p1 = out(reg) _, p2 = out(reg) _, p3 = out(reg) _,
-      options(nostack),
-    );
+cfg_select! {
+  target_os = "linux" => {
+    pub(super) fn square_in_place(value: &mut [u64], modulus: &[u64], k: &[u64; 4], t: &mut [u64]) {
+      linux::square_in_place(value, modulus, k, t);
+    }
   }
-  // SAFETY: `t` holds `2n` limbs and `value` holds `n`, a nonzero multiple of four.
-  unsafe { double_add_squares(t.as_mut_ptr(), value.as_ptr(), n) };
-  // The square no longer reads `value`, so the reduction writes the result there.
-  reduce(value, t, modulus, k);
-}
-
-#[cfg(target_os = "linux")]
-pub(super) fn square_in_place(value: &mut [u64], modulus: &[u64], k: &[u64; 4], t: &mut [u64]) {
-  linux::square_in_place(value, modulus, k, t);
+  _ => {
+    /// `value = value²·2^(-64·n) mod modulus` for `value < modulus`; `k` is `-modulus⁻¹ mod 2^256`.
+    ///
+    /// The cross products `a_i·a_j` for `i < j` come first: each 4×4 diagonal block's six products
+    /// fill limbs `2s..2s + 8` of `t`, which also clears it, and each block's rows times the limbs
+    /// after the block are added by the strip kernel. Doubling and the diagonal squares follow, then
+    /// the reduction.
+    pub(super) fn square_in_place(value: &mut [u64], modulus: &[u64], k: &[u64; 4], t: &mut [u64]) {
+      let n = modulus.len();
+      assert!(supports(n) && value.len() == n);
+      let t = &mut t[..scratch_words(n)];
+      // SAFETY: The diagonal blocks read `value[0..n]` and write `t[0..2n]`, eight limbs per block.
+      // Rectangle strip s reads `value[s..n]` and reads and writes `t[2s + 4..s + n + 4]`, inside
+      // `t[0..2n]`, and the final carry touches `t[2n - 4..2n]`. The block uses no stack, and `n` is
+      // a multiple of four of at least eight, so every counter starts nonzero.
+      unsafe {
+        asm!(
+          // Diagonal blocks: limb 2s is zero and limbs 2s + 1..2s + 8 hold the block's cross products.
+          "mov {t}, {tw}",
+          "mov {a}, {ab}",
+          "lsr {cnt}, {len}, #2",
+          "2:",
+          "ldp {b0}, {b1}, [{a}], #16",
+          "ldp {b2}, {b3}, [{a}], #16",
+          "mul {l1}, {b0}, {b1}",
+          "umulh {aj}, {b0}, {b1}",
+          "mul {l2}, {b0}, {b2}",
+          "umulh {tj}, {b0}, {b2}",
+          "mul {l3}, {b0}, {b3}",
+          "umulh {h0}, {b0}, {b3}",
+          "adds {l2}, {l2}, {aj}",
+          "adcs {l3}, {l3}, {tj}",
+          "adc {h0}, {h0}, xzr",
+          "mul {p0}, {b1}, {b2}",
+          "umulh {aj}, {b1}, {b2}",
+          "mul {p1}, {b1}, {b3}",
+          "umulh {p2}, {b1}, {b3}",
+          "adds {p1}, {p1}, {aj}",
+          "adc {p2}, {p2}, xzr",
+          "mul {h1}, {b2}, {b3}",
+          "umulh {h2}, {b2}, {b3}",
+          "adds {l3}, {l3}, {p0}",
+          "adcs {h0}, {h0}, {p1}",
+          "adcs {p2}, {p2}, {h1}",
+          "adcs {h2}, {h2}, xzr",
+          "cset {h3}, cs",
+          "stp xzr, {l1}, [{t}], #16",
+          "stp {l2}, {l3}, [{t}], #16",
+          "stp {h0}, {p2}, [{t}], #16",
+          "stp {h2}, {h3}, [{t}], #16",
+          "subs {cnt}, {cnt}, #1",
+          "b.ne 2b",
+          // Rectangles: block s's rows times a[s + 4..n] at limb 2s + 4; each carry joins the next window.
+          "mov {carry}, xzr",
+          "add {tw}, {tw}, #32",
+          "add {ab}, {ab}, #32",
+          "sub {len}, {len}, #4",
+          "8:",
+          "ldp {b0}, {b1}, [{ab}, #-32]",
+          "ldp {b2}, {b3}, [{ab}, #-16]",
+          "mov {t}, {tw}",
+          "mov {a}, {ab}",
+          "mov {cnt}, {len}",
+          // The window p0..p3 holds the pending sum for positions j..j + 3.
+          "mov {p0}, xzr",
+          "mov {p1}, xzr",
+          "mov {p2}, xzr",
+          "mov {p3}, xzr",
+          "3:",
+          "ldr {aj}, [{a}], #8",
+          "ldr {tj}, [{t}]",
+          "mul {l0}, {aj}, {b0}",
+          "mul {l1}, {aj}, {b1}",
+          "mul {l2}, {aj}, {b2}",
+          "mul {l3}, {aj}, {b3}",
+          "umulh {h0}, {aj}, {b0}",
+          "umulh {h1}, {aj}, {b1}",
+          "umulh {h2}, {aj}, {b2}",
+          "umulh {h3}, {aj}, {b3}",
+          "adds {l0}, {l0}, {tj}",
+          "adcs {l1}, {l1}, {h0}",
+          "adcs {l2}, {l2}, {h1}",
+          "adcs {l3}, {l3}, {h2}",
+          "adc {h3}, {h3}, xzr",
+          "adds {l0}, {l0}, {p0}",
+          "str {l0}, [{t}], #8",
+          "adcs {p0}, {l1}, {p1}",
+          "adcs {p1}, {l2}, {p2}",
+          "adcs {p2}, {l3}, {p3}",
+          "adc {p3}, {h3}, xzr",
+          "subs {cnt}, {cnt}, #1",
+          "b.ne 3b",
+          // t[n..n + 4] += window + carry; the carry out of position n + 3 replaces it.
+          "ldp {l0}, {l1}, [{t}]",
+          "ldp {l2}, {l3}, [{t}, #16]",
+          "adds {l0}, {l0}, {p0}",
+          "adcs {l1}, {l1}, {p1}",
+          "adcs {l2}, {l2}, {p2}",
+          "adcs {l3}, {l3}, {p3}",
+          "cset {h0}, cs",
+          "adds {l0}, {l0}, {carry}",
+          "adcs {l1}, {l1}, xzr",
+          "adcs {l2}, {l2}, xzr",
+          "adcs {l3}, {l3}, xzr",
+          "cinc {carry}, {h0}, cs",
+          "stp {l0}, {l1}, [{t}]",
+          "stp {l2}, {l3}, [{t}, #16]",
+          "add {tw}, {tw}, #64",
+          "add {ab}, {ab}, #32",
+          "subs {len}, {len}, #4",
+          "b.ne 8b",
+          // The last carry belongs at limb 2n - 4, where tw now points; the cross sum fits 2n limbs.
+          "ldp {l0}, {l1}, [{tw}]",
+          "ldp {l2}, {l3}, [{tw}, #16]",
+          "adds {l0}, {l0}, {carry}",
+          "adcs {l1}, {l1}, xzr",
+          "adcs {l2}, {l2}, xzr",
+          "adc {l3}, {l3}, xzr",
+          "stp {l0}, {l1}, [{tw}]",
+          "stp {l2}, {l3}, [{tw}, #16]",
+          tw = inout(reg) t.as_mut_ptr() => _,
+          ab = inout(reg) value.as_ptr() => _,
+          len = inout(reg) n => _,
+          carry = out(reg) _, t = out(reg) _, a = out(reg) _, cnt = out(reg) _,
+          b0 = out(reg) _, b1 = out(reg) _, b2 = out(reg) _, b3 = out(reg) _,
+          aj = out(reg) _, tj = out(reg) _,
+          l0 = out(reg) _, l1 = out(reg) _, l2 = out(reg) _, l3 = out(reg) _,
+          h0 = out(reg) _, h1 = out(reg) _, h2 = out(reg) _, h3 = out(reg) _,
+          p0 = out(reg) _, p1 = out(reg) _, p2 = out(reg) _, p3 = out(reg) _,
+          options(nostack),
+        );
+      }
+      // SAFETY: `t` holds `2n` limbs and `value` holds `n`, a nonzero multiple of four.
+      unsafe { double_add_squares(t.as_mut_ptr(), value.as_ptr(), n) };
+      // The square no longer reads `value`, so the reduction writes the result there.
+      reduce(value, t, modulus, k);
+    }
+  }
 }
