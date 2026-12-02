@@ -645,52 +645,49 @@ fn private_exponentiate_window_five_bit(
 pub(super) fn private_select_window_power(out: &mut [u64], table: &[u64], window: u8) {
   let limbs = out.len();
   debug_assert_eq!(table.len(), limbs.strict_mul(PRIVATE_FIXED_WINDOW_TABLE_ENTRIES));
-  #[cfg(all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)))]
-  let vector_limbs = {
-    let vector_limbs = limbs & !3;
-    if vector_limbs != 0 {
-      let entries = &table[..PRIVATE_FIXED_WINDOW_TABLE_ENTRIES
-        .strict_sub(1)
-        .strict_mul(limbs)
-        .strict_add(vector_limbs)];
-      // SAFETY: `out` has `vector_limbs` writable limbs, a nonzero multiple of four. `entries`
-      // ends after limb `vector_limbs - 1` of entry 15, so every read of four limbs at
-      // `limbs·i + offset` for i in 0..16 and offset below `vector_limbs` stays inside it.
-      unsafe {
-        private_select_window_power_neon(
-          out.as_mut_ptr(),
-          entries.as_ptr(),
-          limbs,
-          vector_limbs.strict_div(4),
-          u64::from(window).strict_mul(0x1_0000_0001),
-        );
+  let vector_limbs = cfg_select! {
+    all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)) => {{
+      let vector_limbs = limbs & !3;
+      if vector_limbs != 0 {
+        let entries = &table[..PRIVATE_FIXED_WINDOW_TABLE_ENTRIES
+          .strict_sub(1)
+          .strict_mul(limbs)
+          .strict_add(vector_limbs)];
+        // SAFETY: `out` has `vector_limbs` writable limbs, a nonzero multiple of four. `entries`
+        // ends after limb `vector_limbs - 1` of entry 15, so every read of four limbs at
+        // `limbs·i + offset` for i in 0..16 and offset below `vector_limbs` stays inside it.
+        unsafe {
+          private_select_window_power_neon(
+            out.as_mut_ptr(),
+            entries.as_ptr(),
+            limbs,
+            vector_limbs.strict_div(4),
+            u64::from(window).strict_mul(0x1_0000_0001),
+          );
+        }
+      }
+      vector_limbs
+    }}
+    all(
+      target_arch = "x86_64",
+      target_feature = "sse2",
+      not(feature = "portable-only"),
+      not(miri)
+    ) => {
+      if crate::platform::caps().has(crate::platform::caps::x86::AVX2) {
+        let vector_limbs = limbs & !7;
+        if vector_limbs != 0 {
+          // SAFETY: AVX2 is present. The complete table holds sixteen rows of limbs words, and
+          // the output prefix fits a row. Distinct borrows keep table and output disjoint.
+          unsafe { private_select_window_power_avx2(&mut out[..vector_limbs], table, window) };
+        }
+        vector_limbs
+      } else {
+        0
       }
     }
-    vector_limbs
+    _ => 0,
   };
-  #[cfg(all(
-    target_arch = "x86_64",
-    target_feature = "sse2",
-    not(feature = "portable-only"),
-    not(miri)
-  ))]
-  let vector_limbs = if crate::platform::caps().has(crate::platform::caps::x86::AVX2) {
-    let vector_limbs = limbs & !7;
-    if vector_limbs != 0 {
-      // SAFETY: AVX2 is present. The complete table holds sixteen rows of limbs words, and
-      // the output prefix fits a row. Distinct borrows keep table and output disjoint.
-      unsafe { private_select_window_power_avx2(&mut out[..vector_limbs], table, window) };
-    }
-    vector_limbs
-  } else {
-    0
-  };
-  #[cfg(not(all(
-    any(target_arch = "aarch64", all(target_arch = "x86_64", target_feature = "sse2")),
-    not(feature = "portable-only"),
-    not(miri)
-  )))]
-  let vector_limbs = 0;
   if vector_limbs != limbs {
     private_select_window_power_portable(out, table, vector_limbs, window);
   }

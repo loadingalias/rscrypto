@@ -457,38 +457,20 @@ fn private_i31_mul_u64_low_riscv64(lhs: u64, rhs: u64) -> u64 {
 #[cfg(any(test, target_arch = "riscv32", target_arch = "riscv64", target_arch = "s390x"))]
 #[inline(always)]
 pub(super) fn private_i31_mul_u64_low(lhs: u64, rhs: u64) -> u64 {
-  #[cfg(target_arch = "riscv32")]
-  {
-    private_i31_ct_mul_u64_low(lhs, rhs)
-  }
-
-  #[cfg(target_arch = "riscv64")]
-  {
-    private_i31_mul_u64_low_riscv64(lhs, rhs)
-  }
-
-  #[cfg(not(any(target_arch = "riscv32", target_arch = "riscv64")))]
-  {
-    lhs.wrapping_mul(rhs)
+  cfg_select! {
+    target_arch = "riscv32" => private_i31_ct_mul_u64_low(lhs, rhs),
+    target_arch = "riscv64" => private_i31_mul_u64_low_riscv64(lhs, rhs),
+    _ => lhs.wrapping_mul(rhs),
   }
 }
 
 #[cfg(any(test, target_arch = "riscv32", target_arch = "riscv64", target_arch = "s390x"))]
 #[inline(always)]
 fn private_i31_mul_u32_low(lhs: u32, rhs: u32) -> u32 {
-  #[cfg(target_arch = "riscv32")]
-  {
-    private_i31_ct_mul_u32_low(lhs, rhs)
-  }
-
-  #[cfg(target_arch = "riscv64")]
-  {
-    private_i31_low_u32(private_i31_mul_u64_low_riscv64(u64::from(lhs), u64::from(rhs)))
-  }
-
-  #[cfg(not(any(target_arch = "riscv32", target_arch = "riscv64")))]
-  {
-    lhs.wrapping_mul(rhs)
+  cfg_select! {
+    target_arch = "riscv32" => private_i31_ct_mul_u32_low(lhs, rhs),
+    target_arch = "riscv64" => private_i31_low_u32(private_i31_mul_u64_low_riscv64(u64::from(lhs), u64::from(rhs))),
+    _ => lhs.wrapping_mul(rhs),
   }
 }
 
