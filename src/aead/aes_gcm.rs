@@ -151,13 +151,11 @@ impl<K: AesKey> Gcm<K> {
   ))]
   #[inline]
   fn h_powers_8(&self) -> &[u128; 8] {
-    #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
-    {
-      &self.h_powers_rev_16.as_chunks::<8>().0[1]
-    }
-    #[cfg(not(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))))]
-    {
-      &self.h_powers_rev_8
+    cfg_select! {
+      all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")) => {
+        &self.h_powers_rev_16.as_chunks::<8>().0[1]
+      }
+      _ => &self.h_powers_rev_8,
     }
   }
 
@@ -643,21 +641,25 @@ impl<K: AesKey> Gcm<K> {
         len,
         state,
         |state, data| {
-          #[cfg(any(target_os = "linux", target_os = "windows"))]
-          // SAFETY: X86VaesVpclmul establishes every kernel feature, and `data` is
-          // an exclusive range whose counters the validated length bounds.
-          let done = unsafe {
-            self.ek.gcm_open_bulk_x86(
-              &state.counter_block(nonce),
-              data.as_mut_ptr(),
-              data.len(),
-              &mut state.acc.0,
-              tables,
-            )
+          cfg_select! {
+            any(target_os = "linux", target_os = "windows") => {
+              // SAFETY: X86VaesVpclmul establishes every kernel feature, and `data` is
+              // an exclusive range whose counters the validated length bounds.
+              let done = unsafe {
+                self.ek.gcm_open_bulk_x86(
+                  &state.counter_block(nonce),
+                  data.as_mut_ptr(),
+                  data.len(),
+                  &mut state.acc.0,
+                  tables,
+                )
+              }
+              .unwrap_or(0);
+            }
+            _ => {
+              let done = 0;
+            }
           }
-          .unwrap_or(0);
-          #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-          let done = 0;
           state.advance(done);
           let rest = &mut data[done..];
           // SAFETY: X86VaesVpclmul establishes AES-NI, PCLMULQDQ, SSE2, and SSSE3.
