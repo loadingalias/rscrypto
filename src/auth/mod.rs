@@ -258,12 +258,39 @@ pub mod p384_ecdh;
   feature = "p384-ecdh",
   all(
     feature = "ecdsa-p384",
-    target_arch = "x86_64",
-    any(target_os = "linux", target_os = "windows"),
-    not(feature = "portable-only"),
-    not(miri)
+    not(all(
+      target_arch = "aarch64",
+      any(target_os = "macos", target_os = "linux"),
+      not(feature = "portable-only"),
+      not(miri)
+    ))
   )
 ))]
+// ECDSA P-384 without its field assembly uses only the field arithmetic of the shared P-384
+// authority. Keep the rest compiled but lint-silent for that leaf instead of duplicating the field.
+#[cfg_attr(
+  all(
+    not(feature = "p384-ecdh"),
+    not(any(
+      all(
+        target_arch = "aarch64",
+        any(target_os = "macos", target_os = "linux"),
+        not(feature = "portable-only"),
+        not(miri)
+      ),
+      all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows"),
+        not(feature = "portable-only"),
+        not(miri)
+      )
+    ))
+  ),
+  expect(
+    dead_code,
+    reason = "ECDSA P-384 without field assembly reuses only the shared P-384 field authority"
+  )
+)]
 mod p384_portable;
 #[cfg(feature = "pbkdf2")]
 pub mod pbkdf2;

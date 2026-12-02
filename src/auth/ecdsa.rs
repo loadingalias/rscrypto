@@ -28,25 +28,6 @@ use crate::{
 ))]
 #[path = "ecdsa_aarch64_asm.rs"]
 mod ecdsa_aarch64_asm;
-#[cfg(any(
-  test,
-  not(any(
-    all(
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux"),
-      not(feature = "portable-only"),
-      not(miri)
-    ),
-    all(
-      target_arch = "x86_64",
-      any(target_os = "linux", target_os = "windows"),
-      not(feature = "portable-only"),
-      not(miri)
-    )
-  ))
-))]
-#[path = "ecdsa_p384_field.rs"]
-mod ecdsa_p384_field;
 #[path = "ecdsa_safegcd.rs"]
 mod ecdsa_safegcd;
 #[cfg(all(
@@ -3670,6 +3651,21 @@ fn montgomery_mul<const L: usize>(lhs: Uint<L>, rhs: Uint<L>, modulus: &'static 
     return Uint(out);
   }
 
+  #[cfg(any(
+    feature = "ecdsa-p384",
+    all(
+      target_arch = "aarch64",
+      any(target_os = "macos", target_os = "linux"),
+      not(feature = "portable-only"),
+      not(miri)
+    ),
+    all(
+      target_arch = "x86_64",
+      any(target_os = "linux", target_os = "windows"),
+      not(feature = "portable-only"),
+      not(miri)
+    )
+  ))]
   if is_p384_field_modulus(modulus) {
     let lhs = [lhs.0[0], lhs.0[1], lhs.0[2], lhs.0[3], lhs.0[4], lhs.0[5]];
     let rhs = [rhs.0[0], rhs.0[1], rhs.0[2], rhs.0[3], rhs.0[4], rhs.0[5]];
@@ -3688,7 +3684,7 @@ fn montgomery_mul<const L: usize>(lhs: Uint<L>, rhs: Uint<L>, modulus: &'static 
           not(miri)
         )
       ) => ecdsa_platform_asm::p384_field_mul(&lhs, &rhs),
-      _ => ecdsa_p384_field::mul(lhs, rhs),
+      _ => super::p384_portable::field_mul(lhs, rhs),
     };
     let mut out = [0u64; L];
     out.copy_from_slice(&reduced);
@@ -3755,6 +3751,21 @@ fn montgomery_square<const L: usize>(value: Uint<L>, modulus: &'static Modulus<L
     return Uint(out);
   }
 
+  #[cfg(any(
+    feature = "ecdsa-p384",
+    all(
+      target_arch = "aarch64",
+      any(target_os = "macos", target_os = "linux"),
+      not(feature = "portable-only"),
+      not(miri)
+    ),
+    all(
+      target_arch = "x86_64",
+      any(target_os = "linux", target_os = "windows"),
+      not(feature = "portable-only"),
+      not(miri)
+    )
+  ))]
   if is_p384_field_modulus(modulus) {
     let value = [value.0[0], value.0[1], value.0[2], value.0[3], value.0[4], value.0[5]];
     let reduced = cfg_select! {
@@ -3772,14 +3783,14 @@ fn montgomery_square<const L: usize>(value: Uint<L>, modulus: &'static Modulus<L
           not(miri)
         )
       ) => ecdsa_platform_asm::p384_field_square(&value),
-      _ => ecdsa_p384_field::square(value),
+      _ => super::p384_portable::field_square(value),
     };
     let mut out = [0u64; L];
     out.copy_from_slice(&reduced);
-    Uint(out)
-  } else {
-    montgomery_mul(value, value, modulus)
+    return Uint(out);
   }
+
+  montgomery_mul(value, value, modulus)
 }
 
 fn is_p256_field_modulus<const L: usize>(modulus: &'static Modulus<L>) -> bool {
@@ -5378,6 +5389,7 @@ mod tests {
     }
   }
 
+  #[cfg(feature = "p384-ecdh")]
   #[cfg(any(
     all(
       target_arch = "aarch64",
@@ -5413,13 +5425,13 @@ mod tests {
 
     for lhs in values {
       assert_eq!(
-        ecdsa_p384_field::square(lhs.0),
+        super::super::p384_portable::field_square(lhs.0),
         ecdsa_platform_asm::p384_field_square(&lhs.0)
       );
 
       for rhs in values {
         assert_eq!(
-          ecdsa_p384_field::mul(lhs.0, rhs.0),
+          super::super::p384_portable::field_mul(lhs.0, rhs.0),
           ecdsa_platform_asm::p384_field_mul(&lhs.0, &rhs.0)
         );
       }

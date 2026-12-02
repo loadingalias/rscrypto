@@ -1251,6 +1251,56 @@ fn montgomery_mul_portable(left: Uint, right: Uint) -> Uint {
   }
 }
 
+/// The P-384 field Montgomery product of ECDSA on targets without its field assembly.
+#[cfg(all(
+  feature = "ecdsa-p384",
+  any(
+    all(test, feature = "p384-ecdh"),
+    not(any(
+      all(
+        target_arch = "aarch64",
+        any(target_os = "macos", target_os = "linux"),
+        not(feature = "portable-only"),
+        not(miri)
+      ),
+      all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows"),
+        not(feature = "portable-only"),
+        not(miri)
+      )
+    ))
+  )
+))]
+pub(super) fn field_mul(lhs: [u64; LIMBS], rhs: [u64; LIMBS]) -> [u64; LIMBS] {
+  montgomery_mul(Uint(lhs), Uint(rhs)).0
+}
+
+/// The P-384 field Montgomery square of ECDSA on targets without its field assembly.
+#[cfg(all(
+  feature = "ecdsa-p384",
+  any(
+    all(test, feature = "p384-ecdh"),
+    not(any(
+      all(
+        target_arch = "aarch64",
+        any(target_os = "macos", target_os = "linux"),
+        not(feature = "portable-only"),
+        not(miri)
+      ),
+      all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows"),
+        not(feature = "portable-only"),
+        not(miri)
+      )
+    ))
+  )
+))]
+pub(super) fn field_square(value: [u64; LIMBS]) -> [u64; LIMBS] {
+  montgomery_square(Uint(value)).0
+}
+
 #[cfg(any(
   all(test, feature = "p384-ecdh"),
   not(all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)))
