@@ -34,16 +34,16 @@ mod tests {
   #[test]
   fn all_kernels_match_sha2_oracle_for_oneshot_and_streaming_splits() {
     let caps = crate::platform::caps();
-    #[cfg(not(miri))]
-    let lens = [
-      0usize, 1, 2, 3, 111, 112, 113, 127, 128, 129, 239, 240, 241, 255, 256, 257, 1000, 4096,
-    ];
-    #[cfg(miri)]
-    let lens = [0usize, 1, 111, 112, 113, 127, 128, 129, 255, 256, 257];
-    #[cfg(not(miri))]
-    let chunks = [1usize, 7, 31, 32, 63, 64, 65, 127, 128, 129, 1024, 4096];
-    #[cfg(miri)]
-    let chunks = [1usize, 31, 32, 63, 64, 65, 127, 128, 129];
+    let lens = cfg_select! {
+      miri => [0usize, 1, 111, 112, 113, 127, 128, 129, 255, 256, 257],
+      _ => [
+        0usize, 1, 2, 3, 111, 112, 113, 127, 128, 129, 239, 240, 241, 255, 256, 257, 1000, 4096,
+      ],
+    };
+    let chunks = cfg_select! {
+      miri => [1usize, 31, 32, 63, 64, 65, 127, 128, 129],
+      _ => [1usize, 7, 31, 32, 63, 64, 65, 127, 128, 129, 1024, 4096],
+    };
 
     for &id in ALL {
       if !caps.has(required_caps(id)) {
@@ -83,10 +83,10 @@ mod tests {
         }
 
         // Exhaustive two-split for small buffers (padding edges).
-        #[cfg(not(miri))]
-        let split_limit = 256;
-        #[cfg(miri)]
-        let split_limit = 128;
+        let split_limit = cfg_select! {
+          miri => 128,
+          _ => 256,
+        };
         if len <= split_limit {
           for split in 0..=len {
             let (a, b) = msg.split_at(split);
