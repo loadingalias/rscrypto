@@ -1,6 +1,6 @@
 # Security Policy
 
-Report a suspected vulnerability through GitHub [Private Vulnerability Reporting](https://github.com/loadingalias/rscrypto/security/advisories/new).
+Email [security@rebasedinc.com](mailto:security@rebasedinc.com) or use the [private GitHub form](https://github.com/loadingalias/rscrypto/security/advisories/new).
 Do not open a public issue.
 
 Include:
@@ -49,7 +49,7 @@ The project acknowledges a report within 72 hours.
 It then reproduces the issue, assesses its impact,
 and coordinates a tested fix and an advisory when one is needed.
 The default disclosure window is 30 days from the first report,
-unless the project and the reporter agree on another timeline in the private advisory.
+unless the project and the reporter agree privately on another timeline.
 
 Reporters get credit in the advisory and the release notes, unless they ask to stay anonymous.
 

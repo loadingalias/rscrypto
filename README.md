@@ -195,9 +195,7 @@ The project cannot pay for one now, and automated evidence does not replace it.
 `rscrypto` does not claim to be audited, FIPS 140-3 validated, formally verified,
 or constant time as a whole crate.
 
-Report a suspected vulnerability through [GitHub Private Vulnerability Reporting](https://github.com/loadingalias/rscrypto/security/advisories/new).
-Follow the [`SECURITY.md`](SECURITY.md) process.
-Do not open a public issue.
+[Report a vulnerability privately](https://github.com/loadingalias/rscrypto/security/policy).
 
 ## Performance
 
