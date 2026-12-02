@@ -177,7 +177,7 @@ The compatibility lane checks every other feature for each target on the MSRV co
 | --- | --- | --- |
 | `powerpc64le-unknown-linux-gnu` | `adler32`, `aegis256`, `aes-gcm`, `aes-gcm-siv`, `aes-siv`, `argon2`, `blake3`, `chacha20-rng`, `chacha20poly1305`, `crc16`, `crc24`, `crc32`, `crc64`, `ml-dsa`, `poly1305`, `xchacha20poly1305`, `xxh3` | `portable_simd`, `powerpc_target_feature` |
 | `s390x-unknown-linux-gnu` | `adler32`, `aegis256`, `aes-gcm`, `aes-gcm-siv`, `argon2`, `blake3`, `chacha20-rng`, `chacha20poly1305`, `crc16`, `crc24`, `crc32`, `crc64`, `ml-dsa`, `ml-kem`, `poly1305`, `xchacha20poly1305`, `xxh3` | `portable_simd`, `stdarch_s390x` |
-| `riscv64gc-unknown-linux-gnu` | `adler32`, `aegis256`, `aes-gcm`, `aes-gcm-siv`, `aes-siv`, `blake2b`, `blake2s`, `blake3`, `chacha20-rng`, `chacha20poly1305`, `crc16`, `crc24`, `crc32`, `crc64`, `poly1305`, `xchacha20poly1305` | `portable_simd`, `riscv_ext_intrinsics`, `riscv_target_feature` |
+| `riscv64gc-unknown-linux-gnu` | `adler32`, `aegis256`, `aes-gcm`, `aes-gcm-siv`, `aes-siv`, `blake2b`, `blake2s`, `blake3`, `chacha20-rng`, `chacha20poly1305`, `crc16`, `crc24`, `crc32`, `crc64`, `poly1305`, `xchacha20poly1305` | `portable_simd`, `riscv_target_feature` |
 
 A feature that enables one of these features needs nightly Rust too, for example `argon2` on RV64 through `blake2b`.
 

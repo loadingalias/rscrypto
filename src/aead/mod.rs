@@ -260,6 +260,53 @@ pub trait AeadNonce: Copy + Eq + fmt::Debug + AsRef<[u8]> {
   fn try_random() -> Result<Self, crate::EntropyError>;
 }
 
+/// Define one safe wrapper for each RV64 scalar AES instruction that a kernel calls. The extension
+/// is a string such as `"zkne"`. `.option arch` enables it for that one instruction, so a wrapper
+/// that the compiler does not inline into its kernel still assembles.
+#[cfg(all(
+  target_arch = "riscv64",
+  not(feature = "portable-only"),
+  any(
+    feature = "aes-gcm",
+    feature = "aes-gcm-siv",
+    feature = "aes-siv",
+    feature = "aegis256"
+  )
+))]
+macro_rules! rv64_aes_wrappers {
+  ($extension:literal: $($name:ident($($operand:ident),+)),+) => {$(
+    #[inline(always)]
+    fn $name($($operand: u64),+) -> u64 {
+      let out: u64;
+      // SAFETY: only the kernels of this module call the wrapper, after dispatch establishes the
+      // extension. The instruction reads and writes registers, and it touches no memory, stack, or flags.
+      unsafe {
+        core::arch::asm!(
+          ".option push",
+          concat!(".option arch, +", $extension),
+          concat!(stringify!($name), " {out}", $(", {", stringify!($operand), "}"),+),
+          ".option pop",
+          out = lateout(reg) out,
+          $($operand = in(reg) $operand,)+
+          options(pure, nomem, nostack, preserves_flags),
+        );
+      }
+      out
+    }
+  )+};
+}
+#[cfg(all(
+  target_arch = "riscv64",
+  not(feature = "portable-only"),
+  any(
+    feature = "aes-gcm",
+    feature = "aes-gcm-siv",
+    feature = "aes-siv",
+    feature = "aegis256"
+  )
+))]
+pub(crate) use rv64_aes_wrappers;
+
 macro_rules! define_nonce_type {
   ($name:ident, $len:expr, $doc:literal) => {
     #[doc = $doc]

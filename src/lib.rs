@@ -229,7 +229,7 @@ assert!(
       feature = "xchacha20poly1305"
     )
   ),
-  feature(portable_simd, riscv_ext_intrinsics, riscv_target_feature),
+  feature(portable_simd, riscv_target_feature),
   allow(unused_features, reason = "a build with few backends leaves some unused")
 )]
 #![cfg_attr(docsrs, feature(doc_cfg))]

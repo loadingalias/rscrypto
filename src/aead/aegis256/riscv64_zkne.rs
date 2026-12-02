@@ -1,8 +1,8 @@
-use core::arch::riscv64::aes64esm;
-
 use super::{BLOCK_SIZE, Block, C0, C1, KEY_SIZE, NONCE_SIZE, TAG_SIZE, and_block, split_halves, xor_block};
 
 type State = [Block; 6];
+
+crate::aead::rv64_aes_wrappers!("zkne": aes64esm(rs1, rs2));
 
 /// Split a block into the two registers of the RV64 AES instructions.
 ///
@@ -19,10 +19,10 @@ fn halves(block: &Block) -> (u64, u64) {
   )
 }
 
-#[target_feature(enable = "zkne")]
 /// # Safety
 ///
 /// Caller must ensure the CPU supports the RISC-V `zkne` extension.
+#[inline(always)]
 unsafe fn aes_round(block: &Block, round_key: &Block) -> Block {
   let (lo, hi) = halves(block);
   let (rk_lo, rk_hi) = halves(round_key);
@@ -36,10 +36,10 @@ unsafe fn aes_round(block: &Block, round_key: &Block) -> Block {
   out
 }
 
-#[target_feature(enable = "zkne")]
 /// # Safety
 ///
 /// Caller must ensure the CPU supports the RISC-V `zkne` extension.
+#[inline(always)]
 unsafe fn update(s: &mut State, m: &Block) {
   // SAFETY: callers only reach this helper from `zkne`-gated entry points.
   unsafe {
