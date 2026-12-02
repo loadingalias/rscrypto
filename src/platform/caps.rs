@@ -1146,22 +1146,20 @@ mod tests {
   }
 
   #[test]
-  fn test_arch_current() {
-    let expected = {
-      cfg_select! {
-        target_arch = "x86_64" => Arch::X86_64,
-        target_arch = "aarch64" => Arch::Aarch64,
-        target_arch = "arm" => Arch::Arm,
-        target_arch = "riscv64" => Arch::Riscv64,
-        target_arch = "riscv32" => Arch::Riscv32,
-        target_arch = "powerpc64" => Arch::Power,
-        target_arch = "s390x" => Arch::S390x,
-        target_arch = "wasm32" => Arch::Wasm32,
-        target_arch = "wasm64" => Arch::Wasm64,
-        _ => Arch::Other,
-      }
+  fn current_arch_matches_the_standard_library_target() {
+    // The standard library names the target architecture independently of `Arch::current`.
+    let expected = match std::env::consts::ARCH {
+      "x86_64" => Arch::X86_64,
+      "aarch64" => Arch::Aarch64,
+      "arm" => Arch::Arm,
+      "riscv64" => Arch::Riscv64,
+      "riscv32" => Arch::Riscv32,
+      "powerpc64" => Arch::Power,
+      "s390x" => Arch::S390x,
+      "wasm32" => Arch::Wasm32,
+      "wasm64" => Arch::Wasm64,
+      _ => Arch::Other,
     };
-
     assert_eq!(Arch::current(), expected);
   }
 
