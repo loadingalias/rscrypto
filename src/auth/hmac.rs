@@ -32,11 +32,10 @@ fn hmac_sha256_oneshot_prefers_streaming(caps: crate::platform::Caps) -> bool {
 
 #[inline]
 fn hmac_sha256_oneshot_should_stream() -> bool {
-  #[cfg(target_arch = "x86_64")]
-  return hmac_sha256_oneshot_prefers_streaming(crate::platform::caps());
-
-  #[cfg(not(target_arch = "x86_64"))]
-  return false;
+  cfg_select! {
+    target_arch = "x86_64" => hmac_sha256_oneshot_prefers_streaming(crate::platform::caps()),
+    _ => false,
+  }
 }
 
 #[inline(always)]
