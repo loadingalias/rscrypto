@@ -236,24 +236,32 @@ macro_rules! x86_gcm_message {
         return None;
       };
       let tail_len = tail.iter().fold(0usize, |len, span| len.strict_add(span.len()));
-      #[cfg(any(target_os = "linux", target_os = "windows"))]
-      let (mut acc, mut done) = (acc, 0usize);
-      #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-      let done = 0usize;
-      #[cfg(any(target_os = "linux", target_os = "windows"))]
-      if src_len.strict_add(tail_len) > X86_GCM_BATCH_MIN {
-        struct Seal;
-        impl X86GcmKernels for Seal {
-          const X16: X86GcmKernel = $s16;
-          const X64: X86GcmKernel = $s64;
-          const X128: X86GcmKernel = $s128;
+      cfg_select! {
+        any(target_os = "linux", target_os = "windows") => {
+          let (mut acc, mut done) = (acc, 0usize);
         }
-        // SAFETY: the caller's contract covers the features and both ranges;
-        // the batches cover only `src`, never the tail.
-        done = unsafe { x86_gcm_bulk_asm::<Seal>(rk.as_ptr(), counter_block, src, dst, src_len, &mut acc, tables) };
+        _ => {
+          let done = 0usize;
+        }
       }
-      #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-      let _ = (counter_block, tail_len);
+      cfg_select! {
+        any(target_os = "linux", target_os = "windows") => {
+          if src_len.strict_add(tail_len) > X86_GCM_BATCH_MIN {
+            struct Seal;
+            impl X86GcmKernels for Seal {
+              const X16: X86GcmKernel = $s16;
+              const X64: X86GcmKernel = $s64;
+              const X128: X86GcmKernel = $s128;
+            }
+            // SAFETY: the caller's contract covers the features and both ranges;
+            // the batches cover only `src`, never the tail.
+            done = unsafe { x86_gcm_bulk_asm::<Seal>(rk.as_ptr(), counter_block, src, dst, src_len, &mut acc, tables) };
+          }
+        }
+        _ => {
+          let _ = (counter_block, tail_len);
+        }
+      }
       let first = u32::try_from(done.strict_div(BLOCK_SIZE)).ok()?.checked_add(2)?;
       // SAFETY: the rest starts `done` bytes into both ranges.
       Some(unsafe {
@@ -304,10 +312,14 @@ macro_rules! x86_gcm_message {
       let $inner(rk) = &ek.inner else {
         return None;
       };
-      #[cfg(any(target_os = "linux", target_os = "windows"))]
-      let (mut acc, mut done) = (acc, 0usize);
-      #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-      let done = 0usize;
+      cfg_select! {
+        any(target_os = "linux", target_os = "windows") => {
+          let (mut acc, mut done) = (acc, 0usize);
+        }
+        _ => {
+          let done = 0usize;
+        }
+      }
       #[cfg(any(target_os = "linux", target_os = "windows"))]
       if len > X86_GCM_BATCH_MIN {
         // SAFETY: the caller's contract covers the features and the range.
@@ -3498,13 +3510,17 @@ pub(crate) fn aes256_ctr32_encrypt(ek: &Aes256EncKey, initial_counter: &[u8; BLO
   let mut ctr = u32::from_le_bytes([counter_block[0], counter_block[1], counter_block[2], counter_block[3]]);
   let mut offset = 0usize;
 
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-  let use_four_block_backend = matches!(
-    &ek.inner,
-    KeyInner::VectorCrypto(_) | KeyInner::ScalarCrypto(_) | KeyInner::Fixslice(_)
-  );
-  #[cfg(not(all(target_arch = "riscv64", not(feature = "portable-only"))))]
-  let use_four_block_backend = matches!(&ek.inner, KeyInner::Fixslice(_));
+  let use_four_block_backend = cfg_select! {
+    all(target_arch = "riscv64", not(feature = "portable-only")) => {
+      matches!(
+        &ek.inner,
+        KeyInner::VectorCrypto(_) | KeyInner::ScalarCrypto(_) | KeyInner::Fixslice(_)
+      )
+    }
+    _ => {
+      matches!(&ek.inner, KeyInner::Fixslice(_))
+    }
+  };
   if use_four_block_backend {
     let iv_suffix: [u8; 12] = {
       let mut buf = [0u8; 12];
@@ -3607,13 +3623,17 @@ pub(crate) fn aes128_ctr32_encrypt(ek: &Aes128EncKey, initial_counter: &[u8; BLO
   let mut ctr = u32::from_le_bytes([counter_block[0], counter_block[1], counter_block[2], counter_block[3]]);
   let mut offset = 0usize;
 
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-  let use_four_block_backend = matches!(
-    &ek.inner,
-    Key128Inner::VectorCrypto(_) | Key128Inner::ScalarCrypto(_) | Key128Inner::Fixslice(_)
-  );
-  #[cfg(not(all(target_arch = "riscv64", not(feature = "portable-only"))))]
-  let use_four_block_backend = matches!(&ek.inner, Key128Inner::Fixslice(_));
+  let use_four_block_backend = cfg_select! {
+    all(target_arch = "riscv64", not(feature = "portable-only")) => {
+      matches!(
+        &ek.inner,
+        Key128Inner::VectorCrypto(_) | Key128Inner::ScalarCrypto(_) | Key128Inner::Fixslice(_)
+      )
+    }
+    _ => {
+      matches!(&ek.inner, Key128Inner::Fixslice(_))
+    }
+  };
   if use_four_block_backend {
     let iv_suffix: [u8; 12] = {
       let mut buf = [0u8; 12];
