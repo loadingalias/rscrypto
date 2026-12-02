@@ -235,24 +235,24 @@ impl<const C: usize, const D: usize> Sip<C, D> {
   /// rounds. x86-64 and Apple cores run the one-word loop as fast or faster.
   #[inline(always)]
   fn absorb_words(&mut self, words: &[[u8; 8]]) {
-    #[cfg(all(target_arch = "aarch64", not(target_vendor = "apple")))]
-    {
-      let (pairs, last) = words.as_chunks::<2>();
-      for [first, second] in pairs {
-        self.compress(u64::from_le_bytes(*first));
-        self.compress(u64::from_le_bytes(*second));
-      }
-      if let [word] = last {
-        self.compress(u64::from_le_bytes(*word));
-      }
-    }
-    #[cfg(not(all(target_arch = "aarch64", not(target_vendor = "apple"))))]
-    {
-      let mut index = 0;
-      while index < words.len() {
-        self.compress(u64::from_le_bytes(words[index]));
-        index = index.strict_add(1);
-      }
+    cfg_select! {
+      all(target_arch = "aarch64", not(target_vendor = "apple")) => {{
+        let (pairs, last) = words.as_chunks::<2>();
+        for [first, second] in pairs {
+          self.compress(u64::from_le_bytes(*first));
+          self.compress(u64::from_le_bytes(*second));
+        }
+        if let [word] = last {
+          self.compress(u64::from_le_bytes(*word));
+        }
+      }}
+      _ => {{
+        let mut index = 0;
+        while index < words.len() {
+          self.compress(u64::from_le_bytes(words[index]));
+          index = index.strict_add(1);
+        }
+      }}
     }
   }
 
@@ -317,38 +317,33 @@ impl<const C: usize, const D: usize> Sip<C, D> {
 #[inline(always)]
 fn rotl<const N: u32>(x: u64) -> u64 {
   const { assert!(N > 0 && N < 64) };
-  #[cfg(all(
-    target_arch = "aarch64",
-    target_vendor = "apple",
-    not(feature = "portable-only"),
-    not(miri)
-  ))]
-  {
-    let out: u64;
-    // SAFETY: `ror` by an immediate (an alias of `extr`) is a base A64
-    // instruction, so every target this cfg admits has it. It reads the
-    // general register holding `x` and writes `out`, and touches no memory,
-    // stack, or flags; it cannot fault or unwind. The assertion above puts
-    // `64 - N` in 1..=63, an encodable immediate, and a right rotation by
-    // `64 - N` is a left rotation by `N`.
-    unsafe {
-      core::arch::asm!(
-        "ror {out}, {x}, #{shift}",
-        out = lateout(reg) out,
-        x = in(reg) x,
-        shift = const 64u32.strict_sub(N),
-        options(pure, nomem, nostack, preserves_flags)
-      );
-    }
-    out
+  cfg_select! {
+    all(
+      target_arch = "aarch64",
+      target_vendor = "apple",
+      not(feature = "portable-only"),
+      not(miri)
+    ) => {{
+      let out: u64;
+      // SAFETY: `ror` by an immediate (an alias of `extr`) is a base A64
+      // instruction, so every target this cfg admits has it. It reads the
+      // general register holding `x` and writes `out`, and touches no memory,
+      // stack, or flags; it cannot fault or unwind. The assertion above puts
+      // `64 - N` in 1..=63, an encodable immediate, and a right rotation by
+      // `64 - N` is a left rotation by `N`.
+      unsafe {
+        core::arch::asm!(
+          "ror {out}, {x}, #{shift}",
+          out = lateout(reg) out,
+          x = in(reg) x,
+          shift = const 64u32.strict_sub(N),
+          options(pure, nomem, nostack, preserves_flags)
+        );
+      }
+      out
+    }}
+    _ => x.rotate_left(N),
   }
-  #[cfg(not(all(
-    target_arch = "aarch64",
-    target_vendor = "apple",
-    not(feature = "portable-only"),
-    not(miri)
-  )))]
-  x.rotate_left(N)
 }
 
 /// The bit length of a tail of `rest` bytes, `rest` below 8.
