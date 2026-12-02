@@ -3,10 +3,10 @@
 #[cfg(target_arch = "s390x")]
 fn detect_s390x() -> Detected {
   // Start with compile-time detected features.
-  #[cfg(feature = "std")]
-  let caps = caps_static() | runtime_s390x();
-  #[cfg(not(feature = "std"))]
-  let caps = caps_static();
+  let caps = cfg_select! {
+    feature = "std" => caps_static() | runtime_s390x(),
+    _ => caps_static(),
+  };
 
   Detected {
     caps,

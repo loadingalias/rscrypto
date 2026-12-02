@@ -3,10 +3,10 @@
 #[cfg(target_arch = "powerpc64")]
 fn detect_power() -> Detected {
   // Start with compile-time detected features.
-  #[cfg(feature = "std")]
-  let caps = caps_static() | runtime_power();
-  #[cfg(not(feature = "std"))]
-  let caps = caps_static();
+  let caps = cfg_select! {
+    feature = "std" => caps_static() | runtime_power(),
+    _ => caps_static(),
+  };
 
   Detected {
     caps,
@@ -99,11 +99,7 @@ mod power_tests {
     );
     assert_eq!(
       decode_power_hwcap(0, ARCH_3_1),
-      power::POWER10_VECTOR
-        | power::POWER9_VECTOR
-        | power::POWER8_VECTOR
-        | power::POWER8_CRYPTO
-        | ATOMICS
+      power::POWER10_VECTOR | power::POWER9_VECTOR | power::POWER8_VECTOR | power::POWER8_CRYPTO | ATOMICS
     );
   }
 }

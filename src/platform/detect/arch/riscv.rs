@@ -2,10 +2,10 @@
 
 #[cfg(target_arch = "riscv64")]
 fn detect_riscv64() -> Detected {
-  #[cfg(feature = "std")]
-  let caps = caps_static() | runtime_riscv();
-  #[cfg(not(feature = "std"))]
-  let caps = caps_static();
+  let caps = cfg_select! {
+    feature = "std" => caps_static() | runtime_riscv(),
+    _ => caps_static(),
+  };
 
   Detected {
     caps,
@@ -15,10 +15,10 @@ fn detect_riscv64() -> Detected {
 
 #[cfg(target_arch = "riscv32")]
 fn detect_riscv32() -> Detected {
-  #[cfg(feature = "std")]
-  let caps = caps_static() | runtime_riscv();
-  #[cfg(not(feature = "std"))]
-  let caps = caps_static();
+  let caps = cfg_select! {
+    feature = "std" => caps_static() | runtime_riscv(),
+    _ => caps_static(),
+  };
 
   Detected {
     caps,
@@ -32,8 +32,8 @@ fn detect_riscv32() -> Detected {
   any(target_os = "linux", target_os = "android")
 ))]
 fn runtime_riscv() -> Caps {
-  use core::{arch::asm, ptr};
   use crate::platform::caps::riscv;
+  use core::{arch::asm, ptr};
 
   #[repr(C)]
   struct RiscvHwprobe {

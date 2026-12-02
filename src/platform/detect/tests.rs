@@ -23,7 +23,8 @@ mod tests {
   }
 
   #[test]
-  #[cfg(not(miri))] // get() uses syscalls for feature detection
+  #[cfg(not(miri))]
+  // get() uses syscalls for feature detection
   // `feature = "portable-only"` intentionally short-circuits `caps()` to
   // `Caps::NONE`, which would mismatch `get().caps` on a SIMD-capable host.
   // The convenience-function contract under SIMD-on dispatch is what this
@@ -139,7 +140,8 @@ mod tests {
   }
 
   #[test]
-  #[cfg(not(miri))] // Miri can't detect runtime features, returns Caps::NONE
+  #[cfg(not(miri))]
+  // Miri can't detect runtime features, returns Caps::NONE
   // The "static is a subset of runtime" invariant assumes runtime detection
   // is enabled. With `portable-only`, runtime is intentionally `Caps::NONE`,
   // and `caps_static()` may be non-empty — they're allowed to disagree
@@ -233,48 +235,47 @@ mod tests {
 
   // Hybrid Intel Detection Tests
 
-  #[test]
-  #[cfg(all(target_arch = "x86_64", feature = "std"))]
-  fn test_is_intel_hybrid_amd_returns_false() {
-    // AMD CPUs should never be detected as Intel hybrid
-    assert!(!is_intel_hybrid(true, 6, 0x97)); // Even with ADL model
-    assert!(!is_intel_hybrid(true, 25, 0)); // Zen 4
-    assert!(!is_intel_hybrid(true, 26, 0)); // Zen 5
-  }
+  cfg_select! {
+    all(target_arch = "x86_64", feature = "std") => {
+      #[test]
+      fn test_is_intel_hybrid_amd_returns_false() {
+        // AMD CPUs should never be detected as Intel hybrid
+        assert!(!is_intel_hybrid(true, 6, 0x97)); // Even with ADL model
+        assert!(!is_intel_hybrid(true, 25, 0)); // Zen 4
+        assert!(!is_intel_hybrid(true, 26, 0)); // Zen 5
+      }
+      #[test]
+      fn test_is_intel_hybrid_known_models() {
+        // Alder Lake models
+        assert!(is_intel_hybrid(false, 6, 0x97)); // ADL-S
+        assert!(is_intel_hybrid(false, 6, 0x9A)); // ADL-P
 
-  #[test]
-  #[cfg(all(target_arch = "x86_64", feature = "std"))]
-  fn test_is_intel_hybrid_known_models() {
-    // Alder Lake models
-    assert!(is_intel_hybrid(false, 6, 0x97)); // ADL-S
-    assert!(is_intel_hybrid(false, 6, 0x9A)); // ADL-P
+        // Raptor Lake models
+        assert!(is_intel_hybrid(false, 6, 0xB7)); // RPL-S
+        assert!(is_intel_hybrid(false, 6, 0xBA)); // RPL-P
 
-    // Raptor Lake models
-    assert!(is_intel_hybrid(false, 6, 0xB7)); // RPL-S
-    assert!(is_intel_hybrid(false, 6, 0xBA)); // RPL-P
+        // Non-hybrid Intel models should return false
+        assert!(!is_intel_hybrid(false, 6, 0x8F)); // Sapphire Rapids
+        assert!(!is_intel_hybrid(false, 6, 0x6A)); // Ice Lake-SP
+      }
+      #[test]
+      fn test_is_intel_sapphire_rapids_known_model() {
+        assert!(is_intel_sapphire_rapids(true, 6, 0x8F));
 
-    // Non-hybrid Intel models should return false
-    assert!(!is_intel_hybrid(false, 6, 0x8F)); // Sapphire Rapids
-    assert!(!is_intel_hybrid(false, 6, 0x6A)); // Ice Lake-SP
-  }
-
-  #[test]
-  #[cfg(all(target_arch = "x86_64", feature = "std"))]
-  fn test_is_intel_sapphire_rapids_known_model() {
-    assert!(is_intel_sapphire_rapids(true, 6, 0x8F));
-
-    assert!(!is_intel_sapphire_rapids(false, 6, 0x8F)); // AMD/unknown vendor
-    assert!(!is_intel_sapphire_rapids(true, 6, 0x6A)); // Ice Lake-SP
-    assert!(!is_intel_sapphire_rapids(true, 6, 0xCF)); // Emerald Rapids
-    assert!(!is_intel_sapphire_rapids(true, 25, 0)); // Non-family-6 CPU
-  }
-
-  #[test]
-  #[cfg(not(all(target_arch = "x86_64", feature = "std")))]
-  fn hybrid_avx512_opt_in_is_unsupported_without_runtime_avx512_detection() {
-    // SAFETY: this build has no runtime AVX-512 detection, so the call cannot
-    // enable an instruction.
-    assert_eq!(unsafe { allow_hybrid_avx512() }, Err(OverrideError::Unsupported));
+        assert!(!is_intel_sapphire_rapids(false, 6, 0x8F)); // AMD/unknown vendor
+        assert!(!is_intel_sapphire_rapids(true, 6, 0x6A)); // Ice Lake-SP
+        assert!(!is_intel_sapphire_rapids(true, 6, 0xCF)); // Emerald Rapids
+        assert!(!is_intel_sapphire_rapids(true, 25, 0)); // Non-family-6 CPU
+      }
+    }
+    _ => {
+      #[test]
+      fn hybrid_avx512_opt_in_is_unsupported_without_runtime_avx512_detection() {
+        // SAFETY: this build has no runtime AVX-512 detection, so the call cannot
+        // enable an instruction.
+        assert_eq!(unsafe { allow_hybrid_avx512() }, Err(OverrideError::Unsupported));
+      }
+    }
   }
 
   #[test]
@@ -445,7 +446,9 @@ mod tests {
     feature_case!(x86::LZCNT, extended_leaf1, ecx, 5);
 
     // Each feature below also needs the features that Rust's target feature implies.
-    assert_feature(x86::SSE3 | x86::SSSE3, |snapshot| snapshot.leaf1.ecx |= (1 << 0) | (1 << 9));
+    assert_feature(x86::SSE3 | x86::SSSE3, |snapshot| {
+      snapshot.leaf1.ecx |= (1 << 0) | (1 << 9)
+    });
     assert_feature(x86::SSE3 | x86::SSSE3 | x86::SSE41, |snapshot| {
       snapshot.leaf1.ecx |= (1 << 0) | (1 << 9) | (1 << 19);
     });
@@ -512,11 +515,7 @@ mod tests {
     assert_feature(avx512_caps(), enable_avx512);
 
     let avx512_bw_caps = avx512_caps() | x86::AVX512BW;
-    for (feature, bit) in [
-      (x86::AVX512VBMI, 1),
-      (x86::AVX512VBMI2, 6),
-      (x86::AVX512BITALG, 12),
-    ] {
+    for (feature, bit) in [(x86::AVX512VBMI, 1), (x86::AVX512VBMI2, 6), (x86::AVX512BITALG, 12)] {
       assert_feature(avx512_bw_caps | feature, |snapshot| {
         enable_avx512(snapshot);
         snapshot.leaf7_0.ebx |= 1 << 30;
@@ -704,7 +703,12 @@ mod tests {
 
     let mut snapshot = cpuid_feature_snapshot();
     snapshot.leaf7_0.ebx = 1 << 16;
-    assert!(decode_cpuid_x86_64(snapshot).caps.intersection(avx512_caps()).is_empty());
+    assert!(
+      decode_cpuid_x86_64(snapshot)
+        .caps
+        .intersection(avx512_caps())
+        .is_empty()
+    );
 
     let mut snapshot = cpuid_feature_snapshot();
     snapshot.xcr0 &= !(1 << 19);
@@ -824,7 +828,11 @@ mod tests {
     assert!(results.iter().all(|result| *result == published), "{results:?}");
     let probes = PROBES.load(Ordering::Relaxed);
     assert_eq!(cache.get_or_init(distinct), published);
-    assert_eq!(PROBES.load(Ordering::Relaxed), probes, "a published cache detected again");
+    assert_eq!(
+      PROBES.load(Ordering::Relaxed),
+      probes,
+      "a published cache detected again"
+    );
   }
 
   /// A panicking probe must leave the cache uninitialized rather than wedged, so the next
@@ -969,7 +977,10 @@ mod tests {
 
   #[test]
   fn override_validation_accepts_portable_override() {
-    assert_eq!(validate_override(Some(Detected::portable())), Ok(Some(Detected::portable())));
+    assert_eq!(
+      validate_override(Some(Detected::portable())),
+      Ok(Some(Detected::portable()))
+    );
   }
 
   #[test]

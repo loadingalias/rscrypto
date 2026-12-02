@@ -3,10 +3,10 @@
 #[cfg(target_arch = "aarch64")]
 fn detect_aarch64() -> Detected {
   // Start with compile-time detected features (includes NEON baseline)
-  #[cfg(feature = "std")]
-  let caps = caps_static() | runtime_aarch64();
-  #[cfg(not(feature = "std"))]
-  let caps = caps_static();
+  let caps = cfg_select! {
+    feature = "std" => caps_static() | runtime_aarch64(),
+    _ => caps_static(),
+  };
 
   Detected {
     caps,
@@ -494,13 +494,11 @@ fn probe_dit() -> bool {
   )))]
   {
     // Without `std`, these targets have no safe probe: a read of an ID register or of DIT can trap.
-    #[cfg(feature = "std")]
-    {
-      std::arch::is_aarch64_feature_detected!("dit")
-    }
-    #[cfg(not(feature = "std"))]
-    {
-      false
+    cfg_select! {
+      feature = "std" => {
+        std::arch::is_aarch64_feature_detected!("dit")
+      }
+      _ => false,
     }
   }
 }
@@ -548,4 +546,3 @@ fn detect_apple_sme_features() -> Caps {
 
   caps
 }
-

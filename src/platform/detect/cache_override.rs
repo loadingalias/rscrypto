@@ -6,16 +6,15 @@
 /// detection state, this returns [`OverrideError::AlreadyInitialized`].
 #[cold]
 pub fn try_set_override(value: Option<Detected>) -> Result<(), OverrideError> {
-  #[cfg(any(feature = "std", target_has_atomic = "64"))]
-  {
-    let value = validate_override(value)?;
-    atomic_cache::try_set_override(value)
-  }
-
-  #[cfg(not(any(feature = "std", target_has_atomic = "64")))]
-  {
-    let _ = value;
-    Err(OverrideError::Unsupported)
+  cfg_select! {
+    any(feature = "std", target_has_atomic = "64") => {{
+      let value = validate_override(value)?;
+      atomic_cache::try_set_override(value)
+    }}
+    _ => {{
+      let _ = value;
+      Err(OverrideError::Unsupported)
+    }}
   }
 }
 
@@ -60,14 +59,9 @@ pub fn try_set_override(value: Option<Detected>) -> Result<(), OverrideError> {
 /// ```
 #[cold]
 pub unsafe fn allow_hybrid_avx512() -> Result<(), OverrideError> {
-  #[cfg(all(target_arch = "x86_64", feature = "std"))]
-  {
-    atomic_cache::allow_hybrid_avx512()
-  }
-
-  #[cfg(not(all(target_arch = "x86_64", feature = "std")))]
-  {
-    Err(OverrideError::Unsupported)
+  cfg_select! {
+    all(target_arch = "x86_64", feature = "std") => atomic_cache::allow_hybrid_avx512(),
+    _ => Err(OverrideError::Unsupported),
   }
 }
 
@@ -75,14 +69,9 @@ pub unsafe fn allow_hybrid_avx512() -> Result<(), OverrideError> {
 #[inline]
 #[must_use]
 pub fn has_override() -> bool {
-  #[cfg(any(feature = "std", target_has_atomic = "64"))]
-  {
-    atomic_cache::has_override()
-  }
-
-  #[cfg(not(any(feature = "std", target_has_atomic = "64")))]
-  {
-    false
+  cfg_select! {
+    any(feature = "std", target_has_atomic = "64") => atomic_cache::has_override(),
+    _ => false,
   }
 }
 

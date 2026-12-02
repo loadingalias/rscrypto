@@ -77,13 +77,13 @@ fn validate_override(value: Option<Detected>) -> Result<Option<Detected>, Overri
     return Ok(Some(det));
   }
 
-  #[cfg(miri)]
-  let host = Detected {
-    caps: caps_static(),
-    arch: Arch::current(),
+  let host = cfg_select! {
+    miri => Detected {
+      caps: caps_static(),
+      arch: Arch::current(),
+    },
+    _ => detect_uncached(),
   };
-  #[cfg(not(miri))]
-  let host = detect_uncached();
 
   if det.arch != host.arch {
     return Err(OverrideError::InvalidCapabilities);
@@ -104,23 +104,11 @@ fn validate_override(value: Option<Detected>) -> Result<Option<Detected>, Overri
 #[must_use]
 pub(super) fn get() -> Detected {
   // Miri cannot interpret SIMD intrinsics
-  #[cfg(miri)]
-  {
-    return Detected::portable();
-  }
-
-  #[cfg(not(miri))]
-  {
-    #[cfg(any(feature = "std", target_has_atomic = "64"))]
-    {
-      atomic_cache::CACHE.get_or_init(detect_with_override)
-    }
-
-    #[cfg(not(any(feature = "std", target_has_atomic = "64")))]
-    {
-      // Constrained targets: always call detect (no caching)
-      detect_with_override()
-    }
+  cfg_select! {
+    miri => Detected::portable(),
+    any(feature = "std", target_has_atomic = "64") => atomic_cache::CACHE.get_or_init(detect_with_override),
+    // Constrained targets: always call detect (no caching)
+    _ => detect_with_override(),
   }
 }
 
@@ -133,13 +121,9 @@ pub(super) fn get() -> Detected {
 #[inline]
 #[must_use]
 pub(super) fn caps() -> Caps {
-  #[cfg(feature = "portable-only")]
-  {
-    Caps::NONE
-  }
-  #[cfg(not(feature = "portable-only"))]
-  {
-    get().caps
+  cfg_select! {
+    feature = "portable-only" => Caps::NONE,
+    _ => get().caps,
   }
 }
 

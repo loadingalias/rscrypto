@@ -18,45 +18,28 @@ pub(super) const fn caps_static() -> Caps {
   // Declarative macro for compile-time feature detection.
   // Uses cfg!() which returns a const bool, enabling use in const fn.
   // The compiler eliminates dead branches entirely.
-  #[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "riscv64",
-    target_arch = "riscv32",
-    target_arch = "wasm32",
-    target_arch = "wasm64",
-    target_arch = "s390x",
-    target_arch = "powerpc64"
-  ))]
-  macro_rules! detect {
-    ($caps:ident; $($feature:literal => $cap:expr),+ $(,)?) => {
-      $(if cfg!(target_feature = $feature) { $caps = $caps.union($cap); })+
-    };
+  cfg_select! {
+    any(
+      target_arch = "x86_64",
+      target_arch = "aarch64",
+      target_arch = "riscv64",
+      target_arch = "riscv32",
+      target_arch = "wasm32",
+      target_arch = "wasm64",
+      target_arch = "s390x",
+      target_arch = "powerpc64"
+    ) => {
+      macro_rules! detect {
+        ($caps:ident; $($feature:literal => $cap:expr),+ $(,)?) => {
+          $(if cfg!(target_feature = $feature) { $caps = $caps.union($cap); })+
+        };
+      }
+      let mut result = Caps::NONE;
+    }
+    _ => {
+      return Caps::NONE;
+    }
   }
-
-  #[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "riscv64",
-    target_arch = "riscv32",
-    target_arch = "wasm32",
-    target_arch = "wasm64",
-    target_arch = "s390x",
-    target_arch = "powerpc64"
-  ))]
-  let mut result = Caps::NONE;
-
-  #[cfg(not(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    target_arch = "riscv64",
-    target_arch = "riscv32",
-    target_arch = "wasm32",
-    target_arch = "wasm64",
-    target_arch = "s390x",
-    target_arch = "powerpc64"
-  )))]
-  return Caps::NONE;
 
   // x86_64
   #[cfg(target_arch = "x86_64")]
