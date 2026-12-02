@@ -24,14 +24,17 @@ mod x86_64_avx2;
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "std"))]
 mod x86_64_avx512;
 
-#[cfg(feature = "std")]
-pub(crate) const fn kernel_name_for_len(_len: usize) -> &'static str {
-  dispatch::scalar_kernel_id().as_str()
-}
-
-#[cfg(not(feature = "std"))]
-pub(crate) const fn kernel_name_for_len(_len: usize) -> &'static str {
-  "portable"
+cfg_select! {
+  feature = "std" => {
+    pub(crate) const fn kernel_name_for_len(_len: usize) -> &'static str {
+      dispatch::scalar_kernel_id().as_str()
+    }
+  }
+  _ => {
+    pub(crate) const fn kernel_name_for_len(_len: usize) -> &'static str {
+      "portable"
+    }
+  }
 }
 
 const RATE: usize = 8;
