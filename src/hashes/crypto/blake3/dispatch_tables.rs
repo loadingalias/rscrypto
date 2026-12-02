@@ -119,45 +119,12 @@ pub(crate) struct FamilyProfile {
   all(target_arch = "s390x", not(feature = "portable-only")),
   all(target_arch = "powerpc64", not(feature = "portable-only"))
 ))]
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-const SIMD_KERNEL: KernelId = KernelId::X86Avx2;
-#[cfg(any(
-  all(target_arch = "x86_64", target_feature = "sse2"),
-  all(target_arch = "riscv64", not(feature = "portable-only")),
-  all(target_arch = "s390x", not(feature = "portable-only")),
-  all(target_arch = "powerpc64", not(feature = "portable-only"))
-))]
-#[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
-const SIMD_KERNEL: KernelId = KernelId::S390xVector;
-#[cfg(any(
-  all(target_arch = "x86_64", target_feature = "sse2"),
-  all(target_arch = "riscv64", not(feature = "portable-only")),
-  all(target_arch = "s390x", not(feature = "portable-only")),
-  all(target_arch = "powerpc64", not(feature = "portable-only"))
-))]
-#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
-const SIMD_KERNEL: KernelId = KernelId::PowerVsx;
-#[cfg(any(
-  all(target_arch = "x86_64", target_feature = "sse2"),
-  all(target_arch = "riscv64", not(feature = "portable-only")),
-  all(target_arch = "s390x", not(feature = "portable-only")),
-  all(target_arch = "powerpc64", not(feature = "portable-only"))
-))]
-#[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-const SIMD_KERNEL: KernelId = KernelId::RiscvV;
-#[cfg(any(
-  all(target_arch = "x86_64", target_feature = "sse2"),
-  all(target_arch = "riscv64", not(feature = "portable-only")),
-  all(target_arch = "s390x", not(feature = "portable-only")),
-  all(target_arch = "powerpc64", not(feature = "portable-only"))
-))]
-#[cfg(not(any(
-  all(target_arch = "x86_64", target_feature = "sse2"),
-  all(target_arch = "riscv64", not(feature = "portable-only")),
-  all(target_arch = "s390x", not(feature = "portable-only")),
-  all(target_arch = "powerpc64", not(feature = "portable-only"))
-)))]
-const SIMD_KERNEL: KernelId = KernelId::Portable;
+const SIMD_KERNEL: KernelId = cfg_select! {
+  all(target_arch = "x86_64", target_feature = "sse2") => KernelId::X86Avx2,
+  all(target_arch = "s390x", not(feature = "portable-only")) => KernelId::S390xVector,
+  all(target_arch = "powerpc64", not(feature = "portable-only")) => KernelId::PowerVsx,
+  all(target_arch = "riscv64", not(feature = "portable-only")) => KernelId::RiscvV,
+};
 
 #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
 const S390X_VECTOR_KERNEL: KernelId = KernelId::S390xVector;
@@ -843,75 +810,60 @@ pub(crate) fn select_profile_for_caps(caps: Caps) -> &'static FamilyProfile {
   if caps.has(crate::platform::caps::wasm::SIMD128) {
     return &PROFILE_WASM_SIMD128;
   }
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  {
-    if caps.has(x86::AVX512_READY) {
-      return if caps.has(x86::INTEL_SAPPHIRE_RAPIDS) {
-        &PROFILE_INTEL_SAPPHIRE_RAPIDS
-      } else {
-        &PROFILE_X86_AVX512
-      };
+  cfg_select! {
+    all(target_arch = "x86_64", target_feature = "sse2") => {
+      if caps.has(x86::AVX512_READY) {
+        return if caps.has(x86::INTEL_SAPPHIRE_RAPIDS) {
+          &PROFILE_INTEL_SAPPHIRE_RAPIDS
+        } else {
+          &PROFILE_X86_AVX512
+        };
+      }
+      &PROFILE_DEFAULT_KIND
     }
-    &PROFILE_DEFAULT_KIND
-  }
-
-  #[cfg(target_arch = "aarch64")]
-  {
-    if caps.has(aarch64::NEON) {
-      return &PROFILE_AARCH64_NEON;
+    target_arch = "aarch64" => {
+      if caps.has(aarch64::NEON) {
+        return &PROFILE_AARCH64_NEON;
+      }
+      &PROFILE_PORTABLE
     }
-    &PROFILE_PORTABLE
-  }
-
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
-  {
-    if caps.has(s390x::Z15_READY) {
-      return &PROFILE_Z15;
+    all(target_arch = "s390x", not(feature = "portable-only")) => {
+      if caps.has(s390x::Z15_READY) {
+        return &PROFILE_Z15;
+      }
+      if caps.has(s390x::Z14_READY) {
+        return &PROFILE_Z14;
+      }
+      if caps.has(s390x::Z13_READY) {
+        return &PROFILE_Z13;
+      }
+      &PROFILE_PORTABLE
     }
-    if caps.has(s390x::Z14_READY) {
-      return &PROFILE_Z14;
+    all(target_arch = "powerpc64", not(feature = "portable-only")) => {
+      if caps.has(power::POWER10_READY) {
+        return &PROFILE_POWER10;
+      }
+      if caps.has(power::POWER9_READY) {
+        return &PROFILE_POWER9;
+      }
+      if caps.has(power::POWER8_READY) {
+        return &PROFILE_POWER8;
+      }
+      if caps.has(power::POWER7_READY) {
+        return &PROFILE_POWER7;
+      }
+      &PROFILE_PORTABLE
     }
-    if caps.has(s390x::Z13_READY) {
-      return &PROFILE_Z13;
+    all(target_arch = "riscv64", not(feature = "portable-only")) => {
+      if caps.has(riscv::V) {
+        return &PROFILE_DEFAULT_KIND;
+      }
+      &PROFILE_PORTABLE
     }
-    &PROFILE_PORTABLE
-  }
-
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
-  {
-    if caps.has(power::POWER10_READY) {
-      return &PROFILE_POWER10;
-    }
-    if caps.has(power::POWER9_READY) {
-      return &PROFILE_POWER9;
-    }
-    if caps.has(power::POWER8_READY) {
-      return &PROFILE_POWER8;
-    }
-    if caps.has(power::POWER7_READY) {
-      return &PROFILE_POWER7;
-    }
-    &PROFILE_PORTABLE
-  }
-
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-  {
-    if caps.has(riscv::V) {
-      return &PROFILE_DEFAULT_KIND;
-    }
-    &PROFILE_PORTABLE
-  }
-
-  #[cfg(not(any(
-    all(target_arch = "x86_64", target_feature = "sse2"),
-    target_arch = "aarch64",
-    all(target_arch = "s390x", not(feature = "portable-only")),
-    all(target_arch = "powerpc64", not(feature = "portable-only")),
-    all(target_arch = "riscv64", not(feature = "portable-only"))
-  )))]
-  {
-    let _ = caps;
-    &PROFILE_PORTABLE
+    _ => {{
+      let _ = caps;
+      &PROFILE_PORTABLE
+    }}
   }
 }
 
