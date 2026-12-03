@@ -10,6 +10,10 @@
 //! Each `umlal` multiplies two 32-bit limbs into a 64-bit column, so a block costs 12.5 multiply
 //! instructions. An empty `asm!` keeps each column's accumulation in program order, which keeps the
 //! loop free of spills. The bounds stated at each carry keep every narrowing exact.
+//!
+//! Builds without debug assertions force the small lane helpers inline, as the larger steps always
+//! are. A debug build calls them: an unoptimized build gives each inlined copy its own stack slots,
+//! and the hybrid loop would otherwise need more than 64 KiB.
 
 use core::arch::aarch64::*;
 
@@ -32,7 +36,8 @@ struct Lanes([uint32x4_t; 5]);
 /// Five radix-2^26 columns, each as low lanes 0-1 and high lanes 2-3.
 type Columns = [uint64x2_t; 10];
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn zero_columns() -> Columns {
   // SAFETY: NEON is a compile-time target feature wherever this module compiles, and the
   // intrinsic is register-only.
@@ -51,7 +56,8 @@ struct PerLane {
   fivefold: Lanes,
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn vector(lanes: [u32; 4]) -> uint32x4_t {
   // SAFETY: NEON is a compile-time target feature wherever this module compiles, and the
   // intrinsics below are register-only.
@@ -61,7 +67,8 @@ fn vector(lanes: [u32; 4]) -> uint32x4_t {
   }
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn pack(r: Limbs) -> Packed {
   let [r0, r1, r2, r3, r4] = r;
   // Power limbs are at most 2^26, so five times each fits in a lane.
@@ -73,7 +80,8 @@ fn pack(r: Limbs) -> Packed {
   ])
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn per_lane(values: [Limbs; 4]) -> PerLane {
   let [v0, v1, v2, v3] = values;
   let limb = |k: usize| [v0[k], v1[k], v2[k], v3[k]];
@@ -98,7 +106,8 @@ fn per_lane(values: [Limbs; 4]) -> PerLane {
 
 /// Lane 0 holds `limbs`; the other lanes are zero.
 ///
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn lane0(limbs: Limbs) -> Lanes {
   let [l0, l1, l2, l3, l4] = limbs;
   Lanes([
@@ -141,7 +150,8 @@ fn load4(blocks: &[[u8; 16]; 4]) -> Lanes {
   }
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn add(x: Lanes, y: Lanes) -> Lanes {
   // SAFETY: NEON is a compile-time target feature wherever this module compiles, and the
   // intrinsics below are register-only.
@@ -268,7 +278,8 @@ fn multiply_lanes(x: Lanes, r: &PerLane) -> Columns {
 ///
 /// The column must be below 2^58 so that the narrowed carry is exact.
 ///
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn split_column(low: uint64x2_t, high: uint64x2_t) -> (uint32x4_t, uint32x4_t) {
   // SAFETY: NEON is a compile-time target feature wherever this module compiles, and the
   // intrinsics below are register-only.
@@ -282,7 +293,8 @@ fn split_column(low: uint64x2_t, high: uint64x2_t) -> (uint32x4_t, uint32x4_t) {
   }
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn times5(x: uint32x4_t) -> uint32x4_t {
   // SAFETY: NEON is a compile-time target feature wherever this module compiles, and the
   // intrinsics below are register-only.

@@ -405,6 +405,56 @@ holds each configuration's budget, the measurement plus 12.5% rounded up to
 exceeds its budget. The worker frames above the provider are this harness's
 in-memory driver; an application's own frames add to them.
 
+### Debug builds
+
+A debug build (Cargo's `dev` profile, opt-level 0) does not share stack slots
+between values. It still honors `#[inline(always)]`, so each inlined copy of a
+helper keeps its own slots, and each value moved by value keeps a copy.
+`just stack-worker --debug` runs the same scenarios in that profile, and CI
+measures it on every native target next to the release build. A debug
+configuration fails when a scenario uses more than 256 KiB of stack
+(`DEBUG_STACK_CAP` in [`scripts/stack/painted.py`](../scripts/stack/painted.py)),
+a small part of the 2 MiB that a Tokio worker or a std thread has. On ELF
+targets it also fails when one rscrypto or rscrypto-rustls function needs a
+frame above 64 KiB (`DEBUG_FRAME_CAP`), which the check reads from the
+`.stack_sizes` records of the same binary.
+
+Deepest debug-build use over all scenarios, in bytes, and the largest owned
+frame on ELF targets:
+
+| Native target | Host | Deepest cold, native / portable | Largest owned frame |
+| --- | --- | ---: | ---: |
+| x86-64 GNU | Xeon 6975P-C, AWS c8i | 136,016 / 105,408 | 55,928 |
+| AArch64 GNU | Neoverse V2, Graviton4 | 115,680 / 115,888 | 49,472 |
+| x86-64 Windows MSVC | Xeon 6975P-C, AWS c8i | 137,936 / 107,024 | — |
+
+Before this work, the deepest scenario used 368,448 / 598,896 bytes on x86-64
+GNU, 1,307,344 / 1,303,616 on AArch64 GNU, and 370,816 / 600,032 on x86-64
+Windows. The causes and their fixes:
+
+- The AArch64 Keccak kernel copied its round constant, about 420 bytes, at
+  each of about 105 reads in each of 24 rounds: a 1.15 MB frame. Each round is
+  now a function of its constant round number, with one call.
+- ECDSA forced its point operations, field operations, and limb arithmetic
+  inline, so one scalar multiplication held each inlined copy: up to 375 KB
+  for verification, and 122 KB for the P-384 order product on RISC-V.
+- The Poly1305 kernels on AArch64, x86-64, and RISC-V, and the ML-KEM product
+  accumulation on IBM Z, inlined their vector helpers or a four-block step at
+  each site: 60 KB to 84 KB.
+- `Box::new_in` takes its value by value: three copies of an 81 KB ML-DSA-87
+  storage, and of a 16 KB prepared ML-KEM-1024 key. Boxed ML-DSA, ML-KEM, and
+  X-Wing owners now come from a zeroed allocation (`backend::zeroed`), which a
+  compile-time field check proves valid. Import and preparation fill one zero
+  owner in place.
+- The provider's signature verification held each algorithm's key and
+  signature in one frame. Each family now verifies in its own function.
+
+The ECDSA, Poly1305, and ML-KEM helpers keep their forced inlining in builds
+without debug assertions, and only a debug build calls them. Their release
+machine code stays the same on every catalog target. The Keccak rounds change
+the AArch64 release code; on Graviton4, each ML-KEM-768, HMAC-SHA3-256, and
+SLH-DSA case stayed within 0.3% of its time before the change.
+
 ## Cleanup and timing
 
 The private allocator regression invokes production `prepare_in` for all three

@@ -975,7 +975,7 @@ mod xwing_chacha20poly1305 {
 
     #[cfg(feature = "alloc")]
     fn derive_keypair_in<A: Allocator>(ikm: &[u8], alloc: A) -> Box<XWingPreparedDecapsulationKey, A> {
-      let mut key = Box::new_in(XWingPreparedDecapsulationKey::unexpanded(), alloc);
+      let mut key = crate::backend::zeroed::boxed_in::<XWingPreparedDecapsulationKey, A>(alloc);
       derive(ikm, &mut key);
       key
     }

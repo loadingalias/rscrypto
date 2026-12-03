@@ -11,7 +11,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import painted
-from painted import DECLARED_EDGES, EDGES_KIND, WORKER_KIND, allowance, check_worker, judge, worker_budget
+from painted import (DEBUG_FRAME_CAP, DEBUG_STACK_CAP, DECLARED_EDGES, EDGES_KIND, WORKER_KIND, allowance, check_worker, judge,
+                     worker_budget)
 
 TARGET = "x86_64-unknown-linux-gnu"
 
@@ -22,8 +23,8 @@ def edge_report(depths: dict[str, int], identity: str = "glibc fixture") -> dict
   return {"kind": EDGES_KIND, "target": TARGET, "edges": edges, "libc_identity": identity}
 
 
-def worker_report(target: str, configuration: str) -> dict:
-  return {"kind": WORKER_KIND, "target": target, "configuration": configuration, "failed": [],
+def worker_report(target: str, configuration: str, profile: str = "release") -> dict:
+  return {"kind": WORKER_KIND, "target": target, "configuration": configuration, "profile": profile, "failed": [],
           "max_cold_bytes": 54_224, "max_cold_scenario": "deepest"}
 
 
@@ -48,6 +49,15 @@ def test_worker_fails_on_any_scenario_or_budget() -> None:
       "deepest scenario deepest used 61441 B; budget 61440 B"]
     assert check_worker({**report, "configuration": "portable"}, path) == [
       f"{path} has no portable budget for {TARGET}"]
+    # A debug build has no committed budget: it meets the fixed debug cap.
+    debug = {**report, "configuration": "portable", "profile": "debug"}
+    assert check_worker({**debug, "max_cold_bytes": DEBUG_STACK_CAP}, path) == []
+    assert check_worker({**debug, "max_cold_bytes": DEBUG_STACK_CAP + 1}, path) == [
+      f"deepest scenario deepest used {DEBUG_STACK_CAP + 1} B; debug cap {DEBUG_STACK_CAP} B"]
+    # On ELF targets, each owned function of the debug build also meets the frame cap.
+    frames = {"_RNvCs0_8rscrypto5large": DEBUG_FRAME_CAP + 16, "_RNvCs0_8rscrypto5small": DEBUG_FRAME_CAP}
+    assert check_worker({**debug, "frames": frames}, path) == [
+      f"_RNvCs0_8rscrypto5large needs a {DEBUG_FRAME_CAP + 16} B frame; debug frame cap {DEBUG_FRAME_CAP} B"]
 
 
 def test_judge_fails_on_a_budget_or_an_absent_report_and_writes_the_measured_allowances() -> None:
@@ -55,8 +65,8 @@ def test_judge_fails_on_a_budget_or_an_absent_report_and_writes_the_measured_all
   depths = {name: 100 for name in DECLARED_EDGES}
   windows = "x86_64-pc-windows-msvc"
   expected = [TARGET, windows]
-  complete = [edge_report(depths), *(worker_report(target, configuration)
-                                     for target in expected for configuration in ("native", "portable"))]
+  complete = [edge_report(depths), *(worker_report(target, configuration, profile) for target in expected
+                                     for profile in ("release", "debug") for configuration in ("native", "portable"))]
   with tempfile.TemporaryDirectory() as temporary:
     budgets = Path(temporary) / "budgets.json"
     budgets.write_text(json.dumps({"targets": {target: {"native": 61_440, "portable": 61_440} for target in expected}}))
@@ -64,8 +74,9 @@ def test_judge_fails_on_a_budget_or_an_absent_report_and_writes_the_measured_all
     # A leg that failed before it uploaded, or a skipped RISC-V run that was required.
     riscv = "riscv64gc-unknown-linux-gnu"
     assert judge(complete[:-1], [*expected, riscv], budgets) == [
-      f"{windows} worker portable: no report", f"{riscv} edges: no report", f"{riscv} worker native: no report",
-      f"{riscv} worker portable: no report"]
+      f"{windows} worker portable-debug: no report", f"{riscv} edges: no report", f"{riscv} worker native: no report",
+      f"{riscv} worker portable: no report", f"{riscv} worker native-debug: no report",
+      f"{riscv} worker portable-debug: no report"]
     # The same run's edge measurements become the allowances that frames.py composes.
     paths = []
     for index, report in enumerate(complete):

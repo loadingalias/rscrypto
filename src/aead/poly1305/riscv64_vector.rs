@@ -233,7 +233,10 @@ unsafe fn accumulate_4_blocks(blocks: &[[u8; 16]; 4], state: &mut State, powers:
 /// # Safety
 ///
 /// The executing CPU must support the RISC-V V extension.
-#[inline(always)]
+// Builds without debug assertions force this step inline at each of its four sites. A debug build calls it: an
+// unoptimized build gives each inlined copy its own stack slots, and `update_padded_rvv` would need 73 KB.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 unsafe fn accumulate_4_block_refs(blocks: [&[u8; 16]; 4], state: &mut State, powers: &Powers) {
   let h = mul_unreduced(state.h, powers.r4);
   // SAFETY: RVV spaced-message multiplication because:

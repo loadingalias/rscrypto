@@ -110,6 +110,12 @@ define_unit_error! {
 /// X25519 secret scalar bytes.
 pub struct X25519SecretKey([u8; Self::LENGTH]);
 
+// SAFETY: the pattern below names the one field, a byte array.
+#[cfg(feature = "x-wing")]
+unsafe impl crate::backend::zeroed::Zeroed for X25519SecretKey {}
+#[cfg(feature = "x-wing")]
+const _: fn(&X25519SecretKey) = |X25519SecretKey(bytes)| crate::backend::zeroed::fields(bytes);
+
 impl X25519SecretKey {
   /// Secret key length in bytes.
   pub const LENGTH: usize = POINT_LENGTH;
@@ -244,6 +250,12 @@ impl Drop for X25519SecretKey {
 pub struct X25519PublicKey {
   bytes: [u8; Self::LENGTH],
 }
+
+// SAFETY: the pattern below names the one field, a byte array.
+#[cfg(feature = "x-wing")]
+unsafe impl crate::backend::zeroed::Zeroed for X25519PublicKey {}
+#[cfg(feature = "x-wing")]
+const _: fn(&X25519PublicKey) = |X25519PublicKey { bytes }| crate::backend::zeroed::fields(bytes);
 
 impl X25519PublicKey {
   /// Public key length in bytes.

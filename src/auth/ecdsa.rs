@@ -1668,7 +1668,8 @@ fn ct_mul_u64_wide_riscv64(lhs: u64, rhs: u64) -> (u64, u64) {
 ///
 /// RV32 and IBM Z use the fixed-work multiplier and RV64 the normalized hardware multiplier.
 /// Other targets use the hardware multiplier; native timing evidence qualifies each target.
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn mul_u64_wide(lhs: u64, rhs: u64) -> (u64, u64) {
   cfg_select! {
     any(target_arch = "riscv32", target_arch = "s390x") => ct_mul_u64_wide(lhs, rhs),
@@ -1677,7 +1678,8 @@ fn mul_u64_wide(lhs: u64, rhs: u64) -> (u64, u64) {
   }
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn mul_u64_low(lhs: u64, rhs: u64) -> u64 {
   cfg_select! {
     any(target_arch = "riscv32", target_arch = "riscv64", target_arch = "s390x") => mul_u64_wide(lhs, rhs).0,
@@ -4101,7 +4103,11 @@ fn sub_p256_field_once(limbs: [u64; 5]) -> Uint<4> {
   Uint::select(reduced, Uint([s0, s1, s2, s3]), mask_nonzero_u64(borrow))
 }
 
-#[inline(always)]
+// Builds without debug assertions force the limb arithmetic, with `mul_u64_wide` and `mul_u64_low`, inline into
+// the field and order products. A debug build calls it: an unoptimized build gives each inlined copy its own
+// stack slots, and the P-384 order product would need more than 64 KiB.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn adc_limb(lhs: u64, rhs: u64, carry: u64) -> (u64, u64) {
   cfg_select! {
     target_arch = "s390x" => {{
@@ -4119,7 +4125,8 @@ fn adc_limb(lhs: u64, rhs: u64, carry: u64) -> (u64, u64) {
   }
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn sbb_limb(lhs: u64, rhs: u64, borrow: u64) -> (u64, u64) {
   cfg_select! {
     target_arch = "s390x" => {{
@@ -4143,7 +4150,8 @@ fn sbb_limb(lhs: u64, rhs: u64, borrow: u64) -> (u64, u64) {
   }
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn mac_limb(acc: u64, lhs: u64, rhs: u64, carry: u64) -> (u64, u64) {
   let (product_lo, product_hi) = mul_u64_wide(lhs, rhs);
   let (result, carry0) = adc_limb(product_lo, acc, 0);

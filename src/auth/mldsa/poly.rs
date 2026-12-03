@@ -4,7 +4,10 @@
 //! Montgomery representation; inverse NTT returns ordinary residues. Products
 //! in the NTT domain therefore need exactly one Montgomery multiplication.
 
-use crate::traits::ct;
+use crate::{
+  backend::zeroed::{self, Zeroed},
+  traits::ct,
+};
 
 #[cfg(all(
   target_arch = "aarch64",
@@ -61,6 +64,10 @@ const FIRST_FACTOR: u32 = public_montgomery(R2, ROOTS[1]);
 const LAST_FACTOR: u32 = public_montgomery(Q.strict_sub(ROOTS[1]), INV_N);
 
 pub(super) struct Poly(pub(super) [u32; N]);
+
+// SAFETY: the pattern below names the one field, a coefficient array.
+unsafe impl Zeroed for Poly {}
+const _: fn(&Poly) = |Poly(coefficients)| zeroed::fields(coefficients);
 
 impl Poly {
   pub(super) const fn zero() -> Self {

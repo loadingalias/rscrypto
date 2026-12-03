@@ -5,10 +5,11 @@
 running Linux GNU host and derives their allowances. `worker` measures the
 provider TLS worker's high-water mark for every scenario of
 `tools/stack-paint`, one fresh process each. Both build the tool with the
-shipping release profile unless `--binary-dir` names prebuilt binaries.
+shipping release profile unless `--binary-dir` names prebuilt binaries; the
+worker also builds in Cargo's default debug profile with `--debug`.
 `judge` checks the saved reports of every target after all of them have
-measured: each worker against its committed budget, and each expected report
-for presence. It writes the edge allowances of the same run for
+measured: each release worker against its committed budget, each debug worker
+against the debug cap, and each expected report for presence. It writes the edge allowances of the same run for
 `frames.py --allowances`, so no allowance is committed.
 """
 
@@ -19,6 +20,7 @@ import hashlib
 import json
 import os
 import platform
+import struct
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -33,6 +35,68 @@ WORKER_BINARY = "rscrypto-stack-worker"
 DECLARED_EDGES = ("calloc", "malloc", "free", "memcpy", "memmove", "memset", "memcmp", "bcmp", "getauxval",
                   "getpid", "mmap", "madvise")
 STACK_CAP = 8 * 1024 * 1024
+# The most stack that a debug-build TLS worker scenario may use: a small part of the 2 MiB that a Tokio worker or a
+# std thread has, so that an application's own frames fit beside it.
+DEBUG_STACK_CAP = 256 * 1024
+# The largest frame that one rscrypto or rscrypto-rustls function of a debug build may need. A function that inlines
+# many helpers, or copies a large value by value, needs far more stack without optimization.
+DEBUG_FRAME_CAP = 64 * 1024
+# Crate names as Rust v0 mangling writes them. A symbol of either crate, or a generic instantiated with one of their
+# types, is code that the crates own.
+OWNED_CRATES = (b"8rscrypto", b"15rscrypto_rustls")
+
+
+def uleb128(data: bytes, offset: int) -> tuple[int, int]:
+  value = shift = 0
+  while True:
+    byte = data[offset]
+    offset += 1
+    value |= (byte & 0x7f) << shift
+    if byte < 0x80:
+      return value, offset
+    shift += 7
+
+
+def elf_frames(binary: Path) -> dict[str, int] | None:
+  """Frame sizes of the owned functions of a 64-bit ELF binary, from its `.stack_sizes` records.
+
+  Returns None for any other format: only ELF has the records. An ELF binary without them raises, because the debug
+  build always emits them.
+  """
+  data = binary.read_bytes()
+  if data[:4] != b"\x7fELF" or data[4] != 2:
+    return None
+  endian = "<" if data[5] == 1 else ">"
+  section_offset, = struct.unpack_from(endian + "Q", data, 0x28)
+  entry_size, count, names_index = struct.unpack_from(endian + "HHH", data, 0x3a)
+  sections = [struct.unpack_from(endian + "IIQQQQIIQQ", data, section_offset + index * entry_size)
+              for index in range(count)]
+  names = sections[names_index]
+
+  def name(table: tuple, offset: int) -> bytes:
+    start = table[4] + offset
+    return data[start:data.index(b"\0", start)]
+
+  by_name = {name(names, section[0]): section for section in sections}
+  if b".stack_sizes" not in by_name:
+    raise SystemExit(f"{binary} has no .stack_sizes records; build it with -Z emit-stack-sizes")
+  symbol_table = by_name[b".symtab"]
+  strings = sections[symbol_table[6]]
+  functions = {}
+  for offset in range(symbol_table[4], symbol_table[4] + symbol_table[5], symbol_table[9]):
+    name_offset, info, _, _, value, _ = struct.unpack_from(endian + "IBBHQQ", data, offset)
+    if info & 0xf == 2:  # STT_FUNC
+      functions.setdefault(value, name(strings, name_offset))
+  records = by_name[b".stack_sizes"]
+  frames = {}
+  offset, end = records[4], records[4] + records[5]
+  while offset < end:
+    address, = struct.unpack_from(endian + "Q", data, offset)
+    size, offset = uleb128(data, offset + 8)
+    symbol = functions.get(address)
+    if symbol is not None and any(crate in symbol for crate in OWNED_CRATES):
+      frames[symbol.decode()] = max(size, frames.get(symbol.decode(), 0))
+  return frames
 EDGES_KIND = "rscrypto.stack.libc-edges"
 WORKER_KIND = "rscrypto.stack.tls-worker"
 DEFAULT_WORKER_BUDGETS = ROOT / ".config" / "stack-worker-budgets.json"
@@ -46,18 +110,38 @@ def executable(name: str) -> str:
   return f"{name}.exe" if platform.system() == "Windows" else name
 
 
-def build(target: str, portable: bool) -> Path:
-  directory = ROOT / "target" / "stack-paint" / ("portable" if portable else "native")
-  command = ["cargo", "build", "--locked", "--profile", "release-symbols", "--manifest-path", str(CRATE / "Cargo.toml"),
-             "--target", target, "--target-dir", str(directory)]
-  if portable:
-    command += ["--features", "portable-only"]
+def configuration_name(portable: bool, debug: bool) -> str:
+  """`native` or `portable`, with `-debug` for the debug build: the report and budget key."""
+  return ("portable" if portable else "native") + ("-debug" if debug else "")
+
+
+def build_command(target: str, portable: bool, debug: bool, directory: Path) -> list[str]:
+  """Build the tool as shipped, or in Cargo's default `dev` profile, which a downstream debug build uses.
+
+  The debug build keeps its full debug information in code generation, which can enlarge unoptimized frames, and
+  strips it only from the linked binary, which changes no code. On ELF targets it also emits `.stack_sizes`, a
+  non-allocated section of frame records.
+  """
+  profile = ["--profile", "dev", "--config", 'profile.dev.strip="debuginfo"'] if debug else ["--profile", "release-symbols"]
+  if debug and "-linux-" in target:
+    profile += ["--config", f'target.{target}.rustflags=["-Zemit-stack-sizes"]']
+  command = ["cargo", "build", "--locked", *profile, "--manifest-path", str(CRATE / "Cargo.toml"), "--target", target,
+             "--target-dir", str(directory)]
+  return command + (["--features", "portable-only"] if portable else [])
+
+
+def output_directory(directory: Path, target: str, debug: bool) -> Path:
+  return directory / target / ("debug" if debug else "release-symbols")
+
+
+def build(target: str, portable: bool, debug: bool) -> Path:
+  directory = ROOT / "target" / "stack-paint" / configuration_name(portable, debug)
   environment = dict(os.environ)
   # The shipping configuration: no target CPU or other code generation flags.
   environment.pop("RUSTFLAGS", None)
   environment.pop("CARGO_ENCODED_RUSTFLAGS", None)
-  subprocess.run(command, check=True, cwd=ROOT, env=environment)
-  return directory / target / "release-symbols"
+  subprocess.run(build_command(target, portable, debug, directory), check=True, cwd=ROOT, env=environment)
+  return output_directory(directory, target, debug)
 
 
 def sha256(path: Path) -> str:
@@ -193,8 +277,9 @@ def run_scenario(binary: Path, scenario: str) -> dict[str, object]:
   return row
 
 
-def measure_worker(binaries: Path, target: str, portable: bool, jobs: int) -> dict[str, object]:
+def measure_worker(binaries: Path, target: str, portable: bool, debug: bool, jobs: int) -> dict[str, object]:
   binary = binaries / executable(WORKER_BINARY)
+  frames = elf_frames(binary) if debug else None
   scenarios = subprocess.run([str(binary), "--list"], check=True, capture_output=True, text=True).stdout.split()
   with ThreadPoolExecutor(max_workers=jobs) as pool:
     rows = list(pool.map(lambda scenario: run_scenario(binary, scenario), scenarios))
@@ -206,6 +291,7 @@ def measure_worker(binaries: Path, target: str, portable: bool, jobs: int) -> di
     "kind": WORKER_KIND,
     "target": target,
     "configuration": "portable" if portable else "native",
+    "profile": "debug" if debug else "release",
     "binary": str(binary),
     "binary_sha256": sha256(binary),
     "host": host_identity(),
@@ -215,16 +301,29 @@ def measure_worker(binaries: Path, target: str, portable: bool, jobs: int) -> di
     "max_cold_scenario": deepest["scenario"] if deepest else None,
     "max_warm_bytes": deepest_warm["warm_bytes"] if deepest_warm else None,
     "max_warm_scenario": deepest_warm["scenario"] if deepest_warm else None,
+    # The largest owned frames of an ELF debug build, mangled names.
+    "frames": None if frames is None else dict(sorted(frames.items(), key=lambda item: (-item[1], item[0]))[:32]),
     "rows": rows,
     "generated_at": datetime.now(timezone.utc).isoformat(),
   }
 
 
+def report_name(report: dict[str, object]) -> str:
+  return configuration_name(report["configuration"] == "portable", report.get("profile") == "debug")
+
+
 def check_worker(report: dict[str, object], path: Path) -> list[str]:
+  """A release worker against its committed budget; a debug worker against the debug cap."""
   problems = [f"scenario failed: {name}" for name in report["failed"]]
+  deepest = report["max_cold_bytes"]
+  if report.get("profile") == "debug":
+    if deepest is None or deepest > DEBUG_STACK_CAP:
+      problems.append(f"deepest scenario {report['max_cold_scenario']} used {deepest} B; debug cap {DEBUG_STACK_CAP} B")
+    problems += [f"{function} needs a {size} B frame; debug frame cap {DEBUG_FRAME_CAP} B"
+                 for function, size in (report.get("frames") or {}).items() if size > DEBUG_FRAME_CAP]
+    return problems
   budgets = json.loads(path.read_text())["targets"]
   budget = budgets.get(str(report["target"]), {}).get(str(report["configuration"]))
-  deepest = report["max_cold_bytes"]
   if budget is None:
     problems.append(f"{path} has no {report['configuration']} budget for {report['target']}")
   elif deepest is None or deepest > budget:
@@ -237,7 +336,8 @@ def check_worker(report: dict[str, object], path: Path) -> list[str]:
 def judge(reports: list[dict[str, object]], expected: list[str], budgets: Path) -> list[str]:
   """Check each saved worker report, and require every report of each expected target.
 
-  An expected target needs a native and a portable worker report, and on Linux GNU also an edge report.
+  An expected target needs a release and a debug worker report for native and portable builds, and on Linux GNU also
+  an edge report.
   """
   problems = []
   found = set()
@@ -246,11 +346,12 @@ def judge(reports: list[dict[str, object]], expected: list[str], budgets: Path) 
     if report["kind"] == EDGES_KIND:
       name, report_problems = "edges", []
     else:
-      name, report_problems = f"worker {report['configuration']}", check_worker(report, budgets)
+      name, report_problems = f"worker {report_name(report)}", check_worker(report, budgets)
     found.add((target, name))
     problems += [f"{target} {name}: {problem}" for problem in report_problems]
   for target in expected:
-    needed = (["edges"] if "linux-gnu" in target else []) + ["worker native", "worker portable"]
+    needed = (["edges"] if "linux-gnu" in target else []) + [
+      f"worker {configuration_name(portable, debug)}" for debug in (False, True) for portable in (False, True)]
     problems += [f"{target} {name}: no report" for name in needed if (target, name) not in found]
   return problems
 
@@ -258,9 +359,12 @@ def judge(reports: list[dict[str, object]], expected: list[str], budgets: Path) 
 def write_worker_budgets(reports: list[dict[str, object]], path: Path) -> None:
   document = json.loads(path.read_text()) if path.exists() else {"targets": {}}
   document["rule"] = ("Painted-stack high-water of the deepest `tools/stack-paint` TLS worker scenario, cold, "
-                      "12.5% above the measurement and rounded up to 1 KiB. Regenerate with "
+                      "12.5% above the measurement and rounded up to 1 KiB, for release builds. Debug builds meet "
+                      "the fixed debug cap of `scripts/stack/painted.py`. Regenerate with "
                       "`just stack-worker --write-budgets` on each target after a reviewed change.")
   for report in reports:
+    if report.get("profile") == "debug":
+      continue
     if report["failed"] or report["max_cold_bytes"] is None:
       raise SystemExit(f"{report['target']} {report['configuration']}: failed scenarios; no budget written")
     targets = document.setdefault("targets", {})
@@ -287,7 +391,9 @@ def main(argv: list[str] | None = None) -> int:
   parser.add_argument("--target", help="target tuple of the binaries (default: the host)")
   parser.add_argument("--binary-dir", type=Path, help="directory of prebuilt binaries; skips the build")
   parser.add_argument("--portable", action="store_true", help="worker: build or label the portable-only configuration")
-  parser.add_argument("--all-configurations", action="store_true", help="worker: measure native and portable builds")
+  parser.add_argument("--debug", action="store_true", help="worker: build or label the debug (Cargo dev profile) build")
+  parser.add_argument("--all-configurations", action="store_true",
+                      help="worker: measure native and portable builds, each in release and debug")
   parser.add_argument("--output", type=Path, help="directory for the JSON reports")
   parser.add_argument("--check", nargs="?", const=None, default=argparse.SUPPRESS, type=Path,
                       help="worker: compare against the committed budgets (default file when omitted)")
@@ -329,7 +435,7 @@ def main(argv: list[str] | None = None) -> int:
   elif args.measurement == "edges":
     if "linux-gnu" not in target:
       parser.error("declared libc edges are measured on Linux GNU targets only")
-    binaries = args.binary_dir or build(target, portable=False)
+    binaries = args.binary_dir or build(target, portable=False, debug=False)
     report = measure_edges(binaries, target)
     save(args.output, f"stack-allowances-{target}.json", report, args.print_reports)
     for name in DECLARED_EDGES:
@@ -338,15 +444,20 @@ def main(argv: list[str] | None = None) -> int:
             f"{entry['calls']} calls); allowance {entry['allowance_bytes']} B", flush=True)
     print(f"libc: {report['libc_identity']}", flush=True)
   else:
-    configurations = [False, True] if args.all_configurations else [args.portable]
+    configurations = ([(portable, debug) for debug in (False, True) for portable in (False, True)]
+                      if args.all_configurations else [(args.portable, args.debug)])
     reports = []
-    for portable in configurations:
-      binaries = args.binary_dir or build(target, portable)
-      report = measure_worker(binaries, target, portable, max(1, args.jobs))
-      save(args.output, f"stack-worker-{target}-{report['configuration']}.json", report, args.print_reports)
-      print(f"{target} {report['configuration']}: {report['scenarios']} scenarios, {len(report['failed'])} failed; "
+    for portable, debug in configurations:
+      binaries = args.binary_dir or build(target, portable, debug)
+      report = measure_worker(binaries, target, portable, debug, max(1, args.jobs))
+      name = report_name(report)
+      save(args.output, f"stack-worker-{target}-{name}.json", report, args.print_reports)
+      print(f"{target} {name}: {report['scenarios']} scenarios, {len(report['failed'])} failed; "
             f"deepest cold {report['max_cold_bytes']} B ({report['max_cold_scenario']}), "
             f"deepest warm {report['max_warm_bytes']} B ({report['max_warm_scenario']})", flush=True)
+      if report["frames"]:
+        function, size = next(iter(report["frames"].items()))
+        print(f"{target} {name}: largest owned frame {size} B ({function})", flush=True)
       for name in report["failed"]:
         print(f"failed: {name}", flush=True)
       if check is not False:

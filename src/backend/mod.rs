@@ -114,3 +114,5 @@ pub(crate) mod poly1305;
   )
 ))]
 pub(crate) mod stack;
+#[cfg(any(feature = "ml-dsa", feature = "ml-kem"))]
+pub(crate) mod zeroed;

@@ -748,7 +748,9 @@ mod implementation {
 
   /// Verify with the key prepared from exactly `key`'s bytes when `anchors`
   /// holds one; otherwise import `key` for this signature. Both paths reach the
-  /// same decision.
+  /// same decision. Each family verifies in its own function, never inlined
+  /// here, so the stack holds only one family's key and signature: an inlined
+  /// family would keep its slots in this frame below every other family.
   fn verify(
     operation: Operation,
     anchors: Option<&Anchors>,
@@ -759,99 +761,157 @@ mod implementation {
     let _ = anchors;
     match operation {
       #[cfg(feature = "ecdsa-p256")]
-      Operation::P256Sha256 | Operation::P256Sha384 => {
-        let signature = EcdsaP256Signature::from_der(signature).map_err(|_| InvalidSignature)?;
-        match (anchors.and_then(|anchors| anchors.p256.get(key)), operation) {
-          (Some(prepared), Operation::P256Sha256) => prepared.verify(message, &signature),
-          (Some(prepared), _) => prepared.verify_sha384(message, &signature),
-          // A key that is not a prepared anchor verifies once, so it builds no table.
-          (None, operation) => {
-            let key = EcdsaP256PublicKey::from_sec1_bytes(key).map_err(|_| InvalidSignature)?;
-            if matches!(operation, Operation::P256Sha256) {
-              key.verify(message, &signature)
-            } else {
-              key.verify_sha384(message, &signature)
-            }
-          }
-        }
-      }
+      Operation::P256Sha256 | Operation::P256Sha384 => verify_p256(operation, anchors, key, message, signature),
       #[cfg(feature = "ecdsa-p384")]
-      Operation::P384Sha256 | Operation::P384Sha384 => {
-        let signature = EcdsaP384Signature::from_der(signature).map_err(|_| InvalidSignature)?;
-        match (anchors.and_then(|anchors| anchors.p384.get(key)), operation) {
-          (Some(prepared), Operation::P384Sha384) => prepared.verify(message, &signature),
-          (Some(prepared), _) => prepared.verify_sha256(message, &signature),
-          // A key that is not a prepared anchor verifies once, so it builds no table.
-          (None, operation) => {
-            let key = EcdsaP384PublicKey::from_sec1_bytes(key).map_err(|_| InvalidSignature)?;
-            if matches!(operation, Operation::P384Sha384) {
-              key.verify(message, &signature)
-            } else {
-              key.verify_sha256(message, &signature)
-            }
-          }
-        }
-      }
+      Operation::P384Sha256 | Operation::P384Sha384 => verify_p384(operation, anchors, key, message, signature),
       #[cfg(feature = "ed25519")]
-      Operation::Ed25519 => {
-        let signature = Ed25519Signature::from_bytes(signature.try_into().map_err(|_| InvalidSignature)?);
-        let key = Ed25519PublicKey::from_bytes(key.try_into().map_err(|_| InvalidSignature)?);
-        key.verify(message, &signature)
-      }
+      Operation::Ed25519 => verify_ed25519(key, message, signature),
       #[cfg(feature = "ml-dsa")]
-      Operation::MlDsa(scheme) => {
-        macro_rules! verify {
-          ($public:ident, $signature:ident, $prepared:ident) => {{
-            let signature = rscrypto::$signature::try_from_slice(signature).map_err(|_| InvalidSignature)?;
-            match anchors.and_then(|anchors| anchors.$prepared.get(key)) {
-              Some(prepared) => prepared.verify(message, &signature),
-              None => rscrypto::$public::try_from_slice(key)
-                .map_err(|_| InvalidSignature)?
-                .verify(message, &signature),
-            }
-          }};
-        }
-        match scheme {
-          SignatureScheme::ML_DSA_44 => verify!(MlDsa44PublicKey, MlDsa44Signature, ml_dsa_44),
-          SignatureScheme::ML_DSA_65 => verify!(MlDsa65PublicKey, MlDsa65Signature, ml_dsa_65),
-          _ => verify!(MlDsa87PublicKey, MlDsa87Signature, ml_dsa_87),
-        }
-      }
-      // Composite ML-DSA uses the empty context in TLS. Peer and anchor keys
-      // import per signature; both components must verify.
+      Operation::MlDsa(SignatureScheme::ML_DSA_44) => verify_ml_dsa_44(anchors, key, message, signature),
+      #[cfg(feature = "ml-dsa")]
+      Operation::MlDsa(SignatureScheme::ML_DSA_65) => verify_ml_dsa_65(anchors, key, message, signature),
+      #[cfg(feature = "ml-dsa")]
+      Operation::MlDsa(_) => verify_ml_dsa_87(anchors, key, message, signature),
       #[cfg(feature = "mldsa65-ed25519")]
-      Operation::MlDsa65Ed25519 => {
-        let signature = MlDsa65Ed25519Signature::try_from_slice(signature).map_err(|_| InvalidSignature)?;
-        MlDsa65Ed25519PublicKey::try_from_slice(key)
-          .map_err(|_| InvalidSignature)?
-          .verify(message, &signature)
-      }
+      Operation::MlDsa65Ed25519 => verify_mldsa65_ed25519(key, message, signature),
       #[cfg(feature = "mldsa65-ecdsa-p256")]
-      Operation::MlDsa65EcdsaP256 => {
-        let signature = MlDsa65EcdsaP256Signature::try_from_slice(signature).map_err(|_| InvalidSignature)?;
-        MlDsa65EcdsaP256PublicKey::try_from_slice(key)
-          .map_err(|_| InvalidSignature)?
-          .verify(message, &signature)
-      }
+      Operation::MlDsa65EcdsaP256 => verify_mldsa65_ecdsa_p256(key, message, signature),
       #[cfg(feature = "rsa")]
-      Operation::Rsa(scheme) => {
-        // Preserve the deployed WebPKI policy, independently of the stricter
-        // policy for new TLS signing keys. Bound the public exponent's work.
-        let policy = RsaPublicKeyPolicy::modulus_2048_to_8192().allow_legacy_odd_exponents();
-        let signature_lengths = policy.min_modulus_bits().div_ceil(8)..=policy.max_modulus_bits().div_ceil(8);
-        if !signature_lengths.contains(&signature.len()) {
-          return Err(InvalidSignature);
+      Operation::Rsa(scheme) => verify_rsa(scheme, key, message, signature),
+    }
+  }
+
+  #[cfg(feature = "ecdsa-p256")]
+  #[inline(never)]
+  fn verify_p256(
+    operation: Operation,
+    anchors: Option<&Anchors>,
+    key: &[u8],
+    message: &[u8],
+    signature: &[u8],
+  ) -> Result<(), InvalidSignature> {
+    let signature = EcdsaP256Signature::from_der(signature).map_err(|_| InvalidSignature)?;
+    match (anchors.and_then(|anchors| anchors.p256.get(key)), operation) {
+      (Some(prepared), Operation::P256Sha256) => prepared.verify(message, &signature),
+      (Some(prepared), _) => prepared.verify_sha384(message, &signature),
+      // A key that is not a prepared anchor verifies once, so it builds no table.
+      (None, operation) => {
+        let key = EcdsaP256PublicKey::from_sec1_bytes(key).map_err(|_| InvalidSignature)?;
+        if matches!(operation, Operation::P256Sha256) {
+          key.verify(message, &signature)
+        } else {
+          key.verify_sha384(message, &signature)
         }
-        let key = RsaPublicKey::from_pkcs1_der_with_policy(key, &policy).map_err(|_| InvalidSignature)?;
-        if key.public_exponent().as_u64() >= 1u64 << 33 {
-          return Err(InvalidSignature);
-        }
-        let profile = RsaSignatureProfile::from_tls_certificate_signature_scheme(u16::from_be_bytes(scheme.to_array()))
-          .map_err(|_| InvalidSignature)?;
-        key.verify_signature(profile, message, signature)
       }
     }
     .map_err(|_| InvalidSignature)
+  }
+
+  #[cfg(feature = "ecdsa-p384")]
+  #[inline(never)]
+  fn verify_p384(
+    operation: Operation,
+    anchors: Option<&Anchors>,
+    key: &[u8],
+    message: &[u8],
+    signature: &[u8],
+  ) -> Result<(), InvalidSignature> {
+    let signature = EcdsaP384Signature::from_der(signature).map_err(|_| InvalidSignature)?;
+    match (anchors.and_then(|anchors| anchors.p384.get(key)), operation) {
+      (Some(prepared), Operation::P384Sha384) => prepared.verify(message, &signature),
+      (Some(prepared), _) => prepared.verify_sha256(message, &signature),
+      // A key that is not a prepared anchor verifies once, so it builds no table.
+      (None, operation) => {
+        let key = EcdsaP384PublicKey::from_sec1_bytes(key).map_err(|_| InvalidSignature)?;
+        if matches!(operation, Operation::P384Sha384) {
+          key.verify(message, &signature)
+        } else {
+          key.verify_sha256(message, &signature)
+        }
+      }
+    }
+    .map_err(|_| InvalidSignature)
+  }
+
+  #[cfg(feature = "ed25519")]
+  #[inline(never)]
+  fn verify_ed25519(key: &[u8], message: &[u8], signature: &[u8]) -> Result<(), InvalidSignature> {
+    let signature = Ed25519Signature::from_bytes(signature.try_into().map_err(|_| InvalidSignature)?);
+    let key = Ed25519PublicKey::from_bytes(key.try_into().map_err(|_| InvalidSignature)?);
+    key.verify(message, &signature).map_err(|_| InvalidSignature)
+  }
+
+  /// One function per ML-DSA parameter set, for the same reason as [`verify`].
+  #[cfg(feature = "ml-dsa")]
+  macro_rules! verify_ml_dsa {
+    ($name:ident, $public:ident, $signature:ident, $prepared:ident) => {
+      #[inline(never)]
+      fn $name(
+        anchors: Option<&Anchors>,
+        key: &[u8],
+        message: &[u8],
+        signature: &[u8],
+      ) -> Result<(), InvalidSignature> {
+        let signature = rscrypto::$signature::try_from_slice(signature).map_err(|_| InvalidSignature)?;
+        match anchors.and_then(|anchors| anchors.$prepared.get(key)) {
+          Some(prepared) => prepared.verify(message, &signature),
+          None => rscrypto::$public::try_from_slice(key)
+            .map_err(|_| InvalidSignature)?
+            .verify(message, &signature),
+        }
+        .map_err(|_| InvalidSignature)
+      }
+    };
+  }
+
+  #[cfg(feature = "ml-dsa")]
+  verify_ml_dsa!(verify_ml_dsa_44, MlDsa44PublicKey, MlDsa44Signature, ml_dsa_44);
+  #[cfg(feature = "ml-dsa")]
+  verify_ml_dsa!(verify_ml_dsa_65, MlDsa65PublicKey, MlDsa65Signature, ml_dsa_65);
+  #[cfg(feature = "ml-dsa")]
+  verify_ml_dsa!(verify_ml_dsa_87, MlDsa87PublicKey, MlDsa87Signature, ml_dsa_87);
+
+  // Composite ML-DSA uses the empty context in TLS. Peer and anchor keys
+  // import per signature; both components must verify.
+  #[cfg(feature = "mldsa65-ed25519")]
+  #[inline(never)]
+  fn verify_mldsa65_ed25519(key: &[u8], message: &[u8], signature: &[u8]) -> Result<(), InvalidSignature> {
+    let signature = MlDsa65Ed25519Signature::try_from_slice(signature).map_err(|_| InvalidSignature)?;
+    MlDsa65Ed25519PublicKey::try_from_slice(key)
+      .map_err(|_| InvalidSignature)?
+      .verify(message, &signature)
+      .map_err(|_| InvalidSignature)
+  }
+
+  #[cfg(feature = "mldsa65-ecdsa-p256")]
+  #[inline(never)]
+  fn verify_mldsa65_ecdsa_p256(key: &[u8], message: &[u8], signature: &[u8]) -> Result<(), InvalidSignature> {
+    let signature = MlDsa65EcdsaP256Signature::try_from_slice(signature).map_err(|_| InvalidSignature)?;
+    MlDsa65EcdsaP256PublicKey::try_from_slice(key)
+      .map_err(|_| InvalidSignature)?
+      .verify(message, &signature)
+      .map_err(|_| InvalidSignature)
+  }
+
+  #[cfg(feature = "rsa")]
+  #[inline(never)]
+  fn verify_rsa(scheme: SignatureScheme, key: &[u8], message: &[u8], signature: &[u8]) -> Result<(), InvalidSignature> {
+    // Preserve the deployed WebPKI policy, independently of the stricter
+    // policy for new TLS signing keys. Bound the public exponent's work.
+    let policy = RsaPublicKeyPolicy::modulus_2048_to_8192().allow_legacy_odd_exponents();
+    let signature_lengths = policy.min_modulus_bits().div_ceil(8)..=policy.max_modulus_bits().div_ceil(8);
+    if !signature_lengths.contains(&signature.len()) {
+      return Err(InvalidSignature);
+    }
+    let key = RsaPublicKey::from_pkcs1_der_with_policy(key, &policy).map_err(|_| InvalidSignature)?;
+    if key.public_exponent().as_u64() >= 1u64 << 33 {
+      return Err(InvalidSignature);
+    }
+    let profile = RsaSignatureProfile::from_tls_certificate_signature_scheme(u16::from_be_bytes(scheme.to_array()))
+      .map_err(|_| InvalidSignature)?;
+    key
+      .verify_signature(profile, message, signature)
+      .map_err(|_| InvalidSignature)
   }
 
   /// Verification keys prepared once from operator-configured trust anchors.

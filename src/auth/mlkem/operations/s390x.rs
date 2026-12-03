@@ -486,7 +486,12 @@ unsafe fn add_interleaved_4(acc: *mut u16, offset: usize, c0: u32x4, c1: u32x4) 
 
 // Keep modular arithmetic in vector registers; scalar lane arithmetic can lower to
 // operand-dependent scalar multiply on IBM Z.
-#[inline(always)]
+//
+// Builds without debug assertions force these lane helpers inline, as the larger steps always are. A debug
+// build calls them: an unoptimized build gives each inlined copy its own stack slots, and the ML-KEM-1024
+// product accumulation would need more than 64 KiB.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn wrapping_add_u32x4(a: u32x4, b: u32x4) -> u32x4 {
   // SAFETY: all callers are inside z/Vector-gated entry points. The portable and
   // architectural vector types have the same integer lane widths and order,
@@ -499,7 +504,8 @@ fn wrapping_add_u32x4(a: u32x4, b: u32x4) -> u32x4 {
   }
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn wrapping_sub_u32x4(a: u32x4, b: u32x4) -> u32x4 {
   // SAFETY: all callers are inside z/Vector-gated entry points. The portable and
   // architectural vector types have the same integer lane widths and order,
@@ -512,7 +518,8 @@ fn wrapping_sub_u32x4(a: u32x4, b: u32x4) -> u32x4 {
   }
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn wrapping_add_i32x4(a: i32x4, b: i32x4) -> i32x4 {
   // SAFETY: all callers are inside z/Vector-gated entry points. The portable and
   // architectural vector types have the same integer lane widths and order,
@@ -525,7 +532,8 @@ fn wrapping_add_i32x4(a: i32x4, b: i32x4) -> i32x4 {
   }
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn wrapping_sub_i32x4(a: i32x4, b: i32x4) -> i32x4 {
   // SAFETY: all callers are inside z/Vector-gated entry points. The portable and
   // architectural vector types have the same integer lane widths and order,
@@ -538,7 +546,8 @@ fn wrapping_sub_i32x4(a: i32x4, b: i32x4) -> i32x4 {
   }
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn wrapping_add_u64x2(a: u64x2, b: u64x2) -> u64x2 {
   // SAFETY: all callers are inside z/Vector-gated entry points. The portable and
   // architectural vector types have the same integer lane widths and order,
@@ -551,7 +560,8 @@ fn wrapping_add_u64x2(a: u64x2, b: u64x2) -> u64x2 {
   }
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn wrapping_shl_u32x4(value: u32x4, shift: u32) -> u32x4 {
   // SAFETY: all callers are inside z/Vector-gated entry points. These vector types
   // have identical lane layouts and all bit patterns are valid. The intrinsic
@@ -564,7 +574,8 @@ fn wrapping_shl_u32x4(value: u32x4, shift: u32) -> u32x4 {
   }
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn wrapping_shr_u32x4(value: u32x4, shift: u32) -> u32x4 {
   // SAFETY: all callers are inside z/Vector-gated entry points. These vector types
   // have identical lane layouts and all bit patterns are valid. The intrinsic
@@ -577,7 +588,8 @@ fn wrapping_shr_u32x4(value: u32x4, shift: u32) -> u32x4 {
   }
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn wrapping_shl_i32x4(value: i32x4, shift: u32) -> i32x4 {
   // SAFETY: all callers are inside z/Vector-gated entry points. These vector types
   // have identical lane layouts and all bit patterns are valid. The intrinsic
@@ -590,7 +602,8 @@ fn wrapping_shl_i32x4(value: i32x4, shift: u32) -> i32x4 {
   }
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn wrapping_shr_i32x4(value: i32x4, shift: u32) -> i32x4 {
   // SAFETY: all callers are inside z/Vector-gated entry points. These vector types
   // have identical lane layouts and all bit patterns are valid. The intrinsic
@@ -603,7 +616,8 @@ fn wrapping_shr_i32x4(value: i32x4, shift: u32) -> i32x4 {
   }
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn wrapping_shl_u64x2(value: u64x2, shift: u32) -> u64x2 {
   // SAFETY: all callers are inside z/Vector-gated entry points. These vector types
   // have identical lane layouts and all bit patterns are valid. The intrinsic
@@ -616,7 +630,8 @@ fn wrapping_shl_u64x2(value: u64x2, shift: u32) -> u64x2 {
   }
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn wrapping_shr_u64x2(value: u64x2, shift: u32) -> u64x2 {
   // SAFETY: all callers are inside z/Vector-gated entry points. These vector types
   // have identical lane layouts and all bit patterns are valid. The intrinsic
@@ -629,29 +644,34 @@ fn wrapping_shr_u64x2(value: u64x2, shift: u32) -> u64x2 {
   }
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn montgomery_reduce_i32x4(value: i32x4) -> i32x4 {
   let k = mul_i32x4_16_ct(sign_extend_i16_i32x4(value), i32x4::splat(Q_MONT_INV_I32));
   let c = wrapping_shr_i32x4(mul_i32x4_16_ct(sign_extend_i16_i32x4(k), i32x4::splat(Q_I32)), 16);
   sign_extend_i16_i32x4(wrapping_sub_i32x4(wrapping_shr_i32x4(value, 16), c))
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn signed_to_mod_q_i32x4(value: i32x4) -> u32x4 {
   wrapping_add_i32x4(value, (wrapping_shr_i32x4(value, 31)) & i32x4::splat(Q_I32)).cast::<u32>()
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn add_mod_u32x4(a: u32x4, b: u32x4) -> u32x4 {
   add_q_if_borrowed_u32x4(wrapping_sub_u32x4(wrapping_add_u32x4(a, b), u32x4::splat(Q_U32)))
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn sub_mod_u32x4(a: u32x4, b: u32x4) -> u32x4 {
   add_q_if_borrowed_u32x4(wrapping_sub_u32x4(a, b))
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn add_q_if_borrowed_u32x4(value: u32x4) -> u32x4 {
   let borrow = wrapping_shr_u32x4(value, 31);
   // SAFETY: every caller of this helper is reached only from z/Vector-gated ML-KEM entry points in
@@ -660,22 +680,26 @@ fn add_q_if_borrowed_u32x4(value: u32x4) -> u32x4 {
   wrapping_add_u32x4(value, mask & u32x4::splat(Q_U32))
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn sign_extend_i16_i32x4(value: i32x4) -> i32x4 {
   wrapping_shr_i32x4(wrapping_shl_i32x4(value, 16), 16)
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn mul_mont_const_mod_u32x4(a: u32x4, b_mont: i16) -> u32x4 {
   mul_mont_mod_u32x4(a, i32x4::splat(i32::from(b_mont)))
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn mul_mont_mod_u32x4(a: u32x4, b_mont: i32x4) -> u32x4 {
   signed_to_mod_q_i32x4(montgomery_reduce_i32x4(mul_i32x4_16_ct(a.cast::<i32>(), b_mont)))
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn mul_i32x4_16_ct(a: i32x4, b: i32x4) -> i32x4 {
   let a_sign = wrapping_shr_i32x4(a, 31);
   let b_sign = wrapping_shr_i32x4(b, 31);
@@ -686,7 +710,8 @@ fn mul_i32x4_16_ct(a: i32x4, b: i32x4) -> i32x4 {
   wrapping_sub_u32x4(magnitude ^ sign, sign).cast::<i32>()
 }
 
-#[inline(always)]
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn mul_u32x4_16_ct(a: u32x4, b: u32x4) -> u32x4 {
   // SAFETY: all callers are inside z/Vector-gated entry points. The portable and
   // architectural vector types have the same integer lane widths and order,

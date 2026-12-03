@@ -152,152 +152,154 @@ fn opaque(x: u64) -> u64 {
 }
 
 /// One round. Each index is a literal and each rotation a schedule constant,
-/// so every rotation folds into the operand of its `EOR` or `BIC`.
-macro_rules! round {
-  ($s:ident, $r:literal) => {{
-    const R: Round = SCHEDULE.rounds[$r];
-    // θ: column parities, each in the frame of its row-0 lane. The barriers
-    // keep the XOR chain in order, so each step rotates one operand.
-    let c = [
-      opaque(
-        opaque(opaque($s[0] ^ $s[5].rotate_left(R.column[5])) ^ $s[10].rotate_left(R.column[10]))
-          ^ $s[15].rotate_left(R.column[15]),
-      ) ^ $s[20].rotate_left(R.column[20]),
-      opaque(
-        opaque(opaque($s[1] ^ $s[6].rotate_left(R.column[6])) ^ $s[11].rotate_left(R.column[11]))
-          ^ $s[16].rotate_left(R.column[16]),
-      ) ^ $s[21].rotate_left(R.column[21]),
-      opaque(
-        opaque(opaque($s[2] ^ $s[7].rotate_left(R.column[7])) ^ $s[12].rotate_left(R.column[12]))
-          ^ $s[17].rotate_left(R.column[17]),
-      ) ^ $s[22].rotate_left(R.column[22]),
-      opaque(
-        opaque(opaque($s[3] ^ $s[8].rotate_left(R.column[8])) ^ $s[13].rotate_left(R.column[13]))
-          ^ $s[18].rotate_left(R.column[18]),
-      ) ^ $s[23].rotate_left(R.column[23]),
-      opaque(
-        opaque(opaque($s[4] ^ $s[9].rotate_left(R.column[9])) ^ $s[14].rotate_left(R.column[14]))
-          ^ $s[19].rotate_left(R.column[19]),
-      ) ^ $s[24].rotate_left(R.column[24]),
-    ];
-    // θ: d[x] = c[x - 1] ^ c[x + 1].rotate_left(1), in the frame of c[x - 1].
-    let d = [
-      c[4] ^ c[1].rotate_left(R.d[0]),
-      c[0] ^ c[2].rotate_left(R.d[1]),
-      c[1] ^ c[3].rotate_left(R.d[2]),
-      c[2] ^ c[4].rotate_left(R.d[3]),
-      c[3] ^ c[0].rotate_left(R.d[4]),
-    ];
-    // θ and ρ+π, one χ row at a time: B[j] = lane PI⁻¹(j) ^ d. ρ only changes the
-    // pending rotation. Each row consumes five lanes, so building a row's B
-    // values next to its χ keeps the live set small.
-    let row0 = {
-      let b0 = $s[0] ^ d[0].rotate_left(R.apply[0]);
-      let b1 = $s[6] ^ d[1].rotate_left(R.apply[6]);
-      let b2 = $s[12] ^ d[2].rotate_left(R.apply[12]);
-      let b3 = $s[18] ^ d[3].rotate_left(R.apply[18]);
-      let b4 = $s[24] ^ d[4].rotate_left(R.apply[24]);
-      [
-        (b2 & !b1.rotate_left(R.chi_next[0])) ^ b0.rotate_left(R.chi_self[0]) ^ R.iota,
-        (b3 & !b2.rotate_left(R.chi_next[1])) ^ b1.rotate_left(R.chi_self[1]),
-        (b4 & !b3.rotate_left(R.chi_next[2])) ^ b2.rotate_left(R.chi_self[2]),
-        (b0 & !b4.rotate_left(R.chi_next[3])) ^ b3.rotate_left(R.chi_self[3]),
-        (b1 & !b0.rotate_left(R.chi_next[4])) ^ b4.rotate_left(R.chi_self[4]),
-      ]
-    };
-    let row1 = {
-      let b5 = $s[3] ^ d[3].rotate_left(R.apply[3]);
-      let b6 = $s[9] ^ d[4].rotate_left(R.apply[9]);
-      let b7 = $s[10] ^ d[0].rotate_left(R.apply[10]);
-      let b8 = $s[16] ^ d[1].rotate_left(R.apply[16]);
-      let b9 = $s[22] ^ d[2].rotate_left(R.apply[22]);
-      [
-        (b7 & !b6.rotate_left(R.chi_next[5])) ^ b5.rotate_left(R.chi_self[5]),
-        (b8 & !b7.rotate_left(R.chi_next[6])) ^ b6.rotate_left(R.chi_self[6]),
-        (b9 & !b8.rotate_left(R.chi_next[7])) ^ b7.rotate_left(R.chi_self[7]),
-        (b5 & !b9.rotate_left(R.chi_next[8])) ^ b8.rotate_left(R.chi_self[8]),
-        (b6 & !b5.rotate_left(R.chi_next[9])) ^ b9.rotate_left(R.chi_self[9]),
-      ]
-    };
-    let row2 = {
-      let b10 = $s[1] ^ d[1].rotate_left(R.apply[1]);
-      let b11 = $s[7] ^ d[2].rotate_left(R.apply[7]);
-      let b12 = $s[13] ^ d[3].rotate_left(R.apply[13]);
-      let b13 = $s[19] ^ d[4].rotate_left(R.apply[19]);
-      let b14 = $s[20] ^ d[0].rotate_left(R.apply[20]);
-      [
-        (b12 & !b11.rotate_left(R.chi_next[10])) ^ b10.rotate_left(R.chi_self[10]),
-        (b13 & !b12.rotate_left(R.chi_next[11])) ^ b11.rotate_left(R.chi_self[11]),
-        (b14 & !b13.rotate_left(R.chi_next[12])) ^ b12.rotate_left(R.chi_self[12]),
-        (b10 & !b14.rotate_left(R.chi_next[13])) ^ b13.rotate_left(R.chi_self[13]),
-        (b11 & !b10.rotate_left(R.chi_next[14])) ^ b14.rotate_left(R.chi_self[14]),
-      ]
-    };
-    let row3 = {
-      let b15 = $s[4] ^ d[4].rotate_left(R.apply[4]);
-      let b16 = $s[5] ^ d[0].rotate_left(R.apply[5]);
-      let b17 = $s[11] ^ d[1].rotate_left(R.apply[11]);
-      let b18 = $s[17] ^ d[2].rotate_left(R.apply[17]);
-      let b19 = $s[23] ^ d[3].rotate_left(R.apply[23]);
-      [
-        (b17 & !b16.rotate_left(R.chi_next[15])) ^ b15.rotate_left(R.chi_self[15]),
-        (b18 & !b17.rotate_left(R.chi_next[16])) ^ b16.rotate_left(R.chi_self[16]),
-        (b19 & !b18.rotate_left(R.chi_next[17])) ^ b17.rotate_left(R.chi_self[17]),
-        (b15 & !b19.rotate_left(R.chi_next[18])) ^ b18.rotate_left(R.chi_self[18]),
-        (b16 & !b15.rotate_left(R.chi_next[19])) ^ b19.rotate_left(R.chi_self[19]),
-      ]
-    };
-    let row4 = {
-      let b20 = $s[2] ^ d[2].rotate_left(R.apply[2]);
-      let b21 = $s[8] ^ d[3].rotate_left(R.apply[8]);
-      let b22 = $s[14] ^ d[4].rotate_left(R.apply[14]);
-      let b23 = $s[15] ^ d[0].rotate_left(R.apply[15]);
-      let b24 = $s[21] ^ d[1].rotate_left(R.apply[21]);
-      [
-        (b22 & !b21.rotate_left(R.chi_next[20])) ^ b20.rotate_left(R.chi_self[20]),
-        (b23 & !b22.rotate_left(R.chi_next[21])) ^ b21.rotate_left(R.chi_self[21]),
-        (b24 & !b23.rotate_left(R.chi_next[22])) ^ b22.rotate_left(R.chi_self[22]),
-        (b20 & !b24.rotate_left(R.chi_next[23])) ^ b23.rotate_left(R.chi_self[23]),
-        (b21 & !b20.rotate_left(R.chi_next[24])) ^ b24.rotate_left(R.chi_self[24]),
-      ]
-    };
-    // χ in the frame of B[x + 2, y], then ι.
-    $s = [
-      row0[0], row0[1], row0[2], row0[3], row0[4], row1[0], row1[1], row1[2], row1[3], row1[4], row2[0], row2[1],
-      row2[2], row2[3], row2[4], row3[0], row3[1], row3[2], row3[3], row3[4], row4[0], row4[1], row4[2], row4[3],
-      row4[4],
-    ];
-  }};
+/// so every rotation folds into the operand of its `EOR` or `BIC`. Builds
+/// without debug assertions force each round inline. A debug build calls it,
+/// so that it holds one round's values at a time.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
+fn round<const R: usize>(s: &mut [u64; 25]) {
+  let r = const { &SCHEDULE.rounds[R] };
+  // θ: column parities, each in the frame of its row-0 lane. The barriers
+  // keep the XOR chain in order, so each step rotates one operand.
+  let c = [
+    opaque(
+      opaque(opaque(s[0] ^ s[5].rotate_left(r.column[5])) ^ s[10].rotate_left(r.column[10]))
+        ^ s[15].rotate_left(r.column[15]),
+    ) ^ s[20].rotate_left(r.column[20]),
+    opaque(
+      opaque(opaque(s[1] ^ s[6].rotate_left(r.column[6])) ^ s[11].rotate_left(r.column[11]))
+        ^ s[16].rotate_left(r.column[16]),
+    ) ^ s[21].rotate_left(r.column[21]),
+    opaque(
+      opaque(opaque(s[2] ^ s[7].rotate_left(r.column[7])) ^ s[12].rotate_left(r.column[12]))
+        ^ s[17].rotate_left(r.column[17]),
+    ) ^ s[22].rotate_left(r.column[22]),
+    opaque(
+      opaque(opaque(s[3] ^ s[8].rotate_left(r.column[8])) ^ s[13].rotate_left(r.column[13]))
+        ^ s[18].rotate_left(r.column[18]),
+    ) ^ s[23].rotate_left(r.column[23]),
+    opaque(
+      opaque(opaque(s[4] ^ s[9].rotate_left(r.column[9])) ^ s[14].rotate_left(r.column[14]))
+        ^ s[19].rotate_left(r.column[19]),
+    ) ^ s[24].rotate_left(r.column[24]),
+  ];
+  // θ: d[x] = c[x - 1] ^ c[x + 1].rotate_left(1), in the frame of c[x - 1].
+  let d = [
+    c[4] ^ c[1].rotate_left(r.d[0]),
+    c[0] ^ c[2].rotate_left(r.d[1]),
+    c[1] ^ c[3].rotate_left(r.d[2]),
+    c[2] ^ c[4].rotate_left(r.d[3]),
+    c[3] ^ c[0].rotate_left(r.d[4]),
+  ];
+  // θ and ρ+π, one χ row at a time: B[j] = lane PI⁻¹(j) ^ d. ρ only changes the
+  // pending rotation. Each row consumes five lanes, so building a row's B
+  // values next to its χ keeps the live set small.
+  let row0 = {
+    let b0 = s[0] ^ d[0].rotate_left(r.apply[0]);
+    let b1 = s[6] ^ d[1].rotate_left(r.apply[6]);
+    let b2 = s[12] ^ d[2].rotate_left(r.apply[12]);
+    let b3 = s[18] ^ d[3].rotate_left(r.apply[18]);
+    let b4 = s[24] ^ d[4].rotate_left(r.apply[24]);
+    [
+      (b2 & !b1.rotate_left(r.chi_next[0])) ^ b0.rotate_left(r.chi_self[0]) ^ r.iota,
+      (b3 & !b2.rotate_left(r.chi_next[1])) ^ b1.rotate_left(r.chi_self[1]),
+      (b4 & !b3.rotate_left(r.chi_next[2])) ^ b2.rotate_left(r.chi_self[2]),
+      (b0 & !b4.rotate_left(r.chi_next[3])) ^ b3.rotate_left(r.chi_self[3]),
+      (b1 & !b0.rotate_left(r.chi_next[4])) ^ b4.rotate_left(r.chi_self[4]),
+    ]
+  };
+  let row1 = {
+    let b5 = s[3] ^ d[3].rotate_left(r.apply[3]);
+    let b6 = s[9] ^ d[4].rotate_left(r.apply[9]);
+    let b7 = s[10] ^ d[0].rotate_left(r.apply[10]);
+    let b8 = s[16] ^ d[1].rotate_left(r.apply[16]);
+    let b9 = s[22] ^ d[2].rotate_left(r.apply[22]);
+    [
+      (b7 & !b6.rotate_left(r.chi_next[5])) ^ b5.rotate_left(r.chi_self[5]),
+      (b8 & !b7.rotate_left(r.chi_next[6])) ^ b6.rotate_left(r.chi_self[6]),
+      (b9 & !b8.rotate_left(r.chi_next[7])) ^ b7.rotate_left(r.chi_self[7]),
+      (b5 & !b9.rotate_left(r.chi_next[8])) ^ b8.rotate_left(r.chi_self[8]),
+      (b6 & !b5.rotate_left(r.chi_next[9])) ^ b9.rotate_left(r.chi_self[9]),
+    ]
+  };
+  let row2 = {
+    let b10 = s[1] ^ d[1].rotate_left(r.apply[1]);
+    let b11 = s[7] ^ d[2].rotate_left(r.apply[7]);
+    let b12 = s[13] ^ d[3].rotate_left(r.apply[13]);
+    let b13 = s[19] ^ d[4].rotate_left(r.apply[19]);
+    let b14 = s[20] ^ d[0].rotate_left(r.apply[20]);
+    [
+      (b12 & !b11.rotate_left(r.chi_next[10])) ^ b10.rotate_left(r.chi_self[10]),
+      (b13 & !b12.rotate_left(r.chi_next[11])) ^ b11.rotate_left(r.chi_self[11]),
+      (b14 & !b13.rotate_left(r.chi_next[12])) ^ b12.rotate_left(r.chi_self[12]),
+      (b10 & !b14.rotate_left(r.chi_next[13])) ^ b13.rotate_left(r.chi_self[13]),
+      (b11 & !b10.rotate_left(r.chi_next[14])) ^ b14.rotate_left(r.chi_self[14]),
+    ]
+  };
+  let row3 = {
+    let b15 = s[4] ^ d[4].rotate_left(r.apply[4]);
+    let b16 = s[5] ^ d[0].rotate_left(r.apply[5]);
+    let b17 = s[11] ^ d[1].rotate_left(r.apply[11]);
+    let b18 = s[17] ^ d[2].rotate_left(r.apply[17]);
+    let b19 = s[23] ^ d[3].rotate_left(r.apply[23]);
+    [
+      (b17 & !b16.rotate_left(r.chi_next[15])) ^ b15.rotate_left(r.chi_self[15]),
+      (b18 & !b17.rotate_left(r.chi_next[16])) ^ b16.rotate_left(r.chi_self[16]),
+      (b19 & !b18.rotate_left(r.chi_next[17])) ^ b17.rotate_left(r.chi_self[17]),
+      (b15 & !b19.rotate_left(r.chi_next[18])) ^ b18.rotate_left(r.chi_self[18]),
+      (b16 & !b15.rotate_left(r.chi_next[19])) ^ b19.rotate_left(r.chi_self[19]),
+    ]
+  };
+  let row4 = {
+    let b20 = s[2] ^ d[2].rotate_left(r.apply[2]);
+    let b21 = s[8] ^ d[3].rotate_left(r.apply[8]);
+    let b22 = s[14] ^ d[4].rotate_left(r.apply[14]);
+    let b23 = s[15] ^ d[0].rotate_left(r.apply[15]);
+    let b24 = s[21] ^ d[1].rotate_left(r.apply[21]);
+    [
+      (b22 & !b21.rotate_left(r.chi_next[20])) ^ b20.rotate_left(r.chi_self[20]),
+      (b23 & !b22.rotate_left(r.chi_next[21])) ^ b21.rotate_left(r.chi_self[21]),
+      (b24 & !b23.rotate_left(r.chi_next[22])) ^ b22.rotate_left(r.chi_self[22]),
+      (b20 & !b24.rotate_left(r.chi_next[23])) ^ b23.rotate_left(r.chi_self[23]),
+      (b21 & !b20.rotate_left(r.chi_next[24])) ^ b24.rotate_left(r.chi_self[24]),
+    ]
+  };
+  // χ in the frame of B[x + 2, y], then ι.
+  *s = [
+    row0[0], row0[1], row0[2], row0[3], row0[4], row1[0], row1[1], row1[2], row1[3], row1[4], row2[0], row2[1],
+    row2[2], row2[3], row2[4], row3[0], row3[1], row3[2], row3[3], row3[4], row4[0], row4[1], row4[2], row4[3],
+    row4[4],
+  ];
 }
 
 /// Applies Keccak-f[1600] to `state`.
 #[inline(never)]
 pub(crate) fn keccakf(state: &mut [u64; 25]) {
   let mut s = *state;
-  round!(s, 0);
-  round!(s, 1);
-  round!(s, 2);
-  round!(s, 3);
-  round!(s, 4);
-  round!(s, 5);
-  round!(s, 6);
-  round!(s, 7);
-  round!(s, 8);
-  round!(s, 9);
-  round!(s, 10);
-  round!(s, 11);
-  round!(s, 12);
-  round!(s, 13);
-  round!(s, 14);
-  round!(s, 15);
-  round!(s, 16);
-  round!(s, 17);
-  round!(s, 18);
-  round!(s, 19);
-  round!(s, 20);
-  round!(s, 21);
-  round!(s, 22);
-  round!(s, 23);
+  round::<0>(&mut s);
+  round::<1>(&mut s);
+  round::<2>(&mut s);
+  round::<3>(&mut s);
+  round::<4>(&mut s);
+  round::<5>(&mut s);
+  round::<6>(&mut s);
+  round::<7>(&mut s);
+  round::<8>(&mut s);
+  round::<9>(&mut s);
+  round::<10>(&mut s);
+  round::<11>(&mut s);
+  round::<12>(&mut s);
+  round::<13>(&mut s);
+  round::<14>(&mut s);
+  round::<15>(&mut s);
+  round::<16>(&mut s);
+  round::<17>(&mut s);
+  round::<18>(&mut s);
+  round::<19>(&mut s);
+  round::<20>(&mut s);
+  round::<21>(&mut s);
+  round::<22>(&mut s);
+  round::<23>(&mut s);
   for (lane, (out, value)) in state.iter_mut().zip(s).enumerate() {
     *out = value.rotate_left(SCHEDULE.restore[lane]);
   }

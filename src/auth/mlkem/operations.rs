@@ -47,6 +47,7 @@ use core::arch::x86_64::{
 
 use crate::{
   auth::mlkem::MlKemError,
+  backend::zeroed::{self, Zeroed},
   hashes::crypto::{Sha3_256, Shake128, Shake128XofReader, keccak::secret},
   traits::{
     Digest, Xof,
@@ -134,6 +135,26 @@ pub(super) struct PreparedDecapsulationArithmetic<const K: usize> {
   encapsulation: PreparedEncapsulationArithmetic<K>,
 }
 
+// SAFETY: the pattern below names every field, and each is `Zeroed`.
+unsafe impl<const K: usize> Zeroed for PreparedEncapsulationArithmetic<K> {}
+const _: fn(&PreparedEncapsulationArithmetic<1>) = |PreparedEncapsulationArithmetic { t_hat, a_transpose_hat }| {
+  zeroed::fields(t_hat);
+  zeroed::fields(a_transpose_hat);
+};
+
+// SAFETY: the pattern below names every field, and each is `Zeroed`.
+unsafe impl<const K: usize> Zeroed for PreparedDecapsulationArithmetic<K> {}
+const _: fn(&PreparedDecapsulationArithmetic<1>) = |arithmetic| {
+  let PreparedDecapsulationArithmetic {
+    s_hat,
+    mask,
+    encapsulation,
+  } = arithmetic;
+  zeroed::fields(s_hat);
+  zeroed::fields(mask);
+  zeroed::fields(encapsulation);
+};
+
 impl<const K: usize> PreparedEncapsulationArithmetic<K> {
   /// All-zero arithmetic that `prepare_encapsulation_key_into` fills in place.
   pub(super) const fn zeroed() -> Self {
@@ -178,6 +199,13 @@ struct DecryptionMask {
   hat: Poly,
   negated: Poly,
 }
+
+// SAFETY: the pattern below names every field, and each is `Zeroed`.
+unsafe impl Zeroed for DecryptionMask {}
+const _: fn(&DecryptionMask) = |DecryptionMask { hat, negated }| {
+  zeroed::fields(hat);
+  zeroed::fields(negated);
+};
 
 impl Drop for DecryptionMask {
   fn drop(&mut self) {

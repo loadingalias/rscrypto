@@ -1,5 +1,5 @@
 {
-  "rule": "Painted-stack high-water of the deepest `tools/stack-paint` TLS worker scenario, cold, 12.5% above the measurement and rounded up to 1 KiB. Regenerate with `just stack-worker --write-budgets` on each target after a reviewed change.",
+  "rule": "Painted-stack high-water of the deepest `tools/stack-paint` TLS worker scenario, cold, 12.5% above the measurement and rounded up to 1 KiB, for release builds. Debug builds meet the fixed debug cap of `scripts/stack/painted.py`. Regenerate with `just stack-worker --write-budgets` on each target after a reviewed change.",
   "targets": {
     "aarch64-apple-darwin": {
       "native": 61440,

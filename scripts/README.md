@@ -543,7 +543,7 @@ Release callers, and manual runs with no diagnostic input, keep the full require
 | ------------------ | ------ |
 | `stack/frames.py`  | `just stack-frames [--target TARGET]... [--portable \| --all-configurations] [--rustflags FLAGS] [--json PATH] [--evidence DIR] [--whole-calls GROUPS \| --mldsa-preparation] [--allowances FILE] [--budgets FILE] [--write-budgets FILE]`, `just stack-budgets` |
 | `stack/residue.py` | `just stack-residue [--board BOARD]... [--backend native\|portable]... [--output DIR]`, or `--native-mldsa` or `--native-slhdsa` with `--output DIR` |
-| `stack/painted.py` | `just stack-allowances [--check [FILE]] [--output DIR]`, `just stack-worker [--all-configurations \| --portable] [--check [FILE]] [--output DIR]`, `scripts/test/cross.py`, `painted.py judge REPORT... --expect TARGET...` (the CI `stack` job) |
+| `stack/painted.py` | `just stack-allowances [--check [FILE]] [--output DIR]`, `just stack-worker [--all-configurations \| --portable] [--debug] [--check [FILE]] [--output DIR]`, `scripts/test/cross.py`, `painted.py judge REPORT... --expect TARGET...` (the CI `stack` job) |
 
 ### Frame review
 
@@ -726,7 +726,9 @@ Assumptions and limits:
 `stack/painted.py` measures native stack use on a painted, guarded private stack. It builds
 `tools/stack-paint` with the shipping release profile (fat LTO, one codegen unit, overflow checks,
 panic abort, no target CPU flags), once per dispatch configuration, unless `--binary-dir` names
-prebuilt binaries.
+prebuilt binaries. The worker also builds with `--debug` in Cargo's default `dev` profile, which a
+downstream debug build uses. That build keeps full debug information in code generation, because it can
+enlarge unoptimized frames, and strips it only from the linked binary, which changes no code.
 
 - The library maps a private stack between two inaccessible 1 MiB guards, fills it with a paint byte,
   and runs one call on it through a small assembly wrapper for each ABI: x86-64 System V and
@@ -746,7 +748,7 @@ prebuilt binaries.
   red zone, then 12.5% more, rounded up to 64 bytes. The report records the libc version and package,
   the hash of the loaded `libc.so.6`, the kernel, the CPU, and the hardware capabilities, because the
   loader's IFUNC selection depends on them.
-- `just stack-worker [--all-configurations | --portable] [--check [FILE]] [--write-budgets [FILE]]
+- `just stack-worker [--all-configurations | --portable] [--debug] [--check [FILE]] [--write-budgets [FILE]]
   [--output DIR] [--jobs N]` runs every scenario that `rscrypto-stack-worker --list` prints, each in a
   fresh process, on an 8 MiB painted stack. One call builds both configurations and drives the
   connections; a second call repeats the connections. Scenarios cover every credential, group, and
@@ -754,14 +756,17 @@ prebuilt binaries.
   compact ML-DSA keys, TLS 1.2, and each recoverable failure: bad signatures, untrusted or expired
   certificates, corrupt records, invalid key shares, failing entropy, foreign tickets, and no common
   group or suite. A failure scenario that completes, or a success scenario that fails, fails the run.
-- `--check` compares a worker measurement with [`.config/stack-worker-budgets.json`](../.config/stack-worker-budgets.json).
+  `--all-configurations` measures native and portable builds, each in release and in debug.
+- `--check` compares a release worker measurement with [`.config/stack-worker-budgets.json`](../.config/stack-worker-budgets.json).
   A worker configuration fails when any scenario fails or the deepest scenario exceeds its budget: the
-  measured high-water plus 12.5%, rounded up to 1 KiB. `painted.py record REPORT...` writes that file from
-  saved worker reports. `painted.py judge --allowances FILE` writes the edge allowances of the judged reports
+  measured high-water plus 12.5%, rounded up to 1 KiB. A debug worker has no budget. It fails when any
+  scenario fails or the deepest scenario exceeds the debug cap, `DEBUG_STACK_CAP` in `painted.py`: 256 KiB,
+  a small part of the 2 MiB that a Tokio worker or a std thread has. `painted.py record REPORT...` writes
+  the budgets file from saved release worker reports. `painted.py judge --allowances FILE` writes the edge allowances of the judged reports
   for `frames.py`.
 - `painted.py judge REPORT... --expect TARGET...` checks saved reports of several targets in the same way.
-  It also fails when an expected target has no worker report for a configuration, or no edge report on
-  Linux GNU.
+  It also fails when an expected target has no worker report for one of its four configurations, or no edge
+  report on Linux GNU.
 - CI measures without `--check`: both measurements on the x86-64 and AArch64 Linux rows, and the worker on
   the Windows row. RISC-V, POWER, and IBM Z build the binaries in the cross-build job, seal them in the test
   bundle, and measure them before the native suites. Each leg uploads its reports as `stack-paint-PLATFORM`.

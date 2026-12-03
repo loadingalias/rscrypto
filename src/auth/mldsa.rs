@@ -51,6 +51,7 @@ mod tests;
 use crate::backend::{
   der::MalformedDer,
   pkix::{self, KeyError},
+  zeroed::{self, Zeroed},
 };
 use crate::secret::ZeroizingBytes;
 use crate::traits::ct::{self, with_data_independent_timing};
@@ -475,7 +476,7 @@ macro_rules! parameter_set {
         seed: &[u8; 32],
         alloc: A,
       ) -> Result<($public, Box<$secret, A>), MlDsaError> {
-        let mut secret = Box::new_in($secret::zeroed(), alloc);
+        let mut secret = zeroed::boxed_in::<$secret, A>(alloc);
         secret.expand_seed_into(seed)?;
         Ok((secret.public.clone(), secret))
       }
@@ -505,6 +506,10 @@ macro_rules! parameter_set {
     /// Canonical FIPS 204 encoded public key.
     #[derive(Clone, Eq, PartialEq)]
     pub struct $public([u8; $pk]);
+
+    // SAFETY: the pattern below names the one field, a byte array.
+    unsafe impl Zeroed for $public {}
+    const _: fn(&$public) = |$public(bytes)| zeroed::fields(bytes);
 
     impl $public {
       /// Encoded public-key length in bytes.
@@ -573,7 +578,7 @@ macro_rules! parameter_set {
         &self,
         alloc: A,
       ) -> Result<$prepared_public<Box<$public_storage, A>>, MlDsaError> {
-        let mut storage = Box::new_in($public_storage::new(), alloc);
+        let mut storage = zeroed::boxed_in::<$public_storage, A>(alloc);
         storage.state.prepare(&self.0)?;
         Ok($prepared_public { storage })
       }
@@ -629,6 +634,13 @@ macro_rules! parameter_set {
       public: $public,
     }
 
+    // SAFETY: the pattern below names every field, and each is `Zeroed`.
+    unsafe impl Zeroed for $secret {}
+    const _: fn(&$secret) = |$secret { bytes, public }| {
+      zeroed::fields(bytes);
+      zeroed::fields(public);
+    };
+
     impl $secret {
       /// FIPS 204 expanded secret-key encoding length.
       pub const LENGTH: usize = $sk;
@@ -636,17 +648,10 @@ macro_rules! parameter_set {
       /// Import and validate an expanded secret key, including t0 and the public-key hash.
       /// The caller retains responsibility for clearing the borrowed input.
       pub fn try_from_slice(input: &[u8]) -> Result<Self, MlDsaKeyError> {
-        if input.len() != $sk {
-          return Err(MlDsaKeyError::InvalidSecretKey);
-        }
-        let mut bytes = ZeroizingBytes::zeroed();
-        bytes.as_mut_array().copy_from_slice(input);
-        let mut public = $public([0; $pk]);
-        portable::validate_secret::<$k, $l>(bytes.as_array(), $p, &mut public.0)?;
-        Ok(Self {
-          bytes: ZeroizingBytes::new(*bytes.as_array()),
-          public,
-        })
+        let input = input.try_into().map_err(|_| MlDsaKeyError::InvalidSecretKey)?;
+        let mut secret = Self::zeroed();
+        secret.import_expanded(input)?;
+        Ok(secret)
       }
 
       /// Like [`Self::try_from_slice`], with the key imported into memory from `alloc`.
@@ -657,13 +662,18 @@ macro_rules! parameter_set {
       /// [`Box::new_in`]. The caller retains responsibility for clearing `input`.
       #[cfg(feature = "alloc")]
       pub fn try_from_slice_in<A: Allocator>(input: &[u8], alloc: A) -> Result<Box<Self, A>, MlDsaKeyError> {
-        if input.len() != $sk {
-          return Err(MlDsaKeyError::InvalidSecretKey);
-        }
-        let mut secret = Box::new_in(Self::zeroed(), alloc);
-        secret.bytes.as_mut_array().copy_from_slice(input);
-        portable::validate_secret::<$k, $l>(secret.bytes.as_array(), $p, &mut secret.public.0)?;
+        let input = input.try_into().map_err(|_| MlDsaKeyError::InvalidSecretKey)?;
+        let mut secret = zeroed::boxed_in::<Self, A>(alloc);
+        secret.import_expanded(input)?;
         Ok(secret)
+      }
+
+      /// Copy and validate an expanded key into this zero-filled owner. On
+      /// failure the owner holds the rejected bytes, which it clears on drop.
+      fn import_expanded(&mut self, input: &[u8; $sk]) -> Result<(), MlDsaKeyError> {
+        self.bytes.as_mut_array().copy_from_slice(input);
+        portable::validate_secret::<$k, $l>(self.bytes.as_array(), $p, &mut self.public.0)?;
+        Ok(())
       }
 
       /// Zero-filled owner that a constructor fills in place; never returned unfilled.
@@ -709,12 +719,8 @@ macro_rules! parameter_set {
       pub fn from_pkcs8_der(der: &[u8]) -> Result<Self, MlDsaKeyError> {
         with_data_independent_timing(|| {
           let decoded = pkix::decode_pkcs8::<MlDsaKeyError, SEED_LENGTH, $sk, $pk>(der, $profile::ALGORITHM)?;
-          let (secret, expanded) = match decoded.private_key {
-            pkix::PrivateKey::Seed(seed) => (Self::from_seed(seed)?, None),
-            pkix::PrivateKey::Expanded(expanded) => (Self::try_from_slice(expanded)?, None),
-            pkix::PrivateKey::Both { seed, expanded } => (Self::from_seed(seed)?, Some(expanded)),
-          };
-          secret.check_redundant(expanded, decoded.public_key)?;
+          let mut secret = Self::zeroed();
+          secret.import_pkcs8(decoded)?;
           Ok(secret)
         })
       }
@@ -729,14 +735,31 @@ macro_rules! parameter_set {
       pub fn from_pkcs8_der_in<A: Allocator>(der: &[u8], alloc: A) -> Result<Box<Self, A>, MlDsaKeyError> {
         with_data_independent_timing(|| {
           let decoded = pkix::decode_pkcs8::<MlDsaKeyError, SEED_LENGTH, $sk, $pk>(der, $profile::ALGORITHM)?;
-          let (secret, expanded) = match decoded.private_key {
-            pkix::PrivateKey::Seed(seed) => (Self::from_seed_in(seed, alloc)?, None),
-            pkix::PrivateKey::Expanded(expanded) => (Self::try_from_slice_in(expanded, alloc)?, None),
-            pkix::PrivateKey::Both { seed, expanded } => (Self::from_seed_in(seed, alloc)?, Some(expanded)),
-          };
-          secret.check_redundant(expanded, decoded.public_key)?;
+          let mut secret = zeroed::boxed_in::<Self, A>(alloc);
+          secret.import_pkcs8(decoded)?;
           Ok(secret)
         })
+      }
+
+      /// Fill this zero-filled owner from decoded PKCS #8 fields, and check
+      /// their redundant parts. On failure the owner holds partial key
+      /// material, which it clears on drop.
+      fn import_pkcs8(&mut self, decoded: pkix::Pkcs8<'_, SEED_LENGTH, $sk, $pk>) -> Result<(), MlDsaKeyError> {
+        let expanded = match decoded.private_key {
+          pkix::PrivateKey::Seed(seed) => {
+            self.expand_seed_into(seed).map_err(seed_expansion_error)?;
+            None
+          }
+          pkix::PrivateKey::Expanded(expanded) => {
+            self.import_expanded(expanded)?;
+            None
+          }
+          pkix::PrivateKey::Both { seed, expanded } => {
+            self.expand_seed_into(seed).map_err(seed_expansion_error)?;
+            Some(expanded)
+          }
+        };
+        self.check_redundant(expanded, decoded.public_key)
       }
 
       /// Write this key as an RFC 9881 expanded-form private key in version 1
@@ -750,16 +773,9 @@ macro_rules! parameter_set {
       }
 
       fn from_seed(seed: &[u8; 32]) -> Result<Self, MlDsaKeyError> {
-        $profile::keypair_from_seed(seed)
-          .map(|(_, secret)| secret)
-          .map_err(seed_expansion_error)
-      }
-
-      #[cfg(feature = "alloc")]
-      fn from_seed_in<A: Allocator>(seed: &[u8; 32], alloc: A) -> Result<Box<Self, A>, MlDsaKeyError> {
-        $profile::keypair_from_seed_in(seed, alloc)
-          .map(|(_, secret)| secret)
-          .map_err(seed_expansion_error)
+        let mut secret = Self::zeroed();
+        secret.expand_seed_into(seed).map_err(seed_expansion_error)?;
+        Ok(secret)
       }
 
       /// Reject imported redundant fields that disagree with this key: an
@@ -804,7 +820,7 @@ macro_rules! parameter_set {
         &self,
         alloc: A,
       ) -> Result<$prepared_secret<Box<$secret_storage, A>>, MlDsaError> {
-        $prepared_secret::prepare(self, Box::new_in($secret_storage::new(), alloc))
+        $prepared_secret::prepare(self, zeroed::boxed_in::<$secret_storage, A>(alloc))
       }
 
       /// Borrow the validated public key.
@@ -955,6 +971,14 @@ macro_rules! parameter_set {
       seeds: ZeroizingBytes<128>,
     }
 
+    // SAFETY: the pattern below names every field, and each is `Zeroed`.
+    unsafe impl Zeroed for $secret_storage {}
+    const _: fn(&$secret_storage) = |$secret_storage { state, matrix, seeds }| {
+      zeroed::fields(state);
+      zeroed::fields(matrix);
+      zeroed::fields(seeds);
+    };
+
     impl $secret_storage {
       // Copying one zero constant lets LLVM write the storage in place,
       // including into a fresh allocation.
@@ -1054,13 +1078,20 @@ macro_rules! parameter_set {
       state: portable::VerifyingState<$k, $l>,
     }
 
+    // SAFETY: the pattern below names the one field, which is `Zeroed`.
+    unsafe impl Zeroed for $public_storage {}
+    const _: fn(&$public_storage) = |$public_storage { state }| zeroed::fields(state);
+
     impl $public_storage {
+      // As for the secret storage: one constant, never a field-wise temporary.
+      const ZERO: Self = Self {
+        state: portable::VerifyingState::zero(),
+      };
+
       /// Empty storage; the size is fixed by the parameter set.
       #[must_use]
       pub const fn new() -> Self {
-        Self {
-          state: portable::VerifyingState::zero(),
-        }
+        Self::ZERO
       }
     }
 

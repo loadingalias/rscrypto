@@ -63,6 +63,7 @@ use core::{error::Error, fmt};
 use crate::{
   MlKem768Ciphertext, MlKem768EncapsulationKey, MlKem768PreparedDecapsulationKey, MlKem768PreparedEncapsulationKey,
   MlKem768SharedSecret, SecretBytes, X25519PublicKey, X25519SecretKey, X25519SharedSecret,
+  backend::zeroed::{self, Zeroed},
   hashes::crypto::keccak::secret,
   secret::ZeroizingBytes,
   traits::{
@@ -258,6 +259,11 @@ define_secret_bytes!(
   XWingDecapsulationKey,
   "X-Wing decapsulation key: the 32-byte seed that determines the key pair.\n\nNot `Clone` or `Copy`; zeroized on drop; `Debug` is redacted."
 );
+
+// SAFETY: the pattern below names the one field, a byte array.
+unsafe impl Zeroed for XWingDecapsulationKey {}
+const _: fn(&XWingDecapsulationKey) = |XWingDecapsulationKey(bytes)| zeroed::fields(bytes);
+
 define_secret_bytes!(
   XWingSharedSecret,
   "X-Wing shared secret.\n\nNot `Clone` or `Copy`; zeroized on drop; `Debug` is redacted."
@@ -497,7 +503,7 @@ impl XWingDecapsulationKey {
   #[cfg(feature = "alloc")]
   #[must_use]
   pub fn prepare_in<A: Allocator>(&self, alloc: A) -> Box<XWingPreparedDecapsulationKey, A> {
-    let mut prepared = Box::new_in(XWingPreparedDecapsulationKey::unexpanded(), alloc);
+    let mut prepared = zeroed::boxed_in::<XWingPreparedDecapsulationKey, A>(alloc);
     prepared.expand(self);
     prepared
   }
@@ -627,6 +633,21 @@ pub struct XWingPreparedDecapsulationKey {
   x25519: X25519SecretKey,
   x25519_public: X25519PublicKey,
 }
+
+// SAFETY: the pattern below names every field, and each is `Zeroed`.
+unsafe impl Zeroed for XWingPreparedDecapsulationKey {}
+const _: fn(&XWingPreparedDecapsulationKey) = |prepared| {
+  let XWingPreparedDecapsulationKey {
+    key,
+    ml_kem,
+    x25519,
+    x25519_public,
+  } = prepared;
+  zeroed::fields(key);
+  zeroed::fields(ml_kem);
+  zeroed::fields(x25519);
+  zeroed::fields(x25519_public);
+};
 
 impl XWingPreparedDecapsulationKey {
   /// Return the decapsulation key.

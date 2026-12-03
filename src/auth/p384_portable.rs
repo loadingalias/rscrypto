@@ -291,6 +291,8 @@ impl Drop for WindowDigits {
 #[repr(transparent)]
 struct FieldElement(Uint);
 
+// Builds without debug assertions force the arithmetic inline into the point formulas. A debug build
+// calls it: an unoptimized build gives each inlined copy its own stack slots.
 impl FieldElement {
   const ZERO: Self = Self(Uint::ZERO);
   const ONE: Self = Self(FIELD_ONE_MONTGOMERY);
@@ -310,7 +312,8 @@ impl FieldElement {
     montgomery_reduce(wide)
   }
 
-  #[inline(always)]
+  #[cfg_attr(debug_assertions, inline)]
+  #[cfg_attr(not(debug_assertions), inline(always))]
   fn add(self, rhs: Self) -> Self {
     cfg_select! {
       all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)) => {
@@ -323,7 +326,8 @@ impl FieldElement {
     }
   }
 
-  #[inline(always)]
+  #[cfg_attr(debug_assertions, inline)]
+  #[cfg_attr(not(debug_assertions), inline(always))]
   fn sub(self, rhs: Self) -> Self {
     cfg_select! {
       all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)) => {
@@ -342,12 +346,14 @@ impl FieldElement {
     Self::ZERO.sub(self)
   }
 
-  #[inline(always)]
+  #[cfg_attr(debug_assertions, inline)]
+  #[cfg_attr(not(debug_assertions), inline(always))]
   fn mul(self, rhs: Self) -> Self {
     Self(montgomery_mul(self.0, rhs.0))
   }
 
-  #[inline(always)]
+  #[cfg_attr(debug_assertions, inline)]
+  #[cfg_attr(not(debug_assertions), inline(always))]
   fn square(self) -> Self {
     Self(montgomery_square(self.0))
   }
@@ -367,12 +373,14 @@ impl FieldElement {
     self
   }
 
-  #[inline(always)]
+  #[cfg_attr(debug_assertions, inline)]
+  #[cfg_attr(not(debug_assertions), inline(always))]
   fn double(self) -> Self {
     self.add(self)
   }
 
-  #[inline(always)]
+  #[cfg_attr(debug_assertions, inline)]
+  #[cfg_attr(not(debug_assertions), inline(always))]
   fn triple(self) -> Self {
     cfg_select! {
       all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)) => {
@@ -389,7 +397,8 @@ impl FieldElement {
     }
   }
 
-  #[inline(always)]
+  #[cfg_attr(debug_assertions, inline)]
+  #[cfg_attr(not(debug_assertions), inline(always))]
   fn times4(self) -> Self {
     cfg_select! {
       all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)) => {
@@ -406,7 +415,8 @@ impl FieldElement {
     }
   }
 
-  #[inline(always)]
+  #[cfg_attr(debug_assertions, inline)]
+  #[cfg_attr(not(debug_assertions), inline(always))]
   fn times8(self) -> Self {
     cfg_select! {
       all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)) => {

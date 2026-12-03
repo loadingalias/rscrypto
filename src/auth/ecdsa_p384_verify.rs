@@ -267,6 +267,10 @@ impl Fe {
   }
 }
 
+// Builds without debug assertions force these operations inline into the point formulas, which
+// the speed of verification depends on. A debug build calls them: an unoptimized build gives each
+// inlined copy its own stack slots, so one scalar multiplication would hold every field operation
+// of its loop.
 impl VerifyField<6> for Fe {
   const ZERO: Self = Self([0; 6]);
   const ONE: Self = Self(FIELD_ONE);
@@ -282,22 +286,26 @@ impl VerifyField<6> for Fe {
     self.0
   }
 
-  #[inline(always)]
+  #[cfg_attr(debug_assertions, inline)]
+  #[cfg_attr(not(debug_assertions), inline(always))]
   fn add(self, rhs: Self) -> Self {
     Self::add(self, rhs)
   }
 
-  #[inline(always)]
+  #[cfg_attr(debug_assertions, inline)]
+  #[cfg_attr(not(debug_assertions), inline(always))]
   fn sub(self, rhs: Self) -> Self {
     Self::sub(self, rhs)
   }
 
-  #[inline(always)]
+  #[cfg_attr(debug_assertions, inline)]
+  #[cfg_attr(not(debug_assertions), inline(always))]
   fn mul(self, rhs: Self) -> Self {
     Self::mul(self, rhs)
   }
 
-  #[inline(always)]
+  #[cfg_attr(debug_assertions, inline)]
+  #[cfg_attr(not(debug_assertions), inline(always))]
   fn square(self) -> Self {
     Self::square(self)
   }

@@ -916,7 +916,10 @@ unsafe fn push_block(
 ///
 /// The caller must ensure that AVX2 is available, `cached` contains four consecutive full AEAD-padded blocks, and
 /// `r1`, `r2`, and any existing accumulator are bounded powers and state derived from the same clamped Poly1305 key.
-#[inline(always)]
+// Builds without debug assertions force this step inline at each of its sites. A debug build calls it: an
+// unoptimized build gives each inlined copy its own stack slots, and `Aead::update_padded` would need 60 KB.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 unsafe fn accumulate_4_blocks(
   cached: &[[u8; 16]; 4],
   acc: &mut Option<Par4State>,

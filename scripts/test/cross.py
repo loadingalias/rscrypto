@@ -19,16 +19,19 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/lib'))
+sys.path.insert(0, str(ROOT / 'scripts/stack'))
 import evidence_bundle as bundle
 from cross_build import TARGETS, environment, require_host
 from workspace_features import native_features
 from evidence_suite import validate_backend_evidence
+import painted
 
 MODES = ("native", "portable")
 EMULATED_MODES = ("native",)
 # Painted-stack measurements (scripts/stack/painted.py) run from the same bundle.
-STACK_PAINT = ROOT / 'tools/stack-paint'
 STACK_BINARIES = ('rscrypto-stack-edges', 'rscrypto-stack-worker')
+# Native and portable builds, each as shipped and in the debug profile.
+STACK_CONFIGURATIONS = tuple((portable, debug) for debug in (False, True) for portable in (False, True))
 # `examples/introspect.rs` prints the capabilities that runtime detection reports and the kernels that it selects.
 INTROSPECT = ['--example', 'introspect', '--features', 'crc32,sha2,chacha20poly1305']
 
@@ -85,18 +88,16 @@ def prepare(target, archive):
             metadata['modes'][mode] = {'command': command,
                 'encoded_rustflags': env.get('CARGO_ENCODED_RUSTFLAGS')}
         metadata['stack_paint'] = {}
-        for configuration in ('native', 'portable'):
+        for portable, debug in STACK_CONFIGURATIONS:
+            configuration = painted.configuration_name(portable, debug)
             build_dir = ROOT / 'target/stack-paint' / configuration
-            command = ['cargo', 'build', '--locked', '--profile', 'release-symbols', '--manifest-path',
-                       str(STACK_PAINT / 'Cargo.toml'),
-                       '--target', target, '--target-dir', str(build_dir)]
-            if configuration == 'portable':
-                command += ['--features', 'portable-only']
+            command = painted.build_command(target, portable, debug, build_dir)
             subprocess.run(command, cwd=ROOT, env=env, check=True)
             destination = out / 'stack-paint' / configuration
             destination.mkdir(parents=True)
-            for name in STACK_BINARIES:
-                shutil.copy2(build_dir / target / 'release-symbols' / name, destination / name)
+            # The debug configurations measure only the worker; the edges come from the shipped build.
+            for name in STACK_BINARIES[1:] if debug else STACK_BINARIES:
+                shutil.copy2(painted.output_directory(build_dir, target, debug) / name, destination / name)
             metadata['stack_paint'][configuration] = {'command': command}
         build_dir = ROOT / 'target/introspect'
         command = ['cargo', 'build', '--locked', '--release', '--target', target, '--target-dir', str(build_dir),
@@ -164,8 +165,9 @@ def stack_paint(target, binaries, output):
     """
     script = ROOT / 'scripts/stack/painted.py'
     runs = [['edges', '--binary-dir', str(binaries / 'native')]]
-    runs += [['worker', '--binary-dir', str(binaries / configuration),
-              *(['--portable'] if configuration == 'portable' else [])] for configuration in ('native', 'portable')]
+    runs += [['worker', '--binary-dir', str(binaries / painted.configuration_name(portable, debug)),
+              *(['--portable'] if portable else []), *(['--debug'] if debug else [])]
+             for portable, debug in STACK_CONFIGURATIONS]
     for arguments in runs:
         subprocess.run([sys.executable, '-B', str(script), *arguments, '--target', target, '--output', str(output)],
                        cwd=ROOT, check=True)

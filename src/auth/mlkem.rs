@@ -33,6 +33,7 @@ use crate::{
   backend::{
     der::MalformedDer,
     pkix::{self, KeyError},
+    zeroed::{self, Zeroed},
   },
   secret::ZeroizingBytes,
   traits::{
@@ -345,6 +346,11 @@ macro_rules! define_mlkem_profile {
       ),
       checked
     );
+
+    // SAFETY: the pattern below names the one field, a byte array.
+    unsafe impl Zeroed for $decapsulation_key {}
+    const _: fn(&$decapsulation_key) = |$decapsulation_key(bytes)| zeroed::fields(bytes);
+
     define_mlkem_public_bytes!($ciphertext, $ciphertext_len, concat!($doc_name, " ciphertext bytes."));
     define_mlkem_secret_bytes!(
       $shared_secret,
@@ -496,6 +502,13 @@ macro_rules! define_mlkem_prepared_keys {
       key: $decapsulation_key,
       arithmetic: operations::PreparedDecapsulationArithmetic<$k>,
     }
+
+    // SAFETY: the pattern below names every field, and each is `Zeroed`.
+    unsafe impl Zeroed for $prepared_decapsulation_key {}
+    const _: fn(&$prepared_decapsulation_key) = |$prepared_decapsulation_key { key, arithmetic }| {
+      zeroed::fields(key);
+      zeroed::fields(arithmetic);
+    };
 
     impl $prepared_decapsulation_key {
       /// Length in bytes of the wrapped decapsulation key.
@@ -811,7 +824,7 @@ macro_rules! impl_mlkem_profile_ops {
         if bytes.len() != Self::LENGTH {
           return Err(MlKemError::InvalidDecapsulationKey);
         }
-        let mut key = Box::new_in(Self([0; Self::LENGTH]), alloc);
+        let mut key = zeroed::boxed_in::<Self, A>(alloc);
         key.0.copy_from_slice(bytes);
         operations::validate_decapsulation_key::<$dk_pke_bytes, $ek_bytes, $dk_bytes>(&key.0)?;
         Ok(key)
@@ -955,24 +968,13 @@ macro_rules! impl_mlkem_profile_ops {
       #[cfg(feature = "alloc")]
       #[must_use]
       pub fn prepare_in<A: Allocator>(&self, alloc: A) -> Box<$prepared_decapsulation_key, A> {
-        let mut prepared = Box::new_in($prepared_decapsulation_key::zeroed(), alloc);
+        let mut prepared = zeroed::boxed_in::<$prepared_decapsulation_key, A>(alloc);
         operations::prepare_decapsulation_key_into::<$k, $dk_pke_bytes, $ek_bytes, $dk_bytes>(
           self.as_bytes(),
           &mut prepared.arithmetic,
         );
         prepared.key.0.copy_from_slice(self.as_bytes());
         prepared
-      }
-    }
-
-    impl $prepared_decapsulation_key {
-      /// Zero-filled owner that an allocation is filled from; never returned.
-      #[cfg(feature = "alloc")]
-      const fn zeroed() -> Self {
-        Self {
-          key: $decapsulation_key([0; $dk_bytes]),
-          arithmetic: operations::PreparedDecapsulationArithmetic::zeroed(),
-        }
       }
     }
 
@@ -1016,7 +1018,7 @@ macro_rules! impl_mlkem_profile_ops {
         alloc: A,
       ) -> ($encapsulation_key, Box<$decapsulation_key, A>) {
         let mut encapsulation_key = [0u8; $ek_bytes];
-        let mut decapsulation_key = Box::new_in($decapsulation_key([0; $dk_bytes]), alloc);
+        let mut decapsulation_key = zeroed::boxed_in::<$decapsulation_key, A>(alloc);
         operations::keygen_into::<$k, $k_u8, $eta1_random_bytes, $dk_pke_bytes, $ek_bytes, $dk_bytes>(
           seed,
           &mut encapsulation_key,
@@ -1044,7 +1046,7 @@ macro_rules! impl_mlkem_profile_ops {
         let mut random = ZeroizingBytes::<{ Self::KEY_GENERATION_RANDOM_SIZE }>::zeroed();
         fill_random(random.as_mut_array())?;
         let mut encapsulation_key = [0u8; $ek_bytes];
-        let mut decapsulation_key = Box::new_in($decapsulation_key([0; $dk_bytes]), alloc);
+        let mut decapsulation_key = zeroed::boxed_in::<$decapsulation_key, A>(alloc);
         operations::keygen_into::<$k, $k_u8, $eta1_random_bytes, $dk_pke_bytes, $ek_bytes, $dk_bytes>(
           random.as_array(),
           &mut encapsulation_key,
@@ -1077,7 +1079,7 @@ macro_rules! impl_mlkem_profile_ops {
         let mut random = ZeroizingBytes::<{ Self::KEY_GENERATION_RANDOM_SIZE }>::zeroed();
         fill_random(random.as_mut_array())?;
         let mut encapsulation_key = [0u8; $ek_bytes];
-        let mut prepared = Box::new_in($prepared_decapsulation_key::zeroed(), alloc);
+        let mut prepared = zeroed::boxed_in::<$prepared_decapsulation_key, A>(alloc);
         let $prepared_decapsulation_key { key, arithmetic } = &mut *prepared;
         operations::keygen_prepared_into::<$k, $k_u8, $eta1_random_bytes, $dk_pke_bytes, $ek_bytes, $dk_bytes>(
           random.as_array(),

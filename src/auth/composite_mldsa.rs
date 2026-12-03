@@ -73,6 +73,7 @@ use core::ops::{Deref, DerefMut};
 use crate::backend::{
   der::MalformedDer,
   pkix::{self, KeyError},
+  zeroed,
 };
 use crate::hashes::crypto::Sha512;
 use crate::secret::ZeroizingBytes;
@@ -706,7 +707,7 @@ macro_rules! composite {
       /// [`Box::new_in`].
       #[cfg(feature = "alloc")]
       pub fn prepare_in<A: Allocator>(&self, alloc: A) -> Result<$prepared<Box<$storage, A>>, CompositeMlDsaError> {
-        $prepared::prepare(self, Box::new_in($storage::new(), alloc))
+        $prepared::prepare(self, $storage::boxed_in(alloc))
       }
 
       composite_signing_methods!($profile, $signature, $random_len);
@@ -749,15 +750,35 @@ macro_rules! composite {
     }
 
     impl $storage {
+      // As for the ML-DSA storage: one constant, never a field-wise temporary.
+      const ZERO: Self = Self {
+        ml_dsa: MlDsa65PreparedSecretKeyStorage::new(),
+        trad: Traditional::zeroed(),
+      };
+
       /// Empty storage; the size is fixed by the algorithm.
       #[must_use]
       pub const fn new() -> Self {
-        Self {
-          ml_dsa: MlDsa65PreparedSecretKeyStorage::new(),
-          trad: Traditional::zeroed(),
+        Self::ZERO
+      }
+
+      /// Empty storage in a box from `alloc`, without a by-value copy on the
+      /// stack. The allocator zeroes the ML-DSA-65 storage, which is `Zeroed`;
+      /// only the small traditional key is written.
+      #[cfg(feature = "alloc")]
+      fn boxed_in<A: Allocator>(alloc: A) -> Box<Self, A> {
+        let storage = zeroed::zeroed_block::<Self, A>(&alloc).as_ptr();
+        // SAFETY: `storage` is a fresh, zeroed block from `alloc` with `Self`'s layout. The pattern below names both
+        // fields: the zero bytes of `ml_dsa` are valid because it is `Zeroed`, and the write gives `trad` its value
+        // without reading or dropping the zero bytes. The box frees the block through `alloc` with the same layout.
+        unsafe {
+          (&raw mut (*storage).trad).write(Traditional::zeroed());
+          Box::from_raw_in(storage, alloc)
         }
       }
     }
+
+    const _: fn(&$storage) = |$storage { ml_dsa, trad: _ }| zeroed::fields(ml_dsa);
 
     impl Default for $storage {
       fn default() -> Self {

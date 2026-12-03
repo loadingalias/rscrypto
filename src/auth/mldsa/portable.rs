@@ -8,7 +8,10 @@ use super::{
   poly::{NttBlinding, Poly, power2_round},
   sampling,
 };
-use crate::secret::ZeroizingBytes;
+use crate::{
+  backend::zeroed::{self, Zeroed},
+  secret::ZeroizingBytes,
+};
 
 fn index_byte(index: usize) -> u8 {
   u8::try_from(index).expect("ML-DSA matrix dimensions are at most eight")
@@ -29,14 +32,18 @@ fn nonce(index: usize) -> u16 {
   u16::try_from(index).expect("bounded ML-DSA nonce fits two bytes")
 }
 
-fn vector<const LEN: usize>() -> [Poly; LEN] {
-  core::array::from_fn(|_| Poly::zero())
+const fn vector<const LEN: usize>() -> [Poly; LEN] {
+  [const { Poly::zero() }; LEN]
 }
 
 // Matrix coefficients depend only on the public rho seed. They need no secret
 // Drop owner. Expansion writes into caller-owned prepared storage to avoid a
 // matrix-sized temporary frame.
 pub(super) struct Matrix<const K: usize, const L: usize>([[[u32; 256]; L]; K]);
+
+// SAFETY: the pattern below names the one field, a coefficient array.
+unsafe impl<const K: usize, const L: usize> Zeroed for Matrix<K, L> {}
+const _: fn(&Matrix<1, 1>) = |Matrix(entries)| zeroed::fields(entries);
 
 impl<const K: usize, const L: usize> Matrix<K, L> {
   pub(super) const fn zero() -> Self {
@@ -334,13 +341,24 @@ pub(super) struct SigningState<const K: usize, const L: usize> {
   t0: [Poly; K],
 }
 
+// SAFETY: the pattern below names every field, and each is `Zeroed`.
+unsafe impl<const K: usize, const L: usize> Zeroed for SigningState<K, L> {}
+const _: fn(&SigningState<1, 1>) = |SigningState { s1, s2, t0 }| {
+  zeroed::fields(s1);
+  zeroed::fields(s2);
+  zeroed::fields(t0);
+};
+
 impl<const K: usize, const L: usize> SigningState<K, L> {
+  // As for `VerifyingState::ZERO`: one constant, never a field-wise temporary.
+  const ZERO: Self = Self {
+    s1: vector(),
+    s2: vector(),
+    t0: vector(),
+  };
+
   pub(super) const fn zero() -> Self {
-    Self {
-      s1: [const { Poly::zero() }; L],
-      s2: [const { Poly::zero() }; K],
-      t0: [const { Poly::zero() }; K],
-    }
+    Self::ZERO
   }
 
   /// Clear every transformed secret polynomial while the owner stays in place.
@@ -588,6 +606,14 @@ pub(super) struct VerifyingState<const K: usize, const L: usize> {
   matrix: Matrix<K, L>,
   t1: [[u32; 256]; K],
 }
+
+// SAFETY: the pattern below names every field, and each is `Zeroed`.
+unsafe impl<const K: usize, const L: usize> Zeroed for VerifyingState<K, L> {}
+const _: fn(&VerifyingState<1, 1>) = |VerifyingState { tr, matrix, t1 }| {
+  zeroed::fields(tr);
+  zeroed::fields(matrix);
+  zeroed::fields(t1);
+};
 
 impl<const K: usize, const L: usize> VerifyingState<K, L> {
   // Copying one zero constant lets LLVM write caller storage in place. The

@@ -337,6 +337,12 @@ impl Drop for SecretString {
 ))]
 pub(crate) struct ZeroizingBytes<const N: usize>([u8; N]);
 
+// SAFETY: the pattern below names the one field, a byte array.
+#[cfg(feature = "ml-dsa")]
+unsafe impl<const N: usize> crate::backend::zeroed::Zeroed for ZeroizingBytes<N> {}
+#[cfg(feature = "ml-dsa")]
+const _: fn(&ZeroizingBytes<1>) = |ZeroizingBytes(bytes)| crate::backend::zeroed::fields(bytes);
+
 #[cfg(any(
   feature = "aes-gcm",
   feature = "aes-gcm-siv",
