@@ -393,14 +393,32 @@ impl<const K: usize, const L: usize> SigningState<K, L> {
 }
 
 /// Reconstruct the public key and validate the redundant t0 and tr fields.
+///
+/// Row `i` of `t = A·s1 + s2` needs all of s1 but only `s2[i]` and `t0[i]`, so only s1 is held
+/// whole. The inverse transform is linear, so `s2[i]` joins after it, and `t0[i]` is compared
+/// as decoded: neither needs a transform.
 pub(super) fn validate_secret<const K: usize, const L: usize>(
   secret: &[u8],
   p: Parameters,
   public: &mut [u8],
 ) -> Result<(), MlDsaKeyError> {
   crate::traits::ct::with_data_independent_timing(|| {
-    let mut state = SigningState::<K, L>::zero();
-    if !state.decode(secret, p) {
+    let size = p.eta_bits.strict_mul(32);
+    let (s1_bytes, rest) = secret[128..].split_at(L.strict_mul(size));
+    let (s2_bytes, t0_bytes) = rest.split_at(K.strict_mul(size));
+    let blinding = NttBlinding::new(&secret[32..64]);
+    let mut s1 = vector::<L>();
+    let mut s2 = Poly::zero();
+    let mut valid = true;
+    for (poly, bytes) in s1.iter_mut().zip(s1_bytes.chunks_exact(size)) {
+      valid &= encoding::decode_noise(bytes, p, poly);
+      blinding.ntt(poly);
+    }
+    // Every noise coefficient is checked before the public matrix is sampled.
+    for bytes in s2_bytes.chunks_exact(size) {
+      valid &= encoding::decode_noise(bytes, p, &mut s2);
+    }
+    if !valid {
       return Err(MlDsaKeyError::InvalidSecretKey);
     }
     public[..32].copy_from_slice(&secret[..32]);
@@ -408,14 +426,15 @@ pub(super) fn validate_secret<const K: usize, const L: usize>(
     let mut row = Poly::zero();
     let mut low = Poly::zero();
     let mut high = Poly::zero();
-    for i in 0..K {
+    let rows = s2_bytes.chunks_exact(size).zip(t0_bytes.as_chunks::<416>().0);
+    for (i, (s2_row, t0_row)) in rows.enumerate() {
       // Matrix expansion fails only by exhausting its FIPS 204 sampling bound.
-      matrix_row_ntt(&secret[..32], i, &state.s1, &mut row).map_err(|_| MlDsaKeyError::RejectionLimit)?;
-      // Both terms are NTT-domain Montgomery residues; one inverse transform covers their sum.
-      row.add_assign(&state.s2[i]);
+      matrix_row_ntt(&secret[..32], i, &s1, &mut row).map_err(|_| MlDsaKeyError::RejectionLimit)?;
       row.inverse_ntt();
-      low.copy_from(&state.t0[i]);
-      low.inverse_ntt();
+      // The first pass accepted this polynomial; decoding it again keeps one s2 polynomial here.
+      difference |= u32::from(!encoding::decode_noise(s2_row, p, &mut s2));
+      row.add_assign(&s2);
+      encoding::unpack(t0_row, 13, 4096, &mut low);
       for ((&x, &expected_low), high) in row.0.iter().zip(&low.0).zip(&mut high.0) {
         let (h, l) = power2_round(x);
         *high = h;

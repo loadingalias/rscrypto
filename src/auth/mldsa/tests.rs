@@ -147,6 +147,56 @@ fn acvp_key_generation_all_parameter_sets() {
   assert_eq!(count, 75);
 }
 
+/// FIPS 204 binds rho, tr, s1, s2, and t0 of an expanded secret key to each other, so validation
+/// rejects a change to any of them. K is free.
+#[test]
+fn validation_rejects_each_changed_field() {
+  for p in [P44, P65, P87] {
+    let noise = p.eta_bits.strict_mul(32);
+    let s2 = 128usize.strict_add(p.l.strict_mul(noise));
+    let t0 = s2.strict_add(p.k.strict_mul(noise));
+    let length = t0.strict_add(p.k.strict_mul(416));
+    let mut public = vec![0; 32usize.strict_add(p.k.strict_mul(320))];
+    let mut secret = vec![0; length];
+    with_parameters!(p, keygen(&[7; 32], p, &mut public, &mut secret)).expect("key generation");
+    let mut recovered = vec![0; public.len()];
+    with_parameters!(p, validate_secret(&secret, p, &mut recovered)).expect("generated key");
+    assert!(recovered == public, "recovered public key");
+    // The first s2 coefficient set to another value in 0..=2η, and to 2η + 1.
+    let mask = u8::try_from((1u32 << p.eta_bits).strict_sub(1)).expect("noise mask fits a byte");
+    let first = secret[s2] & mask;
+    let mut cases = Vec::new();
+    for value in [
+      u8::from(first == 0),
+      u8::try_from(p.eta.strict_mul(2).strict_add(1)).expect("2η + 1 fits a byte"),
+    ] {
+      let mut changed = secret.clone();
+      changed[s2] = (secret[s2] & !mask) | value;
+      cases.push(changed);
+    }
+    // One bit of rho, tr, and the first and last bytes of s2 and t0.
+    for (index, bit) in [
+      (0, 1),
+      (64, 1),
+      (t0.strict_sub(1), 0x80),
+      (t0, 1),
+      (length.strict_sub(1), 0x80),
+    ] {
+      let mut changed = secret.clone();
+      changed[index] ^= bit;
+      cases.push(changed);
+    }
+    for (case, changed) in cases.iter().enumerate() {
+      assert_eq!(
+        with_parameters!(p, validate_secret(changed, p, &mut recovered)),
+        Err(MlDsaKeyError::InvalidSecretKey),
+        "k = {}, case {case}",
+        p.k
+      );
+    }
+  }
+}
+
 #[test]
 fn acvp_signature_generation_all_modes() {
   let prompt = vectors("sigGen-prompt");
