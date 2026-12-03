@@ -1,328 +1,241 @@
-//! Table-free 64-bit scalar AES fallback.
+//! Table-free, bitsliced AES on 64-bit words.
 //!
-//! This is a focused adaptation of the RustCrypto AES 0.8.4 64-bit fixslice
-//! backend, reduced to AES-128 and AES-256 encryption over four parallel blocks. The
-//! original code is MIT OR Apache-2.0 and derives from Alexandre Adomnicai's
-//! fixsliced AES implementation. It is the portable authority on every target, and the backend
-//! of every target without AES hardware. It uses only bitwise operations, with no table and no
-//! multiplication, and it evaluates the 64 S-boxes of four blocks at once.
+//! This is the portable authority on every target, and the backend of every target without AES
+//! hardware. Each call encrypts four blocks in the bitsliced [`State`] with the steps of the
+//! `aes_fixslice_round` module, so it uses no table, multiplication, or secret-dependent branch.
 //!
-//! The AES-128 inverse cipher here is rscrypto's own. It runs plain (not
-//! fixsliced) bitsliced rounds and builds InvSubBytes from the forward S-box
-//! circuit. [`inv_sub_bytes`] gives the proof.
+//! The cipher is fixsliced (Adomnicai and Peyrin, "Fixslicing AES-like Ciphers", TCHES 2021,
+//! <https://eprint.iacr.org/2020/1123>): no full round applies ShiftRows. Let `SR` be ShiftRows,
+//! `x[i]` the FIPS 197 state after round `i`, and `y[i] = SR^-i(x[i])`. SubBytes commutes with each
+//! byte permutation, so `y[i] = SR^-i(MixColumns(SR^i(SubBytes(y[i - 1])))) ^ SR^-i(K[i])`.
+//! [`mix_columns`] computes that twisted MixColumns for `i` mod 4, and the schedule stores
+//! `SR^-i(K[i])`. The last round is `x[Nr] = SR^Nr(SubBytes(y[Nr - 1])) ^ K[Nr]`, and `SR^Nr` is
+//! `SR^2` for 10 and 14 rounds.
 //!
-//! Reference: Adomnicai et al., "Fixslicing AES-like Ciphers",
-//! <https://eprint.iacr.org/2020/1123.pdf>.
+//! [`sub_bytes`] omits the SubBytes constant 0x63. MixColumns is linear, and it maps a state with
+//! 0x63 in each byte to itself, because 2 ^ 3 ^ 1 ^ 1 = 1. Each byte permutation also keeps that
+//! state. So the schedule adds the constant to round keys 1 to Nr.
+//!
+//! The AES-128 inverse cipher runs plain (not fixsliced) bitsliced rounds on the plain schedule,
+//! and builds InvSubBytes from the forward S-box circuit. [`inv_sub_bytes`] gives the proof.
 
 use super::{BLOCK_SIZE, KEY_SIZE, KEY_SIZE_128};
-
 use crate::aead::aes_fixslice_round::{
-  State, bitslice, define_mix_columns, delta_swap_1, inv_bitslice, mix_columns_0, ror, ror_distance, rotate_rows_2,
-  shift_rows_1, sub_bytes, sub_bytes_nots,
+  State, add_sbox_constant, mix_columns, pack, rotate, shift_rows, sub_bytes, unpack,
 };
 
-pub(super) struct FixsliceRoundKeys {
-  keys: [u64; 120],
+/// The key schedule round constants of FIPS 197 section 5.2.
+const ROUND_CONSTANTS: [u8; 10] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
+
+/// Column 0 of each row lane.
+const COLUMN_0: u64 = 0x000f_000f_000f_000f;
+
+/// The fixsliced encryption schedule of an AES key: 11 round keys for AES-128, 15 for AES-256.
+pub(super) struct RoundKeys<const N: usize> {
+  keys: [State; N],
+}
+
+/// The fixsliced AES-256 encryption schedule.
+pub(super) type FixsliceRoundKeys = RoundKeys<15>;
+
+/// The fixsliced AES-128 encryption schedule.
+pub(super) type Fixslice128RoundKeys = RoundKeys<11>;
+
+impl<const N: usize> RoundKeys<N> {
+  /// The storage that `expand` fills, for example inside a new allocation.
+  pub(super) const ZERO: Self = Self { keys: [[0; 8]; N] };
+
+  #[inline]
+  pub(super) fn zeroize(&mut self) {
+    crate::traits::ct::zeroize_words(self.keys.as_flattened_mut());
+  }
+
+  /// Writes the fixsliced schedule of `key` in place, so the schedule never moves by value.
+  fn expand_key(&mut self, key: &[u8]) {
+    expand_plain(&mut self.keys, key);
+    let last = N.strict_sub(1);
+    for (round, round_key) in self.keys.iter_mut().enumerate().skip(1) {
+      if round < last {
+        // `SR^-i` is `SR^(-i mod 4)`.
+        shift_rows(round_key, round.wrapping_neg());
+      }
+      add_sbox_constant(round_key);
+    }
+  }
 }
 
 impl FixsliceRoundKeys {
-  /// The storage that [`Self::expand`] fills, for example inside a new allocation.
-  pub(super) const ZERO: Self = Self { keys: [0; 120] };
-
-  /// Expand `key` into these round keys in place, as [`Fixslice128RoundKeys::expand`] does.
+  /// Expands `key` into these round keys in place.
   #[inline]
   pub(super) fn expand(&mut self, key: &[u8; KEY_SIZE]) {
-    aes256_key_schedule(key, &mut self.keys);
+    self.expand_key(key);
   }
-
-  #[inline]
-  pub(super) fn zeroize(&mut self) {
-    // SAFETY: `[u64; 120]` is contiguous and valid to view as bytes for its
-    // exact initialized size.
-    crate::traits::ct::zeroize(unsafe {
-      core::slice::from_raw_parts_mut(self.keys.as_mut_ptr().cast::<u8>(), self.keys.len().strict_mul(8))
-    });
-  }
-}
-
-/// Bitsliced AES-128 round keys (10 rounds → 11 round keys × 8 u64 per group).
-pub(super) struct Fixslice128RoundKeys {
-  keys: [u64; 88],
 }
 
 impl Fixslice128RoundKeys {
-  /// The storage that [`Self::expand`] fills, for example inside a new allocation.
-  pub(super) const ZERO: Self = Self { keys: [0; 88] };
-
-  /// Expand `key` into these round keys in place.
-  ///
-  /// The schedule never moves by value, so no frame below this call holds a copy of it.
+  /// Expands `key` into these round keys in place.
   #[inline]
   pub(super) fn expand(&mut self, key: &[u8; KEY_SIZE_128]) {
-    aes128_key_schedule(key, &mut self.keys);
-  }
-
-  #[inline]
-  pub(super) fn zeroize(&mut self) {
-    // SAFETY: `[u64; 88]` is contiguous and valid to view as bytes for its
-    // exact initialized size.
-    crate::traits::ct::zeroize(unsafe {
-      core::slice::from_raw_parts_mut(self.keys.as_mut_ptr().cast::<u8>(), self.keys.len().strict_mul(8))
-    });
+    self.expand_key(key);
   }
 }
 
-#[inline]
-pub(super) fn encrypt_block(rkeys: &FixsliceRoundKeys, block: &mut [u8; BLOCK_SIZE]) {
-  let mut blocks = [*block; 4];
-  encrypt_4blocks(rkeys, &mut blocks);
-  *block = blocks[0];
-}
-
-#[inline]
-pub(super) fn encrypt_4blocks(rkeys: &FixsliceRoundKeys, blocks: &mut [[u8; BLOCK_SIZE]; 4]) {
-  let mut state = State::default();
-  bitslice(&mut state, &blocks[0], &blocks[1], &blocks[2], &blocks[3]);
-
-  add_round_key(&mut state, &rkeys.keys[..8]);
-
-  let mut rk_off = 8usize;
-  loop {
-    sub_bytes(&mut state);
-    mix_columns_1(&mut state);
-    add_round_key(&mut state, &rkeys.keys[rk_off..rk_off.strict_add(8)]);
-    rk_off = rk_off.strict_add(8);
-
-    if rk_off == 112 {
-      break;
-    }
-
-    sub_bytes(&mut state);
-    mix_columns_2(&mut state);
-    add_round_key(&mut state, &rkeys.keys[rk_off..rk_off.strict_add(8)]);
-    rk_off = rk_off.strict_add(8);
-
-    sub_bytes(&mut state);
-    mix_columns_3(&mut state);
-    add_round_key(&mut state, &rkeys.keys[rk_off..rk_off.strict_add(8)]);
-    rk_off = rk_off.strict_add(8);
-
-    sub_bytes(&mut state);
-    mix_columns_0(&mut state);
-    add_round_key(&mut state, &rkeys.keys[rk_off..rk_off.strict_add(8)]);
-    rk_off = rk_off.strict_add(8);
-  }
-
-  shift_rows_2(&mut state);
-  sub_bytes(&mut state);
-  add_round_key(&mut state, &rkeys.keys[112..]);
-
-  *blocks = inv_bitslice(&state);
-}
-
-/// Encrypt each block of `blocks` in place, four in each bitsliced call.
-#[inline]
-pub(super) fn encrypt_blocks(rkeys: &FixsliceRoundKeys, blocks: &mut [[u8; BLOCK_SIZE]]) {
-  let (batches, tail) = blocks.as_chunks_mut::<4>();
-  for batch in batches {
-    encrypt_4blocks(rkeys, batch);
-  }
-  if !tail.is_empty() {
-    let mut last = [[0u8; BLOCK_SIZE]; 4];
-    last[..tail.len()].copy_from_slice(tail);
-    encrypt_4blocks(rkeys, &mut last);
-    tail.copy_from_slice(&last[..tail.len()]);
-    crate::traits::ct::zeroize(last.as_flattened_mut());
-  }
-}
-
-#[inline]
-pub(super) fn encrypt_block_128(rkeys: &Fixslice128RoundKeys, block: &mut [u8; BLOCK_SIZE]) {
-  let mut blocks = [*block; 4];
-  encrypt_4blocks_128(rkeys, &mut blocks);
-  *block = blocks[0];
-}
-
-#[inline]
-pub(super) fn encrypt_4blocks_128(rkeys: &Fixslice128RoundKeys, blocks: &mut [[u8; BLOCK_SIZE]; 4]) {
-  let mut state = State::default();
-  bitslice(&mut state, &blocks[0], &blocks[1], &blocks[2], &blocks[3]);
-
-  add_round_key(&mut state, &rkeys.keys[..8]);
-
-  let mut rk_off = 8usize;
-  loop {
-    sub_bytes(&mut state);
-    mix_columns_1(&mut state);
-    add_round_key(&mut state, &rkeys.keys[rk_off..rk_off.strict_add(8)]);
-    rk_off = rk_off.strict_add(8);
-
-    if rk_off == 80 {
-      break;
-    }
-
-    sub_bytes(&mut state);
-    mix_columns_2(&mut state);
-    add_round_key(&mut state, &rkeys.keys[rk_off..rk_off.strict_add(8)]);
-    rk_off = rk_off.strict_add(8);
-
-    sub_bytes(&mut state);
-    mix_columns_3(&mut state);
-    add_round_key(&mut state, &rkeys.keys[rk_off..rk_off.strict_add(8)]);
-    rk_off = rk_off.strict_add(8);
-
-    sub_bytes(&mut state);
-    mix_columns_0(&mut state);
-    add_round_key(&mut state, &rkeys.keys[rk_off..rk_off.strict_add(8)]);
-    rk_off = rk_off.strict_add(8);
-  }
-
-  shift_rows_2(&mut state);
-  sub_bytes(&mut state);
-  add_round_key(&mut state, &rkeys.keys[80..]);
-
-  *blocks = inv_bitslice(&state);
-}
-
-/// Encrypt each block of `blocks` in place, four in each bitsliced call.
-#[inline]
-pub(super) fn encrypt_blocks_128(rkeys: &Fixslice128RoundKeys, blocks: &mut [[u8; BLOCK_SIZE]]) {
-  let (batches, tail) = blocks.as_chunks_mut::<4>();
-  for batch in batches {
-    encrypt_4blocks_128(rkeys, batch);
-  }
-  if !tail.is_empty() {
-    let mut last = [[0u8; BLOCK_SIZE]; 4];
-    last[..tail.len()].copy_from_slice(tail);
-    encrypt_4blocks_128(rkeys, &mut last);
-    tail.copy_from_slice(&last[..tail.len()]);
-    crate::traits::ct::zeroize(last.as_flattened_mut());
-  }
-}
-
-fn aes128_key_schedule(key: &[u8; KEY_SIZE_128], rkeys: &mut [u64; 88]) {
-  aes128_plain_key_schedule(key, rkeys);
-
-  // Fold the cumulative ShiftRows rotation into the keys for rounds whose
-  // mix_columns variant in the encrypt loop is non-zero. Pattern mirrors
-  // [`aes256_key_schedule`] adapted to AES-128's 10-round count.
-  let mut i = 8usize;
-  while i < 72 {
-    inv_shift_rows_1(&mut rkeys[i..i.strict_add(8)]);
-    inv_shift_rows_2(&mut rkeys[i.strict_add(8)..i.strict_add(16)]);
-    inv_shift_rows_3(&mut rkeys[i.strict_add(16)..i.strict_add(24)]);
-    i = i.strict_add(32);
-  }
-  inv_shift_rows_1(&mut rkeys[72..80]);
-
-  // Account for the NOTs absorbed by sub_bytes during the schedule above.
-  i = 1;
-  while i < 11 {
-    sub_bytes_nots(&mut rkeys[i.strict_mul(8)..i.strict_mul(8).strict_add(8)]);
-    i = i.strict_add(1);
-  }
-}
-
-/// Write the eleven AES-128 round keys to `rkeys`, each bitsliced in the plain (not fixsliced) layout.
+/// Writes the round keys of FIPS 197 section 5.2 to `keys`, each bitsliced into all four lanes.
 ///
-/// Each word is written before it is read, so the previous contents of `rkeys` do not matter.
-fn aes128_plain_key_schedule(key: &[u8; KEY_SIZE_128], rkeys: &mut [u64; 88]) {
-  bitslice(&mut rkeys[..8], key, key, key, key);
+/// `key` has 16 or 32 bytes, so it gives the first `p = 1` or `p = 2` round keys. Each later round
+/// key `K[j]` is `K[j - p]` with a prefix XOR over its columns, after SubWord of the last column of
+/// `K[j - 1]` is added to column 0. When `p` divides `j`, RotWord and a round constant also apply.
+/// Each round key is built in its own slot, and each word is written before it is read, so the
+/// previous contents of `keys` do not matter.
+fn expand_plain<const N: usize>(keys: &mut [State; N], key: &[u8]) {
+  let (chunks, _) = key.as_chunks::<BLOCK_SIZE>();
+  for (round_key, chunk) in keys.iter_mut().zip(chunks) {
+    *round_key = pack([chunk; 4]);
+  }
 
-  let mut rk_off = 0usize;
-  let mut rcon = 0usize;
-  while rcon < 10 {
-    memshift32(rkeys, rk_off);
-    rk_off = rk_off.strict_add(8);
-
-    sub_bytes(&mut rkeys[rk_off..rk_off.strict_add(8)]);
-    sub_bytes_nots(&mut rkeys[rk_off..rk_off.strict_add(8)]);
-
-    if rcon < 8 {
-      add_round_constant_bit(&mut rkeys[rk_off..rk_off.strict_add(8)], rcon);
-    } else if rcon == 8 {
-      // RCON byte for round 9 is 0x1b = bits 0, 1, 3, 4.
-      add_round_constant_bit(&mut rkeys[rk_off..rk_off.strict_add(8)], 0);
-      add_round_constant_bit(&mut rkeys[rk_off..rk_off.strict_add(8)], 1);
-      add_round_constant_bit(&mut rkeys[rk_off..rk_off.strict_add(8)], 3);
-      add_round_constant_bit(&mut rkeys[rk_off..rk_off.strict_add(8)], 4);
+  let period = chunks.len();
+  for j in period..N {
+    let (previous, rest) = keys.split_at_mut(j);
+    let next = &mut rest[0];
+    *next = previous[j.strict_sub(1)];
+    sub_bytes(next);
+    add_sbox_constant(next);
+    let rotated = j.strict_rem(period) == 0;
+    let constant = if rotated {
+      ROUND_CONSTANTS[j.strict_div(period).strict_sub(1)]
     } else {
-      // RCON byte for round 10 is 0x36 = bits 1, 2, 4, 5.
-      add_round_constant_bit(&mut rkeys[rk_off..rk_off.strict_add(8)], 1);
-      add_round_constant_bit(&mut rkeys[rk_off..rk_off.strict_add(8)], 2);
-      add_round_constant_bit(&mut rkeys[rk_off..rk_off.strict_add(8)], 4);
-      add_round_constant_bit(&mut rkeys[rk_off..rk_off.strict_add(8)], 5);
+      0
+    };
+    for (bit, (plane, base)) in next.iter_mut().zip(&previous[j.strict_sub(period)]).enumerate() {
+      // Column 3 moves to column 0, one row up when RotWord applies. The round constant goes to
+      // row 0, column 0 of each lane.
+      let moved = if rotated {
+        rotate::<1, 3>(*plane)
+      } else {
+        rotate::<0, 3>(*plane)
+      };
+      let constant_bit = if (constant >> bit) & 1 == 1 { 0xf } else { 0 };
+      let x = base ^ (moved & COLUMN_0) ^ constant_bit;
+      // Column `c` of each row becomes the XOR of columns 0 to `c`.
+      let x = x ^ ((x << 4) & 0xfff0_fff0_fff0_fff0);
+      *plane = x ^ ((x << 8) & 0xff00_ff00_ff00_ff00);
     }
+  }
+}
 
-    xor_columns(rkeys, rk_off, 8, ror_distance(1, 3));
-    rcon = rcon.strict_add(1);
+#[inline(always)]
+fn add_round_key(state: &mut State, round_key: &State) {
+  for (word, key) in state.iter_mut().zip(round_key) {
+    *word ^= key;
+  }
+}
+
+/// One fixsliced round: SubBytes, MixColumns with the twist of the round, and AddRoundKey.
+#[inline(always)]
+fn round<const TWIST: u32>(state: &mut State, round_key: &State) {
+  sub_bytes(state);
+  mix_columns::<TWIST>(state);
+  add_round_key(state, round_key);
+}
+
+/// Encrypts four blocks with the fixsliced cipher of the module documentation.
+#[inline]
+fn encrypt4<const N: usize>(keys: &RoundKeys<N>, blocks: [&[u8; BLOCK_SIZE]; 4]) -> [[u8; BLOCK_SIZE]; 4] {
+  const { assert!(N == 11 || N == 15) };
+  let keys = &keys.keys;
+  let mut state = pack(blocks);
+  add_round_key(&mut state, &keys[0]);
+  // The twists of rounds 1 to Nr - 2 repeat with period 4, and round Nr - 1 has twist 1.
+  let (groups, _) = keys[1..N.strict_sub(2)].as_chunks::<4>();
+  for [key_1, key_2, key_3, key_0] in groups {
+    round::<1>(&mut state, key_1);
+    round::<2>(&mut state, key_2);
+    round::<3>(&mut state, key_3);
+    round::<0>(&mut state, key_0);
+  }
+  round::<1>(&mut state, &keys[N.strict_sub(2)]);
+  sub_bytes(&mut state);
+  shift_rows(&mut state, 2);
+  add_round_key(&mut state, &keys[N.strict_sub(1)]);
+  unpack(&state)
+}
+
+#[inline]
+pub(super) fn encrypt_block<const N: usize>(keys: &RoundKeys<N>, block: &mut [u8; BLOCK_SIZE]) {
+  let [ciphertext, ..] = encrypt4(keys, [&*block; 4]);
+  *block = ciphertext;
+}
+
+/// Encrypt each block of `blocks` in place, four in each bitsliced call.
+#[inline]
+pub(super) fn encrypt_blocks<const N: usize>(keys: &RoundKeys<N>, blocks: &mut [[u8; BLOCK_SIZE]]) {
+  let (batches, tail) = blocks.as_chunks_mut::<4>();
+  for batch in batches {
+    *batch = encrypt4(keys, batch.each_ref());
+  }
+  if let Some(last) = tail.last() {
+    // The lanes after the tail repeat its last block.
+    let mut output = encrypt4(keys, core::array::from_fn(|lane| tail.get(lane).unwrap_or(last)));
+    for (block, ciphertext) in tail.iter_mut().zip(&output) {
+      *block = *ciphertext;
+    }
+    crate::traits::ct::zeroize(output.as_flattened_mut());
   }
 }
 
 /// Bitsliced AES-128 decryption round keys: the plain schedule, used in reverse order.
 #[cfg(feature = "aes-gcm")]
 pub(super) struct Fixslice128InvRoundKeys {
-  keys: [u64; 88],
+  keys: [State; 11],
 }
 
 #[cfg(feature = "aes-gcm")]
 impl Fixslice128InvRoundKeys {
   /// The storage that [`Self::expand`] fills, for example inside a new allocation.
-  pub(super) const ZERO: Self = Self { keys: [0; 88] };
+  pub(super) const ZERO: Self = Self { keys: [[0; 8]; 11] };
 
   /// Expand `key` into these round keys in place, as [`Fixslice128RoundKeys::expand`] does.
   #[inline]
   pub(super) fn expand(&mut self, key: &[u8; KEY_SIZE_128]) {
-    aes128_plain_key_schedule(key, &mut self.keys);
+    expand_plain(&mut self.keys, key);
   }
 
   #[inline]
   pub(super) fn zeroize(&mut self) {
-    // SAFETY: `[u64; 88]` is contiguous and valid to view as bytes for its
-    // exact initialized size.
-    crate::traits::ct::zeroize(unsafe {
-      core::slice::from_raw_parts_mut(self.keys.as_mut_ptr().cast::<u8>(), self.keys.len().strict_mul(8))
-    });
+    crate::traits::ct::zeroize_words(self.keys.as_flattened_mut());
   }
 }
 
 /// Decrypt one block with the AES-128 inverse cipher (FIPS 197 section 5.3).
-#[cfg(feature = "aes-gcm")]
-#[inline]
-pub(super) fn decrypt_block_128(rkeys: &Fixslice128InvRoundKeys, block: &mut [u8; BLOCK_SIZE]) {
-  let mut blocks = [*block; 4];
-  decrypt_4blocks_128(rkeys, &mut blocks);
-  *block = blocks[0];
-  crate::traits::ct::zeroize(blocks.as_flattened_mut());
-}
-
-/// Decrypt four blocks with the AES-128 inverse cipher (FIPS 197 section 5.3).
 ///
 /// Each round is InvShiftRows, InvSubBytes, AddRoundKey, then InvMixColumns, on the plain
-/// bitsliced layout in which `shift_rows_1` and `mix_columns_0` are the standard ShiftRows and
-/// MixColumns. The last round omits InvMixColumns.
+/// bitsliced layout. The last round omits InvMixColumns.
 #[cfg(feature = "aes-gcm")]
 #[inline]
-pub(super) fn decrypt_4blocks_128(rkeys: &Fixslice128InvRoundKeys, blocks: &mut [[u8; BLOCK_SIZE]; 4]) {
-  let mut state = State::default();
-  bitslice(&mut state, &blocks[0], &blocks[1], &blocks[2], &blocks[3]);
-
-  let mut rk_off = 80usize;
-  add_round_key(&mut state, &rkeys.keys[rk_off..]);
-  loop {
-    // `shift_rows_3` rotates each row three times as far as ShiftRows, which is InvShiftRows.
-    shift_rows_3(&mut state);
-    inv_sub_bytes(&mut state);
-    rk_off = rk_off.strict_sub(8);
-    add_round_key(&mut state, &rkeys.keys[rk_off..rk_off.strict_add(8)]);
-    if rk_off == 0 {
-      break;
-    }
+pub(super) fn decrypt_block_128(keys: &Fixslice128InvRoundKeys, block: &mut [u8; BLOCK_SIZE]) {
+  let [key_0, middle @ .., key_10] = &keys.keys;
+  let mut state = pack([&*block; 4]);
+  add_round_key(&mut state, key_10);
+  for round_key in middle.iter().rev() {
+    inv_round(&mut state, round_key);
     inv_mix_columns(&mut state);
   }
+  inv_round(&mut state, key_0);
 
-  *blocks = inv_bitslice(&state);
+  let mut blocks = unpack(&state);
+  *block = blocks[0];
+  crate::traits::ct::zeroize(blocks.as_flattened_mut());
   crate::traits::ct::zeroize_words(&mut state);
+}
+
+/// InvShiftRows, InvSubBytes, and AddRoundKey.
+#[cfg(feature = "aes-gcm")]
+#[inline(always)]
+fn inv_round(state: &mut State, round_key: &State) {
+  // Three ShiftRows rotate each row three times as far, which is InvShiftRows.
+  shift_rows(state, 3);
+  inv_sub_bytes(state);
+  add_round_key(state, round_key);
 }
 
 /// Bitsliced AES InvSubBytes, built from the forward S-box circuit.
@@ -346,8 +259,8 @@ pub(super) fn decrypt_4blocks_128(rkeys: &Fixslice128InvRoundKeys, blocks: &mut 
 #[inline]
 pub(super) fn inv_sub_bytes(state: &mut State) {
   inv_affine_linear(state);
-  state[0] ^= 0xffffffffffffffff;
-  state[2] ^= 0xffffffffffffffff;
+  state[0] = !state[0];
+  state[2] = !state[2];
   sub_bytes(state);
   inv_affine_linear(state);
 }
@@ -358,11 +271,7 @@ pub(super) fn inv_sub_bytes(state: &mut State) {
 #[inline(always)]
 fn inv_affine_linear(state: &mut State) {
   let s = *state;
-  let mut i = 0usize;
-  while i < 8 {
-    state[i] = s[i.strict_add(7) & 7] ^ s[i.strict_add(5) & 7] ^ s[i.strict_add(2) & 7];
-    i = i.strict_add(1);
-  }
+  *state = core::array::from_fn(|i| s[i.strict_add(7) & 7] ^ s[i.strict_add(5) & 7] ^ s[i.strict_add(2) & 7]);
 }
 
 /// AES InvMixColumns as three MixColumns.
@@ -374,159 +283,7 @@ fn inv_affine_linear(state: &mut State) {
 #[cfg(feature = "aes-gcm")]
 #[inline]
 fn inv_mix_columns(state: &mut State) {
-  mix_columns_0(state);
-  mix_columns_0(state);
-  mix_columns_0(state);
-}
-
-/// Write the fifteen fixsliced AES-256 round keys to `rkeys`.
-///
-/// Each word is written before it is read, so the previous contents of `rkeys` do not matter.
-fn aes256_key_schedule(key: &[u8; KEY_SIZE], rkeys: &mut [u64; 120]) {
-  bitslice(&mut rkeys[..8], &key[..16], &key[..16], &key[..16], &key[..16]);
-  bitslice(&mut rkeys[8..16], &key[16..], &key[16..], &key[16..], &key[16..]);
-
-  let mut rk_off = 8usize;
-  let mut rcon = 0usize;
-  loop {
-    memshift32(rkeys, rk_off);
-    rk_off = rk_off.strict_add(8);
-
-    sub_bytes(&mut rkeys[rk_off..rk_off.strict_add(8)]);
-    sub_bytes_nots(&mut rkeys[rk_off..rk_off.strict_add(8)]);
-
-    add_round_constant_bit(&mut rkeys[rk_off..rk_off.strict_add(8)], rcon);
-    xor_columns(rkeys, rk_off, 16, ror_distance(1, 3));
-    rcon = rcon.strict_add(1);
-
-    if rcon == 7 {
-      break;
-    }
-
-    memshift32(rkeys, rk_off);
-    rk_off = rk_off.strict_add(8);
-
-    sub_bytes(&mut rkeys[rk_off..rk_off.strict_add(8)]);
-    sub_bytes_nots(&mut rkeys[rk_off..rk_off.strict_add(8)]);
-
-    xor_columns(rkeys, rk_off, 16, ror_distance(0, 3));
-  }
-
-  let mut i = 8usize;
-  while i < 104 {
-    inv_shift_rows_1(&mut rkeys[i..i.strict_add(8)]);
-    inv_shift_rows_2(&mut rkeys[i.strict_add(8)..i.strict_add(16)]);
-    inv_shift_rows_3(&mut rkeys[i.strict_add(16)..i.strict_add(24)]);
-    i = i.strict_add(32);
-  }
-  inv_shift_rows_1(&mut rkeys[104..112]);
-
-  i = 1;
-  while i < 15 {
-    sub_bytes_nots(&mut rkeys[i.strict_mul(8)..i.strict_mul(8).strict_add(8)]);
-    i = i.strict_add(1);
-  }
-}
-
-define_mix_columns!(mix_columns_1, rotate_rows_and_columns_1_1, rotate_rows_and_columns_2_2);
-define_mix_columns!(mix_columns_2, rotate_rows_and_columns_1_2, rotate_rows_2);
-define_mix_columns!(mix_columns_3, rotate_rows_and_columns_1_3, rotate_rows_and_columns_2_2);
-
-#[inline]
-fn shift_rows_2(state: &mut [u64]) {
-  debug_assert_eq!(state.len(), 8);
-  for x in state {
-    delta_swap_1(x, 8, 0x00ff000000ff0000);
-  }
-}
-
-#[inline]
-fn shift_rows_3(state: &mut [u64]) {
-  debug_assert_eq!(state.len(), 8);
-  for x in state {
-    delta_swap_1(x, 8, 0x000f00ff00f00000);
-    delta_swap_1(x, 4, 0x0f0f00000f0f0000);
-  }
-}
-
-#[inline(always)]
-fn inv_shift_rows_1(state: &mut [u64]) {
-  shift_rows_3(state);
-}
-
-#[inline(always)]
-fn inv_shift_rows_2(state: &mut [u64]) {
-  shift_rows_2(state);
-}
-
-#[inline(always)]
-fn inv_shift_rows_3(state: &mut [u64]) {
-  shift_rows_1(state);
-}
-
-fn xor_columns(rkeys: &mut [u64], offset: usize, idx_xor: usize, idx_ror: u32) {
-  let mut i = 0usize;
-  while i < 8 {
-    let off_i = offset.strict_add(i);
-    let rk = rkeys[off_i.strict_sub(idx_xor)] ^ (0x000f000f000f000f & ror(rkeys[off_i], idx_ror));
-    rkeys[off_i] =
-      rk ^ (0xfff0fff0fff0fff0 & (rk << 4)) ^ (0xff00ff00ff00ff00 & (rk << 8)) ^ (0xf000f000f000f000 & (rk << 12));
-    i = i.strict_add(1);
-  }
-}
-
-fn memshift32(buffer: &mut [u64], src_offset: usize) {
-  debug_assert_eq!(src_offset % 8, 0);
-
-  let dst_offset = src_offset.strict_add(8);
-  debug_assert!(dst_offset.strict_add(8) <= buffer.len());
-
-  let mut i = 8usize;
-  while i > 0 {
-    i = i.strict_sub(1);
-    buffer[dst_offset.strict_add(i)] = buffer[src_offset.strict_add(i)];
-  }
-}
-
-#[inline]
-fn add_round_key(state: &mut State, rkey: &[u64]) {
-  debug_assert_eq!(rkey.len(), 8);
-  let mut i = 0usize;
-  while i < 8 {
-    state[i] ^= rkey[i];
-    i = i.strict_add(1);
-  }
-}
-
-#[inline(always)]
-fn add_round_constant_bit(state: &mut [u64], bit: usize) {
-  state[bit] ^= 0x00000000f0000000;
-}
-
-#[inline(always)]
-#[rustfmt::skip]
-fn rotate_rows_and_columns_1_1(x: u64) -> u64 {
-  (ror(x, ror_distance(1, 1)) & 0x0fff0fff0fff0fff) |
-  (ror(x, ror_distance(0, 1)) & 0xf000f000f000f000)
-}
-
-#[inline(always)]
-#[rustfmt::skip]
-fn rotate_rows_and_columns_1_2(x: u64) -> u64 {
-  (ror(x, ror_distance(1, 2)) & 0x00ff00ff00ff00ff) |
-  (ror(x, ror_distance(0, 2)) & 0xff00ff00ff00ff00)
-}
-
-#[inline(always)]
-#[rustfmt::skip]
-fn rotate_rows_and_columns_1_3(x: u64) -> u64 {
-  (ror(x, ror_distance(1, 3)) & 0x000f000f000f000f) |
-  (ror(x, ror_distance(0, 3)) & 0xfff0fff0fff0fff0)
-}
-
-#[inline(always)]
-#[rustfmt::skip]
-fn rotate_rows_and_columns_2_2(x: u64) -> u64 {
-  (ror(x, ror_distance(2, 2)) & 0x00ff00ff00ff00ff) |
-  (ror(x, ror_distance(1, 2)) & 0xff00ff00ff00ff00)
+  mix_columns::<0>(state);
+  mix_columns::<0>(state);
+  mix_columns::<0>(state);
 }

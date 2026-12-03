@@ -258,378 +258,53 @@ fn selected_compress() -> CompressFn {
   ACTIVE_COMPRESS.get_or_init(|| compress_portable)
 }
 
-// The four-round portable schedule follows the optimizer-legible structure in
-// RustCrypto `sha1` 0.11.0 (MIT OR Apache-2.0), adapted to rscrypto's checked
-// arithmetic and single-block private capability boundary.
-
+/// The SHA-1 constants of FIPS 180-4 section 4.2.1, one for each group of 20 rounds.
 const ROUND_CONSTANTS: [u32; 4] = [0x5a82_7999, 0x6ed9_eba1, 0x8f1b_bcdc, 0xca62_c1d6];
 
-#[inline(always)]
-fn add4(left: [u32; 4], right: [u32; 4]) -> [u32; 4] {
-  [
-    left[0].wrapping_add(right[0]),
-    left[1].wrapping_add(right[1]),
-    left[2].wrapping_add(right[2]),
-    left[3].wrapping_add(right[3]),
-  ]
-}
-
-#[inline(always)]
-fn xor4(left: [u32; 4], right: [u32; 4]) -> [u32; 4] {
-  [
-    left[0] ^ right[0],
-    left[1] ^ right[1],
-    left[2] ^ right[2],
-    left[3] ^ right[3],
-  ]
-}
-
-#[inline(always)]
-fn first_add(e: u32, words: [u32; 4]) -> [u32; 4] {
-  let [first, second, third, fourth] = words;
-  [e.wrapping_add(first), second, third, fourth]
-}
-
-#[inline(always)]
-fn schedule_first(left: [u32; 4], right: [u32; 4]) -> [u32; 4] {
-  let [_, _, left_two, left_three] = left;
-  let [right_zero, right_one, _, _] = right;
-  [
-    left[0] ^ left_two,
-    left[1] ^ left_three,
-    left[2] ^ right_zero,
-    left[3] ^ right_one,
-  ]
-}
-
-#[inline(always)]
-fn schedule_second(left: [u32; 4], right: [u32; 4]) -> [u32; 4] {
-  let [left_zero, left_one, left_two, left_three] = left;
-  let [_, right_one, right_two, right_three] = right;
-
-  let word_16 = (left_zero ^ right_one).rotate_left(1);
-  let word_17 = (left_one ^ right_two).rotate_left(1);
-  let word_18 = (left_two ^ right_three).rotate_left(1);
-  let word_19 = (left_three ^ word_16).rotate_left(1);
-  [word_16, word_17, word_18, word_19]
-}
-
-#[inline(always)]
-fn first_half(state: [u32; 4], message: [u32; 4]) -> [u32; 4] {
-  first_add(state[0].rotate_left(30), message)
-}
-
-#[inline(always)]
-fn rounds_choose(state: [u32; 4], message: [u32; 4]) -> [u32; 4] {
-  let [mut a, mut b, mut c, mut d] = state;
-  let [first, second, third, fourth] = message;
-
-  let mut e = a.rotate_left(5).wrapping_add(d ^ (b & (c ^ d))).wrapping_add(first);
-  b = b.rotate_left(30);
-  d = e
-    .rotate_left(5)
-    .wrapping_add(c ^ (a & (b ^ c)))
-    .wrapping_add(second)
-    .wrapping_add(d);
-  a = a.rotate_left(30);
-  c = d
-    .rotate_left(5)
-    .wrapping_add(b ^ (e & (a ^ b)))
-    .wrapping_add(third)
-    .wrapping_add(c);
-  e = e.rotate_left(30);
-  b = c
-    .rotate_left(5)
-    .wrapping_add(a ^ (d & (e ^ a)))
-    .wrapping_add(fourth)
-    .wrapping_add(b);
-  d = d.rotate_left(30);
-
-  [b, c, d, e]
-}
-
-#[inline(always)]
-fn rounds_parity(state: [u32; 4], message: [u32; 4]) -> [u32; 4] {
-  let [mut a, mut b, mut c, mut d] = state;
-  let [first, second, third, fourth] = message;
-
-  let mut e = a.rotate_left(5).wrapping_add(b ^ c ^ d).wrapping_add(first);
-  b = b.rotate_left(30);
-  d = e
-    .rotate_left(5)
-    .wrapping_add(a ^ b ^ c)
-    .wrapping_add(second)
-    .wrapping_add(d);
-  a = a.rotate_left(30);
-  c = d
-    .rotate_left(5)
-    .wrapping_add(e ^ a ^ b)
-    .wrapping_add(third)
-    .wrapping_add(c);
-  e = e.rotate_left(30);
-  b = c
-    .rotate_left(5)
-    .wrapping_add(d ^ e ^ a)
-    .wrapping_add(fourth)
-    .wrapping_add(b);
-  d = d.rotate_left(30);
-
-  [b, c, d, e]
-}
-
-#[inline(always)]
-fn rounds_majority(state: [u32; 4], message: [u32; 4]) -> [u32; 4] {
-  let [mut a, mut b, mut c, mut d] = state;
-  let [first, second, third, fourth] = message;
-
-  let mut e = a
-    .rotate_left(5)
-    .wrapping_add((b & c) ^ (b & d) ^ (c & d))
-    .wrapping_add(first);
-  b = b.rotate_left(30);
-  d = e
-    .rotate_left(5)
-    .wrapping_add((a & b) ^ (a & c) ^ (b & c))
-    .wrapping_add(second)
-    .wrapping_add(d);
-  a = a.rotate_left(30);
-  c = d
-    .rotate_left(5)
-    .wrapping_add((e & a) ^ (e & b) ^ (a & b))
-    .wrapping_add(third)
-    .wrapping_add(c);
-  e = e.rotate_left(30);
-  b = c
-    .rotate_left(5)
-    .wrapping_add((d & e) ^ (d & a) ^ (e & a))
-    .wrapping_add(fourth)
-    .wrapping_add(b);
-  d = d.rotate_left(30);
-
-  [b, c, d, e]
-}
-
-#[inline(always)]
-fn digest_rounds(state: [u32; 4], work: [u32; 4], phase: usize) -> [u32; 4] {
-  let constant = [ROUND_CONSTANTS[phase]; 4];
-  let work = add4(work, constant);
-  match phase {
-    0 => rounds_choose(state, work),
-    2 => rounds_majority(state, work),
-    // The constant-table lookup above rejects phases outside 0..4. Both
-    // remaining valid phases use SHA-1's parity function.
-    _ => rounds_parity(state, work),
-  }
-}
-
-macro_rules! rounds4 {
-  ($left:ident, $right:ident, $words:expr, $phase:expr) => {
-    digest_rounds($left, first_half($right, $words), $phase)
-  };
-}
-
-macro_rules! expand_schedule {
-  ($first:expr, $second:expr, $third:expr, $fourth:expr) => {
-    schedule_second(xor4(schedule_first($first, $second), $third), $fourth)
-  };
-}
-
-macro_rules! schedule_rounds4 {
-  ($left:ident, $right:ident, $first:expr, $second:expr, $third:expr, $fourth:expr, $next:expr, $phase:expr) => {
-    $next = expand_schedule!($first, $second, $third, $fourth);
-    $right = rounds4!($left, $right, $next, $phase);
-  };
-}
-
-#[inline(always)]
+/// Compresses one block with the 16-word message schedule of FIPS 180-4 section 6.1.3.
 fn compress_portable(state: &mut [u32; 5], block: &[u8; BLOCK_LEN]) {
-  let mut words = [[0u32; 4]; 4];
-  for (word_group, bytes) in words.iter_mut().zip(block.as_chunks::<16>().0) {
-    for (word, chunk) in word_group.iter_mut().zip(bytes.as_chunks::<4>().0) {
-      *word = u32::from_be_bytes(*chunk);
-    }
+  let mut schedule = [0u32; 16];
+  for (word, bytes) in schedule.iter_mut().zip(block.as_chunks::<4>().0) {
+    *word = u32::from_be_bytes(*bytes);
   }
 
-  let [mut words_zero, mut words_one, mut words_two, mut words_three] = words;
-  let mut words_four;
-  let mut state_zero = [state[0], state[1], state[2], state[3]];
-  let mut state_one = first_add(state[4], words_zero);
+  // The functions of FIPS 180-4 section 4.1.1. `d ^ (b & (c ^ d))` equals Ch, and
+  // `(b & c) | (d & (b | c))` equals Maj, each with one operation fewer.
+  let mut working = *state;
+  rounds(&mut working, &mut schedule, 0, |b, c, d| d ^ (b & (c ^ d)));
+  rounds(&mut working, &mut schedule, 1, |b, c, d| b ^ c ^ d);
+  rounds(&mut working, &mut schedule, 2, |b, c, d| (b & c) | (d & (b | c)));
+  rounds(&mut working, &mut schedule, 3, |b, c, d| b ^ c ^ d);
 
-  state_one = digest_rounds(state_zero, state_one, 0);
-  state_zero = rounds4!(state_one, state_zero, words_one, 0);
-  state_one = rounds4!(state_zero, state_one, words_two, 0);
-  state_zero = rounds4!(state_one, state_zero, words_three, 0);
-  schedule_rounds4!(
-    state_zero,
-    state_one,
-    words_zero,
-    words_one,
-    words_two,
-    words_three,
-    words_four,
-    0
-  );
+  for (word, value) in state.iter_mut().zip(working) {
+    *word = word.wrapping_add(value);
+  }
+}
 
-  schedule_rounds4!(
-    state_one,
-    state_zero,
-    words_one,
-    words_two,
-    words_three,
-    words_four,
-    words_zero,
-    1
-  );
-  schedule_rounds4!(
-    state_zero,
-    state_one,
-    words_two,
-    words_three,
-    words_four,
-    words_zero,
-    words_one,
-    1
-  );
-  schedule_rounds4!(
-    state_one,
-    state_zero,
-    words_three,
-    words_four,
-    words_zero,
-    words_one,
-    words_two,
-    1
-  );
-  schedule_rounds4!(
-    state_zero,
-    state_one,
-    words_four,
-    words_zero,
-    words_one,
-    words_two,
-    words_three,
-    1
-  );
-  schedule_rounds4!(
-    state_one,
-    state_zero,
-    words_zero,
-    words_one,
-    words_two,
-    words_three,
-    words_four,
-    1
-  );
-
-  schedule_rounds4!(
-    state_zero,
-    state_one,
-    words_one,
-    words_two,
-    words_three,
-    words_four,
-    words_zero,
-    2
-  );
-  schedule_rounds4!(
-    state_one,
-    state_zero,
-    words_two,
-    words_three,
-    words_four,
-    words_zero,
-    words_one,
-    2
-  );
-  schedule_rounds4!(
-    state_zero,
-    state_one,
-    words_three,
-    words_four,
-    words_zero,
-    words_one,
-    words_two,
-    2
-  );
-  schedule_rounds4!(
-    state_one,
-    state_zero,
-    words_four,
-    words_zero,
-    words_one,
-    words_two,
-    words_three,
-    2
-  );
-  schedule_rounds4!(
-    state_zero,
-    state_one,
-    words_zero,
-    words_one,
-    words_two,
-    words_three,
-    words_four,
-    2
-  );
-
-  schedule_rounds4!(
-    state_one,
-    state_zero,
-    words_one,
-    words_two,
-    words_three,
-    words_four,
-    words_zero,
-    3
-  );
-  schedule_rounds4!(
-    state_zero,
-    state_one,
-    words_two,
-    words_three,
-    words_four,
-    words_zero,
-    words_one,
-    3
-  );
-  schedule_rounds4!(
-    state_one,
-    state_zero,
-    words_three,
-    words_four,
-    words_zero,
-    words_one,
-    words_two,
-    3
-  );
-  schedule_rounds4!(
-    state_zero,
-    state_one,
-    words_four,
-    words_zero,
-    words_one,
-    words_two,
-    words_three,
-    3
-  );
-  schedule_rounds4!(
-    state_one,
-    state_zero,
-    words_zero,
-    words_one,
-    words_two,
-    words_three,
-    words_four,
-    3
-  );
-
-  let [a, b, c, d] = state_zero;
-  let e = state_one[0].rotate_left(30);
-  state[0] = state[0].wrapping_add(a);
-  state[1] = state[1].wrapping_add(b);
-  state[2] = state[2].wrapping_add(c);
-  state[3] = state[3].wrapping_add(d);
-  state[4] = state[4].wrapping_add(e);
+/// Runs rounds `20 * group` through `20 * group + 19` with the logical function `f`.
+///
+/// `schedule` holds the last 16 message words, so word `t` is at index `t mod 16`.
+#[inline(always)]
+fn rounds(working: &mut [u32; 5], schedule: &mut [u32; 16], group: usize, f: impl Fn(u32, u32, u32) -> u32) {
+  let first = group.strict_mul(20);
+  for t in first..first.strict_add(20) {
+    let s = t & 15;
+    if t >= 16 {
+      schedule[s] = (schedule[s.strict_add(13) & 15]
+        ^ schedule[s.strict_add(8) & 15]
+        ^ schedule[s.strict_add(2) & 15]
+        ^ schedule[s])
+        .rotate_left(1);
+    }
+    let [a, b, c, d, e] = *working;
+    let temp = a
+      .rotate_left(5)
+      .wrapping_add(f(b, c, d))
+      .wrapping_add(e)
+      .wrapping_add(ROUND_CONSTANTS[group])
+      .wrapping_add(schedule[s]);
+    *working = [temp, a, b.rotate_left(30), c, d];
+  }
 }
 
 #[cfg(test)]

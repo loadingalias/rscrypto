@@ -349,7 +349,7 @@ mod tests {
   /// The bitsliced InvSubBytes matches FIPS 197 Figure 14 on all 256 inputs.
   #[test]
   fn bitsliced_inv_sub_bytes_matches_fips_197_exhaustively() {
-    use crate::aead::aes_fixslice_round::{State, bitslice, inv_bitslice};
+    use crate::aead::aes_fixslice_round::{pack, unpack};
 
     for chunk in 0u8..4 {
       let mut blocks = [[0u8; 16]; 4];
@@ -361,10 +361,9 @@ mod tests {
             .strict_add(position);
         }
       }
-      let mut state = State::default();
-      bitslice(&mut state, &blocks[0], &blocks[1], &blocks[2], &blocks[3]);
+      let mut state = pack(blocks.each_ref());
       super::super::fixslice64::inv_sub_bytes(&mut state);
-      for (input, output) in blocks.iter().flatten().zip(inv_bitslice(&state).iter().flatten()) {
+      for (input, output) in blocks.iter().flatten().zip(unpack(&state).iter().flatten()) {
         assert_eq!(*output, FIPS_INV_SBOX[usize::from(*input)], "input {input:#04x}");
       }
     }

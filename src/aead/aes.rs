@@ -3049,7 +3049,7 @@ pub(crate) fn aes128_encrypt_block(ek: &Aes128EncKey, block: &mut [u8; BLOCK_SIZ
       // SAFETY: VectorCrypto is only constructed after runtime detection confirms Zvkned.
       unsafe { rv_aes::encrypt_block_128(rv_rk, block) }
     }
-    Key128Inner::Fixslice(rk) => fixslice64::encrypt_block_128(rk, block),
+    Key128Inner::Fixslice(rk) => fixslice64::encrypt_block(rk, block),
   }
 }
 
@@ -3241,7 +3241,7 @@ pub(crate) fn aes128_xor_encrypt_blocks(ek: &Aes128EncKey, state: &mut [u8; BLOC
     Key128Inner::Fixslice(rk) => {
       for block in blocks {
         xor_block(state, block);
-        fixslice64::encrypt_block_128(rk, state);
+        fixslice64::encrypt_block(rk, state);
       }
     }
   }
@@ -3345,7 +3345,7 @@ pub(crate) fn aes128_encrypt_blocks_ecb(ek: &Aes128EncKey, blocks: &mut [[u8; BL
         offset = offset.strict_add(1);
       }
     }
-    Key128Inner::Fixslice(rk) => fixslice64::encrypt_blocks_128(rk, blocks),
+    Key128Inner::Fixslice(rk) => fixslice64::encrypt_blocks(rk, blocks),
   }
 }
 
@@ -6321,7 +6321,7 @@ mod tests {
 
           let mut expected_128 = input[offset..].to_vec();
           for block in expected_128.as_chunks_mut::<BLOCK_SIZE>().0 {
-            fixslice64::encrypt_block_128(&fix_128, block);
+            fixslice64::encrypt_block(&fix_128, block);
           }
           let mut actual_128 = input.clone();
           // SAFETY: runtime capability detection above confirmed MSA/CPACF; the selected slice is
@@ -6473,7 +6473,7 @@ mod tests {
     let mut rk = fixslice64::Fixslice128RoundKeys::ZERO;
     rk.expand(&key);
     let mut block = plaintext;
-    fixslice64::encrypt_block_128(&rk, &mut block);
+    fixslice64::encrypt_block(&rk, &mut block);
     assert_eq!(block, expected);
   }
 
@@ -6506,7 +6506,7 @@ mod tests {
       for count in 0..10 {
         let input: alloc::vec::Vec<[u8; BLOCK_SIZE]> = (0..count).map(|_| generated(&mut state)).collect();
         let mut blocks_128 = input.clone();
-        fixslice64::encrypt_blocks_128(&fixslice_128, &mut blocks_128);
+        fixslice64::encrypt_blocks(&fixslice_128, &mut blocks_128);
         let mut blocks_256 = input.clone();
         fixslice64::encrypt_blocks(&fixslice_256, &mut blocks_256);
         for ((plaintext, actual_128), actual_256) in input.iter().zip(&blocks_128).zip(&blocks_256) {
