@@ -160,14 +160,15 @@ jobs:
             cache: true
             runner: runs-on=${{ github.run_id }}/runner=aarch64-linux/env=production
             timeout: 60
+          # The debug stack worker runs about 25 minutes on the shared IBM Z runner and 15 on POWER, before the suites.
           - platform: s390x-linux
             target: s390x-unknown-linux-gnu
             runner: ubuntu-24.04-s390x
-            timeout: 30
+            timeout: 75
           - platform: powerpc64le-linux
             target: powerpc64le-unknown-linux-gnu
             runner: ubuntu-24.04-ppc64le-p10
-            timeout: 30
+            timeout: 45
           - platform: x86_64-win
             runner: runs-on=${{ github.run_id }}/runner=x86_64-win/env=production
             timeout: 75
