@@ -427,6 +427,7 @@ frame on ELF targets:
 | x86-64 GNU | Xeon 6975P-C, AWS c8i | 136,016 / 105,408 | 55,928 |
 | AArch64 GNU | Neoverse V2, Graviton4 | 115,680 / 115,888 | 49,472 |
 | x86-64 Windows MSVC | Xeon 6975P-C, AWS c8i | 137,936 / 107,024 | — |
+| AArch64 macOS | Apple M1 Pro (local) | 108,432 / 108,432 | — |
 
 Before this work, the deepest scenario used 368,448 / 598,896 bytes on x86-64
 GNU, 1,307,344 / 1,303,616 on AArch64 GNU, and 370,816 / 600,032 on x86-64

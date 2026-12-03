@@ -279,7 +279,8 @@ if name=='cargo' and args==['nextest','--version']:
     print('cargo-nextest '+os.environ['TRANSFER_NEXTEST'])
 elif name=='cargo' and args[0]=='build':
     profile = args[args.index('--profile')+1] if '--profile' in args else 'release'
-    release = Path(args[args.index('--target-dir')+1]) / args[args.index('--target')+1] / profile
+    # Cargo builds its `dev` profile into `debug`.
+    release = Path(args[args.index('--target-dir')+1]) / args[args.index('--target')+1] / {'dev': 'debug'}.get(profile, profile)
     binaries = ('examples/introspect',) if '--example' in args else ('rscrypto-stack-edges', 'rscrypto-stack-worker')
     for binary in binaries:
         (release / binary).parent.mkdir(parents=True, exist_ok=True)
@@ -319,14 +320,15 @@ elif name.endswith('gcc'): print('gcc pinned fixture')
             self.assertIn('--all-features', builds[1])
             for row in builds:
                 self.assertNotIn('--lib', row)
-            # The painted-stack binaries travel in the same sealed bundle.
+            # The painted-stack binaries travel in the same sealed bundle: native and portable, as shipped
+            # and in the debug profile.
             stack = [row for row in calls if row[:2] == ['cargo', 'build'] and '--example' not in row]
-            self.assertEqual(len(stack), 2)
-            self.assertTrue(all('--locked' in row and row[row.index('--profile') + 1] == 'release-symbols'
-                                and row[row.index('--target') + 1] == target
+            self.assertEqual([row[row.index('--profile') + 1] for row in stack],
+                             ['release-symbols', 'release-symbols', 'dev', 'dev'])
+            self.assertTrue(all('--locked' in row and row[row.index('--target') + 1] == target
                                 and row[row.index('--manifest-path') + 1].endswith('tools/stack-paint/Cargo.toml')
                                 for row in stack))
-            self.assertEqual(['--features' in row for row in stack], [False, True])
+            self.assertEqual(['--features' in row for row in stack], [False, True, False, True])
             # The detection report of the target host travels in the same bundle.
             introspect, = [row for row in calls if row[:2] == ['cargo', 'build'] and '--example' in row]
             self.assertEqual(introspect[introspect.index('--example') + 1], 'introspect')
@@ -498,7 +500,7 @@ class ExecutionDiagnostics(unittest.TestCase):
                     else:
                         cross.execute(TARGET, root / 'tests.tar.xz')
                 self.assertEqual([command[3] for command in measurements],
-                                 ['edges', 'worker'] if failing else ['edges', 'worker', 'worker'])
+                                 ['edges', 'worker'] if failing else ['edges', *['worker'] * 4])
                 self.assertFalse([command for command in measurements if '--check' in command])
                 self.assertEqual(suites, [] if failing else [f'{mode}.tar.zst' for mode in cross.MODES])
 
