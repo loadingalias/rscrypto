@@ -52,13 +52,19 @@ impl<const N: usize> RoundKeys<N> {
 
   /// Writes the fixsliced schedule of `key` in place, so the schedule never moves by value.
   fn expand_key(&mut self, key: &[u8]) {
-    expand_plain(&mut self.keys, key);
-    let last = N.strict_sub(1);
-    for (round, round_key) in self.keys.iter_mut().enumerate().skip(1) {
-      if round < last {
-        // `SR^-i` is `SR^(-i mod 4)`.
-        shift_rows(round_key, round.wrapping_neg());
-      }
+    const { assert!(N == 11 || N == 15) };
+    let keys = &mut self.keys;
+    expand_plain(keys, key);
+    // Round key `i` from 1 to Nr - 1 becomes `SR^-i(K[i])`, and `SR^-i` is `SR^(-i mod 4)`. Each
+    // shift count is a constant, so no round number selects code. Round Nr - 1 is 1 mod 4.
+    let (groups, _) = keys[1..N.strict_sub(2)].as_chunks_mut::<4>();
+    for [key_1, key_2, key_3, _] in groups {
+      shift_rows::<3>(key_1);
+      shift_rows::<2>(key_2);
+      shift_rows::<1>(key_3);
+    }
+    shift_rows::<3>(&mut keys[N.strict_sub(2)]);
+    for round_key in &mut keys[1..] {
       add_sbox_constant(round_key);
     }
   }
@@ -155,7 +161,7 @@ fn encrypt4<const N: usize>(keys: &RoundKeys<N>, blocks: [&[u8; BLOCK_SIZE]; 4])
   }
   round::<1>(&mut state, &keys[N.strict_sub(2)]);
   sub_bytes(&mut state);
-  shift_rows(&mut state, 2);
+  shift_rows::<2>(&mut state);
   add_round_key(&mut state, &keys[N.strict_sub(1)]);
   unpack(&state)
 }
@@ -233,7 +239,7 @@ pub(super) fn decrypt_block_128(keys: &Fixslice128InvRoundKeys, block: &mut [u8;
 #[inline(always)]
 fn inv_round(state: &mut State, round_key: &State) {
   // Three ShiftRows rotate each row three times as far, which is InvShiftRows.
-  shift_rows(state, 3);
+  shift_rows::<3>(state);
   inv_sub_bytes(state);
   add_round_key(state, round_key);
 }

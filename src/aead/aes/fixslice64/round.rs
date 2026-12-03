@@ -28,7 +28,7 @@ pub(in crate::aead) fn aegis256_update(s: &mut [[u8; BLOCK_SIZE]; 6], m: &[u8; B
   for state in [&mut first, &mut second] {
     sub_bytes(state);
     add_sbox_constant(state);
-    shift_rows(state, 1);
+    shift_rows::<1>(state);
     mix_columns::<0>(state);
   }
 
@@ -230,13 +230,13 @@ pub(in crate::aead) fn add_sbox_constant(state: &mut State) {
   }
 }
 
-/// Applies ShiftRows `times` times: row `r` of each block rotates left by `times * r` columns.
+/// Applies ShiftRows `TIMES` times: row `r` of each block rotates left by `TIMES * r` columns.
 #[inline(always)]
-pub(in crate::aead) fn shift_rows(state: &mut State, times: usize) {
+pub(in crate::aead) fn shift_rows<const TIMES: u32>(state: &mut State) {
   // In each row lane, the 8-bit swap exchanges columns two apart, and the 4-bit swap exchanges
   // adjacent columns. Together they rotate the four columns by one or three.
   for word in state {
-    *word = match times & 3 {
+    *word = match const { TIMES % 4 } {
       1 => swap_bits(swap_bits(*word, 8, 0x00f0_00ff_000f_0000), 4, 0x0f0f_0000_0f0f_0000),
       2 => swap_bits(*word, 8, 0x00ff_0000_00ff_0000),
       3 => swap_bits(swap_bits(*word, 8, 0x000f_00ff_00f0_0000), 4, 0x0f0f_0000_0f0f_0000),
