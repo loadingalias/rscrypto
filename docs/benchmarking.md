@@ -632,6 +632,9 @@ An added comparator is a candidate for measurement, not a claim that it wins on 
   Both time hasher construction, every update and finalization.
   Keep the `xxhash-rust` comparison and the explicit x86-64-v4 build;
   runtime dispatch and a build that assumes AVX-512 are distinct deployment choices.
+- CRC-32 and Adler-32 also compare with `libdeflater`, which compiles the C library libdeflate 1.26.1 with its
+  runtime CPU dispatch, for example to 512-bit VPCLMULQDQ and AVX-512 VNNI kernels. rscodec measures its DEFLATE
+  checksums against libdeflate. These rows exist on Unix and Windows targets.
 - Adler-32 compares with `simd-adler32` and `zlib-rs`, which select a SIMD kernel for the CPU, such as AVX2 or NEON.
   rscrypto's Adler-32 also has per-architecture kernels and a portable fallback.
   [Platforms](platforms.md) lists the kernels. `zlib-rs` is the only comparator with a combination,

@@ -280,6 +280,12 @@ fn fold_add_wide(x: __m512i, k: __m512i, data: __m512i) -> __m512i {
   _mm512_xor_si512(fold_wide(x, k), data)
 }
 
+/// Inputs longer than a 32 KiB L1 data cache align the VPCLMULQDQ tier's 64-byte loads.
+///
+/// A load across two cache lines reads both. From L1 that costs almost nothing, but from L2 it
+/// costs about a fifth of the throughput on Xeon 6975P-C.
+const ALIGNED_MIN: usize = 32 * 1024;
+
 /// VPCLMULQDQ tier.
 ///
 /// # Safety
@@ -288,6 +294,10 @@ fn fold_add_wide(x: __m512i, k: __m512i, data: __m512i) -> __m512i {
 /// hold at least 16 bytes.
 #[target_feature(enable = "avx512f,avx512vl,avx512bw,vpclmulqdq,sse2,ssse3,pclmulqdq")]
 pub(in crate::checksum) unsafe fn vpclmul<const REFLECT: bool>(state: u64, data: &[u8], keys: &Keys) -> u64 {
+  if data.len() > ALIGNED_MIN && !data.as_ptr().addr().is_multiple_of(64) {
+    // SAFETY: the caller's contract, and `data` holds more than `ALIGNED_MIN` bytes.
+    return unsafe { vpclmul_aligned::<REFLECT>(state, data, keys) };
+  }
   let (vectors, rest) = data.as_chunks::<64>();
   let Some((first, more)) = vectors.split_first_chunk::<WIDE_LANES>() else {
     return engine::<REFLECT>(state, data, keys);
@@ -314,6 +324,23 @@ pub(in crate::checksum) unsafe fn vpclmul<const REFLECT: bool>(state: u64, data:
   }
   let (blocks, _) = rest.as_chunks::<16>();
   finish::<REFLECT>(append::<REFLECT>(split_wide(z, keys), blocks, keys), data, keys)
+}
+
+/// [`vpclmul`] with every 64-byte load on one cache line: the 16-byte engine takes the bytes before
+/// the first 64-byte boundary, at least 16, and the tier the rest. Out of line, it leaves the short
+/// inputs' code of [`vpclmul`] as it is.
+///
+/// # Safety
+///
+/// The CPU must support the VPCLMULQDQ tier's features, and `data` must hold more than 80 bytes.
+#[inline(never)]
+#[target_feature(enable = "avx512f,avx512vl,avx512bw,vpclmulqdq,sse2,ssse3,pclmulqdq")]
+unsafe fn vpclmul_aligned<const REFLECT: bool>(state: u64, data: &[u8], keys: &Keys) -> u64 {
+  let head = data.as_ptr().addr().wrapping_neg().strict_rem(64);
+  let (head, body) = data.split_at(if head < 16 { head.strict_add(64) } else { head });
+  // SAFETY: the caller's contract; `body` starts on a 64-byte boundary, so `vpclmul` does not
+  // return here.
+  unsafe { vpclmul::<REFLECT>(engine::<REFLECT>(state, head, keys), body, keys) }
 }
 
 /// Folds four consecutive 64-byte lanes into one: lane `j` moves by `3 - j` vectors.

@@ -1,7 +1,8 @@
 //! x86-64 Adler-32 kernels: SSSE3, AVX2, and AVX-512 VNNI.
 //!
 //! Every kernel keeps the block sums of [`super::blocks`] in vector lanes: `bytes` from `psadbw`,
-//! and `weighted` from `pmaddubsw` and `pmaddwd`, or from `vpdpbusd`.
+//! and `weighted` from `pmaddubsw` and `pmaddwd`, or from `vpdpbusd`. On long inputs the VNNI
+//! kernel takes the blocks in pairs and aligns its loads ([`adler32_avx512_vnni_pairs`]).
 //!
 //! # Safety
 //!
@@ -376,6 +377,66 @@ fn load_weights512() -> __m512i {
   unsafe { _mm512_loadu_si512(WEIGHTS.as_ptr().cast()) }
 }
 
+/// Inputs from this length take [`adler32_avx512_vnni_pairs`], whose pairs save more than their
+/// setup costs.
+const LONG_LEN: usize = 2048;
+
+/// Inputs longer than a 32 KiB L1 data cache align the loads of [`adler32_avx512_vnni_pairs`].
+///
+/// A load across two cache lines reads both. From L1 that costs almost nothing, but from L2 it
+/// costs about a fifth of the throughput on Xeon 6975P-C. The aligning head, and the tail that it
+/// moves, cost a few nanoseconds.
+const ALIGNED_MIN: usize = 32 * 1024;
+
+/// Bytes per step of [`adler32_avx512_vnni_pairs`]: two blocks.
+const PAIR: usize = 2 * BLOCK;
+
+/// Pairs per chunk of [`adler32_avx512_vnni_pairs`]: the span of [`CHUNK_BLOCKS`] blocks.
+const CHUNK_PAIRS: usize = CHUNK_BLOCKS / 2;
+
+/// The weights of [`adler32_avx512_vnni_pairs`]: `127 - i` for byte `i` of a pair, then a block of
+/// zeros.
+///
+/// Byte `i` of a pair is `128 - i` bytes from the pair's end. A weight one smaller keeps the
+/// largest in the signed bytes of `vpdpbusd`; the kernel adds the missing `x` once per byte, as the
+/// chunk's byte sum. The 64 weights from `PAIR - h` weigh a partial block of `h` bytes the same way,
+/// and their zeros cover the lanes past it.
+static PAIR_WEIGHTS: [u8; PAIR + BLOCK] = {
+  let mut weights = [0; PAIR + BLOCK];
+  let mut weight: u8 = 0;
+  let mut i = PAIR;
+  while i > 0 {
+    i = i.strict_sub(1);
+    weights[i] = weight;
+    weight = weight.strict_add(1);
+  }
+  weights
+};
+
+/// The 64 weights from `offset` in [`PAIR_WEIGHTS`].
+///
+/// # Safety
+/// Calling outside an AVX-512F-enabled function requires AVX-512F support.
+#[inline]
+#[target_feature(enable = "avx512f")]
+fn pair_weights512(offset: usize) -> __m512i {
+  load512(&PAIR_WEIGHTS[offset..].as_chunks::<BLOCK>().0[0])
+}
+
+/// The bytes of `head`, fewer than 64, in the low lanes, and zeros above them.
+///
+/// # Safety
+/// Calling outside an AVX-512BW-enabled function requires AVX-512BW support.
+#[inline]
+#[target_feature(enable = "avx512bw")]
+fn load_partial512(head: &[u8]) -> __m512i {
+  assert!(head.len() < BLOCK);
+  let mask: __mmask64 = (1u64 << head.len()).strict_sub(1);
+  // SAFETY: the mask selects the first `head.len()` bytes, which `head` holds, and a masked load
+  // reads no unselected byte.
+  unsafe { _mm512_maskz_loadu_epi8(mask, head.as_ptr().cast()) }
+}
+
 /// The sums of the 64-bit lanes of `bytes` and of `weighted`.
 ///
 /// # Safety
@@ -408,14 +469,14 @@ fn widen_u32x16(v: __m512i) -> __m512i {
   )
 }
 
-/// Independent `weighted` accumulators of the VNNI kernel. `vpdpbusd` accumulates in place, so
-/// one accumulator would serialize every block on its latency.
+/// Independent `weighted` accumulators of [`adler32_avx512_vnni_blocks`]. `vpdpbusd` accumulates in
+/// place, so one accumulator would serialize every block on its latency.
 const VNNI_LANES: usize = 4;
 
 /// # Safety
 /// Calling outside a function that enables AVX-512BW and AVX-512 VNNI requires both.
 #[target_feature(enable = "avx512bw,avx512vnni")]
-fn adler32_avx512_vnni(mut adler: u32, data: &[u8]) -> u32 {
+fn adler32_avx512_vnni_blocks(mut adler: u32, data: &[u8]) -> u32 {
   let (blocks, tail) = data.as_chunks::<BLOCK>();
   let weights = load_weights512();
   let zero = _mm512_setzero_si512();
@@ -446,10 +507,120 @@ fn adler32_avx512_vnni(mut adler: u32, data: &[u8]) -> u32 {
   if tail.is_empty() { adler } else { finish128(adler, tail) }
 }
 
-/// Safe wrapper for the AVX-512 VNNI kernel, which runs [`adler32_avx2_short`] on short inputs.
+/// Independent `weighted` accumulators of [`adler32_avx512_vnni_pairs`], two for each of four pairs
+/// in flight. A CPU that runs several `vpdpbusd` per cycle, such as Zen 5, otherwise waits on their
+/// latency.
+const PAIR_LANES: usize = 8;
+
+/// A 32-bit `weighted` lane of [`adler32_avx512_vnni_pairs`] gains at most `255·748` per pair:
+/// four products of the weights 127 to 124 and four of 63 to 60. A head and a lone block add less
+/// than one pair.
+const _: () = assert!(255 * 748 * (CHUNK_PAIRS + 1) <= i32::MAX as usize);
+
+/// Adds one pair: `prefix` gains the earlier bytes, then each block its byte and weighted sums.
 ///
-/// The length check sits here, ahead of both `#[target_feature]` functions, so a short input
-/// pays only the compare and a jump.
+/// # Safety
+/// Calling outside a function that enables AVX-512BW and AVX-512 VNNI requires both.
+#[inline]
+#[target_feature(enable = "avx512bw,avx512vnni")]
+fn add_pair512(
+  pair: &[[u8; BLOCK]; 2],
+  weights: &[__m512i; 2],
+  lanes: &mut [__m512i; 2],
+  bytes: &mut __m512i,
+  prefix: &mut __m512i,
+) {
+  let zero = _mm512_setzero_si512();
+  let [first, second] = pair.each_ref().map(|block| load512(block));
+  let [lane_first, lane_second] = lanes;
+  *lane_first = _mm512_dpbusd_epi32(*lane_first, first, weights[0]);
+  *lane_second = _mm512_dpbusd_epi32(*lane_second, second, weights[1]);
+  *prefix = _mm512_add_epi64(*prefix, *bytes);
+  // One addition per pair on the `bytes` chain.
+  *bytes = _mm512_add_epi64(
+    *bytes,
+    _mm512_add_epi64(_mm512_sad_epu8(first, zero), _mm512_sad_epu8(second, zero)),
+  );
+}
+
+/// The VNNI kernel for inputs of [`LONG_LEN`] bytes or more; it needs [`SHORT_LEN`]. It takes two
+/// blocks per step, so `prefix` gains the earlier bytes once per pair and weighs them by 128, and
+/// [`PAIR_WEIGHTS`] gives the weights within a pair. From [`ALIGNED_MIN`] bytes, the bytes before
+/// the first 64-byte boundary form a partial block ahead of the first pair, so every other load
+/// reads one cache line. An odd last block follows the last pair and moves each earlier byte 64
+/// further from the end.
+///
+/// # Safety
+/// Calling outside a function that enables AVX-512BW and AVX-512 VNNI requires both.
+#[target_feature(enable = "avx512bw,avx512vnni")]
+fn adler32_avx512_vnni_pairs(mut adler: u32, data: &[u8]) -> u32 {
+  // At least three whole blocks follow the head, so the first chunk takes the head and the last
+  // chunk the lone block.
+  assert!(data.len() >= SHORT_LEN);
+  let head_len = if data.len() > ALIGNED_MIN {
+    data.as_ptr().addr().wrapping_neg().strict_rem(BLOCK)
+  } else {
+    0
+  };
+  let (mut head, body) = data.split_at(head_len);
+  let (blocks, tail) = body.as_chunks::<BLOCK>();
+  let (pairs, lone) = blocks.as_chunks::<2>();
+  let weights = [pair_weights512(0), pair_weights512(BLOCK)];
+  let zero = _mm512_setzero_si512();
+  let mut chunks = pairs.chunks(CHUNK_PAIRS).peekable();
+  while let Some(chunk) = chunks.next() {
+    let mut len = chunk.len().strict_mul(PAIR);
+    let mut bytes = zero;
+    let mut prefix = zero;
+    let mut weighted = [zero; PAIR_LANES];
+    if !head.is_empty() {
+      let v = load_partial512(head);
+      bytes = _mm512_sad_epu8(v, zero);
+      weighted[0] = _mm512_dpbusd_epi32(zero, v, pair_weights512(PAIR.strict_sub(head.len())));
+      len = len.strict_add(head.len());
+      head = &[];
+    }
+    let (groups, rest) = chunk.as_chunks::<{ PAIR_LANES / 2 }>();
+    for group in groups {
+      for (pair, lanes) in group.iter().zip(weighted.as_chunks_mut::<2>().0) {
+        add_pair512(pair, &weights, lanes, &mut bytes, &mut prefix);
+      }
+    }
+    // The last few pairs share the first two accumulators, which keeps every accumulator in a
+    // register.
+    for pair in rest {
+      add_pair512(
+        pair,
+        &weights,
+        &mut weighted.as_chunks_mut::<2>().0[0],
+        &mut bytes,
+        &mut prefix,
+      );
+    }
+    let mut moved = zero;
+    if chunks.peek().is_none()
+      && let [block] = lone
+    {
+      moved = _mm512_slli_epi64::<6>(bytes);
+      let v = load512(block);
+      bytes = _mm512_add_epi64(bytes, _mm512_sad_epu8(v, zero));
+      weighted[1] = _mm512_dpbusd_epi32(weighted[1], v, weights[1]);
+      len = len.strict_add(BLOCK);
+    }
+    let weighted = weighted.into_iter().fold(zero, |sum, lane| _mm512_add_epi32(sum, lane));
+    let weighted = _mm512_add_epi64(
+      _mm512_add_epi64(_mm512_slli_epi64::<7>(prefix), widen_u32x16(weighted)),
+      _mm512_add_epi64(bytes, moved),
+    );
+    adler = fold(adler, len, sum_lanes512(bytes, weighted));
+  }
+  if tail.is_empty() { adler } else { finish128(adler, tail) }
+}
+
+/// Safe wrapper for the AVX-512 VNNI kernels, which runs [`adler32_avx2_short`] on short inputs.
+///
+/// The length checks sit here, ahead of the `#[target_feature]` functions, so a short input pays
+/// only a compare and a jump.
 #[inline]
 pub(in crate::checksum) fn adler32_avx512_vnni_safe(adler: u32, data: &[u8]) -> u32 {
   if data.len() < SHORT_LEN {
@@ -459,7 +630,13 @@ pub(in crate::checksum) fn adler32_avx512_vnni_safe(adler: u32, data: &[u8]) -> 
   }
   // SAFETY: The dispatcher selects this kernel only when cached detection reports AVX-512F,
   // AVX-512BW, and AVX-512 VNNI.
-  unsafe { adler32_avx512_vnni(adler, data) }
+  unsafe {
+    if data.len() < LONG_LEN {
+      adler32_avx512_vnni_blocks(adler, data)
+    } else {
+      adler32_avx512_vnni_pairs(adler, data)
+    }
+  }
 }
 
 #[cfg(test)]

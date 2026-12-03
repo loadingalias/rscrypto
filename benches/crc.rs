@@ -44,6 +44,11 @@ fn crc32_ieee(c: &mut Criterion) {
         |out| assert_eq!(out, expected),
       ),
     );
+    #[cfg(any(unix, windows))]
+    g.bench_function(
+      BenchmarkId::new("libdeflater", len),
+      checked(|| libdeflater::crc32(black_box(data)), |out| assert_eq!(out, expected)),
+    );
   }
 
   g.finish();
@@ -264,6 +269,14 @@ fn adler32(c: &mut Criterion) {
       BenchmarkId::new("zlib-rs", len),
       checked(
         || zlib_rs::adler32::adler32(1, black_box(data)),
+        |out| assert_eq!(out, expected),
+      ),
+    );
+    #[cfg(any(unix, windows))]
+    g.bench_function(
+      BenchmarkId::new("libdeflater", len),
+      checked(
+        || libdeflater::adler32(black_box(data)),
         |out| assert_eq!(out, expected),
       ),
     );

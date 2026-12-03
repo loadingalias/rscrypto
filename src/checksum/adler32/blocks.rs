@@ -37,17 +37,18 @@ pub(super) static WEIGHTS: [u8; BLOCK] = {
 
 /// Fold one chunk of `len` bytes into the reduced Adler-32 value `adler`.
 ///
-/// `bytes` is the chunk's byte sum, and `weighted` is `64·prefix + weighted` from the lanes, in
-/// the notation of the module documentation.
+/// `bytes` is the chunk's byte sum, and `weighted` is its weighted sum `Σ (n - j)·x[j]`: in the
+/// notation of the module documentation, `64·prefix + weighted` from the lanes.
 #[inline(always)]
 pub(super) fn fold(adler: u32, len: usize, (bytes, weighted): (u64, u64)) -> u32 {
   // A chunk adds at most 255 per byte to `a`, so `a` stays below 2^25.
   let a = u32::try_from(bytes)
     .expect("a chunk's byte sum fits in 32 bits")
     .strict_add(adler & 0xffff);
-  // `len` is at most 64 KiB and the old `a` below 2^16, so `len·a` stays below 2^32; `weighted` is
-  // at most `255·Σ (n - j)` over the chunk, below 2^40. A short input keeps `b` below 2^32, where
-  // a 32-bit remainder costs less than a 64-bit one.
+  // `len` is at most 64 KiB and 127 bytes, the head and lone block of the x86-64 VNNI kernel, and
+  // the old `a` below 2^16, so `len·a` stays below 2^33; `weighted` is at most `255·Σ (n - j)`
+  // over the chunk, below 2^40. A short input keeps `b` below 2^32, where a 32-bit remainder costs
+  // less than a 64-bit one.
   let b = u64::from(adler >> 16)
     .strict_add((len as u64).strict_mul(u64::from(adler & 0xffff)))
     .strict_add(weighted);
@@ -121,10 +122,16 @@ pub(super) mod checks {
   /// Starting values: the initial value, and the largest reduced sums.
   const STARTS: [u32; 2] = [1, (65_520 << 16) | 65_520];
 
-  /// Every length to 320 bytes covers each tail after zero to five blocks. The rest sit at
-  /// multiples of zlib's 5552-byte reduction span and at the kernels' chunk boundaries.
+  /// Every length to 320 bytes covers each tail after zero to five blocks. The rest sit at 2 KiB
+  /// and 32 KiB, where the x86-64 VNNI kernel changes loops and starts to align its loads,
+  /// at multiples of zlib's 5552-byte reduction span, and at the kernels' chunk boundaries.
   fn lengths() -> impl Iterator<Item = usize> {
     (0..=320).chain([
+      2047,
+      2048,
+      2049,
+      32_768,
+      32_769,
       5551,
       5552,
       5553,

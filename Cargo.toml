@@ -337,6 +337,8 @@ kryptering = { version = "=0.7.1", default-features = false, features = ["rustcr
 [target.'cfg(any(unix, windows))'.dev-dependencies]
 # A path-only dev dependency stays out of the published manifest and lockfile.
 dudect-bencher = { path = "tools/ct-dudect/vendor/dudect-bencher" }
+# libdeflate's CRC-32 and Adler-32, which rscodec's DEFLATE comparison uses: the peer of the checksum rows.
+libdeflater = "1.26.1"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # Explicit collection boundaries avoid ARM Callgrind return-heuristic leakage.

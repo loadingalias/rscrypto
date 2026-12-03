@@ -391,6 +391,29 @@ engine! {
           }
         }
       }
+
+      // Every offset from a 64-byte boundary, past the 32 KiB from which the wide engines align
+      // their loads, for each bit order of three widths.
+      let input = rng.bytes(32_896);
+      let mut orders = Vec::new();
+      for spec in specs() {
+        if matches!(spec.width, 16 | 32 | 64) && !orders.contains(&(spec.width, spec.reflected)) {
+          orders.push((spec.width, spec.reflected));
+          let keys = super::Keys::new(&spec);
+          for len in [32_768, 32_769, 32_832] {
+            for offset in 0usize..64 {
+              let part = &input[offset..offset.strict_add(len)];
+              let start = rng.next() & super::mask(spec.width);
+              let got = spec.register(engine(spec.reflected, spec.domain(start), part, &keys));
+              assert_eq!(
+                got,
+                reference(&spec, start, part),
+                "{name}: {spec:?} len={len} offset={offset}"
+              );
+            }
+          }
+        }
+      }
     }
   }
 }
