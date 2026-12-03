@@ -119,7 +119,10 @@ unsafe fn rot7(x: __m256i) -> __m256i {
 /// # Safety
 ///
 /// AVX2 must be available and `r` must be in `0..7`.
-#[inline(always)]
+// Builds without debug assertions force each round inline. A debug build calls it: an unoptimized build
+// gives each inlined copy its own stack slots, and `hash8_owned_with_last_block_len` would need 264 KB.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 unsafe fn round(v: &mut [__m256i; 16], m: &[__m256i; 16], r: usize, rot16_mask: __m256i, rot8_mask: __m256i) {
   // SAFETY: One AVX2 BLAKE3 round because:
   // 1. The caller only reaches this helper with AVX2 available.

@@ -75,6 +75,7 @@ if os.environ.get('ENV_LOG'):
       'stack-residue': ['scripts/stack/residue.py'],
       'stack-allowances': ['scripts/stack/painted.py', 'edges'],
       'stack-worker': ['scripts/stack/painted.py', 'worker'],
+      'stack-debug-frames': ['scripts/stack/painted.py', 'library'],
       'bench': ['scripts/bench/bounded.py', '--bench'],
       'bench-storage-record': ['scripts/bench/bounded.py', 'scripts/lib/toolchain.sh', '--exec', 'cargo', 'bench',
                                '--locked', '-p', 'rscrypto', '--no-default-features', '--features', 'std,aegis256,blake3',

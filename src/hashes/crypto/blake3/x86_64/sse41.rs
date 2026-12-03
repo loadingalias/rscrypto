@@ -84,7 +84,10 @@ unsafe fn rot7(a: __m128i) -> __m128i {
 /// # Safety
 ///
 /// SSE4.1 and SSSE3 must be available, and `r` must be in `0..7`.
-#[inline(always)]
+// Builds without debug assertions force each round inline. A debug build calls it: an unoptimized build
+// gives each inlined copy its own stack slots, and `hash4_with_last_block_len` would need 134 KB.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 unsafe fn round(v: &mut [__m128i; 16], m: &[__m128i; 16], r: usize, rot16_mask: __m128i, rot8_mask: __m128i) {
   // SAFETY: Caller guarantees this SSE4.1/SSSE3 backend is active; all vector lanes are local
   // registers.

@@ -543,7 +543,7 @@ Release callers, and manual runs with no diagnostic input, keep the full require
 | ------------------ | ------ |
 | `stack/frames.py`  | `just stack-frames [--target TARGET]... [--portable \| --all-configurations] [--rustflags FLAGS] [--json PATH] [--evidence DIR] [--whole-calls GROUPS \| --mldsa-preparation] [--allowances FILE] [--budgets FILE] [--write-budgets FILE]`, `just stack-budgets` |
 | `stack/residue.py` | `just stack-residue [--board BOARD]... [--backend native\|portable]... [--output DIR]`, or `--native-mldsa` or `--native-slhdsa` with `--output DIR` |
-| `stack/painted.py` | `just stack-allowances [--check [FILE]] [--output DIR]`, `just stack-worker [--all-configurations \| --portable] [--debug] [--check [FILE]] [--output DIR]`, `scripts/test/cross.py`, `painted.py judge REPORT... --expect TARGET...` (the CI `stack` job) |
+| `stack/painted.py` | `just stack-allowances [--check [FILE]] [--output DIR]`, `just stack-worker [--all-configurations \| --portable] [--debug] [--check [FILE]] [--output DIR]`, `just stack-debug-frames [--target TARGET] [--portable \| --all-configurations]` (also the CI `debug frames` job), `scripts/test/cross.py`, `painted.py judge REPORT... --expect TARGET...` (the CI `stack` job) |
 
 ### Frame review
 
@@ -775,6 +775,13 @@ enlarge unoptimized frames, and strips it only from the linked binary, which cha
   a fork pull request, or no runner within 30 minutes in a run without `require_riscv`. The job then names
   the unjudged reports in a notice and in the step summary.
 - macOS is measured locally with `just stack-worker --all-configurations --check`.
+- `just stack-debug-frames [--target TARGET] [--portable | --all-configurations]` builds the library with every
+  feature in Cargo's `dev` profile, for each Linux target of `frames.py` unless `--target` names one. It reads
+  the `.stack_sizes` records of the library's own object code with the toolchain's `llvm-readobj`, so no link
+  drops a function. It fails when one function needs a frame above `DEBUG_FRAME_CAP` in `painted.py`, 64 KiB.
+  `DEBUG_FRAME_BUFFERS` names the one exception: the BLAKE3 reader holds a 64 KiB stack window and a 64-byte
+  probe, so its bound is that buffer plus 4 KiB. On IBM Z, a local aligned above 8 bytes is allocated after the
+  static frame, and the records do not count it. The CI `debug frames` job runs it with `--all-configurations`.
 
 These are measurements of the reached paths on the measured host, not static proofs of glibc, rustls,
 or every input. They do not cover signal handlers or caller frames outside the measured call.

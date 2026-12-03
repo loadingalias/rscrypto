@@ -61,18 +61,23 @@ struct HeapBytes {
 ///
 /// Drop clears every initialized byte, which includes every byte any reader
 /// received. Storage is never zeroed ahead of the read that needs it.
-struct ReadBuffer {
-  stack: StackBytes,
+///
+/// The caller owns the stack bytes. A value that held them would move them, and a debug build
+/// keeps a copy of 64 KiB for each move.
+struct ReadBuffer<'a> {
+  stack: &'a mut StackBytes,
   /// `stack.0[..stack_len]` is initialized; the rest is untouched.
   stack_len: usize,
   heap: Option<HeapBytes>,
 }
 
-impl ReadBuffer {
+impl<'a> ReadBuffer<'a> {
   #[inline(always)]
-  fn new() -> Self {
+  fn new(stack: &'a mut MaybeUninit<StackBytes>) -> Self {
     Self {
-      stack: StackBytes([MaybeUninit::uninit(); STACK_LEN + PROBE_LEN]),
+      // SAFETY: `StackBytes` holds only `MaybeUninit<u8>`, so uninitialized
+      // memory is a valid `StackBytes`.
+      stack: unsafe { stack.assume_init_mut() },
       stack_len: 0,
       heap: None,
     }
@@ -152,7 +157,7 @@ impl ReadBuffer {
   }
 }
 
-impl Drop for ReadBuffer {
+impl Drop for ReadBuffer<'_> {
   fn drop(&mut self) {
     ct::zeroize(self.stack_bytes());
     if let Some(heap) = &mut self.heap {
@@ -222,7 +227,8 @@ fn read_into_with_hint<const FILE_HINT: bool>(
   } else {
     (FIRST_READ, batch)
   };
-  let mut buffer = ReadBuffer::new();
+  let mut stack = MaybeUninit::uninit();
+  let mut buffer = ReadBuffer::new(&mut stack);
   // Coalesce reads until `filled == capacity`.
   let mut capacity = initial;
   let mut filled = 0usize;

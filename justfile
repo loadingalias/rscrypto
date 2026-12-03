@@ -276,6 +276,11 @@ stack-allowances *args:
 stack-worker *args:
     @scripts/lib/python.sh scripts/stack/painted.py worker "$@"
 
+# Check the frame of every function of a debug build of the library on each Linux target.
+[group('secret-lifecycle')]
+stack-debug-frames *args:
+    @scripts/lib/python.sh scripts/stack/painted.py library "$@"
+
 # Measure secret residue on QEMU boards, or native ML-DSA signing and SLH-DSA-SHA2-128s stacks.
 [group('secret-lifecycle')]
 stack-residue *args:

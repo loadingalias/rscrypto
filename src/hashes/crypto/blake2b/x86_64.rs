@@ -233,7 +233,10 @@ unsafe fn g<R: Rotate>(a: &mut __m256i, b: &mut __m256i, c: &mut __m256i, d: &mu
 /// # Safety
 ///
 /// The caller must enable AVX2 and the instruction set of `R`.
-#[inline(always)]
+// Builds without debug assertions force each round inline. A debug build calls it: an unoptimized build
+// gives each inlined copy its own stack slots, and `compress_avx2` would need 81 KB.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 unsafe fn round<R: Rotate>(
   a: &mut __m256i,
   b: &mut __m256i,

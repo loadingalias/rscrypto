@@ -10,7 +10,8 @@ worker also builds in Cargo's default debug profile with `--debug`.
 `judge` checks the saved reports of every target after all of them have
 measured: each release worker against its committed budget, each debug worker
 against the debug cap, and each expected report for presence. It writes the edge allowances of the same run for
-`frames.py --allowances`, so no allowance is committed.
+`frames.py --allowances`, so no allowance is committed. `library` checks the frame of every function of a debug
+build of the whole library against the debug frame cap, for each Linux target of `frames.py`.
 """
 
 from __future__ import annotations
@@ -20,12 +21,15 @@ import hashlib
 import json
 import os
 import platform
+import re
 import struct
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+
+from frames import ARCHES, run
 
 ROOT = Path(__file__).resolve().parents[2]
 CRATE = ROOT / "tools" / "stack-paint"
@@ -41,6 +45,10 @@ DEBUG_STACK_CAP = 256 * 1024
 # The largest frame that one rscrypto or rscrypto-rustls function of a debug build may need. A function that inlines
 # many helpers, or copies a large value by value, needs far more stack without optimization.
 DEBUG_FRAME_CAP = 64 * 1024
+# The functions whose debug frame may exceed the cap because they hold a stack buffer by design, by demangled path,
+# with the largest frame that each may need: the BLAKE3 reader's 64 KiB window and 64-byte end-of-input probe, which
+# keep inputs up to 64 KiB off the heap, plus 4 KiB for the rest of its frame. A second copy of the buffer fails.
+DEBUG_FRAME_BUFFERS = {"rscrypto::hashes::crypto::blake3::io::read_into_with_hint": 64 * 1024 + 64 + 4 * 1024}
 # Crate names as Rust v0 mangling writes them. A symbol of either crate, or a generic instantiated with one of their
 # types, is code that the crates own.
 OWNED_CRATES = (b"8rscrypto", b"15rscrypto_rustls")
@@ -97,6 +105,46 @@ def elf_frames(binary: Path) -> dict[str, int] | None:
     if symbol is not None and any(crate in symbol for crate in OWNED_CRATES):
       frames[symbol.decode()] = max(size, frames.get(symbol.decode(), 0))
   return frames
+def library_frames(target: str, portable: bool) -> dict[str, int]:
+  """Frame sizes of every function of a debug build of the library with all features, by demangled name.
+
+  The records come from the library's own object code, so no link drops a function. Generic code that only a
+  dependent crate instantiates is not in it.
+  """
+  environment = dict(os.environ)
+  environment.pop("RUSTFLAGS", None)
+  environment["CARGO_ENCODED_RUSTFLAGS"] = "-Zemit-stack-sizes"
+  features = "full,os-entropy" + (",portable-only" if portable else "")
+  command = ["cargo", "build", "--locked", "--profile", "dev", "--package", "rscrypto", "--lib", "--features", features,
+             "--target", target, "--target-dir", str(ROOT / "target" / "stack-paint" / "library"),
+             "--message-format", "json-render-diagnostics"]
+  messages = subprocess.run(command, check=True, cwd=ROOT, env=environment, stdout=subprocess.PIPE, text=True).stdout
+  library = next(name for line in messages.splitlines()
+                 if (message := json.loads(line)).get("reason") == "compiler-artifact"
+                 and message["target"]["name"] == "rscrypto"
+                 for name in message["filenames"] if name.endswith(".rlib"))
+  return parse_stack_sizes(run("llvm-readobj", "--stack-sizes", "--demangle", library))
+
+
+def parse_stack_sizes(records: str) -> dict[str, int]:
+  """The largest frame of each function in `llvm-readobj --stack-sizes --demangle` output."""
+  frames: dict[str, int] = {}
+  for function, size in re.findall(r"Functions: \[(.*)\]\n\s*Size: (\w+)", records):
+    frames[function] = max(int(size, 0), frames.get(function, 0))
+  return frames
+
+
+def check_library(frames: dict[str, int]) -> list[str]:
+  """Each function above the debug frame cap, or above its declared stack buffer."""
+  problems = []
+  for function, size in sorted(frames.items()):
+    path = function.partition("::<")[0]
+    cap = DEBUG_FRAME_BUFFERS.get(path, DEBUG_FRAME_CAP)
+    if size > cap:
+      problems.append(f"{function} needs a {size} B frame; debug frame cap {cap} B")
+  return problems
+
+
 EDGES_KIND = "rscrypto.stack.libc-edges"
 WORKER_KIND = "rscrypto.stack.tls-worker"
 DEFAULT_WORKER_BUDGETS = ROOT / ".config" / "stack-worker-budgets.json"
@@ -385,15 +433,15 @@ def save(output: Path | None, name: str, report: dict[str, object], echo: bool) 
 
 def main(argv: list[str] | None = None) -> int:
   parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-  parser.add_argument("measurement", choices=("edges", "worker", "record", "judge"),
+  parser.add_argument("measurement", choices=("edges", "worker", "record", "judge", "library"),
                       help="record writes worker budgets from saved reports. judge checks saved reports")
   parser.add_argument("reports", nargs="*", type=Path, help="record and judge: saved JSON reports")
-  parser.add_argument("--target", help="target tuple of the binaries (default: the host)")
+  parser.add_argument("--target", help="target tuple of the binaries (default: the host; library: every Linux target)")
   parser.add_argument("--binary-dir", type=Path, help="directory of prebuilt binaries; skips the build")
-  parser.add_argument("--portable", action="store_true", help="worker: build or label the portable-only configuration")
+  parser.add_argument("--portable", action="store_true", help="worker and library: build or label the portable-only configuration")
   parser.add_argument("--debug", action="store_true", help="worker: build or label the debug (Cargo dev profile) build")
   parser.add_argument("--all-configurations", action="store_true",
-                      help="worker: measure native and portable builds, each in release and debug")
+                      help="worker: measure native and portable builds, each in release and debug; library: native and portable")
   parser.add_argument("--output", type=Path, help="directory for the JSON reports")
   parser.add_argument("--check", nargs="?", const=None, default=argparse.SUPPRESS, type=Path,
                       help="worker: compare against the committed budgets (default file when omitted)")
@@ -432,6 +480,16 @@ def main(argv: list[str] | None = None) -> int:
       parser.error("record takes saved TLS-worker reports; edge allowances come from each CI run")
     write_worker_budgets(workers, args.write_budgets or DEFAULT_WORKER_BUDGETS)
     return 0
+  elif args.measurement == "library":
+    configurations = [False, True] if args.all_configurations else [args.portable]
+    for library_target in [args.target] if args.target else list(ARCHES):
+      for portable in configurations:
+        frames = library_frames(library_target, portable)
+        function, size = max(frames.items(), key=lambda item: (item[1], item[0]))
+        print(f"{library_target} {configuration_name(portable, True)}: {len(frames)} functions; largest frame "
+              f"{size} B ({function})", flush=True)
+        problems += [f"{library_target} {configuration_name(portable, True)}: {problem}"
+                     for problem in check_library(frames)]
   elif args.measurement == "edges":
     if "linux-gnu" not in target:
       parser.error("declared libc edges are measured on Linux GNU targets only")

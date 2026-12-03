@@ -497,6 +497,24 @@ jobs:
             "${measured[@]/#/--target=}"
           git diff --exit-code HEAD
 
+  # Frame records are a property of the compiled code, so this job needs no measurement host and starts at once.
+  debug-frames:
+    name: debug frames
+    runs-on: runs-on=${{ github.run_id }}/runner=stack/env=production
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the stack tooling
+        run: scripts/tooling/x86_64-linux.sh --ci-stack
+      - name: Check every debug frame of the library on each Linux target
+        run: |
+          source "$HOME/.local/share/rscrypto-tooling/environment.sh"
+          scripts/lib/python.sh scripts/stack/painted.py library --all-configurations
+
   cache-report:
     name: Compiler cache report
     needs: [cross-build, native]

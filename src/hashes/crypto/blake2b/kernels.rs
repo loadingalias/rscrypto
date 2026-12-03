@@ -394,7 +394,10 @@ fn unshuffle(v: &mut [U64x4; 4]) {
   v[3] = v[3].shuffle_right_3();
 }
 
-#[inline(always)]
+// Builds without debug assertions force each round inline. A debug build calls it: an unoptimized build
+// gives each inlined copy its own stack slots, and `compress` would need 78 KB on AArch64.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn round(v: &mut [U64x4; 4], m: &[u64; 16], s: &[u8; 16]) {
   quarter_round(
     v,

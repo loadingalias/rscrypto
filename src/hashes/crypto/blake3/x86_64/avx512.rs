@@ -99,7 +99,10 @@ unsafe fn rot7(x: __m512i) -> __m512i {
 /// # Safety
 ///
 /// AVX-512F must be available and `r` must be in `0..7`.
-#[inline(always)]
+// Builds without debug assertions force each round inline. A debug build calls it: an unoptimized build
+// gives each inlined copy its own stack slots, and `hash_chunks_and_partial16` would need 750 KB.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 unsafe fn round(v: &mut [__m512i; 16], m: &[__m512i; 16], r: usize) {
   // SAFETY: Caller guarantees this AVX-512 backend is active; all vector lanes are local registers.
   unsafe {
@@ -539,7 +542,10 @@ pub(crate) unsafe fn hash16_contiguous_owned(input: *const u8, key: &[u32; 8], c
 ///
 /// AVX-512F, AVX-512DQ, and AVX2 must be available. Every input must be
 /// readable for the complete block at `block`.
-#[inline(always)]
+// Builds without debug assertions force this block inline at both of its sites. A debug build calls it, so
+// `hash_chunks_and_partial16` holds one copy of its stack slots instead of two.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 unsafe fn chunk_block16(
   h_vecs: &mut [__m512i; 8],
   inputs: &[*const u8; DEGREE],

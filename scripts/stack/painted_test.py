@@ -60,6 +60,22 @@ def test_worker_fails_on_any_scenario_or_budget() -> None:
       f"_RNvCs0_8rscrypto5large needs a {DEBUG_FRAME_CAP + 16} B frame; debug frame cap {DEBUG_FRAME_CAP} B"]
 
 
+def test_library_fails_above_the_cap_or_a_declared_buffer() -> None:
+  # The CI `stack` job checks every function of each debug library build with this.
+  reader = "rscrypto::hashes::crypto::blake3::io::read_into_with_hint"
+  buffer = painted.DEBUG_FRAME_BUFFERS[reader]
+  records = "".join(f"  Entry {{\n    Functions: [{name}]\n    Size: 0x{size:X}\n  }}\n" for name, size in [
+    ("rscrypto::hashes::crypto::blake3::kernels::round4_simd", DEBUG_FRAME_CAP),
+    ("<[u8; 64] as rscrypto::Large>::run", DEBUG_FRAME_CAP + 16),
+    (f"{reader}::<false, std::fs::File>", buffer),
+    (f"{reader}::<true, std::fs::File>", buffer + 16),
+  ])
+  assert painted.check_library(painted.parse_stack_sizes(records)) == [
+    f"<[u8; 64] as rscrypto::Large>::run needs a {DEBUG_FRAME_CAP + 16} B frame; debug frame cap {DEBUG_FRAME_CAP} B",
+    f"{reader}::<true, std::fs::File> needs a {buffer + 16} B frame; debug frame cap {buffer} B",
+  ]
+
+
 def test_judge_fails_on_a_budget_or_an_absent_report_and_writes_the_measured_allowances() -> None:
   # The CI `stack` job judges the uploads of every leg with this, after all legs measured.
   depths = {name: 100 for name in DECLARED_EDGES}
@@ -99,6 +115,7 @@ def test_judge_fails_on_a_budget_or_an_absent_report_and_writes_the_measured_all
 def main() -> None:
   test_allowance_rounds_then_adds_margin()
   test_worker_fails_on_any_scenario_or_budget()
+  test_library_fails_above_the_cap_or_a_declared_buffer()
   test_judge_fails_on_a_budget_or_an_absent_report_and_writes_the_measured_allowances()
   print("painted-stack tests passed")
 

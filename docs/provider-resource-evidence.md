@@ -456,6 +456,17 @@ machine code stays the same on every catalog target. The Keccak rounds change
 the AArch64 release code; on Graviton4, each ML-KEM-768, HMAC-SHA3-256, and
 SLH-DSA case stayed within 0.3% of its time before the change.
 
+`just stack-debug-frames` applies the same 64 KiB frame cap to every function
+of the library, built with all features for each Linux target, and the CI
+`debug frames` job runs it. It found frames of 77 KB to 750 KB in the BLAKE3
+and BLAKE2b kernels, and 199 KB in the BLAKE3 reader. Their rounds now follow
+the same debug-only rule, and the reader keeps its stack window in one place.
+That window, 64 KiB and a 64-byte probe, keeps inputs up to 64 KiB off the
+heap, so the reader's bound is the window plus 4 KiB; it needs 68,352 bytes at
+most. Every other function needs at most 64,080 bytes, the AArch64 Poly1305
+`absorb_blocks_hybrid`. On IBM Z, a local aligned above 8 bytes is allocated
+after the static frame, and the records do not count it.
+
 ## Cleanup and timing
 
 The private allocator regression invokes production `prepare_in` for all three

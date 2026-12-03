@@ -1961,7 +1961,10 @@ fn g4_simd(
   any(target_arch = "s390x", target_arch = "powerpc64", target_arch = "riscv64"),
   not(feature = "portable-only")
 ))]
-#[inline(always)]
+// Builds without debug assertions force each round inline. A debug build calls it: an unoptimized build
+// gives each inlined copy its own stack slots, and `hash_many_contiguous_power_vsx` would need 117 KB.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn round4_simd(v: &mut [core::simd::u32x4; 16], m: &[core::simd::u32x4; 16], r: usize) {
   let s = &MSG_SCHEDULE_SIMD[r];
   g4_simd(v, 0, 4, 8, 12, m[s[0]], m[s[1]]);
