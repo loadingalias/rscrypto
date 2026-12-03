@@ -6,7 +6,7 @@ publish = false
 license = "Apache-2.0"
 
 [dependencies]
-rscrypto-rustls = { path = "../../rscrypto-rustls", features = ["ml-dsa"] }
+rscrypto-rustls = { path = "../../rscrypto-rustls", features = ["ml-dsa", "mldsa65-ed25519", "mldsa65-ecdsa-p256"] }
 rustls = { workspace = true, features = ["std", "webpki"] }
 
 [target.'cfg(unix)'.dependencies]

@@ -35,10 +35,30 @@ const TIME: u64 = 1_792_627_200;
 /// 2037-01-01 UTC, after every fixture expires.
 const EXPIRED: u64 = 2_114_380_800;
 
-const CREDENTIALS: [&str; 9] = [
-  "p256", "p384", "ed25519", "rsa2048", "rsa3072", "rsa4096", "mldsa44", "mldsa65", "mldsa87",
+const CREDENTIALS: [&str; 11] = [
+  "p256",
+  "p384",
+  "ed25519",
+  "rsa2048",
+  "rsa3072",
+  "rsa4096",
+  "mldsa44",
+  "mldsa65",
+  "mldsa87",
+  "mldsa65-ed25519",
+  "mldsa65-ecdsa-p256",
 ];
-const CHAIN_CREDENTIALS: [&str; 7] = ["p256", "p384", "ed25519", "rsa3072", "mldsa44", "mldsa65", "mldsa87"];
+const CHAIN_CREDENTIALS: [&str; 9] = [
+  "p256",
+  "p384",
+  "ed25519",
+  "rsa3072",
+  "mldsa44",
+  "mldsa65",
+  "mldsa87",
+  "mldsa65-ed25519",
+  "mldsa65-ecdsa-p256",
+];
 const TLS12_CREDENTIALS: [&str; 5] = ["p256", "p384", "ed25519", "rsa2048", "rsa3072"];
 const GROUPS: [&str; 8] = [
   "x25519mlkem768",
@@ -264,7 +284,7 @@ fn catalog() -> Vec<String> {
       push(base_credential, "x25519", suite, "tls12", fault, "prepared");
     }
   }
-  for credential in ["mldsa44", "mldsa65", "mldsa87"] {
+  for credential in ["mldsa44", "mldsa65", "mldsa87", "mldsa65-ed25519", "mldsa65-ecdsa-p256"] {
     push(credential, base_group, base_suite, "compact", "none", "prepared");
   }
   for group in ["secp256r1", "x25519mlkem768", "mlkem1024"] {
@@ -422,6 +442,17 @@ fn credential(name: &str, chain: bool) -> Credential {
       }
     };
   }
+  // A composite chain shares the root of its leaf fixture.
+  macro_rules! composite_chain {
+    ($name:literal) => {
+      Credential {
+        root: file!($name, "-root.der"),
+        leaf: file!($name, "-chain-leaf.der"),
+        key: file!($name, "-chain-leaf-key.der"),
+        intermediate: Some(file!($name, "-chain-intermediate.der")),
+      }
+    };
+  }
   match (name, chain) {
     ("p256", false) => files!("p256"),
     ("p384", false) => files!("p384"),
@@ -432,12 +463,16 @@ fn credential(name: &str, chain: bool) -> Credential {
     ("mldsa44", false) => files!("mldsa44"),
     ("mldsa65", false) => files!("mldsa65"),
     ("mldsa87", false) => files!("mldsa87"),
+    ("mldsa65-ed25519", false) => files!("mldsa65-ed25519"),
+    ("mldsa65-ecdsa-p256", false) => files!("mldsa65-ecdsa-p256"),
     ("p256", true) => chain!("p256-chain"),
     ("p384", true) => chain!("p384-chain"),
     ("ed25519", true) => chain!("ed25519-chain"),
     ("rsa3072", true) => chain!("rsa3072-chain"),
     ("mldsa44", true) => chain!("mldsa44-chain"),
     ("mldsa65", true) => chain!("mldsa65-chain"),
+    ("mldsa65-ed25519", true) => composite_chain!("mldsa65-ed25519"),
+    ("mldsa65-ecdsa-p256", true) => composite_chain!("mldsa65-ecdsa-p256"),
     _ => {
       assert!(name == "mldsa87" && chain, "unknown credential {name}");
       chain!("mldsa87-chain")

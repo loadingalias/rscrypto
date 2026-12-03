@@ -365,21 +365,23 @@ frames outside the call need their own evidence.
 
 ### Provider TLS worker
 
-`just stack-worker` runs each of the 483 scenarios of
+`just stack-worker` runs each of the 551 scenarios of
 `tools/stack-paint/src/bin/worker.rs` in a fresh process, on an 8 MiB painted
 stack, natively on each target. The first call builds both endpoint
 configurations, which loads and prepares keys and runs first-call capability
 detection, then drives the connections in memory: handshake, about 16 KB of
 application data each way, close notification, and destruction. A second call
 repeats the connections with the built configurations. Scenarios cover every
-credential, key exchange group, and suite; mutual and server-only
+credential, including composite ML-DSA-65 with Ed25519 and with ECDSA P-256,
+key exchange group, and suite; mutual and server-only
 authentication; prepared and WebPKI verifiers; intermediate chains; ticket and
 stateful resumption; HelloRetryRequest; compact ML-DSA keys; TLS 1.2; and each
 recoverable failure: corrupted signatures in both roles, untrusted and expired
 certificates, corrupted handshake and application records, invalid key shares
 in both directions, failing client and server entropy at each request, a
 foreign ticket key, no common group or suite, and a truncated private key.
-Every scenario ended as expected on every target.
+Every scenario ended as expected on every target. The rows with 483 scenarios
+were measured before the two composite credentials joined the worker.
 
 Deepest painted-stack high-water mark over all scenarios, in bytes, and its host:
 
@@ -391,12 +393,14 @@ Deepest painted-stack high-water mark over all scenarios, in bytes, and its host
 | IBM Z GNU | IBM z15 T02, machine 8562 (CI) | 483 | 54,112 / 54,112 | 51,808 / 51,792 |
 | RISC-V 64 GNU | riscv64, Scaleway (CI) | 483 | 53,904 / 53,904 | 50,960 / 50,960 |
 | x86-64 Windows MSVC | AMD Zen 4 (CI) | 483 | 56,928 / 54,864 | 53,920 / 51,856 |
-| AArch64 macOS | Apple M1 Pro (local) | 483 | 54,208 / 54,032 | 51,216 / 51,040 |
+| AArch64 macOS | Apple M1 Pro (local) | 551 | 56,864 / 56,672 | 53,168 / 52,976 |
 
 
-The deepest scenario everywhere is ML-DSA-87 mutual authentication, where the
-client's signature fails verification: its signing frame dominates, as in the
-static review. The measured high-water is below the static owned bound for
+Of the 483 earlier scenarios, the deepest everywhere is ML-DSA-87 mutual
+authentication, where the client's signature fails verification: its signing
+frame dominates, as in the static review. On macOS, the composite ML-DSA-65
+with Ed25519 credential is deeper: the same scenario with the WebPKI verifier
+uses 56,864 bytes. The measured high-water is below the static owned bound for
 ML-DSA-87 signing because the static bound takes the deepest path through
 every branch. Both are far below the 8 MiB worker cap.
 [`.config/stack-worker-budgets.json`](../.config/stack-worker-budgets.json)
@@ -420,14 +424,15 @@ frame above 64 KiB (`DEBUG_FRAME_CAP`), which the check reads from the
 `.stack_sizes` records of the same binary.
 
 Deepest debug-build use over all scenarios, in bytes, and the largest owned
-frame on ELF targets:
+frame on ELF targets. The Linux and Windows rows cover the 483 scenarios
+before the composite credentials; the macOS row covers all 551:
 
 | Native target | Host | Deepest cold, native / portable | Largest owned frame |
 | --- | --- | ---: | ---: |
 | x86-64 GNU | Xeon 6975P-C, AWS c8i | 136,016 / 105,408 | 55,928 |
 | AArch64 GNU | Neoverse V2, Graviton4 | 115,680 / 115,888 | 49,472 |
 | x86-64 Windows MSVC | Xeon 6975P-C, AWS c8i | 137,936 / 107,024 | — |
-| AArch64 macOS | Apple M1 Pro (local) | 108,432 / 108,432 | — |
+| AArch64 macOS | Apple M1 Pro (local) | 126,112 / 126,112 | — |
 
 Before this work, the deepest scenario used 368,448 / 598,896 bytes on x86-64
 GNU, 1,307,344 / 1,303,616 on AArch64 GNU, and 370,816 / 600,032 on x86-64
