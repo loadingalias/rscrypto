@@ -63,12 +63,12 @@ def assembly_input(file, target):
     def table(match):
         name = match[1]
         fragment = file.with_name(name.decode() + '.inc').read_bytes()
-        definition = re.fullmatch(rb'(?://[^\n]*\n|\n)*\.macro ' + name + rb'\n(.*?)\.endm\n', fragment, re.S)
+        definition = re.fullmatch(rb'(?://[^\n]*\n|\n)*\.macro ' + name + rb'(?:_\{me\})?\n(.*?)\.endm\n', fragment, re.S)
         if not definition:
             raise ValueError(f'{file}: invalid table definition for {name.decode()}')
         return definition[1]
 
-    return re.sub(rb'(?m)^ +((?:rscrypto_ed25519|rscrypto_x25519)_base_table)\n', table, data)
+    return re.sub(rb'(?m)^ +((?:rscrypto_ed25519|rscrypto_x25519)_base_table)(?:_\{me\})?\n', table, data)
 
 
 def check():

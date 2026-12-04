@@ -1390,4 +1390,4 @@ _rscrypto_edwards25519_scalarmulbase_alt_constant_{me}:
         .quad 0x4d1f08c073b9860e
         .quad 0x07716e8b2d00af9d
         .quad 0x70d685f68f859714
-        rscrypto_ed25519_base_table
+        rscrypto_ed25519_base_table_{me}

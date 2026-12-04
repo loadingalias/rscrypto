@@ -25,7 +25,7 @@ unsafe extern "C" fn rscrypto_edwards25519_scalarmulbase(out: *mut u64, scalar: 
   naked_asm!(
     include_str!("asm/rscrypto_ed25519_base_table.inc"),
     include_str!("asm/rscrypto_ed25519_scalarmulbase_x86_64_unknown_linux.s"),
-    ".purgem rscrypto_ed25519_base_table",
+    ".purgem rscrypto_ed25519_base_table_{me}",
     me = sym rscrypto_edwards25519_scalarmulbase,
     options(att_syntax)
   );
@@ -40,7 +40,7 @@ unsafe extern "C" fn rscrypto_edwards25519_scalarmulbase_alt(out: *mut u64, scal
   naked_asm!(
     include_str!("asm/rscrypto_ed25519_base_table.inc"),
     include_str!("asm/rscrypto_ed25519_scalarmulbase_alt_x86_64_unknown_linux.s"),
-    ".purgem rscrypto_ed25519_base_table",
+    ".purgem rscrypto_ed25519_base_table_{me}",
     me = sym rscrypto_edwards25519_scalarmulbase_alt,
     options(att_syntax)
   );

@@ -1821,5 +1821,5 @@ Lrscrypto_edwards25519_scalarmulbase_251g_{me}:
         .quad 0x07716e8b2d00af9d
         .quad 0x70d685f68f859714
 Lrscrypto_edwards25519_scalarmulbase_gtable_{me}:
-        rscrypto_ed25519_base_table
+        rscrypto_ed25519_base_table_{me}
 .popsection

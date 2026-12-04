@@ -1470,5 +1470,5 @@ rscrypto_curve25519_x25519base_byte_alt_constant_{me}:
         .quad 0x6d674004739ff6c9
         .quad 0x9bbaa44b234a70e3
         .quad 0x5e6d8901138cf386
-        rscrypto_x25519_base_table
+        rscrypto_x25519_base_table_{me}
 .popsection

@@ -1,7 +1,7 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0 OR ISC OR MIT-0
 
-.macro rscrypto_x25519_base_table
+.macro rscrypto_x25519_base_table_{me}
         .quad 0x7ec851ca553e2df3
         .quad 0xa71284cba64878b3
         .quad 0xe6b5e4193288d1e7

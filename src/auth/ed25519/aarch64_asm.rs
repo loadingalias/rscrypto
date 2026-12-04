@@ -25,14 +25,14 @@ unsafe extern "C" fn rscrypto_edwards25519_scalarmulbase_alt(out: *mut u64, scal
   naked_asm!(
     include_str!("asm/rscrypto_ed25519_base_table.inc"),
     include_str!("asm/rscrypto_ed25519_scalarmulbase_aarch64_apple_darwin.s"),
-    ".purgem rscrypto_ed25519_base_table",
+    ".purgem rscrypto_ed25519_base_table_{me}",
     me = sym rscrypto_edwards25519_scalarmulbase_alt
   );
   #[cfg(target_os = "linux")]
   naked_asm!(
     include_str!("asm/rscrypto_ed25519_base_table.inc"),
     include_str!("asm/rscrypto_ed25519_scalarmulbase_aarch64_unknown_linux.s"),
-    ".purgem rscrypto_ed25519_base_table",
+    ".purgem rscrypto_ed25519_base_table_{me}",
     me = sym rscrypto_edwards25519_scalarmulbase_alt
   );
 }

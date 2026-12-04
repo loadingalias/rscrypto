@@ -1779,5 +1779,5 @@ Lcurve25519_x25519base_edwards25519_8g_{me}:
         .quad 0x9bbaa44b234a70e3
         .quad 0x5e6d8901138cf386
 Lcurve25519_x25519base_edwards25519_gtable_{me}:
-        rscrypto_x25519_base_table
+        rscrypto_x25519_base_table_{me}
 .popsection

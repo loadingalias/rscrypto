@@ -51,7 +51,7 @@ unsafe extern "sysv64" fn rscrypto_curve25519_x25519base_byte(out: *mut u8, scal
   naked_asm!(
     include_str!("asm/rscrypto_x25519_base_table.inc"),
     include_str!("asm/rscrypto_x25519base_byte_x86_64_sysv.s"),
-    ".purgem rscrypto_x25519_base_table",
+    ".purgem rscrypto_x25519_base_table_{me}",
     me = sym rscrypto_curve25519_x25519base_byte,
     elf = const ELF,
     options(att_syntax)
@@ -67,7 +67,7 @@ unsafe extern "sysv64" fn rscrypto_curve25519_x25519base_byte_alt(out: *mut u8, 
   naked_asm!(
     include_str!("asm/rscrypto_x25519_base_table.inc"),
     include_str!("asm/rscrypto_x25519base_byte_alt_x86_64_sysv.s"),
-    ".purgem rscrypto_x25519_base_table",
+    ".purgem rscrypto_x25519_base_table_{me}",
     me = sym rscrypto_curve25519_x25519base_byte_alt,
     elf = const ELF,
     options(att_syntax)

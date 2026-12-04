@@ -36,14 +36,14 @@ unsafe extern "C" fn rscrypto_curve25519_x25519base_byte_alt(out: *mut u8, scala
   naked_asm!(
     include_str!("asm/rscrypto_x25519_base_table.inc"),
     include_str!("asm/rscrypto_x25519base_byte_alt_aarch64_apple_darwin.s"),
-    ".purgem rscrypto_x25519_base_table",
+    ".purgem rscrypto_x25519_base_table_{me}",
     me = sym rscrypto_curve25519_x25519base_byte_alt
   );
   #[cfg(target_os = "linux")]
   naked_asm!(
     include_str!("asm/rscrypto_x25519_base_table.inc"),
     include_str!("asm/rscrypto_x25519base_byte_alt_aarch64_unknown_linux.s"),
-    ".purgem rscrypto_x25519_base_table",
+    ".purgem rscrypto_x25519_base_table_{me}",
     me = sym rscrypto_curve25519_x25519base_byte_alt
   );
 }
