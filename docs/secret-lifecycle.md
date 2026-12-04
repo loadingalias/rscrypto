@@ -668,15 +668,15 @@ stream. They do not qualify compiler-made copies.
 
 The transport-neutral `quic` reset, connection-ID, and address-token keys draw
 from the caller's fallible entropy source into clearing owners. Token derivation clears its intermediate key.
-`AddressTokenKey::seal` rejects plaintext longer than 4 KiB before it draws a nonce or changes the buffer.
-Sealing consumes the boxed cipher. Its derived key clears on drop.
+`AddressTokenKey::seal` rejects a buffer shorter than the tag and nonce, or plaintext longer than 4 KiB, before it draws a nonce or changes the buffer.
+Sealing consumes the derived cipher. Its derived key clears on drop.
 Opening clears the decrypted body on authentication failure. A length error leaves the token unchanged.
 The caller owns token buffers and authenticated metadata.
 
-The same GNU configuration outlines token context construction into a worker
-that returns its final `Box`. A construction guard clears retired worker frames
-before the typed input key drops. The live Box remains outside that stack
-window. HKDF scratch, caller storage, allocator behavior, registers and complete
+The same GNU configuration runs each token operation, from key derivation to
+the AEAD call, in one outlined worker. A construction guard clears the retired
+worker frames after the worker returns. The derived key and its context live
+only in those frames. HKDF scratch, caller storage, registers and complete
 token lifecycles retain their separate qualification limits.
 
 Failed TLS handshake processing is sticky. The adapter suppresses subsequent

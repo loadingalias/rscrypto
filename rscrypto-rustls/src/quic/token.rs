@@ -1,7 +1,5 @@
 //! Stateless-reset tokens and address tokens.
 
-use alloc::{boxed::Box, vec::Vec};
-
 use rscrypto::aead::{Nonce96, expert::AeadWithNonce};
 use rscrypto::{Aes256Gcm, Aes256GcmKey, Aes256GcmTag, HkdfSha256, HmacSha256, HmacSha256Tag, SecretBytes};
 use rustls::Error;
@@ -61,7 +59,8 @@ impl core::fmt::Debug for StatelessResetKey {
 /// Seals and opens QUIC address tokens for Retry and NEW_TOKEN frames (RFC 9000, section 8.1).
 ///
 /// A token is `ciphertext || tag || nonce`. [`Self::seal`] draws the 16-byte
-/// nonce from the caller's source. HKDF-SHA256 expands this key with a fixed
+/// nonce from the caller's source. Sealing and opening work in the caller's
+/// buffer and make no heap allocation. HKDF-SHA256 expands this key with a fixed
 /// label and the nonce into a one-use AES-256-GCM key, which encrypts with a
 /// zero AEAD nonce. An AEAD key therefore never encrypts twice unless the
 /// source repeats a nonce.
@@ -93,25 +92,29 @@ impl AddressTokenKey {
     Ok(Self(HkdfSha256::from_prk(key.as_bytes())))
   }
 
-  /// Seal the plaintext in `data` into a token, in place.
+  /// Seal `token` in place.
   ///
-  /// Draws a 16-byte nonce from `random`, encrypts `data`, then appends the
-  /// tag and the nonce.
+  /// `token` holds the plaintext followed by [`Self::OVERHEAD`] spare bytes.
+  /// Draws a 16-byte nonce from `random`, encrypts the plaintext, then writes
+  /// the tag and the nonce into the spare bytes. All of `token` is then the
+  /// sealed token, which [`Self::open`] takes back.
   ///
   /// # Errors
   ///
-  /// Returns [`Error::EncryptError`] if `data` exceeds
-  /// [`Self::MAX_PLAINTEXT_LEN`] bytes, before drawing entropy, and
-  /// [`Error::FailedToGetRandomBytes`] if the source fails. `data` is
-  /// unchanged after an error.
-  pub fn seal(&self, random: &dyn SecureRandom, data: &mut Vec<u8>, aad: &[u8]) -> Result<(), Error> {
-    if data.len() > MAX_TOKEN_PLAINTEXT {
+  /// Returns [`Error::EncryptError`] if `token` is shorter than
+  /// [`Self::OVERHEAD`] or its plaintext exceeds [`Self::MAX_PLAINTEXT_LEN`]
+  /// bytes, before drawing entropy, and [`Error::FailedToGetRandomBytes`] if the
+  /// source fails. `token` is unchanged after an error.
+  pub fn seal(&self, random: &dyn SecureRandom, token: &mut [u8], aad: &[u8]) -> Result<(), Error> {
+    if !(Self::OVERHEAD..=MAX_TOKEN_PLAINTEXT.strict_add(Self::OVERHEAD)).contains(&token.len()) {
       return Err(Error::EncryptError);
     }
     let mut nonce = [0u8; TOKEN_NONCE_LEN];
     random.fill(&mut nonce)?;
-    self.cipher(&nonce).seal_in_place(data, aad)?;
-    data.extend_from_slice(&nonce);
+    let (body, tail) = token.split_at_mut(token.len().strict_sub(Self::OVERHEAD));
+    let (tag, nonce_out) = tail.split_at_mut(TOKEN_TAG_LEN);
+    tag.copy_from_slice(scrubbed(|| self.cipher(&nonce).seal(body, aad))?.as_bytes());
+    nonce_out.copy_from_slice(&nonce);
     Ok(())
   }
 
@@ -128,38 +131,17 @@ impl AddressTokenKey {
       return Err(Error::DecryptError);
     }
     let (sealed, nonce) = token.split_at_mut(token.len().strict_sub(TOKEN_NONCE_LEN));
-    self.cipher(nonce).open_in_place(sealed, aad)
+    scrubbed(|| self.cipher(nonce).open_in_place(sealed, aad))
   }
 
   /// The one-use AEAD context for one token nonce.
-  fn cipher(&self, nonce: &[u8]) -> Box<TokenCipher> {
+  fn cipher(&self, nonce: &[u8]) -> TokenCipher {
     let key = SecretBytes::<32>::try_fill_with(|out| self.0.expand_vectored(&[TOKEN_LABEL, nonce], out))
       .expect("one SHA-256 block is a valid HKDF output");
     let key = Aes256GcmKey::generate(|out| out.copy_from_slice(key.as_bytes()));
-    #[cfg(all(
-      target_arch = "aarch64",
-      target_endian = "little",
-      target_os = "linux",
-      target_env = "gnu",
-      not(debug_assertions),
-      not(feature = "portable-only")
-    ))]
-    {
-      // Clear retired construction frames before the borrowed input key drops.
-      let _scrub = crate::aead::ConstructionStackScrub;
-      boxed_token_cipher(&key)
-    }
-    #[cfg(not(all(
-      target_arch = "aarch64",
-      target_endian = "little",
-      target_os = "linux",
-      target_env = "gnu",
-      not(debug_assertions),
-      not(feature = "portable-only")
-    )))]
-    Box::new(TokenCipher {
+    TokenCipher {
       cipher: Aes256Gcm::new(&key),
-    })
+    }
   }
 }
 
@@ -169,7 +151,37 @@ impl core::fmt::Debug for AddressTokenKey {
   }
 }
 
-// Return only the final heap owner; the caller clears this retired worker.
+/// Run one token operation: key derivation, context construction, and the AEAD call.
+///
+/// On the reviewed AArch64 GNU configuration the operation runs in an outlined
+/// worker, and the construction scrub clears its retired frames after it
+/// returns: the derived key, its context, and their copies. The operation
+/// returns only public data or the caller's buffer.
+#[inline(always)]
+fn scrubbed<R>(operation: impl FnOnce() -> R) -> R {
+  #[cfg(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_os = "linux",
+    target_env = "gnu",
+    not(debug_assertions),
+    not(feature = "portable-only")
+  ))]
+  {
+    let _scrub = crate::aead::ConstructionStackScrub;
+    token_worker(operation)
+  }
+  #[cfg(not(all(
+    target_arch = "aarch64",
+    target_endian = "little",
+    target_os = "linux",
+    target_env = "gnu",
+    not(debug_assertions),
+    not(feature = "portable-only")
+  )))]
+  operation()
+}
+
 #[cfg(all(
   target_arch = "aarch64",
   target_endian = "little",
@@ -179,10 +191,8 @@ impl core::fmt::Debug for AddressTokenKey {
   not(feature = "portable-only")
 ))]
 #[inline(never)]
-fn boxed_token_cipher(key: &Aes256GcmKey) -> Box<TokenCipher> {
-  Box::new(TokenCipher {
-    cipher: Aes256Gcm::new(key),
-  })
+fn token_worker<R>(operation: impl FnOnce() -> R) -> R {
+  operation()
 }
 
 /// One derived token key, which seals at most once.
@@ -191,16 +201,14 @@ struct TokenCipher {
 }
 
 impl TokenCipher {
-  /// Consume the derived key, encrypt `data` in place, and append its tag.
-  fn seal_in_place(self: Box<Self>, data: &mut Vec<u8>, aad: &[u8]) -> Result<(), Error> {
+  /// Consume the derived key, encrypt `body` in place, and return its tag.
+  fn seal(self, body: &mut [u8], aad: &[u8]) -> Result<Aes256GcmTag, Error> {
     // Each derived key seals once, so the fixed AEAD nonce is never reused
     // under one key while token nonces stay distinct.
-    let tag = self
+    self
       .cipher
-      .encrypt_in_place(&Nonce96::from_bytes([0; 12]), aad, data)
-      .map_err(|_| Error::EncryptError)?;
-    data.extend_from_slice(tag.as_bytes());
-    Ok(())
+      .encrypt_in_place(&Nonce96::from_bytes([0; 12]), aad, body)
+      .map_err(|_| Error::EncryptError)
   }
 
   /// Decrypt `data`, which ends in the tag, and return the plaintext prefix.

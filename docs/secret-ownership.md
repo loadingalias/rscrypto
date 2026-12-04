@@ -339,10 +339,11 @@ key material: the caller supplies them, and `ServerId` and `ConnectionId` are
 plain `Copy` values. Reset tokens are returned to the caller as plain arrays.
 Token buffers belong to the caller.
 
-On that same GNU configuration, token construction uses an outlined worker that
-returns only the final `Box`. Its caller runs the construction guard before the
-typed input key drops. The HKDF root, derivation scratch and returned owner keep
-their existing lifetimes; this boundary adds no secret owner or allocation.
+On that same GNU configuration, each token seal or open runs its key derivation,
+context construction, and AEAD call in one outlined worker. Its caller runs the
+construction guard after the worker returns. The derived key and its context
+live only in that worker. The operation adds no secret owner and makes no heap
+allocation.
 
 ### ML-DSA storage
 

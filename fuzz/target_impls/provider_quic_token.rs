@@ -24,6 +24,7 @@ pub(super) fn run(data: &[u8]) {
   let _opened = key.open(&mut bytes, AAD);
   if data.len() <= 4096 {
     let mut token = data.to_vec();
+    token.resize(data.len().strict_add(AddressTokenKey::OVERHEAD), 0);
     key.seal(&Fixed(0x13), &mut token, AAD).expect("bounded seal");
     let nonce = &token[token.len().strict_sub(16)..];
     assert_eq!(nonce, [0x13; 16], "the token ends with its entropy-drawn nonce");

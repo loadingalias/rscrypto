@@ -237,8 +237,16 @@ fn address_tokens_match_independent_peer_and_fail_closed() {
   let mut tokens = alloc::collections::BTreeSet::new();
   for length in [0, 1, 37, AddressTokenKey::MAX_PLAINTEXT_LEN] {
     let plaintext = vec![0x57; length];
+    // Seal into the front of a longer buffer: the bytes after the token stay unchanged.
+    let token_len = length.strict_add(AddressTokenKey::OVERHEAD);
     let mut token = plaintext.clone();
-    key.seal(&source, &mut token, AAD).expect("seal");
+    token.resize(token_len.strict_add(16), 0xa5);
+    key.seal(&source, &mut token[..token_len], AAD).expect("seal");
+    assert!(
+      token[token_len..].iter().all(|&byte| byte == 0xa5),
+      "seal writes only its token"
+    );
+    token.truncate(token_len);
     let nonce = source.last();
     assert_eq!(nonce.len(), AddressTokenKey::NONCE_LEN);
     assert_eq!(token.len(), length.strict_add(AddressTokenKey::OVERHEAD));
@@ -284,9 +292,17 @@ fn address_tokens_match_independent_peer_and_fail_closed() {
 
   // Bounds fail before entropy is drawn or any byte changes.
   let draws = source.draws().len();
-  let mut oversized = vec![0x33; AddressTokenKey::MAX_PLAINTEXT_LEN.strict_add(1)];
-  assert_matches!(key.seal(&source, &mut oversized, AAD), Err(Error::EncryptError));
-  assert_eq!(oversized, vec![0x33; AddressTokenKey::MAX_PLAINTEXT_LEN.strict_add(1)]);
+  for length in (0..AddressTokenKey::OVERHEAD).chain([AddressTokenKey::MAX_PLAINTEXT_LEN
+    .strict_add(AddressTokenKey::OVERHEAD)
+    .strict_add(1)])
+  {
+    let mut token = vec![0x33; length];
+    assert_matches!(key.seal(&source, &mut token, AAD), Err(Error::EncryptError));
+    assert!(
+      token.iter().all(|&byte| byte == 0x33),
+      "length rejection leaves the buffer unchanged"
+    );
+  }
   assert_eq!(source.draws().len(), draws);
   for length in (0..AddressTokenKey::OVERHEAD).chain([AddressTokenKey::MAX_PLAINTEXT_LEN
     .strict_add(AddressTokenKey::OVERHEAD)
@@ -303,9 +319,9 @@ fn address_tokens_match_independent_peer_and_fail_closed() {
   // Entropy failure: no token, no fallback, and the plaintext is unchanged.
   let failing = Source::failing_at(1);
   let key = AddressTokenKey::generate(&failing).expect("first draw succeeds");
-  let mut data = vec![0x66; 9];
+  let mut data = vec![0x66; 9_usize.strict_add(AddressTokenKey::OVERHEAD)];
   assert_matches!(key.seal(&failing, &mut data, AAD), Err(Error::FailedToGetRandomBytes));
-  assert_eq!(data, vec![0x66; 9]);
+  assert_eq!(data, vec![0x66; 9_usize.strict_add(AddressTokenKey::OVERHEAD)]);
   assert_eq!(lengths(&failing), [32, 16]);
   AddressTokenKey::generate(&Source::failing_at(0)).expect_err("failed source");
   assert_eq!(format!("{key:?}"), "AddressTokenKey { .. }");

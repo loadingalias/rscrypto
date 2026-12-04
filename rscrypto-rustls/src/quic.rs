@@ -53,7 +53,9 @@
 //! let client_id = [0x11; 8];
 //! let original_id = [0x83, 0x94, 0xc8, 0xf0, 0x3e, 0x51, 0x57, 0x08];
 //!
-//! let mut token = original_id.to_vec();
+//! // The token buffer holds the plaintext followed by room for the tag and nonce.
+//! let mut token = [0; 8 + AddressTokenKey::OVERHEAD];
+//! token[..8].copy_from_slice(&original_id);
 //! tokens.seal(SECURE_RANDOM, &mut token, b"retry 192.0.2.7:50000")?;
 //! let server_id = ids.encode(&[0x2a, 0x07], &[0, 0, 0, 0, 0, 1], SECURE_RANDOM)?;
 //! // Long header, Retry type, version 1, then both connection IDs and the token.
