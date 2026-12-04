@@ -468,9 +468,10 @@ class ExecutionDiagnostics(unittest.TestCase):
     def test_stack_measurements_do_not_judge_and_a_failed_measurement_fails_at_once(self):
         # A judgement here would fail this leg and cancel the legs that measure the other
         # targets. The CI `stack` job judges every leg's measurements after all of them.
+        # QEMU measures nothing: no job judges an emulated measurement.
         execute = subprocess.run
-        for failing in (None, 'worker'):
-            with self.subTest(failing=failing), tempfile.TemporaryDirectory() as temporary:
+        for failing, emulated in ((None, False), ('worker', False), (None, True)):
+            with self.subTest(failing=failing, emulated=emulated), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 modes = {mode: {} for mode in cross.MODES}
                 manifest = {'source': 'fixture', 'metadata': {'nextest': 'fixture', 'modes': modes, 'stack_paint': {}}}
@@ -498,11 +499,12 @@ class ExecutionDiagnostics(unittest.TestCase):
                         with self.assertRaises(subprocess.CalledProcessError):
                             cross.execute(TARGET, root / 'tests.tar.xz')
                     else:
-                        cross.execute(TARGET, root / 'tests.tar.xz')
-                self.assertEqual([command[3] for command in measurements],
-                                 ['edges', 'worker'] if failing else ['edges', *['worker'] * 4])
+                        cross.execute(TARGET, root / 'tests.tar.xz', emulated)
+                measured = [] if emulated else ['edges', 'worker'] if failing else ['edges', *['worker'] * 4]
+                self.assertEqual([command[3] for command in measurements], measured)
                 self.assertFalse([command for command in measurements if '--check' in command])
-                self.assertEqual(suites, [] if failing else [f'{mode}.tar.zst' for mode in cross.MODES])
+                modes = cross.EMULATED_MODES if emulated else cross.MODES
+                self.assertEqual(suites, [] if failing else [f'{mode}.tar.zst' for mode in modes])
 
 
 if __name__ == '__main__':

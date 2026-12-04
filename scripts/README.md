@@ -325,7 +325,8 @@ Test preparation and native execution retain these contracts:
 - `just test-cross run ... --emulated` (the RISC-V QEMU workflow) runs only the native-dispatch suites,
   which select the extension kernels, under the `emulated` profiles. They skip SLH-DSA signing, which
   chains millions of hash calls through the same kernels and runs on every native row, and give each
-  other test 16 minutes under emulation.
+  other test 16 minutes under emulation. The run takes no painted-stack measurement: the RISC-V
+  hardware run takes them, and the CI `stack` job judges them.
 - Preparation is not a runtime pass.
 - The Rust release profile, target compiler, feature sets, and test assertions do not change.
 - Profile CI uses the same exact-artifact transfer boundary for x86-64, AArch64, RISC-V, POWER,

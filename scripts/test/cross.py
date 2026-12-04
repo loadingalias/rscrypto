@@ -129,11 +129,12 @@ def execute(target, archive, emulated=False):
         detected = subprocess.run([str(incoming / 'introspect')], check=True, capture_output=True, text=True).stdout
         (out / 'introspect.txt').write_text(detected)
         print(f'{target} runtime detection:\n{detected}', end='', flush=True)
-    # Bundles that declare painted-stack binaries must measure them on this host.
+    # Bundles that declare painted-stack binaries must measure them on native hardware.
     # They run first, so that a failing suite does not hide the measurements. The
-    # CI `stack` job judges them against the committed allowances and budgets.
+    # CI `stack` job judges them against the committed allowances and budgets. QEMU
+    # proves function only, and no job judges an emulated measurement.
     stack = (stack_paint(target, incoming / 'stack-paint', out / 'stack-paint')
-             if 'stack_paint' in manifest['metadata'] else None)
+             if 'stack_paint' in manifest['metadata'] and not emulated else None)
     results = {}
     for mode in EMULATED_MODES if emulated else MODES:
         log_path = out / f'{mode}-nextest.log'

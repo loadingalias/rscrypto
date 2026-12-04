@@ -401,9 +401,8 @@ jobs:
       - name: Install the pinned uv
         run: scripts/tooling/uv.sh x86_64-linux >>"$GITHUB_PATH"
       # Compilation runs on x86-64; the dispatched run only downloads and executes.
-      # CI 38332265993 took 85 minutes (73.5 executing four suites and doctests);
-      # the cross Nextest profiles and native-only doctests remove most of that.
-      # Recalibrate the timeout from the next passing run.
+      # RISC-V 47149642759 took 108 minutes on riscv-runner-4, 70 of them in the two debug
+      # stack worker runs. riscv-runner-32 ran 20% slower and reached 120 minutes (47192537024).
       - name: Execute the transferred suites on RISC-V hardware
         id: execute
         env:
@@ -414,7 +413,7 @@ jobs:
           scripts/lib/python.sh scripts/lib/dispatched_run.py run --workflow riscv.yml --ref "$REF" --label RISC-V
           --queue-minutes "$QUEUE_MINUTES" --state "$RUNNER_TEMP/riscv-run"
           --input run_id="$GITHUB_RUN_ID" --input sha="$GITHUB_SHA" --input suite=tests
-          --input timeout_minutes=120
+          --input timeout_minutes=180
       - name: Cancel the RISC-V run if this job stopped first
         if: always()
         env:
