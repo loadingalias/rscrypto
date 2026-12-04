@@ -555,7 +555,7 @@ enum KeyInner {
   #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
   ScalarCrypto(rv_scalar_aes::RvScalarRoundKeys),
   #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-  VectorCrypto(rv_aes::RvRoundKeys),
+  VectorCrypto(rv_aes::Rv256RoundKeys),
   /// The table-free fixslice schedule: the backend of each target without AES hardware.
   Fixslice(FixsliceSlot<fixslice64::FixsliceRoundKeys>),
 }
@@ -2826,7 +2826,7 @@ pub(crate) fn aes128_encrypt_block(ek: &Aes128EncKey, block: &mut [u8; BLOCK_SIZ
     #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
     Key128Inner::VectorCrypto(rv_rk) => {
       // SAFETY: VectorCrypto is only constructed after runtime detection confirms Zvkned.
-      unsafe { rv_aes::encrypt_block_128(rv_rk, block) }
+      unsafe { rv_aes::encrypt_block(rv_rk, block) }
     }
     Key128Inner::Fixslice(rk) => fixslice64::encrypt_block(rk, block),
   }
@@ -3014,7 +3014,7 @@ pub(crate) fn aes128_xor_encrypt_blocks(ek: &Aes128EncKey, state: &mut [u8; BLOC
       for block in blocks {
         xor_block(state, block);
         // SAFETY: this key variant is constructed only after Zvkned runtime detection.
-        unsafe { rv_aes::encrypt_block_128(rk, state) }
+        unsafe { rv_aes::encrypt_block(rk, state) }
       }
     }
     Key128Inner::Fixslice(rk) => {
@@ -3093,12 +3093,12 @@ pub(crate) fn aes128_encrypt_blocks_ecb(ek: &Aes128EncKey, blocks: &mut [[u8; BL
         let batch: &mut [[u8; BLOCK_SIZE]; 4] =
           unsafe { &mut *batch_slice.as_mut_ptr().cast::<[[u8; BLOCK_SIZE]; 4]>() };
         // SAFETY: `VectorCrypto` proves Zvkned availability for this key.
-        unsafe { rv_aes::encrypt_4blocks_128(rk, batch) };
+        unsafe { rv_aes::encrypt_4blocks(rk, batch) };
         offset = offset.strict_add(4);
       }
       while offset < blocks.len() {
         // SAFETY: same Zvkned availability guarantee as the wide path above.
-        unsafe { rv_aes::encrypt_block_128(rk, &mut blocks[offset]) };
+        unsafe { rv_aes::encrypt_block(rk, &mut blocks[offset]) };
         offset = offset.strict_add(1);
       }
     }
