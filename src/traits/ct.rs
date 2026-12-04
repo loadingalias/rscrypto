@@ -689,7 +689,8 @@ pub(crate) fn zeroize_fence() {
   feature = "p384-ecdh",
   feature = "sha2",
   feature = "sha3",
-  feature = "siphash"
+  feature = "siphash",
+  feature = "xchacha20poly1305"
 ))]
 #[inline(always)]
 pub(crate) fn zeroize_words<T: WordZero>(words: &mut [T]) {
