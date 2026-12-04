@@ -110,7 +110,7 @@ impl Aes128HeaderProtection {
   #[inline]
   #[must_use]
   pub fn mask(&self, sample: &[u8; SAMPLE_SIZE]) -> [u8; MASK_SIZE] {
-    aes::aes128_encrypt_block_prefix_5(&self.expanded_key, sample)
+    self.expanded_key.encrypt_block_prefix_5(sample)
   }
 }
 
@@ -154,7 +154,7 @@ impl Aes256HeaderProtection {
   #[inline]
   #[must_use]
   pub fn mask(&self, sample: &[u8; SAMPLE_SIZE]) -> [u8; MASK_SIZE] {
-    aes::aes256_encrypt_block_prefix_5(&self.expanded_key, sample)
+    self.expanded_key.encrypt_block_prefix_5(sample)
   }
 }
 

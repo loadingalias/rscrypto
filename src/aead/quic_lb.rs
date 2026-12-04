@@ -148,7 +148,7 @@ impl QuicLbCipher {
       let (head, _) = block
         .split_first_chunk_mut::<SINGLE_PASS_LEN>()
         .expect("a 19-octet buffer");
-      aes::aes128_encrypt_block(&self.encrypt, head);
+      self.encrypt.encrypt_block(head);
       return;
     }
     let mut halves = self.layout.split(block);

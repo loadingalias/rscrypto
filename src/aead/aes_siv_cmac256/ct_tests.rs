@@ -14,7 +14,7 @@ impl AesSivCmac256 {
     let ctr_key = aes::ct_tests::aes128_expand_key_forced_portable(ctr_key_bytes);
 
     let mut l = [0u8; BLOCK_SIZE];
-    aes::aes128_encrypt_block(&cmac_key, &mut l);
+    cmac_key.encrypt_block(&mut l);
     let mut cmac_subkey1 = l;
     double_block(&mut cmac_subkey1);
     let mut cmac_subkey2 = cmac_subkey1;

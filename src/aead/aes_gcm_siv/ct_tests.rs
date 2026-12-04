@@ -1,9 +1,12 @@
 use super::*;
 
-impl<K: AesKey> GcmSiv<K> {
+impl<const N: usize> GcmSiv<N>
+where
+  AesEncKey<N>: AesKey,
+{
   /// Derive the per-nonce keys through the production dispatch, for diagnostic comparison.
   #[inline(always)]
-  fn diag_derive_keys(&self, nonce: &Nonce96) -> ([u8; 16], K::Bytes) {
+  fn diag_derive_keys(&self, nonce: &Nonce96) -> ([u8; 16], <AesEncKey<N> as AesKey>::Bytes) {
     #[cfg(target_arch = "aarch64")]
     if matches!(
       self.backend,
@@ -21,31 +24,41 @@ impl<K: AesKey> GcmSiv<K> {
 
 /// Encrypt one diagnostic tag block with a raw key.
 #[inline(always)]
-fn diag_raw_tag_aes<K: AesKey>(enc_key: &K::Bytes, block: &[u8; 16]) -> [u8; 16] {
+fn diag_raw_tag_aes<const N: usize>(enc_key: &<AesEncKey<N> as AesKey>::Bytes, block: &[u8; 16]) -> [u8; 16]
+where
+  AesEncKey<N>: AesKey,
+{
   let mut out = *block;
   #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
   if crate::platform::caps().has(crate::platform::caps::s390x::MSA) {
     // SAFETY: the host supports the MSA AES instructions used with this raw key.
-    unsafe { K::s390x_encrypt_block_raw(enc_key, &mut out) };
+    unsafe { AesEncKey::<N>::s390x_encrypt_block_raw(enc_key, &mut out) };
     return out;
   }
-  K::expand(enc_key).encrypt_block(&mut out);
+  AesEncKey::<N>::expand(enc_key).encrypt_block(&mut out);
   out
 }
 
 /// Exercise counter-mode encryption with a raw key and fold the fixed diagnostic output to one
 /// block.
 #[inline(always)]
-fn diag_ctr32<K: AesKey>(enc_key: &K::Bytes, tag: &[u8; 16], plaintext: &[u8; 44]) -> [u8; 16] {
+fn diag_ctr32<const N: usize>(
+  enc_key: &<AesEncKey<N> as AesKey>::Bytes,
+  tag: &[u8; 16],
+  plaintext: &[u8; 44],
+) -> [u8; 16]
+where
+  AesEncKey<N>: AesKey,
+{
   let counter_block = counter_block(tag);
   let mut buffer = *plaintext;
   #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
   if crate::platform::caps().has(crate::platform::caps::s390x::MSA) {
     // SAFETY: the host supports the MSA AES instructions used by the production counter loop.
-    unsafe { s390x_ctr32_le_xor_raw::<K>(enc_key, &counter_block, &mut buffer) };
+    unsafe { s390x_ctr32_le_xor_raw::<N>(enc_key, &counter_block, &mut buffer) };
     return crate::aead::ct_tests::fold16(&buffer);
   }
-  K::expand(enc_key).ctr32_encrypt(&counter_block, &mut buffer);
+  AesEncKey::<N>::expand(enc_key).ctr32_encrypt(&counter_block, &mut buffer);
   crate::aead::ct_tests::fold16(&buffer)
 }
 
@@ -75,23 +88,23 @@ pub(crate) fn diag_aes128gcmsiv_polyval_digest(auth_key: &[u8; 16], aad: &[u8], 
 /// Encrypt one diagnostic tag block with a raw AES-128 key.
 #[must_use]
 pub(crate) fn diag_aes128gcmsiv_raw_tag_aes(enc_key: &[u8; 16], block: &[u8; 16]) -> [u8; 16] {
-  diag_raw_tag_aes::<aes::Aes128EncKey>(enc_key, block)
+  diag_raw_tag_aes::<11>(enc_key, block)
 }
 
 /// Encrypt one diagnostic tag block with a raw AES-256 key.
 #[must_use]
 pub(crate) fn diag_aes256gcmsiv_raw_tag_aes(enc_key: &[u8; 32], block: &[u8; 16]) -> [u8; 16] {
-  diag_raw_tag_aes::<aes::Aes256EncKey>(enc_key, block)
+  diag_raw_tag_aes::<15>(enc_key, block)
 }
 
 /// Exercise AES-128 counter-mode encryption and fold the fixed diagnostic output to one block.
 #[must_use]
 pub(crate) fn diag_aes128gcmsiv_ctr32(enc_key: &[u8; 16], tag: &[u8; 16], plaintext: &[u8; 44]) -> [u8; 16] {
-  diag_ctr32::<aes::Aes128EncKey>(enc_key, tag, plaintext)
+  diag_ctr32::<11>(enc_key, tag, plaintext)
 }
 
 /// Exercise AES-256 counter-mode encryption and fold the fixed diagnostic output to one block.
 #[must_use]
 pub(crate) fn diag_aes256gcmsiv_ctr32(enc_key: &[u8; 32], tag: &[u8; 16], plaintext: &[u8; 44]) -> [u8; 16] {
-  diag_ctr32::<aes::Aes256EncKey>(enc_key, tag, plaintext)
+  diag_ctr32::<15>(enc_key, tag, plaintext)
 }

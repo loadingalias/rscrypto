@@ -12,7 +12,7 @@ use super::ghash::{GhashAccumulator, ghash_update_padded, ghash_update_padded_wi
 use super::ghash::{ghash_collect_padded, ghash_collect_padded_block, ghash_update_padded_wide_x86};
 use super::{
   AeadBufferError, LengthOverflow, Nonce96, OpenError, SealError,
-  aes::{self, AesKey},
+  aes::{AesEncKey, AesKey},
   ghash, polyval,
   targets::{AeadBackend, AeadPrimitive, select_backend},
 };
@@ -35,9 +35,9 @@ const X86_VAES_GCM_MIN_LEN: usize = 64;
 const X86_AESNI_GCM_MIN_LEN: usize = 64;
 
 /// The AES-GCM state of one key: its AES schedule, the GHASH key powers, and the selected backend.
-struct Gcm<K> {
+struct Gcm<const N: usize> {
   /// Pre-expanded AES round keys.
-  ek: K,
+  ek: AesEncKey<N>,
   /// Precomputed H powers [H^4, H^3, H^2, H] in the POLYVAL domain
   /// for 4-block wide GHASH processing.
   #[cfg(not(any(
@@ -63,11 +63,14 @@ struct Gcm<K> {
   backend: AeadBackend,
 }
 
-impl<K: AesKey> Gcm<K> {
+impl<const N: usize> Gcm<N>
+where
+  AesEncKey<N>: AesKey,
+{
   // The wrapper's `Aead::new` holds this body, as the per-key-size constructor did.
   #[inline(always)]
-  fn new(key: &K::Bytes, primitive: AeadPrimitive) -> Self {
-    let ek = K::expand(key);
+  fn new(key: &<AesEncKey<N> as AesKey>::Bytes, primitive: AeadPrimitive) -> Self {
+    let ek = AesEncKey::expand(key);
 
     // H = AES_K(0^128)
     let mut h = [0u8; 16];
@@ -159,8 +162,8 @@ impl<K: AesKey> Gcm<K> {
 
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
   #[inline]
-  fn x86_gcm_tables(&self) -> aes::X86GcmTables<'_> {
-    aes::X86GcmTables {
+  fn x86_gcm_tables(&self) -> super::aes::X86GcmTables<'_> {
+    super::aes::X86GcmTables {
       h_polyval: self.h_powers_4()[3],
       h_powers_rev: self.h_powers_4(),
       h_powers_rev_16: self.powers.window::<16>(),
@@ -175,8 +178,8 @@ impl<K: AesKey> Gcm<K> {
 
   #[cfg(target_arch = "aarch64")]
   #[inline]
-  fn aarch64_gcm_tables(&self) -> aes::Aarch64GcmTables<'_> {
-    aes::Aarch64GcmTables {
+  fn aarch64_gcm_tables(&self) -> super::aes::Aarch64GcmTables<'_> {
+    super::aes::Aarch64GcmTables {
       h_powers_rev: self.h_powers_4(),
       h_powers_rev_8: self.h_powers_8(),
       #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -383,7 +386,7 @@ impl<K: AesKey> Gcm<K> {
       // SAFETY: aarch64 GHASH AAD path because:
       // 1. Backend resolution established AES-CE and PMULL.
       // 2. `aad` is a valid byte slice; padding is handled inside the helper.
-      unsafe { aes::aarch64_gcm_update(&tables, &mut acc.0, aad) };
+      unsafe { super::aes::aarch64_gcm_update(&tables, &mut acc.0, aad) };
       // SAFETY: backend selection confirmed AES-CE/PMULL, and the helper encrypts the valid buffer
       // in place while folding ciphertext into GHASH.
       unsafe {
@@ -395,7 +398,7 @@ impl<K: AesKey> Gcm<K> {
       // SAFETY: aarch64 GHASH final multiply because:
       // 1. Backend resolution selected an AES/PMULL backend only after runtime detection confirmed PMULL.
       // 2. `acc` and the borrowed table contain initialized GHASH field elements.
-      acc.0 = unsafe { aes::aarch64_gcm_multiply(&tables, acc.0) };
+      acc.0 = unsafe { super::aes::aarch64_gcm_multiply(&tables, acc.0) };
       return Ok(self.encrypt_j0_tag(&j0, acc.0));
     }
 
@@ -532,7 +535,7 @@ impl<K: AesKey> Gcm<K> {
       // SAFETY: aarch64 GHASH AAD path because:
       // 1. Backend resolution established AES-CE and PMULL.
       // 2. `aad` is a valid byte slice; padding is handled inside the helper.
-      unsafe { aes::aarch64_gcm_update(&tables, &mut acc.0, aad) };
+      unsafe { super::aes::aarch64_gcm_update(&tables, &mut acc.0, aad) };
       // SAFETY: backend selection confirmed AES-CE/PMULL, and the helper GHASHes ciphertext before
       // decrypting the valid buffer in place.
       unsafe {
@@ -544,7 +547,7 @@ impl<K: AesKey> Gcm<K> {
       // SAFETY: aarch64 GHASH final multiply because:
       // 1. Backend resolution selected an AES/PMULL backend only after runtime detection confirmed PMULL.
       // 2. `acc` and the borrowed table contain initialized GHASH field elements.
-      acc.0 = unsafe { aes::aarch64_gcm_multiply(&tables, acc.0) };
+      acc.0 = unsafe { super::aes::aarch64_gcm_multiply(&tables, acc.0) };
       return Self::verify(&self.encrypt_j0_tag(&j0, acc.0), tag, buffer);
     }
 
@@ -731,7 +734,7 @@ impl<K: AesKey> Gcm<K> {
       let tables = self.aarch64_gcm_tables();
       let mut acc = GhashAccumulator(0);
       // SAFETY: backend resolution established AES-CE and PMULL; `aad` is a valid slice.
-      unsafe { aes::aarch64_gcm_update(&tables, &mut acc.0, aad) };
+      unsafe { super::aes::aarch64_gcm_update(&tables, &mut acc.0, aad) };
       let matched = self.open_segments_fused(
         nonce,
         &j0,
@@ -751,7 +754,7 @@ impl<K: AesKey> Gcm<K> {
           acc
         },
         // SAFETY: backend resolution established PMULL.
-        |acc| unsafe { aes::aarch64_gcm_multiply(&tables, acc) },
+        |acc| unsafe { super::aes::aarch64_gcm_multiply(&tables, acc) },
       );
       return super::segments::verdict(segments, matched);
     }
@@ -903,7 +906,7 @@ impl<K: AesKey> Gcm<K> {
       return super::gather::head_tail_spans(
         plaintext,
         out,
-        aes::X86_SHORT_GCM_MAX_TAIL,
+        super::aes::X86_SHORT_GCM_MAX_TAIL,
         |head, tail, dst| {
           // SAFETY: X86VaesVpclmul establishes every kernel feature. `head` and
           // the tail spans are shared input, disjoint from the exclusive output,
@@ -951,7 +954,7 @@ impl<K: AesKey> Gcm<K> {
       let tables = self.aarch64_gcm_tables();
       let mut acc = GhashAccumulator(0);
       // SAFETY: the selected backend establishes AES-CE/PMULL/NEON; AAD is a valid slice.
-      unsafe { aes::aarch64_gcm_update(&tables, &mut acc.0, aad) };
+      unsafe { super::aes::aarch64_gcm_update(&tables, &mut acc.0, aad) };
       let ciphertext = super::gather::fused::<16, 128, _>(
         plaintext,
         out,
@@ -977,12 +980,12 @@ impl<K: AesKey> Gcm<K> {
         },
         |acc, ciphertext| {
           // SAFETY: the selected backend establishes AES/PMULL/NEON.
-          unsafe { aes::aarch64_gcm_update(&tables, &mut acc.0, ciphertext) };
+          unsafe { super::aes::aarch64_gcm_update(&tables, &mut acc.0, ciphertext) };
         },
       )?;
       acc.0 ^= u128::from_be_bytes(length_block);
       // SAFETY: the selected backend establishes PMULL for this fixed field multiply.
-      acc.0 = unsafe { aes::aarch64_gcm_multiply(&tables, acc.0) };
+      acc.0 = unsafe { super::aes::aarch64_gcm_multiply(&tables, acc.0) };
       return Ok((self.encrypt_j0_tag(&j0, acc.0), ciphertext));
     }
 
@@ -1059,7 +1062,7 @@ impl<K: AesKey> Gcm<K> {
 }
 
 // The context stores the expanded key and the GHASH key powers, which are secret.
-impl<K> Drop for Gcm<K> {
+impl<const N: usize> Drop for Gcm<N> {
   fn drop(&mut self) {
     cfg_select! {
       all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")) => {
@@ -1202,7 +1205,7 @@ fn validate_gather_lengths(aad_len: usize, plaintext_len: usize) -> Result<(), S
 macro_rules! define_aes_gcm {
   (
     $(#[$summary:meta])*
-    $name:ident($aes:ty), $variant:literal,
+    $name:ident($rounds:literal), $variant:literal,
     key: $key:ident($key_len:literal, $key_doc:literal),
     tag: $tag:ident($tag_doc:literal)
   ) => {
@@ -1281,7 +1284,7 @@ macro_rules! define_aes_gcm {
     /// properties are necessary, not sufficient: generated-code timing claims are
     /// configuration- and release-evidence-bound; see `ct.toml`.
     pub struct $name {
-      inner: Gcm<$aes>,
+      inner: Gcm<$rounds>,
     }
 
     impl fmt::Debug for $name {
@@ -1421,7 +1424,7 @@ define_aes_gcm! {
   ///
   /// The 128-bit-key counterpart of [`Aes256Gcm`](crate::Aes256Gcm), with the
   /// same nonce rules, 96-bit nonce, and combined and detached surfaces.
-  Aes128Gcm(aes::Aes128EncKey), "AES-128-GCM",
+  Aes128Gcm(11), "AES-128-GCM",
   key: Aes128GcmKey(16, "AES-128-GCM secret key (16 bytes)."),
   tag: Aes128GcmTag("AES-128-GCM authentication tag (16 bytes).")
 }
@@ -1430,7 +1433,7 @@ define_aes_gcm! {
   /// AES-256-GCM AEAD (NIST SP 800-38D).
   ///
   /// The standard TLS / interop workhorse.
-  Aes256Gcm(aes::Aes256EncKey), "AES-256-GCM",
+  Aes256Gcm(15), "AES-256-GCM",
   key: Aes256GcmKey(32, "AES-256-GCM secret key (32 bytes)."),
   tag: Aes256GcmTag("AES-256-GCM authentication tag (16 bytes).")
 }

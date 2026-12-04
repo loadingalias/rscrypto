@@ -1,6 +1,9 @@
 use super::*;
 
-impl<K: AesKey> Gcm<K> {
+impl<const N: usize> Gcm<N>
+where
+  AesEncKey<N>: AesKey,
+{
   /// Exercise counter-mode encryption and fold the fixed diagnostic output to one block.
   #[inline(always)]
   fn diag_ctr32_be(&self, nonce: &Nonce96, plaintext: &[u8; 44]) -> [u8; 16] {

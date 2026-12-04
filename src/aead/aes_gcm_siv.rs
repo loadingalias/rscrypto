@@ -15,7 +15,7 @@ use core::fmt;
 use super::targets::{AeadBackend, AeadPrimitive, select_backend};
 use super::{
   AeadBufferError, Nonce96, OpenError, SealError,
-  aes::{self, AesKey},
+  aes::{AesEncKey, AesKey},
   polyval,
 };
 use crate::traits::{Aead, ct};
@@ -27,8 +27,8 @@ const NONCE_SIZE: usize = Nonce96::LENGTH;
 const MAX_INPUT_LEN: u64 = 1u64 << 36;
 
 /// The AES-GCM-SIV state of one key: its master AES schedule and the selected backend.
-struct GcmSiv<K> {
-  master_ek: K,
+struct GcmSiv<const N: usize> {
+  master_ek: AesEncKey<N>,
   #[cfg(any(
     target_arch = "aarch64",
     all(target_arch = "powerpc64", not(feature = "portable-only")),
@@ -39,11 +39,14 @@ struct GcmSiv<K> {
   backend: AeadBackend,
 }
 
-impl<K: AesKey> GcmSiv<K> {
+impl<const N: usize> GcmSiv<N>
+where
+  AesEncKey<N>: AesKey,
+{
   // The wrapper's `Aead::new` holds this body, as the per-key-size constructor did.
   #[inline(always)]
   fn new(
-    key: &K::Bytes,
+    key: &<AesEncKey<N> as AesKey>::Bytes,
     #[cfg(any(
       target_arch = "aarch64",
       all(target_arch = "powerpc64", not(feature = "portable-only")),
@@ -65,7 +68,7 @@ impl<K: AesKey> GcmSiv<K> {
     Self {
       master_ek: cfg_select! {
         all(target_arch = "riscv64", not(feature = "portable-only")) => expand_riscv(key, backend),
-        _ => K::expand(key),
+        _ => AesEncKey::<N>::expand(key),
       },
       #[cfg(any(
         target_arch = "aarch64",
@@ -89,7 +92,7 @@ impl<K: AesKey> GcmSiv<K> {
     if self.backend == AeadBackend::X86VaesVpclmul {
       // SAFETY: backend resolution selected this variant only after CPUID and OS-state checks
       // confirmed AES-NI, VAES, PCLMULQDQ, VPCLMULQDQ, and the required AVX-512 features.
-      if let Some(tag) = unsafe { crypt_x86::<K, false>(&self.master_ek, nonce, aad, buffer, &[0; TAG_SIZE]) } {
+      if let Some(tag) = unsafe { crypt_x86::<N, false>(&self.master_ek, nonce, aad, buffer, &[0; TAG_SIZE]) } {
         return Ok(tag);
       }
     }
@@ -106,7 +109,7 @@ impl<K: AesKey> GcmSiv<K> {
       // 3. `nonce.as_bytes()` is exactly the 96-bit GCM-SIV nonce.
       let (mut auth_key, mut enc_key) = unsafe { self.master_ek.aarch64_gcmsiv_derive_keys(nonce.as_bytes()) };
       // SAFETY: AES-CE availability verified during backend resolution.
-      return Ok(unsafe { crypt_aarch64::<K, false>(&mut auth_key, &mut enc_key, nonce, aad, buffer, &[0; TAG_SIZE]) });
+      return Ok(unsafe { crypt_aarch64::<N, false>(&mut auth_key, &mut enc_key, nonce, aad, buffer, &[0; TAG_SIZE]) });
     }
 
     // Fused path: POWER8 crypto.
@@ -114,7 +117,7 @@ impl<K: AesKey> GcmSiv<K> {
     if self.backend == AeadBackend::Power8Crypto {
       let (mut auth_key, mut enc_key) = self.master_ek.gcmsiv_derive_keys(nonce.as_bytes());
       // SAFETY: POWER8 crypto availability verified during backend resolution.
-      return Ok(unsafe { crypt_ppc::<K, false>(&mut auth_key, &mut enc_key, nonce, aad, buffer, &[0; TAG_SIZE]) });
+      return Ok(unsafe { crypt_ppc::<N, false>(&mut auth_key, &mut enc_key, nonce, aad, buffer, &[0; TAG_SIZE]) });
     }
 
     // Fused path: s390x z/Vector + MSA.
@@ -122,7 +125,7 @@ impl<K: AesKey> GcmSiv<K> {
     if self.backend == AeadBackend::S390xMsa {
       let (mut auth_key, mut enc_key) = self.master_ek.gcmsiv_derive_keys(nonce.as_bytes());
       // SAFETY: z/Vector + MSA availability verified during backend resolution.
-      return Ok(unsafe { crypt_s390x::<K, false>(&mut auth_key, &mut enc_key, nonce, aad, buffer, &[0; TAG_SIZE]) });
+      return Ok(unsafe { crypt_s390x::<N, false>(&mut auth_key, &mut enc_key, nonce, aad, buffer, &[0; TAG_SIZE]) });
     }
 
     #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
@@ -135,7 +138,7 @@ impl<K: AesKey> GcmSiv<K> {
 
     // Scalar path.
     let (mut auth_key, mut enc_key) = self.master_ek.gcmsiv_derive_keys(nonce.as_bytes());
-    let ek = K::expand(&enc_key);
+    let ek = AesEncKey::<N>::expand(&enc_key);
     let tag = compute_tag(&auth_key, &ek, nonce, aad, buffer);
     ek.ctr32_encrypt(&counter_block(&tag), buffer);
 
@@ -156,7 +159,7 @@ impl<K: AesKey> GcmSiv<K> {
     if self.backend == AeadBackend::X86VaesVpclmul {
       // SAFETY: backend resolution selected this variant only after CPUID and OS-state checks
       // confirmed AES-NI, VAES, PCLMULQDQ, VPCLMULQDQ, and the required AVX-512 features.
-      if let Some(expected) = unsafe { crypt_x86::<K, true>(&self.master_ek, nonce, aad, buffer, tag) } {
+      if let Some(expected) = unsafe { crypt_x86::<N, true>(&self.master_ek, nonce, aad, buffer, tag) } {
         return verify(&expected, tag, buffer);
       }
     }
@@ -173,7 +176,7 @@ impl<K: AesKey> GcmSiv<K> {
       // 3. `nonce.as_bytes()` is exactly the 96-bit GCM-SIV nonce.
       let (mut auth_key, mut enc_key) = unsafe { self.master_ek.aarch64_gcmsiv_derive_keys(nonce.as_bytes()) };
       // SAFETY: AES-CE availability verified during backend resolution.
-      let expected = unsafe { crypt_aarch64::<K, true>(&mut auth_key, &mut enc_key, nonce, aad, buffer, tag) };
+      let expected = unsafe { crypt_aarch64::<N, true>(&mut auth_key, &mut enc_key, nonce, aad, buffer, tag) };
       return verify(&expected, tag, buffer);
     }
 
@@ -182,7 +185,7 @@ impl<K: AesKey> GcmSiv<K> {
     if self.backend == AeadBackend::Power8Crypto {
       let (mut auth_key, mut enc_key) = self.master_ek.gcmsiv_derive_keys(nonce.as_bytes());
       // SAFETY: POWER8 crypto availability verified during backend resolution.
-      let expected = unsafe { crypt_ppc::<K, true>(&mut auth_key, &mut enc_key, nonce, aad, buffer, tag) };
+      let expected = unsafe { crypt_ppc::<N, true>(&mut auth_key, &mut enc_key, nonce, aad, buffer, tag) };
       return verify(&expected, tag, buffer);
     }
 
@@ -191,7 +194,7 @@ impl<K: AesKey> GcmSiv<K> {
     if self.backend == AeadBackend::S390xMsa {
       let (mut auth_key, mut enc_key) = self.master_ek.gcmsiv_derive_keys(nonce.as_bytes());
       // SAFETY: z/Vector + MSA availability verified during backend resolution.
-      let expected = unsafe { crypt_s390x::<K, true>(&mut auth_key, &mut enc_key, nonce, aad, buffer, tag) };
+      let expected = unsafe { crypt_s390x::<N, true>(&mut auth_key, &mut enc_key, nonce, aad, buffer, tag) };
       return verify(&expected, tag, buffer);
     }
 
@@ -205,7 +208,7 @@ impl<K: AesKey> GcmSiv<K> {
 
     // Scalar path: decrypt then verify.
     let (mut auth_key, mut enc_key) = self.master_ek.gcmsiv_derive_keys(nonce.as_bytes());
-    let ek = K::expand(&enc_key);
+    let ek = AesEncKey::<N>::expand(&enc_key);
     ek.ctr32_encrypt(&counter_block(tag), buffer);
 
     let expected = compute_tag(&auth_key, &ek, nonce, aad, buffer);
@@ -369,13 +372,16 @@ fn ctr32_le_xor_blocks(
 /// Accepts the pre-expanded encryption key to avoid redundant key expansion
 /// (the same expanded key is reused for AES-CTR in the caller).
 #[inline]
-fn compute_tag<K: AesKey>(
+fn compute_tag<const N: usize>(
   auth_key: &[u8; 16],
-  enc_ek: &K,
+  enc_ek: &AesEncKey<N>,
   nonce: &Nonce96,
   aad: &[u8],
   plaintext: &[u8],
-) -> [u8; TAG_SIZE] {
+) -> [u8; TAG_SIZE]
+where
+  AesEncKey<N>: AesKey,
+{
   let mut pv = polyval::Polyval::new(auth_key);
 
   // POLYVAL over: padded AAD || padded plaintext || length block
@@ -423,14 +429,17 @@ fn reduce_riscv_vector(a: u128, b: u128) -> u128 {
 
 #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
 #[inline]
-fn compute_tag_riscv_with_reduce<K: AesKey>(
+fn compute_tag_riscv_with_reduce<const N: usize>(
   auth_key: &[u8; 16],
-  enc_ek: &K,
+  enc_ek: &AesEncKey<N>,
   nonce: &Nonce96,
   aad: &[u8],
   plaintext: &[u8],
   reduce: impl Fn(u128, u128) -> u128,
-) -> [u8; TAG_SIZE] {
+) -> [u8; TAG_SIZE]
+where
+  AesEncKey<N>: AesKey,
+{
   let h = u128::from_le_bytes(*auth_key);
   let acc = absorb_padded(absorb_padded(0, h, aad, &reduce), h, plaintext, &reduce);
   let mut tag = finish_tag_input(acc, h, nonce, aad.len(), plaintext.len(), &reduce);
@@ -441,11 +450,14 @@ fn compute_tag_riscv_with_reduce<K: AesKey>(
 /// Expand a key into the schedule of the selected RISC-V backend.
 #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
 #[inline]
-fn expand_riscv<K: AesKey>(key: &K::Bytes, backend: AeadBackend) -> K {
+fn expand_riscv<const N: usize>(key: &<AesEncKey<N> as AesKey>::Bytes, backend: AeadBackend) -> AesEncKey<N>
+where
+  AesEncKey<N>: AesKey,
+{
   match backend {
-    AeadBackend::Riscv64VectorCrypto => K::expand_riscv_vector(key),
-    AeadBackend::Riscv64ScalarCrypto => K::expand_riscv_scalar(key),
-    _ => K::expand_riscv_fixslice(key),
+    AeadBackend::Riscv64VectorCrypto => AesEncKey::<N>::expand_riscv_vector(key),
+    AeadBackend::Riscv64ScalarCrypto => AesEncKey::<N>::expand_riscv_scalar(key),
+    _ => AesEncKey::<N>::expand_riscv_fixslice(key),
   }
 }
 
@@ -469,14 +481,17 @@ fn riscv_polyval_backend(backend: AeadBackend) -> RiscvPolyvalBackend {
 
 #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
 #[inline]
-fn compute_tag_riscv<K: AesKey>(
+fn compute_tag_riscv<const N: usize>(
   auth_key: &[u8; 16],
-  enc_ek: &K,
+  enc_ek: &AesEncKey<N>,
   nonce: &Nonce96,
   aad: &[u8],
   plaintext: &[u8],
   backend: AeadBackend,
-) -> [u8; TAG_SIZE] {
+) -> [u8; TAG_SIZE]
+where
+  AesEncKey<N>: AesKey,
+{
   match riscv_polyval_backend(backend) {
     RiscvPolyvalBackend::Portable => {
       match polyval::polyval_portable_wide(u128::from_le_bytes(*auth_key), aad, plaintext) {
@@ -500,15 +515,18 @@ fn compute_tag_riscv<K: AesKey>(
 
 #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
 #[inline]
-fn seal_riscv<K: AesKey>(
-  master_ek: &K,
+fn seal_riscv<const N: usize>(
+  master_ek: &AesEncKey<N>,
   backend: AeadBackend,
   nonce: &Nonce96,
   aad: &[u8],
   buffer: &mut [u8],
-) -> [u8; TAG_SIZE] {
+) -> [u8; TAG_SIZE]
+where
+  AesEncKey<N>: AesKey,
+{
   let (mut auth_key, mut enc_key) = master_ek.gcmsiv_derive_keys(nonce.as_bytes());
-  let ek = expand_riscv::<K>(&enc_key, backend);
+  let ek = expand_riscv::<N>(&enc_key, backend);
   let tag = compute_tag_riscv(&auth_key, &ek, nonce, aad, buffer, backend);
   ek.ctr32_encrypt(&counter_block(&tag), buffer);
   ct::zeroize(&mut auth_key);
@@ -518,16 +536,19 @@ fn seal_riscv<K: AesKey>(
 
 #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
 #[inline]
-fn open_riscv<K: AesKey>(
-  master_ek: &K,
+fn open_riscv<const N: usize>(
+  master_ek: &AesEncKey<N>,
   backend: AeadBackend,
   nonce: &Nonce96,
   aad: &[u8],
   buffer: &mut [u8],
   tag: &[u8; TAG_SIZE],
-) -> Result<(), OpenError> {
+) -> Result<(), OpenError>
+where
+  AesEncKey<N>: AesKey,
+{
   let (mut auth_key, mut enc_key) = master_ek.gcmsiv_derive_keys(nonce.as_bytes());
-  let ek = expand_riscv::<K>(&enc_key, backend);
+  let ek = expand_riscv::<N>(&enc_key, backend);
   ek.ctr32_encrypt(&counter_block(tag), buffer);
 
   let expected = compute_tag_riscv(&auth_key, &ek, nonce, aad, buffer, backend);
@@ -560,29 +581,32 @@ fn open_riscv<K: AesKey>(
 /// validated backend selection before entering this function.
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[target_feature(enable = "aes,sse2,ssse3,avx512f,avx512vl,avx512bw,avx512dq,vaes,pclmulqdq,vpclmulqdq")]
-unsafe fn crypt_x86<K: AesKey, const OPEN: bool>(
-  master_ek: &K,
+unsafe fn crypt_x86<const N: usize, const OPEN: bool>(
+  master_ek: &AesEncKey<N>,
   nonce: &Nonce96,
   aad: &[u8],
   buffer: &mut [u8],
   received: &[u8; TAG_SIZE],
-) -> Option<[u8; TAG_SIZE]> {
+) -> Option<[u8; TAG_SIZE]>
+where
+  AesEncKey<N>: AesKey,
+{
   // SAFETY: fused x86 AES-GCM-SIV because:
   // 1. This function enables every target feature required by the AES and POLYVAL helpers.
   // 2. The KDF helper returns `None` unless `master_ek` holds AES-NI round keys.
   // 3. The CTR helper accepts any buffer length.
   unsafe {
     let (mut auth_key, mut enc_key) = master_ek.x86_gcmsiv_derive_keys(nonce.as_bytes())?;
-    let enc_ek = K::x86_expand(&enc_key);
+    let enc_ek = AesEncKey::<N>::x86_expand(&enc_key);
     ct::zeroize(enc_key.as_mut());
 
     if OPEN {
-      K::x86_ctr32_le_xor(&enc_ek, &counter_block(received), buffer);
+      AesEncKey::<N>::x86_ctr32_le_xor(&enc_ek, &counter_block(received), buffer);
     }
     let mut tag = polyval::x86_gcmsiv_tag_input(&mut auth_key, nonce.as_bytes(), aad, buffer);
-    K::x86_encrypt_block(&enc_ek, &mut tag);
+    AesEncKey::<N>::x86_encrypt_block(&enc_ek, &mut tag);
     if !OPEN {
-      K::x86_ctr32_le_xor(&enc_ek, &counter_block(&tag), buffer);
+      AesEncKey::<N>::x86_ctr32_le_xor(&enc_ek, &counter_block(&tag), buffer);
     }
     Some(tag)
   }
@@ -596,21 +620,24 @@ unsafe fn crypt_x86<K: AesKey, const OPEN: bool>(
 /// capabilities through validated backend selection before entering this function.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "aes,neon")]
-unsafe fn crypt_aarch64<K: AesKey, const OPEN: bool>(
+unsafe fn crypt_aarch64<const N: usize, const OPEN: bool>(
   auth_key: &mut [u8; 16],
-  enc_key: &mut K::Bytes,
+  enc_key: &mut <AesEncKey<N> as AesKey>::Bytes,
   nonce: &Nonce96,
   aad: &[u8],
   buffer: &mut [u8],
   received: &[u8; TAG_SIZE],
-) -> [u8; TAG_SIZE] {
+) -> [u8; TAG_SIZE]
+where
+  AesEncKey<N>: AesKey,
+{
   // SAFETY: fused AArch64 AES-GCM-SIV because:
   // 1. This function has `#[target_feature(enable = "aes,neon")]`, and the caller establishes
   //    AES-CE and PMULL.
   // 2. Each CTR batch receives exactly the 128 or 64 bytes that it requires.
   // 3. `auth_key`, `enc_key`, nonce, AAD, buffer, and tag are initialized caller-owned inputs.
   unsafe {
-    let enc_ek = K::aarch64_expand(enc_key);
+    let enc_ek = AesEncKey::<N>::aarch64_expand(enc_key);
     ct::zeroize(enc_key.as_mut());
     let h = u128::from_le_bytes(*auth_key);
     ct::zeroize(auth_key);
@@ -624,16 +651,16 @@ unsafe fn crypt_aarch64<K: AesKey, const OPEN: bool>(
         .expect("a 16-byte counter block ends in 12 bytes");
       let (chunks, rest) = buffer.as_chunks_mut::<128>();
       for chunk in chunks {
-        K::aarch64_ctr32_le_xor_8blocks(&enc_ek, iv_suffix, ctr, chunk);
+        AesEncKey::<N>::aarch64_ctr32_le_xor_8blocks(&enc_ek, iv_suffix, ctr, chunk);
         ctr = ctr.wrapping_add(8);
       }
       let (chunks, rest) = rest.as_chunks_mut::<64>();
       for chunk in chunks {
-        K::aarch64_ctr32_le_xor_4blocks(&enc_ek, iv_suffix, ctr, chunk);
+        AesEncKey::<N>::aarch64_ctr32_le_xor_4blocks(&enc_ek, iv_suffix, ctr, chunk);
         ctr = ctr.wrapping_add(4);
       }
       ctr32_le_xor_blocks(&counter_block, ctr, rest, |block| {
-        K::aarch64_encrypt_block(&enc_ek, block)
+        AesEncKey::<N>::aarch64_encrypt_block(&enc_ek, block)
       });
     };
 
@@ -648,7 +675,7 @@ unsafe fn crypt_aarch64<K: AesKey, const OPEN: bool>(
       |a, b| polyval::aarch64_clmul128_reduce_inline(a, b),
       |acc, powers, blocks| polyval::aarch64_aggregate_4blocks_inline(acc, powers, blocks),
     );
-    K::aarch64_encrypt_block(&enc_ek, &mut tag);
+    AesEncKey::<N>::aarch64_encrypt_block(&enc_ek, &mut tag);
     if !OPEN {
       ctr(&tag, buffer);
     }
@@ -663,27 +690,32 @@ unsafe fn crypt_aarch64<K: AesKey, const OPEN: bool>(
 /// The executing CPU must support AltiVec, VSX, POWER8 vector, and POWER8 crypto.
 #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
 #[target_feature(enable = "altivec,vsx,power8-vector,power8-crypto")]
-unsafe fn crypt_ppc<K: AesKey, const OPEN: bool>(
+unsafe fn crypt_ppc<const N: usize, const OPEN: bool>(
   auth_key: &mut [u8; 16],
-  enc_key: &mut K::Bytes,
+  enc_key: &mut <AesEncKey<N> as AesKey>::Bytes,
   nonce: &Nonce96,
   aad: &[u8],
   buffer: &mut [u8],
   received: &[u8; TAG_SIZE],
-) -> [u8; TAG_SIZE] {
+) -> [u8; TAG_SIZE]
+where
+  AesEncKey<N>: AesKey,
+{
   // SAFETY: fused POWER8 AES-GCM-SIV because:
   // 1. This function has POWER8 crypto target features enabled.
   // 2. The caller verifies POWER8 crypto availability before dispatching here.
   // 3. `auth_key`, `enc_key`, nonce, AAD, buffer, and tag are initialized caller-owned inputs.
   unsafe {
-    let enc_ek = K::ppc_expand(enc_key);
+    let enc_ek = AesEncKey::<N>::ppc_expand(enc_key);
     ct::zeroize(enc_key.as_mut());
     let h = u128::from_le_bytes(*auth_key);
     ct::zeroize(auth_key);
 
     let ctr_blocks = |counter_block: &[u8; 16], buffer: &mut [u8]| {
       let ctr = u32::from_le_bytes([counter_block[0], counter_block[1], counter_block[2], counter_block[3]]);
-      ctr32_le_xor_blocks(counter_block, ctr, buffer, |block| K::ppc_encrypt_block(&enc_ek, block));
+      ctr32_le_xor_blocks(counter_block, ctr, buffer, |block| {
+        AesEncKey::<N>::ppc_encrypt_block(&enc_ek, block)
+      });
     };
 
     if OPEN {
@@ -691,7 +723,7 @@ unsafe fn crypt_ppc<K: AesKey, const OPEN: bool>(
       // One-block chains overlap well below four blocks; longer messages need the explicit
       // four-block interleave (opening 1 MiB took three times as long as sealing without it).
       if buffer.len() >= 64 {
-        K::ppc_ctr32_le_xor(&enc_ek, &counter_block, buffer);
+        AesEncKey::<N>::ppc_ctr32_le_xor(&enc_ek, &counter_block, buffer);
       } else {
         ctr_blocks(&counter_block, buffer);
       }
@@ -704,7 +736,7 @@ unsafe fn crypt_ppc<K: AesKey, const OPEN: bool>(
       |a, b| polyval::ppc_clmul128_reduce_inline(a, b),
       |acc, powers, blocks| polyval::ppc_aggregate_4blocks_inline(acc, powers, blocks),
     );
-    K::ppc_encrypt_block(&enc_ek, &mut tag);
+    AesEncKey::<N>::ppc_encrypt_block(&enc_ek, &mut tag);
     if !OPEN {
       ctr_blocks(&counter_block(&tag), buffer);
     }
@@ -718,13 +750,19 @@ unsafe fn crypt_ppc<K: AesKey, const OPEN: bool>(
 ///
 /// The executing CPU must support MSA AES instructions.
 #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
-unsafe fn s390x_ctr32_le_xor_raw<K: AesKey>(enc_key: &K::Bytes, counter_block: &[u8; 16], buffer: &mut [u8]) {
+unsafe fn s390x_ctr32_le_xor_raw<const N: usize>(
+  enc_key: &<AesEncKey<N> as AesKey>::Bytes,
+  counter_block: &[u8; 16],
+  buffer: &mut [u8],
+) where
+  AesEncKey<N>: AesKey,
+{
   let mut ctr = u32::from_le_bytes([counter_block[0], counter_block[1], counter_block[2], counter_block[3]]);
   let mut offset = 0usize;
 
   while offset < buffer.len() {
     let remaining = buffer.len().strict_sub(offset);
-    let block_count = aes::ctr_tail_block_count(remaining);
+    let block_count = super::aes::ctr_tail_block_count(remaining);
     let mut keystream = [[0u8; 16]; 4];
     let mut i = 0u32;
     while (i as usize) < block_count {
@@ -735,9 +773,9 @@ unsafe fn s390x_ctr32_le_xor_raw<K: AesKey>(enc_key: &K::Bytes, counter_block: &
 
     let flat = &mut keystream.as_flattened_mut()[..block_count.strict_mul(16)];
     // SAFETY: caller guarantees MSA; `flat` spans exactly `block_count <= 4` initialized blocks.
-    unsafe { K::s390x_encrypt_blocks_raw(enc_key, flat, block_count) };
+    unsafe { AesEncKey::<N>::s390x_encrypt_blocks_raw(enc_key, flat, block_count) };
 
-    let processed = aes::xor_keystream_tail(buffer, offset, &keystream, block_count);
+    let processed = super::aes::xor_keystream_tail(buffer, offset, &keystream, block_count);
     offset = offset.strict_add(processed);
     ctr = ctr.wrapping_add(u32::from(block_count.to_le_bytes()[0]));
   }
@@ -751,14 +789,17 @@ unsafe fn s390x_ctr32_le_xor_raw<K: AesKey>(enc_key: &K::Bytes, counter_block: &
 /// The executing CPU must support the vector facility and MSA AES instructions.
 #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
 #[target_feature(enable = "vector")]
-unsafe fn crypt_s390x<K: AesKey, const OPEN: bool>(
+unsafe fn crypt_s390x<const N: usize, const OPEN: bool>(
   auth_key: &mut [u8; 16],
-  enc_key: &mut K::Bytes,
+  enc_key: &mut <AesEncKey<N> as AesKey>::Bytes,
   nonce: &Nonce96,
   aad: &[u8],
   buffer: &mut [u8],
   received: &[u8; TAG_SIZE],
-) -> [u8; TAG_SIZE] {
+) -> [u8; TAG_SIZE]
+where
+  AesEncKey<N>: AesKey,
+{
   // SAFETY: fused s390x AES-GCM-SIV because:
   // 1. This path only runs after z/Vector + MSA availability is verified.
   // 2. `auth_key` and `enc_key` are fixed-size initialized derived keys.
@@ -768,7 +809,7 @@ unsafe fn crypt_s390x<K: AesKey, const OPEN: bool>(
     ct::zeroize(auth_key);
 
     if OPEN {
-      s390x_ctr32_le_xor_raw::<K>(enc_key, &counter_block(received), buffer);
+      s390x_ctr32_le_xor_raw::<N>(enc_key, &counter_block(received), buffer);
     }
     let mut tag = tag_input_wide(
       h,
@@ -778,9 +819,9 @@ unsafe fn crypt_s390x<K: AesKey, const OPEN: bool>(
       |a, b| polyval::s390x_clmul128_reduce_inline(a, b),
       |acc, powers, blocks| polyval::s390x_aggregate_4blocks_inline(acc, powers, blocks),
     );
-    K::s390x_encrypt_block_raw(enc_key, &mut tag);
+    AesEncKey::<N>::s390x_encrypt_block_raw(enc_key, &mut tag);
     if !OPEN {
-      s390x_ctr32_le_xor_raw::<K>(enc_key, &counter_block(&tag), buffer);
+      s390x_ctr32_le_xor_raw::<N>(enc_key, &counter_block(&tag), buffer);
     }
     ct::zeroize(enc_key.as_mut());
     tag
@@ -791,7 +832,7 @@ unsafe fn crypt_s390x<K: AesKey, const OPEN: bool>(
 macro_rules! define_aes_gcm_siv {
   (
     $(#[$summary:meta])*
-    $name:ident($aes:ty), $variant:literal,
+    $name:ident($rounds:literal), $variant:literal,
     key: $key:ident($key_len:literal, $key_doc:literal),
     tag: $tag:ident($tag_doc:literal)
   ) => {
@@ -850,7 +891,7 @@ macro_rules! define_aes_gcm_siv {
     /// properties are necessary, not sufficient: generated-code timing claims are
     /// configuration- and release-evidence-bound; see `ct.toml`.
     pub struct $name {
-      inner: GcmSiv<$aes>,
+      inner: GcmSiv<$rounds>,
     }
 
     impl fmt::Debug for $name {
@@ -959,7 +1000,7 @@ define_aes_gcm_siv! {
   /// Nonce-misuse resistant authenticated encryption: on nonce reuse only
   /// the authentication guarantee degrades — confidentiality is preserved
   /// up to a multi-message distinguishing bound.
-  Aes128GcmSiv(aes::Aes128EncKey), "AES-128-GCM-SIV",
+  Aes128GcmSiv(11), "AES-128-GCM-SIV",
   key: Aes128GcmSivKey(16, "AES-128-GCM-SIV secret key (16 bytes)."),
   tag: Aes128GcmSivTag("AES-128-GCM-SIV authentication tag (16 bytes).")
 }
@@ -970,7 +1011,7 @@ define_aes_gcm_siv! {
   /// Nonce-misuse resistant authenticated encryption. On nonce reuse, only
   /// the authentication guarantee degrades — confidentiality is preserved
   /// up to a multi-message distinguishing bound.
-  Aes256GcmSiv(aes::Aes256EncKey), "AES-256-GCM-SIV",
+  Aes256GcmSiv(15), "AES-256-GCM-SIV",
   key: Aes256GcmSivKey(32, "AES-256-GCM-SIV secret key (32 bytes)."),
   tag: Aes256GcmSivTag("AES-256-GCM-SIV authentication tag (16 bytes).")
 }

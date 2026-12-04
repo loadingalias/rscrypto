@@ -246,8 +246,8 @@ pub(super) unsafe fn encrypt_4blocks_core<const N: usize>(keys: &CeRoundKeys<N>,
 /// # Safety
 ///
 /// Caller must ensure the CPU supports `aes` and `neon`.
-pub(super) unsafe fn encrypt_6blocks_core(keys: &Ce256RoundKeys, blocks: &mut [[u8; 16]; 6]) {
-  // SAFETY: six-block AES-256 ECB processing because:
+pub(super) unsafe fn encrypt_6blocks_core<const N: usize>(keys: &CeRoundKeys<N>, blocks: &mut [[u8; 16]; 6]) {
+  // SAFETY: six-block AES ECB processing because:
   // 1. This function's caller guarantees AES-CE + NEON availability.
   // 2. `blocks` is a valid mutable reference to exactly six initialized AES blocks.
   // 3. All vector loads and stores use fixed in-bounds block references.
@@ -280,17 +280,20 @@ pub(super) unsafe fn encrypt_6blocks_core(keys: &Ce256RoundKeys, blocks: &mut [[
     round6!(6);
     round6!(7);
     round6!(8);
-    round6!(9);
-    round6!(10);
-    round6!(11);
-    round6!(12);
+    if N == 15 {
+      round6!(9);
+      round6!(10);
+      round6!(11);
+      round6!(12);
+    }
 
-    s0 = veorq_u8(vaeseq_u8(s0, k[13]), k[14]);
-    s1 = veorq_u8(vaeseq_u8(s1, k[13]), k[14]);
-    s2 = veorq_u8(vaeseq_u8(s2, k[13]), k[14]);
-    s3 = veorq_u8(vaeseq_u8(s3, k[13]), k[14]);
-    s4 = veorq_u8(vaeseq_u8(s4, k[13]), k[14]);
-    s5 = veorq_u8(vaeseq_u8(s5, k[13]), k[14]);
+    let (penultimate, last) = (k[N.strict_sub(2)], k[N.strict_sub(1)]);
+    s0 = veorq_u8(vaeseq_u8(s0, penultimate), last);
+    s1 = veorq_u8(vaeseq_u8(s1, penultimate), last);
+    s2 = veorq_u8(vaeseq_u8(s2, penultimate), last);
+    s3 = veorq_u8(vaeseq_u8(s3, penultimate), last);
+    s4 = veorq_u8(vaeseq_u8(s4, penultimate), last);
+    s5 = veorq_u8(vaeseq_u8(s5, penultimate), last);
 
     vst1q_u8(blocks[0].as_mut_ptr(), s0);
     vst1q_u8(blocks[1].as_mut_ptr(), s1);
@@ -1815,7 +1818,7 @@ pub(super) unsafe fn decrypt_gcm_four<const N: usize>(
   }
 }
 
-/// Encrypt and authenticate one eight-block AES-128-GCM batch using borrowed key tables.
+/// Encrypt and authenticate one eight-block AES-GCM batch using borrowed key tables.
 ///
 /// # Safety
 /// The caller must establish AES, PMULL, and NEON availability, provide at least
@@ -1823,8 +1826,8 @@ pub(super) unsafe fn decrypt_gcm_four<const N: usize>(
 #[cfg(feature = "aes-gcm")]
 #[target_feature(enable = "aes,neon")]
 #[inline(never)]
-pub(super) unsafe fn encrypt_gcm_eight_128(
-  keys: &Ce128RoundKeys,
+pub(super) unsafe fn encrypt_gcm_eight<const N: usize>(
+  keys: &CeRoundKeys<N>,
   iv_prefix: &[u8; 12],
   ctr: u32,
   data: &mut [u8],

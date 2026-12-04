@@ -517,13 +517,13 @@ pub(super) unsafe fn decrypt_block_128(keys: &Ni128RoundKeys, block: &mut [u8; 1
   }
 }
 
-/// Encrypt independent AES-128 blocks in four-way AES-NI batches.
+/// Encrypt independent AES blocks in four-way AES-NI batches.
 ///
 /// # Safety
 /// Caller must ensure the CPU supports AES-NI (`target_feature = "aes"`).
 #[cfg(any(test, feature = "aes-gcm", feature = "aes-gcm-siv", feature = "aes-siv"))]
 #[target_feature(enable = "aes,sse2")]
-pub(super) unsafe fn encrypt_blocks_128(keys: &Ni128RoundKeys, blocks: &mut [[u8; 16]]) {
+pub(super) unsafe fn encrypt_blocks<const N: usize>(keys: &NiRoundKeys<N>, blocks: &mut [[u8; 16]]) {
   // SAFETY: AES-NI + SSE2 are enabled. Every load and store is through a complete initialized
   // block reference, and four-block batches hold disjoint mutable elements.
   unsafe {
@@ -546,13 +546,13 @@ pub(super) unsafe fn encrypt_blocks_128(keys: &Ni128RoundKeys, blocks: &mut [[u8
   }
 }
 
-/// Encrypt independent AES-128 blocks in sixteen-way VAES-512 batches.
+/// Encrypt independent AES blocks in sixteen-way VAES-512 batches.
 ///
 /// # Safety
 /// Caller must ensure the CPU and OS support AES-NI, VAES, AVX-512F, and AVX-512VL.
 #[cfg(any(test, feature = "aes-gcm", feature = "aes-gcm-siv", feature = "aes-siv"))]
 #[target_feature(enable = "aes,sse2,avx512f,avx512vl,vaes")]
-pub(super) unsafe fn encrypt_blocks_128_vaes512(keys: &Ni128RoundKeys, blocks: &mut [[u8; 16]]) {
+pub(super) unsafe fn encrypt_blocks_vaes512<const N: usize>(keys: &NiRoundKeys<N>, blocks: &mut [[u8; 16]]) {
   // SAFETY: required target features are enabled. Each 256-byte batch contains sixteen complete,
   // initialized, disjoint blocks; the four unaligned vector loads and stores stay within it.
   unsafe {
@@ -569,7 +569,7 @@ pub(super) unsafe fn encrypt_blocks_128_vaes512(keys: &Ni128RoundKeys, blocks: &
       _mm512_storeu_si512(ptr.add(128).cast(), b2);
       _mm512_storeu_si512(ptr.add(192).cast(), b3);
     }
-    encrypt_blocks_128(keys, remainder);
+    encrypt_blocks(keys, remainder);
   }
 }
 

@@ -133,7 +133,7 @@ impl AesSivCmac256 {
     let ctr_key = aes::aes128_expand_key(ctr_key_bytes);
 
     let mut l = [0u8; BLOCK_SIZE];
-    aes::aes128_encrypt_block(&cmac_key, &mut l);
+    cmac_key.encrypt_block(&mut l);
     let mut cmac_subkey1 = l;
     double_block(&mut cmac_subkey1);
     let mut cmac_subkey2 = cmac_subkey1;
@@ -244,7 +244,7 @@ impl AesSivCmac256 {
     for (state_byte, input_byte) in state.iter_mut().zip(block) {
       *state_byte ^= *input_byte;
     }
-    aes::aes128_encrypt_block(&self.cmac_key, state);
+    self.cmac_key.encrypt_block(state);
   }
 
   fn cmac(&self, input: &[u8]) -> [u8; BLOCK_SIZE] {
@@ -370,7 +370,7 @@ impl AesSivCmac256 {
       for (lane, block) in keystream[..block_count].iter_mut().enumerate() {
         *block = counter.wrapping_add(lane as u128).to_be_bytes();
       }
-      aes::aes128_encrypt_blocks_ecb(&self.ctr_key, &mut keystream[..block_count]);
+      self.ctr_key.encrypt_blocks_ecb(&mut keystream[..block_count]);
 
       for block in &keystream[..block_count] {
         let take = data.len().strict_sub(offset).min(BLOCK_SIZE);
