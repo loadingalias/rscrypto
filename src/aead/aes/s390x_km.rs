@@ -1,17 +1,41 @@
-/// AES-256 key for the KM (Cipher Message) instruction.
+/// AES key for the KM (Cipher Message) instruction, for the size with `N` round keys: 11 for
+/// AES-128 and 15 for AES-256.
 ///
-/// Stores exactly the raw 32-byte parameter block consumed by KM.
+/// Stores the raw key as the KM parameter block. An AES-128 key fills the first 16 bytes and leaves
+/// the rest zero: KM function code 18 reads only those 16 bytes.
 #[repr(C, align(8))]
-pub(in crate::aead) struct KmKey {
-  /// Raw 32-byte AES-256 key, ready for the KM parameter block.
+pub(in crate::aead) struct KmKey<const N: usize> {
+  /// Raw AES key, ready for the KM parameter block.
   raw: [u8; 32],
 }
 
-impl KmKey {
+/// The AES-128 KM key.
+pub(in crate::aead) type Km128Key = KmKey<11>;
+/// The AES-256 KM key.
+pub(in crate::aead) type Km256Key = KmKey<15>;
+
+impl Km128Key {
+  /// Copy a raw AES-128 key into the KM parameter-block owner.
+  pub(super) fn new(raw: &[u8; 16]) -> Self {
+    let mut key = Self { raw: [0; 32] };
+    key.raw[..16].copy_from_slice(raw);
+    key
+  }
+}
+
+impl Km256Key {
   /// Copy a raw AES-256 key into the KM parameter-block owner.
   pub(super) fn new(raw: &[u8; 32]) -> Self {
     Self { raw: *raw }
   }
+}
+
+impl<const N: usize> KmKey<N> {
+  /// The KM function code of the key size.
+  const FUNCTION: u64 = {
+    assert!(N == 11 || N == 15, "an AES-128 or AES-256 key");
+    if N == 11 { AES_128 } else { AES_256 }
+  };
 
   /// Zeroize the raw KM parameter block.
   pub(super) fn zeroize(&mut self) {
@@ -134,59 +158,37 @@ pub(super) unsafe fn encrypt_blocks_raw(function: u64, parm: *const u8, blocks: 
   unsafe { km_ecb_blocks(function, parm, &mut blocks[..count.strict_mul(16)]) }
 }
 
-/// Encrypt a single 16-byte block using the KM instruction (AES-256 ECB).
+/// Encrypt a single 16-byte block using the KM instruction (AES ECB).
 ///
 /// # Safety
 /// Caller must ensure the MSA (CPACF) facility is available.
-pub(super) unsafe fn encrypt_block(key: &KmKey, block: &mut [u8; 16]) {
-  // SAFETY: caller guarantees MSA; KmKey stores a raw 32-byte AES-256 key.
-  unsafe { encrypt_block_raw(AES_256, key.raw.as_ptr(), block) }
+pub(super) unsafe fn encrypt_block<const N: usize>(key: &KmKey<N>, block: &mut [u8; 16]) {
+  // SAFETY: caller guarantees MSA; KmKey stores the raw key of its function code.
+  unsafe { encrypt_block_raw(KmKey::<N>::FUNCTION, key.raw.as_ptr(), block) }
 }
 
-/// Encrypt multiple independent 16-byte blocks with KM (AES-256 ECB).
+/// Encrypt multiple independent 16-byte blocks with KM (AES ECB).
 ///
-/// KM function code 20 processes each batch of up to eight contiguous blocks
-/// in one instruction invocation, which covers GCM-SIV key derivation's six
-/// blocks in one call.
+/// KM processes each batch of up to eight contiguous blocks in one
+/// instruction invocation, which covers GCM-SIV key derivation's six blocks in
+/// one call.
 ///
 /// # Safety
 /// Caller must ensure the MSA (CPACF) facility is available.
 /// `blocks` must contain exactly `count * 16` bytes.
-pub(super) unsafe fn encrypt_blocks(key: &KmKey, blocks: &mut [u8], count: usize) {
+pub(super) unsafe fn encrypt_blocks<const N: usize>(key: &KmKey<N>, blocks: &mut [u8], count: usize) {
   debug_assert_eq!(blocks.len(), count.strict_mul(16));
-  // SAFETY: The caller guarantees MSA; KmKey stores the raw 32-byte AES-256 parameter block.
-  unsafe { km_ecb_blocks(AES_256, key.raw.as_ptr(), &mut blocks[..count.strict_mul(16)]) }
+  // SAFETY: The caller guarantees MSA; KmKey stores the raw parameter block of its function code.
+  unsafe {
+    km_ecb_blocks(
+      KmKey::<N>::FUNCTION,
+      key.raw.as_ptr(),
+      &mut blocks[..count.strict_mul(16)],
+    )
+  }
 }
 
 // AES-128 (KM function code 18)
-
-/// AES-128 key for the KM (Cipher Message) instruction.
-#[repr(C, align(8))]
-pub(in crate::aead) struct Km128Key {
-  /// Raw 16-byte AES-128 key, ready for the KM parameter block.
-  raw: [u8; 16],
-}
-
-impl Km128Key {
-  /// Copy a raw AES-128 key into the KM parameter-block owner.
-  pub(super) fn new(raw: &[u8; 16]) -> Self {
-    Self { raw: *raw }
-  }
-
-  /// Zeroize the raw KM parameter block.
-  pub(super) fn zeroize(&mut self) {
-    crate::traits::ct::zeroize(&mut self.raw);
-  }
-}
-
-/// Encrypt a single 16-byte block using the KM instruction (AES-128 ECB).
-///
-/// # Safety
-/// Caller must ensure the MSA (CPACF) facility is available.
-pub(super) unsafe fn encrypt_block_128(key: &Km128Key, block: &mut [u8; 16]) {
-  // SAFETY: caller guarantees MSA; Km128Key stores a raw 16-byte AES-128 key.
-  unsafe { encrypt_block_raw(AES_128, key.raw.as_ptr(), block) }
-}
 
 /// Decrypt a single 16-byte block using the KM instruction (AES-128 ECB).
 ///
@@ -197,21 +199,4 @@ pub(super) unsafe fn decrypt_block_128(key: &Km128Key, block: &mut [u8; 16]) {
   // SAFETY: The caller guarantees MSA. Function code 18 with the decipher modifier consumes the
   // raw 16-byte AES-128 parameter block, and `block` is one complete 16-byte block.
   unsafe { km_ecb_blocks(AES_128 | KM_DECIPHER, key.raw.as_ptr(), block) }
-}
-
-/// Encrypt multiple independent 16-byte blocks with KM (AES-128 ECB).
-///
-/// # Safety
-/// Caller must ensure the MSA (CPACF) facility is available.
-/// `blocks` must contain exactly `count * 16` bytes.
-#[cfg(any(
-  feature = "aes-gcm",
-  feature = "aes-gcm-siv",
-  feature = "aes-siv",
-  feature = "aegis256"
-))]
-pub(super) unsafe fn encrypt_blocks_128(key: &Km128Key, blocks: &mut [u8], count: usize) {
-  debug_assert_eq!(blocks.len(), count.strict_mul(16));
-  // SAFETY: The caller guarantees MSA; Km128Key stores the raw 16-byte AES-128 parameter block.
-  unsafe { km_ecb_blocks(AES_128, key.raw.as_ptr(), &mut blocks[..count.strict_mul(16)]) }
 }

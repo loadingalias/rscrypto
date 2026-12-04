@@ -549,7 +549,7 @@ enum KeyInner {
   #[cfg(target_arch = "aarch64")]
   Aarch64Aes(ce::Ce256RoundKeys),
   #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
-  S390xMsa(km::KmKey),
+  S390xMsa(km::Km256Key),
   #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
   Power8Crypto(ppc::Ppc256RoundKeys),
   #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
@@ -1708,7 +1708,7 @@ pub(crate) fn aes256_expand_key(key: &[u8; KEY_SIZE]) -> Aes256EncKey {
   {
     if crate::platform::caps().has(crate::platform::caps::s390x::MSA) {
       return Aes256EncKey {
-        inner: KeyInner::S390xMsa(km::KmKey::new(key)),
+        inner: KeyInner::S390xMsa(km::Km256Key::new(key)),
       };
     }
   }
@@ -2712,7 +2712,7 @@ pub(crate) unsafe fn aes128_ctr32_decrypt_be_ppc_ghash(
 /// Caller must ensure MSA is available.
 #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
 #[inline(always)]
-pub(super) unsafe fn s390x_encrypt_blocks_inline(key: &km::KmKey, blocks: &mut [u8], count: usize) {
+pub(super) unsafe fn s390x_encrypt_blocks_inline(key: &km::Km256Key, blocks: &mut [u8], count: usize) {
   // SAFETY: s390x KM AES-256 block batch because:
   // 1. The caller guarantees MSA/CPACF availability.
   // 2. `blocks` is valid for at least `count * 16` writable bytes.
@@ -2743,7 +2743,7 @@ pub(super) unsafe fn s390x_encrypt_blocks_128_inline(key: &km::Km128Key, blocks:
   // 1. The caller guarantees MSA/CPACF availability.
   // 2. `blocks` is valid for at least `count * 16` writable bytes.
   // 3. `key` is an initialized AES-128 KM key descriptor.
-  unsafe { km::encrypt_blocks_128(key, blocks, count) }
+  unsafe { km::encrypt_blocks(key, blocks, count) }
 }
 
 // Block encryption
@@ -2811,7 +2811,7 @@ pub(crate) fn aes128_encrypt_block(ek: &Aes128EncKey, block: &mut [u8; BLOCK_SIZ
     #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
     Key128Inner::S390xMsa(km_key) => {
       // SAFETY: S390xMsa variant is only constructed after runtime detection confirms MSA/CPACF.
-      unsafe { km::encrypt_block_128(km_key, block) }
+      unsafe { km::encrypt_block(km_key, block) }
     }
     #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
     Key128Inner::Power8Crypto(ppc_rk) => {
@@ -2990,7 +2990,7 @@ pub(crate) fn aes128_xor_encrypt_blocks(ek: &Aes128EncKey, state: &mut [u8; BLOC
       for block in blocks {
         xor_block(state, block);
         // SAFETY: this key variant is constructed only after MSA/CPACF runtime detection.
-        unsafe { km::encrypt_block_128(rk, state) }
+        unsafe { km::encrypt_block(rk, state) }
       }
     }
     #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
@@ -6025,14 +6025,11 @@ mod tests {
       return;
     }
 
-    assert_eq!(core::mem::size_of::<km::KmKey>(), KEY_SIZE);
-    assert_eq!(core::mem::size_of::<km::Km128Key>(), KEY_SIZE_128);
-
     for key_seed in [0u8, 0x5a, 0xff] {
       let key_128 = core::array::from_fn(|i| key_seed.wrapping_add(i.to_le_bytes()[0].wrapping_mul(0x3d)));
       let key_256 = core::array::from_fn(|i| key_seed.wrapping_add(i.to_le_bytes()[0].wrapping_mul(0x67)));
       let mut km_128 = km::Km128Key::new(&key_128);
-      let mut km_256 = km::KmKey::new(&key_256);
+      let mut km_256 = km::Km256Key::new(&key_256);
       let mut fix_128 = fixslice64::Fixslice128RoundKeys::ZERO;
       fix_128.expand(&key_128);
       let mut fix_256 = fixslice64::FixsliceRoundKeys::ZERO;
@@ -6054,7 +6051,7 @@ mod tests {
           let mut actual_128 = input.clone();
           // SAFETY: runtime capability detection above confirmed MSA/CPACF; the selected slice is
           // exactly `count` initialized AES blocks and may begin at every tested byte alignment.
-          unsafe { km::encrypt_blocks_128(&km_128, &mut actual_128[offset..], count) };
+          unsafe { km::encrypt_blocks(&km_128, &mut actual_128[offset..], count) };
           assert_eq!(
             &actual_128[offset..],
             expected_128,
@@ -6134,7 +6131,7 @@ mod tests {
           inner: fixslice64_key_inner(&key_256),
         };
         let km_256 = Aes256EncKey {
-          inner: KeyInner::S390xMsa(km::KmKey::new(&key_256)),
+          inner: KeyInner::S390xMsa(km::Km256Key::new(&key_256)),
         };
         let mut expected_256 = input.clone();
         let mut actual_256 = input;
