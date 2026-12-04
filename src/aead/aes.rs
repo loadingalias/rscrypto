@@ -1890,10 +1890,10 @@ pub(crate) fn aes128_serial<W: Aes128Serial>(ek: &Aes128EncKey, work: W) -> W::O
 // their named owners. The CTR and serial workers keep that work below a borrowed-only boundary,
 // and the caller then overwrites their dead frames, with the portable or fixslice block core below
 // them. `just stack-frames` checks on each reviewed target that each linked worker depth fits in
-// this scrub. On 2026-11-17 the deepest were the serial worker (2448 B) and the CTR worker
-// (2336 B), both on x86-64, so 3 KiB keeps a margin above them.
+// this scrub. On 2026-12-04 the deepest were the CTR worker (1552 B, POWER) and the serial worker
+// (1544 B, IBM Z). The scrub is the deepest plus 12.5%, rounded up to 1 KiB: 2 KiB.
 #[cfg(feature = "aes-gcm")]
-const BLOCK_STACK_SCRUB_WORDS: usize = 384;
+const BLOCK_STACK_SCRUB_WORDS: usize = 256;
 
 /// Overwrites the dead frame of a block worker when the caller's scope ends.
 #[cfg(feature = "aes-gcm")]

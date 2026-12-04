@@ -219,9 +219,10 @@ AEAD graph, on any target or configuration, reaches the standard library's
 `Once`, a futex, an indirect call, or unwinding. Earlier trees routed every
 AEAD root through a std `OnceLock` of function pointers, which ran `Once`
 (indirect calls, futex `syscall`, no frame records) and made each dispatched
-call indirect. The AES-GCM bounds are dominated by the fixed 3 KiB frame of
-the CTR scrub, `backend::stack::scrub_dead_stack::<384>`, which clears the stack
-below the CTR worker. The AEAD columns of both tables come from the whole-call review
+call indirect. The AES-GCM bounds of that review are dominated by the fixed 3 KiB
+frame of the CTR scrub, `backend::stack::scrub_dead_stack::<384>`, which clears the
+stack below the CTR worker. Since 2026-12-04 the scrub is 2 KiB (`::<256>`), which
+lowers each of those bounds by 1 KiB. The AEAD columns of both tables come from the whole-call review
 on 2026-11-09, after that scrub shrank from 8 KiB; the other columns keep their
 earlier reviews. The roots
 reach `memcpy` and `memset` on every target except IBM Z, and `getauxval`

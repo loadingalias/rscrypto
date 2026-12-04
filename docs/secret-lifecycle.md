@@ -103,7 +103,7 @@ the [WASM SIMD128 record](https://github.com/loadingalias/rscrypto/blob/50c708b2
 | Owner or operation | When cleanup happens |
 | --- | --- |
 | Typed keys, private keys, and shared secrets | On concrete or nested `Drop`. A consuming export clears the source, or moves responsibility to the caller explicitly. |
-| AEAD, header protection, and the QUIC-LB cipher | Context drop clears the retained keys. Operation-local schedules, authentication state, and materialized cipher output are cleared after use. A failed open clears the unauthenticated plaintext; a failed segmented open zeroes every segment. The QUIC-LB Feistel halves clear after each operation. On AES-NI and AES-CE, each pass block stays in registers. Other backends run the passes in an out-of-line worker that clears its in-memory pass block, and then overwrite the worker's dead stack (3 KiB) to remove compiler spills. The server ID that decryption returns belongs to the caller. |
+| AEAD, header protection, and the QUIC-LB cipher | Context drop clears the retained keys. Operation-local schedules, authentication state, and materialized cipher output are cleared after use. A failed open clears the unauthenticated plaintext; a failed segmented open zeroes every segment. The QUIC-LB Feistel halves clear after each operation. On AES-NI and AES-CE, each pass block stays in registers. Other backends run the passes in an out-of-line worker that clears its in-memory pass block, and then overwrite the worker's dead stack (2 KiB) to remove compiler spills. The server ID that decryption returns belongs to the caller. |
 | `ChaCha20Poly1305SealingKey` | Construction moves the key into one AEAD context. Dropping the context clears the key. The nonce counter and process origin are public data. |
 | Poly1305 | The shared arithmetic owner clears its clamped key, accumulator, and additive pad on drop. The standalone authenticator's arithmetic owner does the same, and the authenticator also clears its partial-block buffer. On 64-bit targets its one-shot path builds the final fragment in registers instead of a stack copy. Its bulk kernels derive key powers on each call and clear their named stack copies of the powers and of the multi-chain scalar accumulators before returning. Each AEAD kernel state clears every key-derived value that it stores when it drops: the shared state clears `r`, the accumulator, and the pad; the NEON and RVV states clear the four key powers; the AVX2 state clears its R¹ and R² multipliers and the four-lane accumulator with its spaced powers; and the AVX-512 IFMA state clears its eight powers, its scalar state, and the pad. The kernel state of one AEAD message is built in the frame that selects the kernel and finishes there in place, so no Rust move copies it to another frame. No vector backend clears key powers held only in vector registers or compiler spill slots. |
 | HMAC, HKDF, KMAC, PBKDF2, and keyed BLAKE2/BLAKE3 | Finalization copies, keyed prefixes, work buffers, emitted blocks, and replaced state are cleared after their last use. HKDF state clears its PRK and HMAC prefixes on drop, whether `new`, `extract`, or `from_prk` built it. Extract writes the HMAC tag into a cleared PRK copy, and the compression function sees only cleared scratch; the state is built from plain values. |
@@ -444,7 +444,7 @@ AES-GCM's scalar, batched and fused native tail paths keep their named 16-byte o
 scratch with volatile writes and a compiler fence on normal return or unwind.
 This source boundary does not establish clearing of every register or compiler-made copy.
 The generic CTR functions also isolate block dispatch in borrowed-only workers
-and scrub a 3 KiB dead-stack region on return or ordinary unwind. The linked
+and scrub a 2 KiB dead-stack region on return or ordinary unwind. The linked
 depth check covers their transitive crypto calls; buffer placement and saved
 slots need artifact review as well. This boundary covers stack copies within
 the reviewed region, without promising that every live register is erased.
@@ -520,7 +520,7 @@ encrypted J0 in registers. The finishing open compares the tag before it writes 
 zeroes its range on a mismatch; the caller clears the batches before it. The generated code
 still spills some round keys and H powers, so the finishing pass runs in an out-of-line worker,
 and a 320-byte volatile scrub of its dead stack follows from the same frame.
-These paths do not reach the generic CTR workers or their 3 KiB scrub.
+These paths do not reach the generic CTR workers or their 2 KiB scrub.
 x86-64 ChaCha20-Poly1305 with AVX-512 follows the same shape: one pass XORs the keystream from
 block 1 with masked loads and stores and writes the Poly1305 key from block 0 directly into a
 32-byte array that is cleared after the tag. Opens of at most 448 bytes keep the keystream in

@@ -92,7 +92,7 @@ keystream in the existing private `ZeroizingBytes` owner. They borrow its storag
 AES output and XOR, then clear it on scope exit or unwind. Counters remain public;
 compiler-created copies and registers require separate artifact evidence.
 The generic CTR dispatch runs inside an outlined worker that borrows its key and
-data. A post-call guard overwrites a fixed 3 KiB dead-stack region to clear cached
+data. A post-call guard overwrites a fixed 2 KiB dead-stack region to clear cached
 schedules and block-core spills. It owns no key, output, or allocation.
 `just stack-frames` checks that the linked worker depth fits in that region on each
 reviewed Linux target; actual overwrite placement on other targets requires separate review.
