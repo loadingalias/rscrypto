@@ -346,7 +346,7 @@ impl core::ops::BitXor for U64x4 {
 
 /// Returns `(early ^ late).rotate_right(n)`.
 ///
-/// On non-Apple AArch64 this is computed as `early.rotate_right(n) ^
+/// On non-Apple AArch64 outside Miri this is computed as `early.rotate_right(n) ^
 /// late.rotate_right(n)`. `early` is ready several operations before `late`,
 /// so its rotation leaves the dependency chain and the XOR absorbs the
 /// rotation of `late` as one shifted-register `EOR`: a G half step costs four
@@ -355,13 +355,15 @@ impl core::ops::BitXor for U64x4 {
 #[inline(always)]
 fn xor_rotate_right(early: u64, late: u64, n: u32) -> u64 {
   cfg_select! {
-    all(target_arch = "aarch64", not(target_vendor = "apple")) => opaque(early.rotate_right(n)) ^ late.rotate_right(n),
+    all(target_arch = "aarch64", not(target_vendor = "apple"), not(miri)) => {
+      opaque(early.rotate_right(n)) ^ late.rotate_right(n)
+    }
     _ => (early ^ late).rotate_right(n),
   }
 }
 
 /// Returns `x` unchanged, hidden from LLVM's expression folding.
-#[cfg(all(target_arch = "aarch64", not(target_vendor = "apple")))]
+#[cfg(all(target_arch = "aarch64", not(target_vendor = "apple"), not(miri)))]
 #[inline(always)]
 fn opaque(mut x: u64) -> u64 {
   // SAFETY: the template emits no instruction. Its one operand is the general
