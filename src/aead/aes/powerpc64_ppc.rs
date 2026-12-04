@@ -1,19 +1,24 @@
 use core::{arch::asm, simd::i64x2};
 
-/// AES-256 round keys stored as 15 × 128-bit vectors for POWER8 vcipher.
+/// AES round keys stored as `N` × 128-bit vectors for POWER8 vcipher: 11 for AES-128 and 15 for AES-256.
 ///
 /// POWER8 vcipher expects round keys in big-endian byte order, which
 /// matches our portable key schedule (stored as big-endian u32 words).
 #[repr(C, align(64))]
-pub(in crate::aead) struct PpcRoundKeys {
-  rk: [i64x2; 15],
+pub(in crate::aead) struct PpcRoundKeys<const N: usize> {
+  rk: [i64x2; N],
 }
 
-impl PpcRoundKeys {
+/// The AES-128 schedule: 11 round keys, 10 rounds.
+pub(in crate::aead) type Ppc128RoundKeys = PpcRoundKeys<11>;
+/// The AES-256 schedule: 15 round keys, 14 rounds.
+pub(in crate::aead) type Ppc256RoundKeys = PpcRoundKeys<15>;
+
+impl<const N: usize> PpcRoundKeys<N> {
   /// Zeroize all round keys via volatile writes.
   pub(super) fn zeroize(&mut self) {
-    // SAFETY: [i64x2; 15] is layout-compatible with [u8; 240].
-    let bytes = unsafe { core::slice::from_raw_parts_mut(self.rk.as_mut_ptr().cast::<u8>(), 15usize.strict_mul(16)) };
+    // SAFETY: [i64x2; N] is layout-compatible with [u8; N * 16].
+    let bytes = unsafe { core::slice::from_raw_parts_mut(self.rk.as_mut_ptr().cast::<u8>(), N.strict_mul(16)) };
     crate::traits::ct::zeroize(bytes);
   }
 }
@@ -60,16 +65,17 @@ fn store_block_be(out: &mut [u8; 16], block: i64x2) {
   out[8..16].copy_from_slice(&lo);
 }
 
-/// Convert portable round keys (60 × big-endian u32) to POWER8 vector format.
+/// Convert portable round keys (`4 × N` big-endian u32 words) to POWER8 vector format.
 ///
 /// Each group of 4 u32 words forms one 128-bit round key in canonical AES
 /// byte order. On `powerpc64le`, POWER vector registers need the same
 /// big-endian byte normalization that the compiler applies for
 /// `vec_xl_be`/`vec_xst_be`.
-pub(super) fn from_portable(rk: &[u32; 60]) -> PpcRoundKeys {
-  let mut keys = [i64x2::from_array([0, 0]); 15];
+pub(super) fn from_portable<const N: usize>(rk: &[u32]) -> PpcRoundKeys<N> {
+  assert_eq!(rk.len(), N.strict_mul(4), "four words for each round key");
+  let mut keys = [i64x2::from_array([0, 0]); N];
   let mut i = 0usize;
-  while i < 15 {
+  while i < N {
     let base = i.strict_mul(4);
     let mut bytes = [0u8; 16];
     bytes[0..4].copy_from_slice(&rk[base].to_be_bytes());
@@ -119,7 +125,7 @@ unsafe fn sub_word_hw(w: u32) -> u32 {
 /// # Safety
 ///
 /// Caller must ensure POWER8 vector crypto support is available.
-pub(super) unsafe fn expand_key_hw(key: &[u8; 32]) -> PpcRoundKeys {
+pub(super) unsafe fn expand_key_hw(key: &[u8; 32]) -> Ppc256RoundKeys {
   // SAFETY: caller guarantees POWER8 crypto availability.
   unsafe {
     let mut rk = [0u32; super::EXPANDED_KEY_WORDS];
@@ -165,7 +171,7 @@ pub(super) unsafe fn expand_key_hw(key: &[u8; 32]) -> PpcRoundKeys {
 /// # Safety
 ///
 /// Caller must ensure POWER8 vector crypto support is available.
-pub(super) unsafe fn expand_key(key: &[u8; 32]) -> PpcRoundKeys {
+pub(super) unsafe fn expand_key(key: &[u8; 32]) -> Ppc256RoundKeys {
   // SAFETY: target_feature gate guarantees POWER8 crypto.
   unsafe { expand_key_hw(key) }
 }
@@ -178,14 +184,14 @@ pub(super) unsafe fn expand_key(key: &[u8; 32]) -> PpcRoundKeys {
 ///
 /// Caller must ensure POWER8 vector crypto support is available and `block`
 /// points to a valid writable AES block.
-pub(super) unsafe fn encrypt_block_core(keys: &PpcRoundKeys, block: &mut [u8; 16]) {
+pub(super) unsafe fn encrypt_block_core<const N: usize>(keys: &PpcRoundKeys<N>, block: &mut [u8; 16]) {
   // SAFETY: caller guarantees POWER8 crypto via target_feature chain.
   unsafe {
     let k = &keys.rk;
 
     let mut state = load_block_be(block);
 
-    // Rounds 1–13: vcipher (SubBytes + ShiftRows + MixColumns + AddRoundKey).
+    // Rounds 1 to N - 2: vcipher (SubBytes + ShiftRows + MixColumns + AddRoundKey).
     macro_rules! vcipher_round {
       ($rk:expr) => {
         asm!(
@@ -197,15 +203,9 @@ pub(super) unsafe fn encrypt_block_core(keys: &PpcRoundKeys, block: &mut [u8; 16
       };
     }
 
-    // Initial XOR is folded into the first vcipher: state = vcipher(plaintext, K0)
-    // means SubBytes(ShiftRows(MixColumns(plaintext XOR K0))). But vcipher actually
-    // computes ShiftRows(SubBytes(MixColumns(state))) XOR rk — so we need the initial
-    // AddRoundKey (K0) separately.
-    //
-    // Actually, vcipher does: ShiftRows → SubBytes → MixColumns → XOR(rk).
-    // The initial step of AES is AddRoundKey(K0), then 13 middle rounds, then final.
-    // We pre-XOR state with K0, then run 13 vcipher rounds with K1..K13, then
-    // vcipherlast with K14.
+    // vcipher does ShiftRows → SubBytes → MixColumns → XOR(rk) and has no initial
+    // AddRoundKey. So the state takes K0 first, then N - 2 vcipher rounds, then
+    // vcipherlast with the last round key.
     asm!(
       "vxor {s}, {s}, {rk}",
       s = inlateout(vreg) state,
@@ -221,17 +221,19 @@ pub(super) unsafe fn encrypt_block_core(keys: &PpcRoundKeys, block: &mut [u8; 16
     vcipher_round!(k[6]);
     vcipher_round!(k[7]);
     vcipher_round!(k[8]);
-    vcipher_round!(k[9]);
-    vcipher_round!(k[10]);
-    vcipher_round!(k[11]);
-    vcipher_round!(k[12]);
-    vcipher_round!(k[13]);
+    if N == 15 {
+      vcipher_round!(k[9]);
+      vcipher_round!(k[10]);
+      vcipher_round!(k[11]);
+      vcipher_round!(k[12]);
+    }
+    vcipher_round!(k[N.strict_sub(2)]);
 
-    // Round 14 (final): SubBytes + ShiftRows + AddRoundKey (no MixColumns).
+    // Final round: SubBytes + ShiftRows + AddRoundKey (no MixColumns).
     asm!(
       "vcipherlast {s}, {s}, {rk}",
       s = inlateout(vreg) state,
-      rk = in(vreg) k[14],
+      rk = in(vreg) k[N.strict_sub(1)],
       options(nomem, nostack),
     );
 
@@ -239,7 +241,7 @@ pub(super) unsafe fn encrypt_block_core(keys: &PpcRoundKeys, block: &mut [u8; 16
   }
 }
 
-/// Encrypt four independent AES-256 blocks with POWER8 vcipher.
+/// Encrypt four independent AES blocks with POWER8 vcipher.
 ///
 /// POWER10 has four AES pipes; keeping four independent states live lets the
 /// scheduler issue vcipher work across those pipes instead of serializing one
@@ -250,7 +252,7 @@ pub(super) unsafe fn encrypt_block_core(keys: &PpcRoundKeys, block: &mut [u8; 16
 /// Caller must ensure POWER8 crypto support is available and `blocks` points
 /// to four valid writable AES blocks.
 #[target_feature(enable = "altivec,vsx,power8-vector,power8-crypto")]
-pub(super) unsafe fn encrypt_4blocks_core(keys: &PpcRoundKeys, blocks: &mut [[u8; 16]; 4]) {
+pub(super) unsafe fn encrypt_4blocks_core<const N: usize>(keys: &PpcRoundKeys<N>, blocks: &mut [[u8; 16]; 4]) {
   // SAFETY: four-block POWER8 AES because:
   // 1. The caller guarantees POWER8 crypto support before entering this target-feature scope.
   // 2. `blocks` is a live mutable reference to four initialized 16-byte AES blocks.
@@ -306,11 +308,13 @@ pub(super) unsafe fn encrypt_4blocks_core(keys: &PpcRoundKeys, blocks: &mut [[u8
     vcipher_all!(k[6]);
     vcipher_all!(k[7]);
     vcipher_all!(k[8]);
-    vcipher_all!(k[9]);
-    vcipher_all!(k[10]);
-    vcipher_all!(k[11]);
-    vcipher_all!(k[12]);
-    vcipher_all!(k[13]);
+    if N == 15 {
+      vcipher_all!(k[9]);
+      vcipher_all!(k[10]);
+      vcipher_all!(k[11]);
+      vcipher_all!(k[12]);
+    }
+    vcipher_all!(k[N.strict_sub(2)]);
 
     asm!(
       "vcipherlast {s0}, {s0}, {rk}",
@@ -321,7 +325,7 @@ pub(super) unsafe fn encrypt_4blocks_core(keys: &PpcRoundKeys, blocks: &mut [[u8
       s1 = inlateout(vreg) s1,
       s2 = inlateout(vreg) s2,
       s3 = inlateout(vreg) s3,
-      rk = in(vreg) k[14],
+      rk = in(vreg) k[N.strict_sub(1)],
       options(nomem, nostack),
     );
 
@@ -332,7 +336,7 @@ pub(super) unsafe fn encrypt_4blocks_core(keys: &PpcRoundKeys, blocks: &mut [[u8
   }
 }
 
-/// Encrypt a single 16-byte block using AES-256 with POWER8 vcipher.
+/// Encrypt a single 16-byte block using AES with POWER8 vcipher.
 ///
 /// vcipher performs one AES middle round (SubBytes + ShiftRows + MixColumns
 /// + AddRoundKey). vcipherlast performs the final round (no MixColumns).
@@ -340,44 +344,12 @@ pub(super) unsafe fn encrypt_4blocks_core(keys: &PpcRoundKeys, blocks: &mut [[u8
 /// # Safety
 /// Caller must ensure POWER8 crypto instructions are available.
 #[target_feature(enable = "altivec,vsx,power8-vector,power8-crypto")]
-pub(super) unsafe fn encrypt_block(keys: &PpcRoundKeys, block: &mut [u8; 16]) {
+pub(super) unsafe fn encrypt_block<const N: usize>(keys: &PpcRoundKeys<N>, block: &mut [u8; 16]) {
   // SAFETY: target_feature gate guarantees POWER8 crypto.
   unsafe { encrypt_block_core(keys, block) }
 }
 
 // AES-128 (11 round keys, 10 rounds)
-
-/// AES-128 round keys stored as 11 × 128-bit vectors for POWER8 vcipher.
-#[repr(C, align(64))]
-pub(in crate::aead) struct Ppc128RoundKeys {
-  rk: [i64x2; 11],
-}
-
-impl Ppc128RoundKeys {
-  /// Zeroize all round keys via volatile writes.
-  pub(super) fn zeroize(&mut self) {
-    // SAFETY: [i64x2; 11] is layout-compatible with [u8; 176].
-    let bytes = unsafe { core::slice::from_raw_parts_mut(self.rk.as_mut_ptr().cast::<u8>(), 11usize.strict_mul(16)) };
-    crate::traits::ct::zeroize(bytes);
-  }
-}
-
-/// Convert portable round keys (44 × big-endian u32) to POWER8 vector format.
-pub(super) fn from_portable_128(rk: &[u32; 44]) -> Ppc128RoundKeys {
-  let mut keys = [i64x2::from_array([0, 0]); 11];
-  let mut i = 0usize;
-  while i < 11 {
-    let base = i.strict_mul(4);
-    let mut bytes = [0u8; 16];
-    bytes[0..4].copy_from_slice(&rk[base].to_be_bytes());
-    bytes[4..8].copy_from_slice(&rk[base.strict_add(1)].to_be_bytes());
-    bytes[8..12].copy_from_slice(&rk[base.strict_add(2)].to_be_bytes());
-    bytes[12..16].copy_from_slice(&rk[base.strict_add(3)].to_be_bytes());
-    keys[i] = load_block_be(&bytes);
-    i = i.strict_add(1);
-  }
-  Ppc128RoundKeys { rk: keys }
-}
 
 /// Hardware-accelerated AES-128 key expansion using POWER8 `vsbox`.
 #[target_feature(enable = "altivec,vsx,power8-vector,power8-crypto")]
@@ -412,7 +384,7 @@ pub(super) unsafe fn expand_key_128_hw(key: &[u8; 16]) -> Ppc128RoundKeys {
       i = i.strict_add(1);
     }
 
-    let keys = from_portable_128(&rk);
+    let keys = from_portable(&rk);
     // SAFETY: [u32; 44] is layout-compatible with [u8; 176].
     crate::traits::ct::zeroize(core::slice::from_raw_parts_mut(
       rk.as_mut_ptr().cast::<u8>(),
@@ -430,153 +402,6 @@ pub(super) unsafe fn expand_key_128_hw(key: &[u8; 16]) -> Ppc128RoundKeys {
 pub(super) unsafe fn expand_key_128(key: &[u8; 16]) -> Ppc128RoundKeys {
   // SAFETY: target_feature gate guarantees POWER8 crypto.
   unsafe { expand_key_128_hw(key) }
-}
-
-#[target_feature(enable = "altivec,vsx,power8-vector,power8-crypto")]
-#[inline]
-/// # Safety
-///
-/// Caller must ensure POWER8 vector crypto support is available and `block`
-/// points to a valid writable AES block.
-pub(super) unsafe fn encrypt_block_128_core(keys: &Ppc128RoundKeys, block: &mut [u8; 16]) {
-  // SAFETY: caller guarantees POWER8 crypto via target_feature chain.
-  unsafe {
-    let k = &keys.rk;
-
-    let mut state = load_block_be(block);
-
-    macro_rules! vcipher_round {
-      ($rk:expr) => {
-        asm!(
-          "vcipher {s}, {s}, {rk}",
-          s = inlateout(vreg) state,
-          rk = in(vreg) $rk,
-          options(nomem, nostack),
-        );
-      };
-    }
-
-    asm!(
-      "vxor {s}, {s}, {rk}",
-      s = inlateout(vreg) state,
-      rk = in(vreg) k[0],
-      options(nomem, nostack),
-    );
-
-    vcipher_round!(k[1]);
-    vcipher_round!(k[2]);
-    vcipher_round!(k[3]);
-    vcipher_round!(k[4]);
-    vcipher_round!(k[5]);
-    vcipher_round!(k[6]);
-    vcipher_round!(k[7]);
-    vcipher_round!(k[8]);
-    vcipher_round!(k[9]);
-
-    asm!(
-      "vcipherlast {s}, {s}, {rk}",
-      s = inlateout(vreg) state,
-      rk = in(vreg) k[10],
-      options(nomem, nostack),
-    );
-
-    store_block_be(block, state);
-  }
-}
-
-/// Encrypt four independent AES-128 blocks with POWER8 vcipher.
-///
-/// # Safety
-///
-/// Caller must ensure POWER8 crypto support is available and `blocks` points
-/// to four valid writable AES blocks.
-#[target_feature(enable = "altivec,vsx,power8-vector,power8-crypto")]
-pub(super) unsafe fn encrypt_4blocks_128_core(keys: &Ppc128RoundKeys, blocks: &mut [[u8; 16]; 4]) {
-  // SAFETY: four-block POWER8 AES because:
-  // 1. The caller guarantees POWER8 crypto support before entering this target-feature scope.
-  // 2. `blocks` is a live mutable reference to four initialized 16-byte AES blocks.
-  // 3. Each block is loaded once, transformed in registers, and stored back to its original slot.
-  unsafe {
-    let k = &keys.rk;
-
-    let mut s0 = load_block_be(&blocks[0]);
-    let mut s1 = load_block_be(&blocks[1]);
-    let mut s2 = load_block_be(&blocks[2]);
-    let mut s3 = load_block_be(&blocks[3]);
-
-    macro_rules! vxor_all {
-      ($rk:expr) => {
-        asm!(
-          "vxor {s0}, {s0}, {rk}",
-          "vxor {s1}, {s1}, {rk}",
-          "vxor {s2}, {s2}, {rk}",
-          "vxor {s3}, {s3}, {rk}",
-          s0 = inlateout(vreg) s0,
-          s1 = inlateout(vreg) s1,
-          s2 = inlateout(vreg) s2,
-          s3 = inlateout(vreg) s3,
-          rk = in(vreg) $rk,
-          options(nomem, nostack),
-        );
-      };
-    }
-
-    macro_rules! vcipher_all {
-      ($rk:expr) => {
-        asm!(
-          "vcipher {s0}, {s0}, {rk}",
-          "vcipher {s1}, {s1}, {rk}",
-          "vcipher {s2}, {s2}, {rk}",
-          "vcipher {s3}, {s3}, {rk}",
-          s0 = inlateout(vreg) s0,
-          s1 = inlateout(vreg) s1,
-          s2 = inlateout(vreg) s2,
-          s3 = inlateout(vreg) s3,
-          rk = in(vreg) $rk,
-          options(nomem, nostack),
-        );
-      };
-    }
-
-    vxor_all!(k[0]);
-    vcipher_all!(k[1]);
-    vcipher_all!(k[2]);
-    vcipher_all!(k[3]);
-    vcipher_all!(k[4]);
-    vcipher_all!(k[5]);
-    vcipher_all!(k[6]);
-    vcipher_all!(k[7]);
-    vcipher_all!(k[8]);
-    vcipher_all!(k[9]);
-
-    asm!(
-      "vcipherlast {s0}, {s0}, {rk}",
-      "vcipherlast {s1}, {s1}, {rk}",
-      "vcipherlast {s2}, {s2}, {rk}",
-      "vcipherlast {s3}, {s3}, {rk}",
-      s0 = inlateout(vreg) s0,
-      s1 = inlateout(vreg) s1,
-      s2 = inlateout(vreg) s2,
-      s3 = inlateout(vreg) s3,
-      rk = in(vreg) k[10],
-      options(nomem, nostack),
-    );
-
-    store_block_be(&mut blocks[0], s0);
-    store_block_be(&mut blocks[1], s1);
-    store_block_be(&mut blocks[2], s2);
-    store_block_be(&mut blocks[3], s3);
-  }
-}
-
-/// Encrypt a single 16-byte block using AES-128 with POWER8 vcipher.
-///
-/// # Safety
-/// Caller must ensure POWER8 crypto instructions are available.
-#[target_feature(enable = "altivec,vsx,power8-vector,power8-crypto")]
-pub(super) unsafe fn encrypt_block_128(keys: &Ppc128RoundKeys, block: &mut [u8; 16]) {
-  // SAFETY: target_feature gate guarantees POWER8 crypto.
-  unsafe { encrypt_block_128_core(keys, block) }
 }
 
 /// Decrypt a single 16-byte block using AES-128 with POWER8 vncipher.
@@ -936,74 +761,38 @@ unsafe fn gcm_ctr32_ghash_8x<const KEYS: usize, const OPEN: bool>(
   }
 }
 
-/// Eight-block AES-256-GCM sealing over whole 128-byte chunks; see [`gcm_ctr32_ghash_8x`].
+/// Eight-block AES-GCM sealing over whole 128-byte chunks; see [`gcm_ctr32_ghash_8x`].
 ///
 /// # Safety
 ///
 /// Caller must ensure POWER8 vector crypto support is available.
 #[cfg(feature = "aes-gcm")]
 #[target_feature(enable = "altivec,vsx,power8-vector,power8-crypto")]
-pub(super) unsafe fn gcm_seal_8x(
-  keys: &PpcRoundKeys,
+pub(super) unsafe fn gcm_seal_8x<const N: usize>(
+  keys: &PpcRoundKeys<N>,
   initial_counter: &[u8; 16],
   data: &mut [u8],
   acc: u128,
   h_powers_rev_8: &[u128; 8],
 ) -> u128 {
   // SAFETY: the caller guarantees POWER8 crypto support.
-  unsafe { gcm_ctr32_ghash_8x::<15, false>(&keys.rk, initial_counter, data, acc, h_powers_rev_8) }
+  unsafe { gcm_ctr32_ghash_8x::<N, false>(&keys.rk, initial_counter, data, acc, h_powers_rev_8) }
 }
 
-/// Eight-block AES-256-GCM opening over whole 128-byte chunks; see [`gcm_ctr32_ghash_8x`].
+/// Eight-block AES-GCM opening over whole 128-byte chunks; see [`gcm_ctr32_ghash_8x`].
 ///
 /// # Safety
 ///
 /// Caller must ensure POWER8 vector crypto support is available.
 #[cfg(feature = "aes-gcm")]
 #[target_feature(enable = "altivec,vsx,power8-vector,power8-crypto")]
-pub(super) unsafe fn gcm_open_8x(
-  keys: &PpcRoundKeys,
+pub(super) unsafe fn gcm_open_8x<const N: usize>(
+  keys: &PpcRoundKeys<N>,
   initial_counter: &[u8; 16],
   data: &mut [u8],
   acc: u128,
   h_powers_rev_8: &[u128; 8],
 ) -> u128 {
   // SAFETY: the caller guarantees POWER8 crypto support.
-  unsafe { gcm_ctr32_ghash_8x::<15, true>(&keys.rk, initial_counter, data, acc, h_powers_rev_8) }
-}
-
-/// Eight-block AES-128-GCM sealing over whole 128-byte chunks; see [`gcm_ctr32_ghash_8x`].
-///
-/// # Safety
-///
-/// Caller must ensure POWER8 vector crypto support is available.
-#[cfg(feature = "aes-gcm")]
-#[target_feature(enable = "altivec,vsx,power8-vector,power8-crypto")]
-pub(super) unsafe fn gcm_seal_8x_128(
-  keys: &Ppc128RoundKeys,
-  initial_counter: &[u8; 16],
-  data: &mut [u8],
-  acc: u128,
-  h_powers_rev_8: &[u128; 8],
-) -> u128 {
-  // SAFETY: the caller guarantees POWER8 crypto support.
-  unsafe { gcm_ctr32_ghash_8x::<11, false>(&keys.rk, initial_counter, data, acc, h_powers_rev_8) }
-}
-
-/// Eight-block AES-128-GCM opening over whole 128-byte chunks; see [`gcm_ctr32_ghash_8x`].
-///
-/// # Safety
-///
-/// Caller must ensure POWER8 vector crypto support is available.
-#[cfg(feature = "aes-gcm")]
-#[target_feature(enable = "altivec,vsx,power8-vector,power8-crypto")]
-pub(super) unsafe fn gcm_open_8x_128(
-  keys: &Ppc128RoundKeys,
-  initial_counter: &[u8; 16],
-  data: &mut [u8],
-  acc: u128,
-  h_powers_rev_8: &[u128; 8],
-) -> u128 {
-  // SAFETY: the caller guarantees POWER8 crypto support.
-  unsafe { gcm_ctr32_ghash_8x::<11, true>(&keys.rk, initial_counter, data, acc, h_powers_rev_8) }
+  unsafe { gcm_ctr32_ghash_8x::<N, true>(&keys.rk, initial_counter, data, acc, h_powers_rev_8) }
 }

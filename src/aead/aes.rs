@@ -551,7 +551,7 @@ enum KeyInner {
   #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
   S390xMsa(km::KmKey),
   #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
-  Power8Crypto(ppc::PpcRoundKeys),
+  Power8Crypto(ppc::Ppc256RoundKeys),
   #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
   ScalarCrypto(rv_scalar_aes::RvScalarRoundKeys),
   #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
@@ -1473,7 +1473,7 @@ impl AesKey for Aes128EncKey {
   #[inline(always)]
   unsafe fn ppc_encrypt_block(keys: &Self::PpcKeys, block: &mut [u8; BLOCK_SIZE]) {
     // SAFETY: the caller establishes POWER8 crypto.
-    unsafe { ppc::encrypt_block_128_core(keys, block) }
+    unsafe { ppc::encrypt_block_core(keys, block) }
   }
 
   #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
@@ -1482,7 +1482,7 @@ impl AesKey for Aes128EncKey {
   unsafe fn ppc_ctr32_le_xor(keys: &Self::PpcKeys, initial_counter: &[u8; BLOCK_SIZE], data: &mut [u8]) {
     ctr32_le_xor_four_block_batches(initial_counter, data, |blocks| {
       // SAFETY: the caller establishes POWER8 crypto, and `blocks` holds four initialized blocks.
-      unsafe { ppc::encrypt_4blocks_128_core(keys, blocks) }
+      unsafe { ppc::encrypt_4blocks_core(keys, blocks) }
     });
   }
 }
@@ -1621,7 +1621,7 @@ impl AesKey for Aes256EncKey {
   }
 
   #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
-  type PpcKeys = ppc::PpcRoundKeys;
+  type PpcKeys = ppc::Ppc256RoundKeys;
 
   #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
   #[inline(always)]
@@ -1914,7 +1914,7 @@ unsafe fn aarch64_encrypt_blocks_128_inline(keys: &ce::Ce128RoundKeys, blocks: &
 ))]
 #[target_feature(enable = "altivec,vsx,power8-vector,power8-crypto")]
 #[inline]
-unsafe fn ppc_encrypt_blocks_inline(keys: &ppc::PpcRoundKeys, blocks: &mut [[u8; BLOCK_SIZE]]) {
+unsafe fn ppc_encrypt_blocks_inline(keys: &ppc::Ppc256RoundKeys, blocks: &mut [[u8; BLOCK_SIZE]]) {
   let mut offset = 0usize;
   while offset.strict_add(4) <= blocks.len() {
     let batch_slice = &mut blocks[offset..offset.strict_add(4)];
@@ -2022,7 +2022,7 @@ unsafe fn ppc_encrypt_blocks_128_inline(keys: &ppc::Ppc128RoundKeys, blocks: &mu
     // SAFETY: POWER8 four-block AES because:
     // 1. This function's caller must guarantee POWER8 crypto availability.
     // 2. `batch` is a valid mutable reference to four initialized AES blocks.
-    unsafe { ppc::encrypt_4blocks_128_core(keys, batch) };
+    unsafe { ppc::encrypt_4blocks_core(keys, batch) };
     offset = offset.strict_add(4);
   }
 
@@ -2030,7 +2030,7 @@ unsafe fn ppc_encrypt_blocks_128_inline(keys: &ppc::Ppc128RoundKeys, blocks: &mu
     // SAFETY: POWER8 AES block encryption because:
     // 1. This function's caller must guarantee POWER8 crypto availability.
     // 2. `blocks[offset]` is a valid mutable `[u8; 16]` inside the caller-owned slice.
-    unsafe { ppc::encrypt_block_128_core(keys, &mut blocks[offset]) };
+    unsafe { ppc::encrypt_block_core(keys, &mut blocks[offset]) };
     offset = offset.strict_add(1);
   }
 }
@@ -2394,7 +2394,7 @@ pub(crate) unsafe fn aes128_gcm_short_ppc<const OPEN: bool>(
     |blocks| {
       // SAFETY: this function's caller guarantees POWER8 crypto, and `blocks`
       // is a live mutable reference to four initialized AES blocks.
-      unsafe { ppc::encrypt_4blocks_128_core(ppc_rk, blocks) }
+      unsafe { ppc::encrypt_4blocks_core(ppc_rk, blocks) }
     },
     |transcript| {
       // SAFETY: this function's caller guarantees POWER8 crypto (VPMSUMD), and both arrays hold
@@ -2483,7 +2483,7 @@ pub(crate) unsafe fn aes128_ctr32_encrypt_be_ppc_ghash(
     // Whole 128-byte chunks run the eight-block kernel; the loops below finish the tail.
     let bulk = data.len().strict_sub(data.len().strict_rem(128));
     if bulk != 0 {
-      acc = ppc::gcm_seal_8x_128(ppc_rk, initial_counter, &mut data[..bulk], acc, h_powers_rev_8);
+      acc = ppc::gcm_seal_8x(ppc_rk, initial_counter, &mut data[..bulk], acc, h_powers_rev_8);
       offset = bulk;
       // `inc32` is modular: advance the counter word by the block count modulo 2^32.
       let blocks = (bulk / BLOCK_SIZE).to_le_bytes();
@@ -2505,7 +2505,7 @@ pub(crate) unsafe fn aes128_ctr32_encrypt_be_ppc_ghash(
         i = i.strict_add(1);
       }
 
-      ppc::encrypt_4blocks_128_core(ppc_rk, keystream);
+      ppc::encrypt_4blocks_core(ppc_rk, keystream);
 
       let mut ciphertext_blocks = [0u128; 4];
       let mut lane = 0usize;
@@ -2535,7 +2535,7 @@ pub(crate) unsafe fn aes128_ctr32_encrypt_be_ppc_ghash(
       let keystream = keystream_storage.as_mut_array();
 
       *keystream = counter_block;
-      ppc::encrypt_block_128_core(ppc_rk, keystream);
+      ppc::encrypt_block_core(ppc_rk, keystream);
 
       let remaining = data.len().strict_sub(offset);
       if remaining >= BLOCK_SIZE {
@@ -2611,7 +2611,7 @@ pub(crate) unsafe fn aes128_ctr32_decrypt_be_ppc_ghash(
     // Whole 128-byte chunks run the eight-block kernel; the loops below finish the tail.
     let bulk = data.len().strict_sub(data.len().strict_rem(128));
     if bulk != 0 {
-      acc = ppc::gcm_open_8x_128(ppc_rk, initial_counter, &mut data[..bulk], acc, h_powers_rev_8);
+      acc = ppc::gcm_open_8x(ppc_rk, initial_counter, &mut data[..bulk], acc, h_powers_rev_8);
       offset = bulk;
       // `inc32` is modular: advance the counter word by the block count modulo 2^32.
       let blocks = (bulk / BLOCK_SIZE).to_le_bytes();
@@ -2645,7 +2645,7 @@ pub(crate) unsafe fn aes128_ctr32_decrypt_be_ppc_ghash(
         i = i.strict_add(1);
       }
 
-      ppc::encrypt_4blocks_128_core(ppc_rk, keystream);
+      ppc::encrypt_4blocks_core(ppc_rk, keystream);
 
       lane = 0;
       while lane < 4 {
@@ -2672,7 +2672,7 @@ pub(crate) unsafe fn aes128_ctr32_decrypt_be_ppc_ghash(
       let keystream = keystream_storage.as_mut_array();
 
       *keystream = counter_block;
-      ppc::encrypt_block_128_core(ppc_rk, keystream);
+      ppc::encrypt_block_core(ppc_rk, keystream);
 
       let remaining = data.len().strict_sub(offset);
       if remaining >= BLOCK_SIZE {
@@ -2816,7 +2816,7 @@ pub(crate) fn aes128_encrypt_block(ek: &Aes128EncKey, block: &mut [u8; BLOCK_SIZ
     #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
     Key128Inner::Power8Crypto(ppc_rk) => {
       // SAFETY: Power8Crypto variant is only constructed after runtime detection confirms POWER8 crypto.
-      unsafe { ppc::encrypt_block_128(ppc_rk, block) }
+      unsafe { ppc::encrypt_block(ppc_rk, block) }
     }
     #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
     Key128Inner::ScalarCrypto(rv_rk) => {
@@ -2998,7 +2998,7 @@ pub(crate) fn aes128_xor_encrypt_blocks(ek: &Aes128EncKey, state: &mut [u8; BLOC
       for block in blocks {
         xor_block(state, block);
         // SAFETY: this key variant is constructed only after POWER8 crypto runtime detection.
-        unsafe { ppc::encrypt_block_128(rk, state) }
+        unsafe { ppc::encrypt_block(rk, state) }
       }
     }
     #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
