@@ -1865,7 +1865,7 @@ pub(crate) trait Aes128Serial {
 ///
 /// On AES-NI and AES-CE the whole sequence runs inside one target-feature function, so the block
 /// encryption inlines into `work` and the round keys and blocks stay in registers between blocks.
-/// Other backends run `work` in an out-of-line worker, one [`aes128_encrypt_block`] call per block,
+/// Other backends run `work` in an out-of-line worker, one [`AesEncKey::encrypt_block`] call per block,
 /// and then scrub the worker's dead stack: the compiler spills the blocks of `work` there.
 #[cfg(feature = "aes-gcm")]
 #[inline]
@@ -1906,7 +1906,7 @@ impl Drop for BlockStackScrub {
   }
 }
 
-/// Run `work` with one [`aes128_encrypt_block`] call per block.
+/// Run `work` with one [`AesEncKey::encrypt_block`] call per block.
 ///
 /// It runs out of line, so the compiler's copies of the blocks of `work` stay in this frame and the
 /// frames below it, which the caller's [`BlockStackScrub`] overwrites. The block copy that the
@@ -3832,7 +3832,7 @@ mod tests {
   /// tail; each open runs with the correct tag and with a corrupted one.
   #[cfg(all(all(target_arch = "x86_64", target_feature = "sse2"), feature = "aes-gcm"))]
   macro_rules! x86_gcm_message_test {
-    ($name:ident, $key:expr, $expand:ident, $ctr:ident, $block:ident, $seal:ident, $open:ident) => {
+    ($name:ident, $key:expr, $expand:ident) => {
       #[test]
       fn $name() {
         if !x86_z512_gcm_caps_available() {
@@ -3845,7 +3845,7 @@ mod tests {
         let mut counter = j0;
         counter[15] = 2;
         let mut tag_mask = j0;
-        $block(&ek, &mut tag_mask);
+        ek.encrypt_block(&mut tag_mask);
         let powers = x86_gcm_test_powers_16();
         let seed_acc = 0x1123_5813_2134_5589_1442_3337_6109_8715u128;
         let lengths = [
@@ -3856,7 +3856,7 @@ mod tests {
           let mut plaintext = std::vec![0u8; len];
           fill_x86_gcm_test_plaintext(&mut plaintext);
           let mut expected = plaintext.clone();
-          $ctr(&ek, &counter, &mut expected);
+          ek.ctr32_encrypt_be(&counter, &mut expected);
           let mut length_block = [0u8; 16];
           length_block[..8].copy_from_slice(&104u64.to_be_bytes());
           length_block[8..].copy_from_slice(&u64::try_from(len).unwrap().strict_mul(8).to_be_bytes());
@@ -3868,8 +3868,7 @@ mod tests {
             // SAFETY: runtime caps confirmed every kernel feature; `src`, the
             // tail, and `dst` cover the whole message and are disjoint or equal.
             unsafe {
-              $seal(
-                &ek, &j0, &counter, seed_acc, src.as_ptr(), src.len(), tail, dst, &length_block, powers.tables(),
+              ek.gcm_seal_x86(&j0, &counter, seed_acc, src.as_ptr(), src.len(), tail, dst, &length_block, powers.tables(),
               )
             }
             .expect("AES-NI schedule")
@@ -3878,8 +3877,7 @@ mod tests {
           let pointer = in_place.as_mut_ptr();
           // SAFETY: `in_place` is readable and writable for `len` bytes and sealed in place.
           let tag = unsafe {
-            $seal(
-              &ek, &j0, &counter, seed_acc, pointer, len, &[], pointer, &length_block, powers.tables(),
+            ek.gcm_seal_x86(&j0, &counter, seed_acc, pointer, len, &[], pointer, &length_block, powers.tables(),
             )
           }
           .expect("AES-NI schedule");
@@ -3902,8 +3900,7 @@ mod tests {
             }
             // SAFETY: `opened` is readable and writable for `len` bytes.
             let matched = unsafe {
-              $open(
-                &ek, &j0, &counter, seed_acc, opened.as_mut_ptr(), len, &length_block, powers.tables(), &tag,
+              ek.gcm_open_x86(&j0, &counter, seed_acc, opened.as_mut_ptr(), len, &length_block, powers.tables(), &tag,
               )
             }
             .expect("AES-NI schedule");
@@ -3923,21 +3920,13 @@ mod tests {
   x86_gcm_message_test!(
     x86_aes128_gcm_message_kernels_match_scalar,
     [0x17u8; KEY_SIZE_128],
-    aes128_expand_key,
-    aes128_ctr32_encrypt_be,
-    aes128_encrypt_block,
-    aes128_gcm_seal_x86,
-    aes128_gcm_open_x86
+    aes128_expand_key
   );
   #[cfg(all(all(target_arch = "x86_64", target_feature = "sse2"), feature = "aes-gcm"))]
   x86_gcm_message_test!(
     x86_aes256_gcm_message_kernels_match_scalar,
     [0x29u8; KEY_SIZE],
-    aes256_expand_key,
-    aes256_ctr32_encrypt_be,
-    aes256_encrypt_block,
-    aes256_gcm_seal_x86,
-    aes256_gcm_open_x86
+    aes256_expand_key
   );
 
   /// The AES-NI/PCLMUL CTR and GHASH functions, which seal and open GCM
@@ -3947,7 +3936,7 @@ mod tests {
   /// counter, a four-block batch crosses the 32-bit counter wrap.
   #[cfg(all(all(target_arch = "x86_64", target_feature = "sse2"), feature = "aes-gcm"))]
   macro_rules! x86_aesni_gcm_kernel_test {
-    ($name:ident, $key:expr, $expand:ident, $ctr:ident, $seal:ident, $open:ident) => {
+    ($name:ident, $key:expr, $expand:ident) => {
       #[test]
       fn $name() {
         if !crate::platform::caps().has(crate::platform::caps::x86::AESNI | crate::platform::caps::x86::PCLMUL_READY) {
@@ -3966,12 +3955,12 @@ mod tests {
             let mut plaintext = std::vec![0u8; len];
             fill_x86_gcm_test_plaintext(&mut plaintext);
             let mut expected = plaintext.clone();
-            $ctr(&ek, &counter, &mut expected);
+            ek.ctr32_encrypt_be(&counter, &mut expected);
             let expected_acc = ghash_ciphertext_fallback(seed_acc, powers.h_polyval, &expected);
 
             let mut sealed = plaintext.clone();
             // SAFETY: runtime caps above confirmed AES-NI, PCLMULQDQ, and SSSE3; SSE2 is the target baseline.
-            let acc = unsafe { $seal(&ek, &counter, &mut sealed, seed_acc, powers.h_polyval, &powers.h_powers_rev) };
+            let acc = unsafe { ek.ctr32_encrypt_be_aesni_pclmul_ghash(&counter, &mut sealed, seed_acc, powers.h_polyval, &powers.h_powers_rev) };
             assert_eq!(
               (sealed.as_slice(), acc),
               (expected.as_slice(), expected_acc),
@@ -3980,7 +3969,7 @@ mod tests {
 
             let mut opened = expected.clone();
             // SAFETY: as above.
-            let acc = unsafe { $open(&ek, &counter, &mut opened, seed_acc, powers.h_polyval, &powers.h_powers_rev) };
+            let acc = unsafe { ek.ctr32_decrypt_be_aesni_pclmul_ghash(&counter, &mut opened, seed_acc, powers.h_polyval, &powers.h_powers_rev) };
             assert_eq!(
               (opened.as_slice(), acc),
               (plaintext.as_slice(), expected_acc),
@@ -3996,19 +3985,13 @@ mod tests {
   x86_aesni_gcm_kernel_test!(
     x86_aes128_aesni_gcm_kernels_match_scalar,
     [0x17u8; KEY_SIZE_128],
-    aes128_expand_key,
-    aes128_ctr32_encrypt_be,
-    aes128_ctr32_encrypt_be_aesni_pclmul_ghash,
-    aes128_ctr32_decrypt_be_aesni_pclmul_ghash
+    aes128_expand_key
   );
   #[cfg(all(all(target_arch = "x86_64", target_feature = "sse2"), feature = "aes-gcm"))]
   x86_aesni_gcm_kernel_test!(
     x86_aes256_aesni_gcm_kernels_match_scalar,
     [0x29u8; KEY_SIZE],
-    aes256_expand_key,
-    aes256_ctr32_encrypt_be,
-    aes256_ctr32_encrypt_be_aesni_pclmul_ghash,
-    aes256_ctr32_decrypt_be_aesni_pclmul_ghash
+    aes256_expand_key
   );
 
   #[test]
