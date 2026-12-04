@@ -2578,8 +2578,34 @@ def instruction_identities(
   }
 
 
-def function_identity(identities: dict[int, str]) -> str:
-  return hashlib.sha256((IDENTITY_VERSION + "\n" + "\n".join(identities.values())).encode()).hexdigest()
+# The fill that aligns the next function: the no-op forms, the x86 `int3`, and the zero halfword that the
+# RISC-V linker writes and llvm-objdump prints as `unimp`.
+ALIGNMENT_FILL_MNEMONICS = {"nop", "nopw", "nopl", "nopr", "c.nop", "int3"}
+ZERO_FILL_MNEMONICS = {"unimp", "c.unimp"}
+
+
+def alignment_fill(body: FunctionBody) -> set[int]:
+  """The line numbers of the alignment fill that ends `body`.
+
+  The fill is the run of fill rows after the last other row. A row that a branch of the function reaches is
+  code, not fill. The linker places the fill, so it moves between functions when a function changes size.
+  """
+  targets = {instruction.local_target for instruction in parse_instructions(body)}
+  fill = set()
+  for row in reversed(decode_lines(body)):
+    mnemonic = row.mnemonic.lower()
+    zero = mnemonic in ZERO_FILL_MNEMONICS and not any(int(word, 16) for word in row.encoded)
+    if row.offset in targets or not (mnemonic in ALIGNMENT_FILL_MNEMONICS or zero):
+      break
+    fill.add(row.number)
+  return fill
+
+
+def function_identity(body: FunctionBody, identities: dict[int, str]) -> str:
+  """The identity of `body`: its instruction identities, without the alignment fill at its end."""
+  fill = alignment_fill(body)
+  rows = (identity for number, identity in identities.items() if number not in fill)
+  return hashlib.sha256((IDENTITY_VERSION + "\n" + "\n".join(rows)).encode()).hexdigest()
 
 
 def scan_symbol(
@@ -2850,7 +2876,7 @@ def scan_symbol(
         )
       )
   identities = instruction_identities(target, body, local_symbols, image)
-  function_sha256 = function_identity(identities)
+  function_sha256 = function_identity(body, identities)
   for item in findings:
     item["function_sha256"] = function_sha256
     if item["offset"] is not None:

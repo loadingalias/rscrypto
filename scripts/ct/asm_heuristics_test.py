@@ -274,8 +274,8 @@ def linked_fixture(
 
 def fixture_hash(target: str, fixture: tuple[FunctionBody, LinkedImage]) -> str:
   body, image = fixture
-  return function_identity(instruction_identities(target, body, {body.symbol} | {name for *_, name in image.functions},
-                                                  image))
+  return function_identity(body, instruction_identities(target, body,
+                                                        {body.symbol} | {name for *_, name in image.functions}, image))
 
 
 DETECT = "rscrypto::platform::detect::detect_uncached"
@@ -564,7 +564,8 @@ def ld64_atom_regressions() -> None:
 
   def hashed(fixture) -> str:
     body, image = fixture
-    return function_identity(instruction_identities(target, body, {body.symbol, "core::panicking::panic"}, image))
+    return function_identity(body, instruction_identities(target, body, {body.symbol, "core::panicking::panic"},
+                                                          image))
 
   # 6f571652: the atom holds one byte of padding (0x13e); 868dcbca: it holds none (0x13d), and a gap follows it.
   original = hashed(linked(0x100037cfc, 0xc8c, 0x13e, 0))
@@ -889,7 +890,8 @@ def power_merged_regressions() -> None:
   The 2026-11-15 HPKE renewal (POWER CT 43699511183) had two causes, which these real excerpts pin.
   """
   def root(fixture) -> str:
-    return function_identity(dict(enumerate(linked_identities(POWER, fixture, RSA_ROOT))))
+    bodies, image = fixture
+    return function_identity(bodies[RSA_ROOT], instruction_identities(POWER, bodies[RSA_ROOT], set(bodies), image))
 
   old, new = rsa_decrypt("6f571652"), rsa_decrypt("868dcbca")
   assert root(old) == root(new)
@@ -1282,6 +1284,35 @@ def riscv_annotated_jump_table_regression() -> None:
   assert found["kind"] == "conditional_branch", found
 
 
+def alignment_fill_regressions() -> None:
+  """The fill after a function's last row does not bind its identity; code in a fill form does.
+
+  On POWER, four trailing `nop` rows moved between functions and staled 11 waivers whose slices were unchanged.
+  """
+  symbol = "rscrypto::fixture"
+
+  def identity(target: str, *lines: str) -> str:
+    body = FunctionBody(symbol, Path("fixture.binary.disasm.txt"), 0x1000, list(enumerate(lines, start=1)))
+    return function_identity(body, instruction_identities(target, body, {symbol}))
+
+  code = ("1000: 14 00 63 38\taddi\t3, 3, 20", "1004: 20 00 80 4e\tblr")
+  fill = [f"{address:x}: 00 00 00 60\tnop" for address in range(0x1008, 0x1018, 4)]
+  assert identity(POWER, *code, *fill) == identity(POWER, *code)
+  # A TOC restore after a call that does not return is code, not fill.
+  assert identity(POWER, *code, "1008: 18 00 41 e8\tld 2, 24(1)") != identity(POWER, *code)
+  # A row that a branch of the function reaches is code, even in a fill form.
+  reached = ("1000: 08 00 82 41\tbeq\t0x1008 <rscrypto::fixture+0x8>", "1004: 20 00 80 4e\tblr")
+  assert identity(POWER, *reached, fill[0]) != identity(POWER, *reached)
+  x86 = "x86_64-unknown-linux-gnu"
+  ret = "1000: c3\tretq"
+  assert identity(x86, ret, "1001: cc\tint3", "1002: 66 90\tnop") == identity(x86, ret)
+  riscv = "riscv64gc-unknown-linux-gnu"
+  ret = "1000: 8082\tret"
+  assert identity(riscv, ret, "1002: 0000\tunimp") == identity(riscv, ret)
+  # A nonzero `unimp` is a trap that the compiler placed.
+  assert identity(riscv, ret, "1002: c0001073\tunimp") != identity(riscv, ret)
+
+
 def main() -> None:
   assert is_riscv_conditional_branch("riscv64gc-unknown-linux-gnu", "bnez")
   assert not is_riscv_conditional_branch("x86_64-unknown-linux-gnu", "bnez")
@@ -1488,6 +1519,7 @@ def main() -> None:
   data_reference_regressions()
   exrl_template_regressions()
   placement_regressions()
+  alignment_fill_regressions()
 
 
 if __name__ == "__main__":

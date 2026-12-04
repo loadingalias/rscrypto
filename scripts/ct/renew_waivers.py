@@ -140,9 +140,10 @@ def function_changes(reviewed: Slicer, new: Slicer, symbol: str) -> dict[str, An
     return None
 
   def lines(slicer: Slicer) -> list[str]:
-    identities = scanner.instruction_identities(slicer.target, slicer.functions[symbol], set(slicer.functions),
-                                                slicer.image)
-    return [strip_offset(identity) for identity in identities.values()]
+    body = slicer.functions[symbol]
+    identities = scanner.instruction_identities(slicer.target, body, set(slicer.functions), slicer.image)
+    fill = scanner.alignment_fill(body)
+    return [strip_offset(identity) for number, identity in identities.items() if number not in fill]
 
   diff = [line for line in difflib.unified_diff(lines(reviewed), lines(new), lineterm="", n=0)
           if not line.startswith(("---", "+++", "@@"))]
