@@ -53,6 +53,8 @@ for an example of explicit key and context binding, not an rscrypto API contract
 Keep required capabilities fail-closed under negotiation and credential processing.
 Test rotation, rollback, old records, malformed inputs, entropy failure, and incompatible peers.
 Key custody, nonce policy, certificate validation, and recovery remain caller responsibilities.
+The [TLS migration example](../rscrypto-rustls/README.md#require-post-quantum-key-exchange-and-authentication)
+shows how to apply separate policies for key exchange and server authentication.
 
 ## Compare the work you will deploy
 

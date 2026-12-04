@@ -5,8 +5,10 @@
 [![MSRV 1.100.0](https://img.shields.io/badge/MSRV-1.100.0-blue)](Cargo.toml)
 [![License: Apache-2.0](https://img.shields.io/crates/l/rscrypto)](#license)
 
-`rscrypto` is a Rust library of cryptographic primitives, hashes, password hashing, random generation, and checksums.
-One feature model controls all of them.
+`rscrypto` implements ML-KEM, ML-DSA, and SLH-DSA alongside classical cryptography, hashes, and checksums.
+Use the [migration guide](docs/cryptographic-resilience.md) to choose a profile.
+Run the [primitive examples](examples/README.md#workflows) or the [TLS migration example](rscrypto-rustls/README.md#require-post-quantum-key-exchange-and-authentication).
+
 Portable Rust is the reference implementation.
 SIMD and assembly backends make it faster on supported targets.
 The shipped crates compile no C or C++ code. CPU detection and optional operating-system randomness use platform services.
@@ -121,8 +123,6 @@ No umbrella feature, including `full`, enables it.
 
 See [docs.rs](https://docs.rs/rscrypto) for exact types and methods.
 The [API compatibility notes](docs/api-compatibility.md) cover checksum dispatch changes since v0.13, output types, collection seeds, and retained method names.
-The [cryptographic resilience guide](docs/cryptographic-resilience.md) explains security assumptions,
-migration boundaries, and the evidence to review when choosing stronger cryptography.
 
 ## TLS and QUIC provider
 

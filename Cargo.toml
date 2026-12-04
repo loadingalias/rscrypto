@@ -1,6 +1,6 @@
 [package]
 name = "rscrypto"
-description = "Pure Rust Cryptography: RSA, Ed25519, X25519, SHA-2/3, BLAKE2/3, AES-GCM/GCM-SIV, X/ChaCha20-Poly1305, Argon2, HMAC/HKDF, CRC. no_std, WASM, hardware acceleration."
+description = "Hardware-accelerated Rust cryptography. Post-quantum ML-KEM, ML-DSA, and SLH-DSA, plus AEADs, hashes, KDFs, and checksums. Supports no_std."
 version = "0.13.0"
 edition = "2024"
 rust-version = "1.100.0"
@@ -10,7 +10,7 @@ authors = ["loadingalias"]
 repository = "https://github.com/loadingalias/rscrypto"
 documentation = "https://docs.rs/rscrypto"
 readme = "README.md"
-keywords = ["cryptography", "no-std", "aead", "blake3", "simd"]
+keywords = ["cryptography", "post-quantum", "no-std", "aead", "simd"]
 categories = ["cryptography", "no-std", "algorithms", "hardware-support", "embedded"]
 include = [
   "/Cargo.toml",

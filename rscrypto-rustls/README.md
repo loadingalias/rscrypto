@@ -55,6 +55,23 @@ let config = rustls::ClientConfig::builder(provider)
 To require hybrid key exchange, replace `default_provider()` with `post_quantum_required_provider()`.
 The handshake fails if the peer cannot use `X25519MLKEM768`. Both providers use the same certificate checks.
 
+## Require post-quantum key exchange and authentication
+
+Start with required hybrid key exchange and your existing trust anchors.
+To require ML-DSA server authentication too, restrict both certificate-path and handshake-signature algorithms.
+Install only approved ML-DSA trust anchors. Keep session caches and server ticket keys separate across policies.
+The [example](examples/pqc-migration.rs) disables resumption on the strict client.
+
+Run the example with the public `localhost` fixtures. Cargo builds test dependencies that need a C toolchain.
+
+```sh
+cargo run -p rscrypto-rustls --example pqc-migration --features ml-dsa
+```
+
+It shows a hybrid handshake with a classical certificate, refusal of classical-only key exchange,
+and a full ML-DSA handshake after the older policy has cached a session.
+It also checks that the strict client refuses a classical server certificate.
+
 ## Connect with Encrypted Client Hello
 
 The default build includes the [RFC 9849 client suite](https://www.rfc-editor.org/rfc/rfc9849.html#section-9).

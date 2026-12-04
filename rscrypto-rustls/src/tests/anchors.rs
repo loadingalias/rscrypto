@@ -206,11 +206,23 @@ fn supplied_catalog_controls_both_certificate_chains_independently_of_tls_scheme
     .expect("P-256 scheme")
     .1;
   let catalog = |all| WebPkiSupportedAlgorithms::new(all, mapping).expect("valid TLS mapping");
+  #[cfg(feature = "ml-dsa")]
+  let mldsa65 = {
+    let entry = mapping
+      .iter()
+      .find(|entry| entry.0 == Credential::MlDsa65.scheme())
+      .expect("ML-DSA-65 scheme");
+    WebPkiSupportedAlgorithms::new(entry.1, core::slice::from_ref(entry)).expect("ML-DSA-only catalog")
+  };
   for (kind, catalog, accepts) in [
     (Credential::P256, catalog(p256), true),
     (Credential::P256, catalog(&[]), false),
     #[cfg(feature = "ed25519")]
     (Credential::Ed25519, catalog(p256), false),
+    #[cfg(feature = "ml-dsa")]
+    (Credential::P256, mldsa65, false),
+    #[cfg(feature = "ml-dsa")]
+    (Credential::MlDsa65, mldsa65, true),
     #[cfg(any(feature = "mldsa65-ed25519", feature = "mldsa65-ecdsa-p256"))]
     (Credential::P256, crate::verify::COMPOSITE_ALGORITHMS, false),
     #[cfg(feature = "mldsa65-ed25519")]
