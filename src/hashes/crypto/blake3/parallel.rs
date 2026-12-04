@@ -3,7 +3,7 @@ use core::mem::MaybeUninit;
 use super::{
   BLOCK_LEN, Blake3, CHUNK_LEN, CV_STACK_LEN, ChunkState, CvBytes, OUT_LEN, OutputState, aligned_subtree_chunks,
   control, hash_full_chunks_cvs_scoped, hash_one_full_chunk_cv, hash_power_of_two_subtree_roots_parallel_rayon, join,
-  kernels, reduce_power_of_two_chunk_cvs_any, single_chunk_output, words8_to_le_bytes, words16_from_le_bytes_64,
+  kernels, portable, reduce_power_of_two_chunk_cvs_any, single_chunk_output, words8_to_le_bytes,
 };
 use crate::{hashes::crypto::blake3::kernels::Kernel, traits::ct};
 
@@ -584,7 +584,7 @@ pub(super) fn root_output_oneshot_join_parallel(
 
   let mut parent_block =
     compress_subtree_to_parent_node_bytes::<join::RayonJoin>(kernel, key_words, 0, flags, input, budget);
-  let mut block_words = words16_from_le_bytes_64(&parent_block);
+  let mut block_words = portable::block_words(&parent_block);
   let output = OutputState {
     kernel_id: kernel.id,
     input_chaining_value: key_words,

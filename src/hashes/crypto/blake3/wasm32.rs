@@ -11,7 +11,7 @@ use core::arch::wasm32::{
 
 use super::{
   BLOCK_LEN, CHUNK_END, CHUNK_LEN, CHUNK_START, DERIVE_KEY_MATERIAL, IV, KEYED_HASH, OUT_LEN, PARENT, ROOT,
-  first_8_words, portable::MSG_SCHEDULE, words16_from_le_bytes_64,
+  first_8_words, portable, portable::MSG_SCHEDULE,
 };
 use crate::traits::ct;
 
@@ -59,7 +59,7 @@ pub(super) fn chunk_compress_blocks(cv: &mut [u32; 8], counter: u64, flags: u32,
   let mut words = [0u32; 16];
   let mut output = [0u32; 16];
   for block in blocks {
-    words = words16_from_le_bytes_64(block);
+    words = portable::block_words(block);
     let start = if *count == 0 { CHUNK_START } else { 0 };
     output = super::compress_words(cv, &words, counter, 64, flags | start);
     *cv = first_8_words(output);

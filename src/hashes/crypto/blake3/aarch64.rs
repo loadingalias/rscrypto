@@ -26,8 +26,7 @@ mod asm;
 
 // Constants
 use super::{
-  BLOCK_LEN, CHUNK_END, CHUNK_LEN, CHUNK_START, IV, OUT_LEN, PARENT, ROOT, portable::MSG_SCHEDULE,
-  words16_from_le_bytes_64,
+  BLOCK_LEN, CHUNK_END, CHUNK_LEN, CHUNK_START, IV, OUT_LEN, PARENT, ROOT, portable, portable::MSG_SCHEDULE,
 };
 
 const BLOCK_LEN_U32: u32 = 64;
@@ -362,7 +361,7 @@ unsafe fn load_msg_vecs_transposed(inputs: [*const u8; 4], block_offset: usize, 
       if block_len != 0 {
         core::ptr::copy_nonoverlapping(input.add(block_offset), block.as_mut_ptr(), block_len);
       }
-      let words = words16_from_le_bytes_64(&block);
+      let words = portable::block_words(&block);
       for j in 0..16 {
         msg_words[j][lane] = words[j];
       }

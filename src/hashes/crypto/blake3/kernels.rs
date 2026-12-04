@@ -1,6 +1,4 @@
-use super::{
-  BLOCK_LEN, CHUNK_LEN, CHUNK_START, OUT_LEN, PARENT, first_8_words, words8_from_le_bytes_32, words16_from_le_bytes_64,
-};
+use super::{BLOCK_LEN, CHUNK_LEN, CHUNK_START, OUT_LEN, PARENT, first_8_words, portable, words8_from_le_bytes_32};
 #[cfg(any(
   test,
   all(target_arch = "x86_64", target_feature = "sse2"),
@@ -374,7 +372,7 @@ pub(crate) unsafe fn compress_block_asm_inline(
 
   #[cfg(all(target_arch = "wasm32", target_feature = "simd128", not(feature = "portable-only")))]
   if id == Blake3KernelId::WasmSimd128 {
-    let mut words = words16_from_le_bytes_64(block);
+    let mut words = portable::block_words(block);
     let mut output = super::compress_words(chaining_value, &words, chunk_counter, BLOCK_LEN_U32, flags);
     *chaining_value = first_8_words(output);
     if flags & (super::KEYED_HASH | super::DERIVE_KEY_MATERIAL) != 0 {
@@ -665,7 +663,7 @@ fn root_output_block_bytes_inline(
     match id {
       Blake3KernelId::X86Avx512 => {
         // The AVX-512 policy uses the word-form path after decoding this block.
-        let block_words = super::words16_from_le_bytes_64(block_bytes);
+        let block_words = super::portable::block_words(block_bytes);
         root_output_block_words_inline(id, chaining_value, &block_words, counter, block_len, flags, out);
         return;
       }
@@ -688,7 +686,7 @@ fn root_output_block_bytes_inline(
     }
   }
 
-  let mut block_words = super::words16_from_le_bytes_64(block_bytes);
+  let mut block_words = super::portable::block_words(block_bytes);
   root_output_block_words_inline(id, chaining_value, &block_words, counter, block_len, flags, out);
   if flags & (super::KEYED_HASH | super::DERIVE_KEY_MATERIAL) != 0 {
     crate::traits::ct::zeroize_words(&mut block_words);
@@ -991,7 +989,7 @@ pub(crate) fn root_output_blocks_from_block_bytes_into_inline(
 
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
   if id == Blake3KernelId::X86Avx512 {
-    let block_words = super::words16_from_le_bytes_64(block_bytes);
+    let block_words = super::portable::block_words(block_bytes);
     root_output_blocks_bytes_into_inline(
       id,
       chaining_value,
@@ -1020,7 +1018,7 @@ pub(crate) fn root_output_blocks_from_block_bytes_into_inline(
     return;
   }
 
-  let block_words = super::words16_from_le_bytes_64(block_bytes);
+  let block_words = super::portable::block_words(block_bytes);
   root_output_blocks_bytes_into_inline(
     id,
     chaining_value,
@@ -1600,7 +1598,7 @@ fn chunk_compress_blocks_portable(
   // Hot path for streaming callers that feed one full block at a time.
   if let [block_bytes] = block_slices {
     let start = if *blocks_compressed == 0 { CHUNK_START } else { 0 };
-    let block_words = words16_from_le_bytes_64(block_bytes);
+    let block_words = portable::block_words(block_bytes);
     *chaining_value = first_8_words((super::compress_words)(
       chaining_value,
       &block_words,
@@ -1614,7 +1612,7 @@ fn chunk_compress_blocks_portable(
 
   for block_bytes in block_slices {
     let start = if *blocks_compressed == 0 { CHUNK_START } else { 0 };
-    let block_words = words16_from_le_bytes_64(block_bytes);
+    let block_words = portable::block_words(block_bytes);
     *chaining_value = first_8_words((super::compress_words)(
       chaining_value,
       &block_words,
@@ -1772,20 +1770,6 @@ fn load_msg_vec_const<const I0: usize, const I1: usize, const I2: usize, const I
   any(target_arch = "s390x", target_arch = "powerpc64", target_arch = "riscv64"),
   not(feature = "portable-only")
 ))]
-const MSG_SCHEDULE_SIMD: [[usize; 16]; 7] = [
-  [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
-  [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8],
-  [3, 4, 10, 12, 13, 2, 7, 14, 6, 5, 9, 0, 11, 15, 8, 1],
-  [10, 7, 12, 9, 14, 3, 13, 15, 4, 0, 11, 2, 5, 8, 1, 6],
-  [12, 13, 9, 11, 15, 10, 14, 8, 7, 2, 5, 3, 0, 1, 6, 4],
-  [9, 14, 11, 5, 8, 12, 15, 1, 13, 3, 0, 10, 2, 6, 4, 7],
-  [11, 15, 5, 0, 1, 9, 8, 6, 14, 10, 2, 12, 3, 4, 7, 13],
-];
-
-#[cfg(all(
-  any(target_arch = "s390x", target_arch = "powerpc64", target_arch = "riscv64"),
-  not(feature = "portable-only")
-))]
 #[inline(always)]
 fn compress_simd_leaf(
   chaining_value: &[u32; 8],
@@ -1898,13 +1882,12 @@ fn compress_simd_leaf(
 unsafe fn load_msg_lanes4_contiguous(base: *const u8, block_offset: usize) -> [core::simd::u32x4; 16] {
   // SAFETY: the caller provides four contiguous full chunks and an in-chunk block offset, so each
   // 64-byte block load below is in bounds; `[u8; BLOCK_LEN]` has alignment 1.
-  let b0 = unsafe { words16_from_le_bytes_64(&*base.add(block_offset).cast::<[u8; BLOCK_LEN]>()) };
+  let b0 = unsafe { portable::block_words(&*base.add(block_offset).cast::<[u8; BLOCK_LEN]>()) };
   // SAFETY: see above.
-  let b1 =
-    unsafe { words16_from_le_bytes_64(&*base.add(CHUNK_LEN.strict_add(block_offset)).cast::<[u8; BLOCK_LEN]>()) };
+  let b1 = unsafe { portable::block_words(&*base.add(CHUNK_LEN.strict_add(block_offset)).cast::<[u8; BLOCK_LEN]>()) };
   // SAFETY: see above.
   let b2 = unsafe {
-    words16_from_le_bytes_64(
+    portable::block_words(
       &*base
         .add(2usize.strict_mul(CHUNK_LEN).strict_add(block_offset))
         .cast::<[u8; BLOCK_LEN]>(),
@@ -1912,7 +1895,7 @@ unsafe fn load_msg_lanes4_contiguous(base: *const u8, block_offset: usize) -> [c
   };
   // SAFETY: see above.
   let b3 = unsafe {
-    words16_from_le_bytes_64(
+    portable::block_words(
       &*base
         .add(3usize.strict_mul(CHUNK_LEN).strict_add(block_offset))
         .cast::<[u8; BLOCK_LEN]>(),
@@ -1966,7 +1949,7 @@ fn g4_simd(
 #[cfg_attr(debug_assertions, inline)]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn round4_simd(v: &mut [core::simd::u32x4; 16], m: &[core::simd::u32x4; 16], r: usize) {
-  let s = &MSG_SCHEDULE_SIMD[r];
+  let s = &portable::MSG_SCHEDULE[r];
   g4_simd(v, 0, 4, 8, 12, m[s[0]], m[s[1]]);
   g4_simd(v, 1, 5, 9, 13, m[s[2]], m[s[3]]);
   g4_simd(v, 2, 6, 10, 14, m[s[4]], m[s[5]]);
@@ -2269,7 +2252,7 @@ unsafe fn chunk_compress_blocks_s390x_vector(
     // SAFETY: `blocks` is exactly one block, and `[u8; BLOCK_LEN]` has 1-byte alignment.
     let block_bytes: &[u8; BLOCK_LEN] = unsafe { &*(blocks.as_ptr().cast()) };
     let start = if *blocks_compressed == 0 { CHUNK_START } else { 0 };
-    let block_words = words16_from_le_bytes_64(block_bytes);
+    let block_words = portable::block_words(block_bytes);
     // SAFETY: `compress_s390x_vector` is gated by the current function's vector target feature.
     *chaining_value = first_8_words(unsafe {
       compress_s390x_vector(
@@ -2288,7 +2271,7 @@ unsafe fn chunk_compress_blocks_s390x_vector(
   debug_assert!(remainder.is_empty());
   for block_bytes in block_slices {
     let start = if *blocks_compressed == 0 { CHUNK_START } else { 0 };
-    let block_words = words16_from_le_bytes_64(block_bytes);
+    let block_words = portable::block_words(block_bytes);
     // SAFETY: `compress_s390x_vector` is gated by the current function's vector target feature.
     *chaining_value = first_8_words(unsafe {
       compress_s390x_vector(
@@ -2371,7 +2354,7 @@ unsafe fn hash_one_chunk_s390x_vector(input: *const u8, key: &[u32; 8], counter:
   // SAFETY: caller guarantees one full chunk is readable from `input`.
   let tail_words = unsafe {
     let tail_ptr = input.add(body_len);
-    words16_from_le_bytes_64(&*tail_ptr.cast::<[u8; BLOCK_LEN]>())
+    portable::block_words(&*tail_ptr.cast::<[u8; BLOCK_LEN]>())
   };
   let start = if blocks_compressed == 0 { CHUNK_START } else { 0 };
   let tail_flags = flags | start | super::CHUNK_END;
@@ -2523,7 +2506,7 @@ unsafe fn chunk_compress_blocks_power_vsx(
 
   if let [block_bytes] = block_slices {
     let start = if *blocks_compressed == 0 { CHUNK_START } else { 0 };
-    let block_words = words16_from_le_bytes_64(block_bytes);
+    let block_words = portable::block_words(block_bytes);
     // SAFETY: `compress_power_vsx` is gated by the current function's VSX target feature.
     *chaining_value = first_8_words(unsafe {
       compress_power_vsx(
@@ -2540,7 +2523,7 @@ unsafe fn chunk_compress_blocks_power_vsx(
 
   for block_bytes in block_slices {
     let start = if *blocks_compressed == 0 { CHUNK_START } else { 0 };
-    let block_words = words16_from_le_bytes_64(block_bytes);
+    let block_words = portable::block_words(block_bytes);
     // SAFETY: `compress_power_vsx` is gated by the current function's VSX target feature.
     *chaining_value = first_8_words(unsafe {
       compress_power_vsx(
@@ -2623,7 +2606,7 @@ unsafe fn hash_one_chunk_power_vsx(input: *const u8, key: &[u32; 8], counter: u6
   // SAFETY: caller guarantees one full chunk is readable from `input`.
   let tail_words = unsafe {
     let tail_ptr = input.add(body_len);
-    words16_from_le_bytes_64(&*tail_ptr.cast::<[u8; BLOCK_LEN]>())
+    portable::block_words(&*tail_ptr.cast::<[u8; BLOCK_LEN]>())
   };
   let start = if blocks_compressed == 0 { CHUNK_START } else { 0 };
   let tail_flags = flags | start | super::CHUNK_END;
@@ -2842,7 +2825,7 @@ unsafe fn chunk_compress_blocks_riscv_v(
     // SAFETY: `blocks` is exactly one block, and `[u8; BLOCK_LEN]` has 1-byte alignment.
     let block_bytes: &[u8; BLOCK_LEN] = unsafe { &*(blocks.as_ptr().cast()) };
     let start = if *blocks_compressed == 0 { CHUNK_START } else { 0 };
-    let block_words = words16_from_le_bytes_64(block_bytes);
+    let block_words = portable::block_words(block_bytes);
     // SAFETY: this kernel is only dispatched when `riscv::V` is available.
     *chaining_value = first_8_words(unsafe {
       compress_riscv_v(
@@ -2861,7 +2844,7 @@ unsafe fn chunk_compress_blocks_riscv_v(
   debug_assert!(remainder.is_empty());
   for block_bytes in block_slices {
     let start = if *blocks_compressed == 0 { CHUNK_START } else { 0 };
-    let block_words = words16_from_le_bytes_64(block_bytes);
+    let block_words = portable::block_words(block_bytes);
     // SAFETY: this kernel is only dispatched when `riscv::V` is available.
     *chaining_value = first_8_words(unsafe {
       compress_riscv_v(
@@ -2944,7 +2927,7 @@ unsafe fn hash_one_chunk_riscv_v(input: *const u8, key: &[u32; 8], counter: u64,
   // SAFETY: caller guarantees one full chunk is readable from `input`.
   let tail_words = unsafe {
     let tail_ptr = input.add(body_len);
-    words16_from_le_bytes_64(&*tail_ptr.cast::<[u8; BLOCK_LEN]>())
+    portable::block_words(&*tail_ptr.cast::<[u8; BLOCK_LEN]>())
   };
   let start = if blocks_compressed == 0 { CHUNK_START } else { 0 };
   let tail_flags = flags | start | super::CHUNK_END;

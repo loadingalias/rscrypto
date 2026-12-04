@@ -677,24 +677,6 @@ fn words8_from_le_bytes_32(bytes: &[u8; 32]) -> [u32; 8] {
 }
 
 #[inline(always)]
-const fn words16_from_le_bytes_64(bytes: &[u8; 64]) -> [u32; 16] {
-  if cfg!(target_endian = "little") {
-    // SAFETY: `bytes` is exactly 64 bytes, and `read_unaligned` supports the
-    // 1-byte alignment of `[u8; 64]`.
-    unsafe { ptr::read_unaligned(bytes.as_ptr().cast::<[u32; 16]>()) }
-  } else {
-    let (chunks, _) = bytes.as_chunks::<4>();
-    let mut words = [0u32; 16];
-    let mut i = 0;
-    while i < words.len() {
-      words[i] = u32::from_le_bytes(chunks[i]);
-      i = i.strict_add(1);
-    }
-    words
-  }
-}
-
-#[inline(always)]
 fn words16_to_le_bytes_64(words: &[u32; 16]) -> [u8; 64] {
   let mut out = [0u8; 64];
   if cfg!(target_endian = "little") {
@@ -1232,7 +1214,7 @@ const fn chunk_words_portable(
   scratch.cv = *key_words;
   let mut i = 0;
   while i < full_blocks {
-    scratch.block_words = words16_from_le_bytes_64(&blocks[i]);
+    scratch.block_words = portable::block_words(&blocks[i]);
     let start = if i == 0 { CHUNK_START } else { 0 };
     scratch.cv = compress_cv_portable(
       &scratch.cv,
@@ -1247,12 +1229,12 @@ const fn chunk_words_portable(
   let (_, tail) = input.split_at(full_blocks.strict_mul(BLOCK_LEN));
   // A full final block is read in place; only a partial one needs padding.
   if let ([block], []) = tail.as_chunks::<BLOCK_LEN>() {
-    scratch.block_words = words16_from_le_bytes_64(block);
+    scratch.block_words = portable::block_words(block);
   } else {
     scratch.final_block = [0; BLOCK_LEN];
     let (padded, _) = scratch.final_block.split_at_mut(tail.len());
     padded.copy_from_slice(tail);
-    scratch.block_words = words16_from_le_bytes_64(&scratch.final_block);
+    scratch.block_words = portable::block_words(&scratch.final_block);
   }
   #[expect(
     clippy::cast_possible_truncation,
@@ -1457,7 +1439,7 @@ fn compress_node_chaining_value(
   block_len: u32,
   flags: u32,
 ) -> [u32; 8] {
-  let mut block_words = words16_from_le_bytes_64(block);
+  let mut block_words = portable::block_words(block);
   let output = first_8_words(kernels::compress_block_inline(
     kernel_id,
     &input_chaining_value,
@@ -1738,7 +1720,7 @@ impl ChunkState {
     OutputState {
       kernel_id: self.kernel_id,
       input_chaining_value: self.chaining_value,
-      block_words: words16_from_le_bytes_64(&self.block),
+      block_words: portable::block_words(&self.block),
       counter: self.chunk_counter,
       block_len: u32::from(self.block_len),
       flags: self.flags | self.start_flag() | CHUNK_END,
@@ -1946,7 +1928,7 @@ fn single_chunk_output(
         );
       }
 
-      let mut block_words = words16_from_le_bytes_64(&last_block);
+      let mut block_words = portable::block_words(&last_block);
       let output = OutputState {
         kernel_id: kernel.id,
         input_chaining_value: cv_words,
@@ -2004,7 +1986,7 @@ fn single_chunk_output(
       let offset = full_blocks.strict_mul(BLOCK_LEN);
       last_block[..last_len].copy_from_slice(&input[offset..offset.strict_add(last_len)]);
     }
-    let block_words = words16_from_le_bytes_64(&last_block);
+    let block_words = portable::block_words(&last_block);
     if flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) != 0 {
       ct::zeroize(&mut last_block);
     }
@@ -3855,7 +3837,7 @@ fn xof_oneshot_single_chunk(kernel: Kernel, mut key_words: [u32; 8], flags: u32,
   // wrapper setup costs more than it saves in the 256B–1KiB range.
   for (i, block) in input_blocks[..full_blocks].iter().enumerate() {
     let block_flags = flags | if i == 0 { CHUNK_START } else { 0 };
-    let mut block_words = words16_from_le_bytes_64(block);
+    let mut block_words = portable::block_words(block);
     cv = first_8_words((kernel.compress)(
       &cv,
       &block_words,
@@ -4160,7 +4142,7 @@ fn compress_chunk_tail_to_root_words(
   }
 
   // Portable fallback
-  let mut block_words = words16_from_le_bytes_64(block);
+  let mut block_words = portable::block_words(block);
   let block_len_u32 = u32::try_from(block_len).expect("BLAKE3 block length fits in u32");
   if kernel.id == kernels::Blake3KernelId::Portable {
     let output = compress_cv_portable(cv, &block_words, 0, block_len_u32, final_flags);
@@ -4236,7 +4218,7 @@ fn digest_one_chunk_root_hash_words_generic(
   // function pointer.
   for (i, block) in input_blocks[..full_blocks].iter().enumerate() {
     let block_flags = flags | if i == 0 { CHUNK_START } else { 0 };
-    let mut block_words = words16_from_le_bytes_64(block);
+    let mut block_words = portable::block_words(block);
     cv = first_8_words((kernel.compress)(
       &cv,
       &block_words,
@@ -4253,7 +4235,7 @@ fn digest_one_chunk_root_hash_words_generic(
   let final_flags = flags | start | CHUNK_END | ROOT;
 
   if last_len == BLOCK_LEN && !input.is_empty() {
-    let mut block_words = words16_from_le_bytes_64(&input_blocks[full_blocks]);
+    let mut block_words = portable::block_words(&input_blocks[full_blocks]);
     let output = first_8_words((kernel.compress)(
       &cv,
       &block_words,
@@ -4276,7 +4258,7 @@ fn digest_one_chunk_root_hash_words_generic(
     final_block[..last_len].copy_from_slice(&input[offset..offset.strict_add(last_len)]);
   }
 
-  let mut final_words = words16_from_le_bytes_64(&final_block);
+  let mut final_words = portable::block_words(&final_block);
   let output = first_8_words((kernel.compress)(
     &cv,
     &final_words,
