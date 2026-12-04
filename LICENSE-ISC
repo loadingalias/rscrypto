@@ -1,12 +1,16 @@
 The following files are adapted from the AWS-LC and BoringSSL ChaCha20-Poly1305
 assembly and are licensed under the ISC license below:
 
-  src/aead/chacha20poly1305/asm/rscrypto_chacha20_poly1305_x86_64_linux.s
+  src/aead/chacha20poly1305/asm/rscrypto_chacha20_poly1305_open_x86_64_linux.s
+  src/aead/chacha20poly1305/asm/rscrypto_chacha20_poly1305_poly_hash_ad_x86_64_linux.s
+  src/aead/chacha20poly1305/asm/rscrypto_chacha20_poly1305_seal_x86_64_linux.s
     Copyright (c) 2015, CloudFlare Ltd.
     Copyright (c) 2014-2024 Google Inc.
     Copyright Amazon.com, Inc. or its affiliates.
 
-  src/aead/chacha20poly1305/asm/rscrypto_chacha20_poly1305_aarch64.s
+  src/aead/chacha20poly1305/asm/rscrypto_chacha20_poly1305_hash_aad_aarch64.s
+  src/aead/chacha20poly1305/asm/rscrypto_chacha20_poly1305_open_aarch64.s
+  src/aead/chacha20poly1305/asm/rscrypto_chacha20_poly1305_seal_aarch64.s
     Copyright (c) 2020, CloudFlare Ltd.
 
 Permission to use, copy, modify, and/or distribute this software for any

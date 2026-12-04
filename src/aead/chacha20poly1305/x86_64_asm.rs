@@ -4,15 +4,10 @@
 //! ChaCha20-Poly1305 assembly. This Rust module owns the ABI boundary and
 //! keeps runtime feature dispatch in the parent AEAD implementation.
 
-use core::{arch::global_asm, mem};
+use core::{arch::naked_asm, mem};
 
 use super::KEY_SIZE;
 use crate::aead::segments::Span;
-
-global_asm!(
-  include_str!("asm/rscrypto_chacha20_poly1305_x86_64_linux.s"),
-  options(att_syntax)
-);
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy)]
@@ -55,32 +50,109 @@ const _: () = assert!(mem::align_of::<OpenData>() == 16);
 const _: () = assert!(mem::size_of::<SealData>() == 64);
 const _: () = assert!(mem::align_of::<SealData>() == 16);
 
-unsafe extern "C" {
-  fn rscrypto_chacha20_poly1305_open_scatter_x86_64(
-    out_spans: *const Span,
-    in_spans: *const Span,
-    len: usize,
-    aad: *const u8,
-    aad_len: usize,
-    data: *mut OpenData,
+/// Poly1305 AAD absorption shared by the seal and open bodies.
+///
+/// The bodies call it with `call`; it is not a C ABI function. It absorbs `r8` bytes at `rcx` into a new
+/// accumulator `r10:r11:r12`, with the clamped `r` at `0(%rbp)`.
+///
+/// # Safety
+///
+/// Only the seal and open bodies call it. Rust code must not call it.
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_chacha20_poly1305_poly_hash_ad_internal_x86_64() {
+  naked_asm!(
+    include_str!("asm/rscrypto_chacha20_poly1305_poly_hash_ad_x86_64_linux.s"),
+    me = sym rscrypto_chacha20_poly1305_poly_hash_ad_internal_x86_64,
+    options(att_syntax)
   );
+}
 
-  fn rscrypto_chacha20_poly1305_open_x86_64(
-    out_plaintext: *mut u8,
-    ciphertext: *const u8,
-    plaintext_len: usize,
-    aad: *const u8,
-    aad_len: usize,
-    data: *mut OpenData,
+/// Open body shared by the open entries.
+///
+/// An entry keeps the C arguments and sets `rax` to the input span list, or to zero for contiguous input.
+///
+/// # Safety
+///
+/// Only the open entries jump to it. Rust code must not call it.
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_chacha20_poly1305_open_body_x86_64() {
+  naked_asm!(
+    include_str!("asm/rscrypto_chacha20_poly1305_open_x86_64_linux.s"),
+    me = sym rscrypto_chacha20_poly1305_open_body_x86_64,
+    hash = sym rscrypto_chacha20_poly1305_poly_hash_ad_internal_x86_64,
+    options(att_syntax)
   );
+}
 
-  fn rscrypto_chacha20_poly1305_seal_x86_64(
-    out_ciphertext: *mut u8,
-    plaintext: *const u8,
-    plaintext_len: usize,
-    aad: *const u8,
-    aad_len: usize,
-    data: *mut SealData,
+/// Open the in-place ciphertext of the ordered spans and write the computed tag over `data`.
+///
+/// # Safety
+///
+/// The CPU must support AVX2 and BMI2. `out_spans` and `in_spans` must be the same list of nonempty, writable spans
+/// that total `len` bytes, and `len` must be above 320. `aad` must be valid for `aad_len` bytes. `data` must point
+/// to an aligned `OpenData` input. The message must fit ChaCha20's 2³²-block limit.
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_chacha20_poly1305_open_scatter_x86_64(
+  out_spans: *const Span,
+  in_spans: *const Span,
+  len: usize,
+  aad: *const u8,
+  aad_len: usize,
+  data: *mut OpenData,
+) {
+  naked_asm!(
+    "movq %rsi,%rax",
+    "jmp {body}",
+    body = sym rscrypto_chacha20_poly1305_open_body_x86_64,
+    options(att_syntax)
+  );
+}
+
+/// Open `plaintext_len` bytes into `out_plaintext` and write the computed tag over `data`.
+///
+/// # Safety
+///
+/// The CPU must support AVX2 and BMI2. `ciphertext` and `out_plaintext` must be valid for `plaintext_len` bytes;
+/// they can be equal. `aad` must be valid for `aad_len` bytes. `data` must point to an aligned `OpenData` input.
+/// The message must be nonempty and fit ChaCha20's 2³²-block limit.
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_chacha20_poly1305_open_x86_64(
+  out_plaintext: *mut u8,
+  ciphertext: *const u8,
+  plaintext_len: usize,
+  aad: *const u8,
+  aad_len: usize,
+  data: *mut OpenData,
+) {
+  naked_asm!(
+    "xorl %eax,%eax",
+    "jmp {body}",
+    body = sym rscrypto_chacha20_poly1305_open_body_x86_64,
+    options(att_syntax)
+  );
+}
+
+/// Seal `plaintext_len` bytes into `out_ciphertext` and write the tag over `data`.
+///
+/// # Safety
+///
+/// The CPU must support AVX2 and BMI2. `plaintext` and `out_ciphertext` must be valid for `plaintext_len` bytes;
+/// they can be equal. `aad` must be valid for `aad_len` bytes. `data` must point to an aligned `SealData` input whose
+/// extra ciphertext is valid. The message must be nonempty and fit ChaCha20's 2³²-block limit.
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_chacha20_poly1305_seal_x86_64(
+  out_ciphertext: *mut u8,
+  plaintext: *const u8,
+  plaintext_len: usize,
+  aad: *const u8,
+  aad_len: usize,
+  data: *mut SealData,
+) {
+  naked_asm!(
+    include_str!("asm/rscrypto_chacha20_poly1305_seal_x86_64_linux.s"),
+    me = sym rscrypto_chacha20_poly1305_seal_x86_64,
+    hash = sym rscrypto_chacha20_poly1305_poly_hash_ad_internal_x86_64,
+    options(att_syntax)
   );
 }
 

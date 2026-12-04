@@ -4,13 +4,10 @@
 //! ChaCha20-Poly1305 assembly. This Rust module owns the ABI boundary and
 //! keeps runtime feature dispatch in the parent AEAD implementation.
 
-use core::{arch::global_asm, mem};
+use core::{arch::naked_asm, mem};
 
 use super::KEY_SIZE;
 use crate::aead::segments::Span;
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-global_asm!(include_str!("asm/rscrypto_chacha20_poly1305_aarch64.s"), macho = const cfg!(target_os = "macos") as u8);
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy)]
@@ -53,66 +50,111 @@ const _: () = assert!(mem::align_of::<OpenData>() == 16);
 const _: () = assert!(mem::size_of::<SealData>() == 64);
 const _: () = assert!(mem::align_of::<SealData>() == 16);
 
-unsafe extern "C" {
-  #[cfg(target_os = "macos")]
-  fn rscrypto_chacha20_poly1305_seal_aarch64_apple_darwin(
-    out_ciphertext: *mut u8,
-    plaintext: *const u8,
-    plaintext_len: usize,
-    aad: *const u8,
-    aad_len: usize,
-    data: *mut SealData,
+/// Poly1305 AAD absorption shared by the seal and open bodies.
+///
+/// The bodies call it with `bl`; it is not a C ABI function. It absorbs `x4` bytes at `x3` into the accumulator
+/// `x8:x9:x10`, with `r` in `x16:x17` and the pad bit in `x15`. It clobbers `x3`, `x4`, `x11`-`x14`, and `v20`.
+///
+/// # Safety
+///
+/// Only the seal and open bodies call it. Rust code must not call it.
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_chacha20_poly1305_hash_aad_aarch64() {
+  naked_asm!(
+    include_str!("asm/rscrypto_chacha20_poly1305_hash_aad_aarch64.s"),
+    me = sym rscrypto_chacha20_poly1305_hash_aad_aarch64,
   );
+}
 
-  #[cfg(target_os = "linux")]
-  fn rscrypto_chacha20_poly1305_seal_aarch64(
-    out_ciphertext: *mut u8,
-    plaintext: *const u8,
-    plaintext_len: usize,
-    aad: *const u8,
-    aad_len: usize,
-    data: *mut SealData,
+/// Seal body shared by the seal entries.
+///
+/// An entry keeps the C arguments in `x0`-`x5` and sets `x6` to the input span list, or to zero for contiguous input.
+///
+/// # Safety
+///
+/// Only the seal entries branch to it. Rust code must not call it.
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_chacha20_poly1305_seal_body_aarch64() {
+  naked_asm!(
+    include_str!("asm/rscrypto_chacha20_poly1305_seal_aarch64.s"),
+    macho = const cfg!(target_os = "macos") as u8,
+    me = sym rscrypto_chacha20_poly1305_seal_body_aarch64,
+    hash = sym rscrypto_chacha20_poly1305_hash_aad_aarch64,
   );
+}
 
-  #[cfg(target_os = "macos")]
-  fn rscrypto_chacha20_poly1305_open_aarch64_apple_darwin(
-    out_plaintext: *mut u8,
-    ciphertext: *const u8,
-    plaintext_len: usize,
-    aad: *const u8,
-    aad_len: usize,
-    data: *mut OpenData,
+/// Open body shared by the open entries.
+///
+/// An entry keeps the C arguments in `x0`-`x5`. It sets `x6` and `x7` to the output and input span lists, or both
+/// to zero for contiguous input.
+///
+/// # Safety
+///
+/// Only the open entries branch to it. Rust code must not call it.
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_chacha20_poly1305_open_body_aarch64() {
+  naked_asm!(
+    include_str!("asm/rscrypto_chacha20_poly1305_open_aarch64.s"),
+    macho = const cfg!(target_os = "macos") as u8,
+    me = sym rscrypto_chacha20_poly1305_open_body_aarch64,
+    hash = sym rscrypto_chacha20_poly1305_hash_aad_aarch64,
   );
+}
 
-  #[cfg(target_os = "linux")]
-  fn rscrypto_chacha20_poly1305_open_aarch64(
-    out_plaintext: *mut u8,
-    ciphertext: *const u8,
-    plaintext_len: usize,
-    aad: *const u8,
-    aad_len: usize,
-    data: *mut OpenData,
-  );
+/// Seal `plaintext_len` bytes into `out_ciphertext` and write the tag over `data`.
+///
+/// # Safety
+///
+/// `plaintext` and `out_ciphertext` must be valid for `plaintext_len` bytes; they can be equal. `aad` must be valid
+/// for `aad_len` bytes. `data` must point to an aligned `SealData` input whose extra ciphertext is valid.
+/// The message must fit ChaCha20's 2³²-block limit.
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_chacha20_poly1305_seal_aarch64(
+  out_ciphertext: *mut u8,
+  plaintext: *const u8,
+  plaintext_len: usize,
+  aad: *const u8,
+  aad_len: usize,
+  data: *mut SealData,
+) {
+  naked_asm!("mov x6, #0", "b {body}", body = sym rscrypto_chacha20_poly1305_seal_body_aarch64);
+}
 
-  #[cfg(target_os = "macos")]
-  fn rscrypto_chacha20_poly1305_open_scatter_aarch64_apple_darwin(
-    out_spans: *const Span,
-    in_spans: *const Span,
-    len: usize,
-    aad: *const u8,
-    aad_len: usize,
-    data: *mut OpenData,
-  );
+/// Open `plaintext_len` bytes into `out_plaintext` and write the computed tag over `data`.
+///
+/// # Safety
+///
+/// `ciphertext` and `out_plaintext` must be valid for `plaintext_len` bytes; they can be equal. `aad` must be valid
+/// for `aad_len` bytes. `data` must point to an aligned `OpenData` input. The message must fit ChaCha20's 2³²-block limit.
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_chacha20_poly1305_open_aarch64(
+  out_plaintext: *mut u8,
+  ciphertext: *const u8,
+  plaintext_len: usize,
+  aad: *const u8,
+  aad_len: usize,
+  data: *mut OpenData,
+) {
+  naked_asm!("mov x6, #0", "mov x7, #0", "b {body}", body = sym rscrypto_chacha20_poly1305_open_body_aarch64);
+}
 
-  #[cfg(target_os = "linux")]
-  fn rscrypto_chacha20_poly1305_open_scatter_aarch64(
-    out_spans: *const Span,
-    in_spans: *const Span,
-    len: usize,
-    aad: *const u8,
-    aad_len: usize,
-    data: *mut OpenData,
-  );
+/// Open the ciphertext of the ordered `in_spans` into `out_spans` and write the computed tag over `data`.
+///
+/// # Safety
+///
+/// Each span list must hold nonempty spans that total `len` bytes, and the output spans must be writable; they can
+/// be the same list. `aad` must be valid for `aad_len` bytes. `data` must point to an aligned `OpenData` input.
+/// The message must fit ChaCha20's 2³²-block limit.
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_chacha20_poly1305_open_scatter_aarch64(
+  out_spans: *const Span,
+  in_spans: *const Span,
+  len: usize,
+  aad: *const u8,
+  aad_len: usize,
+  data: *mut OpenData,
+) {
+  naked_asm!("mov x6, x0", "mov x7, x1", "b {body}", body = sym rscrypto_chacha20_poly1305_open_body_aarch64);
 }
 
 #[inline]
@@ -142,16 +184,6 @@ pub(super) fn seal_in_place(key: &[u8; KEY_SIZE], nonce: &[u8; 12], aad: &[u8], 
   // 6. After that write, the tag replaces the first 16 copied key bytes; the second half remains initialized key
   //    material and is volatile-zeroed before the stack allocation expires.
   unsafe {
-    #[cfg(target_os = "macos")]
-    rscrypto_chacha20_poly1305_seal_aarch64_apple_darwin(
-      buffer.as_mut_ptr(),
-      buffer.as_ptr(),
-      buffer.len(),
-      aad.as_ptr(),
-      aad.len(),
-      core::ptr::from_mut(&mut data),
-    );
-    #[cfg(target_os = "linux")]
     rscrypto_chacha20_poly1305_seal_aarch64(
       buffer.as_mut_ptr(),
       buffer.as_ptr(),
@@ -195,25 +227,23 @@ pub(super) fn seal_gather<'input, 'output>(
       extra_ciphertext_len: 0,
     },
   };
-  unsafe extern "C" {
-    #[cfg(target_os = "macos")]
-    fn rscrypto_chacha20_poly1305_seal_gather_aarch64_apple_darwin(
-      out: *mut u8,
-      input: *const super::super::gather::Slice<'_>,
-      len: usize,
-      aad: *const u8,
-      aad_len: usize,
-      data: *mut SealData,
-    );
-    #[cfg(target_os = "linux")]
-    fn rscrypto_chacha20_poly1305_seal_gather_aarch64(
-      out: *mut u8,
-      input: *const super::super::gather::Slice<'_>,
-      len: usize,
-      aad: *const u8,
-      aad_len: usize,
-      data: *mut SealData,
-    );
+  /// Seal the ordered `input` slices into `out` and write the tag over `data`.
+  ///
+  /// # Safety
+  ///
+  /// `input` must hold nonempty slices that total `len` bytes, and `out` must be valid for `len` bytes. `aad` must
+  /// be valid for `aad_len` bytes. `data` must point to an aligned `SealData` input whose extra ciphertext is valid.
+  /// The message must fit ChaCha20's 2³²-block limit.
+  #[unsafe(naked)]
+  unsafe extern "C" fn rscrypto_chacha20_poly1305_seal_gather_aarch64(
+    out: *mut u8,
+    input: *const super::super::gather::Slice<'_>,
+    len: usize,
+    aad: *const u8,
+    aad_len: usize,
+    data: *mut SealData,
+  ) {
+    naked_asm!("mov x6, x1", "b {body}", body = sym rscrypto_chacha20_poly1305_seal_body_aarch64);
   }
   // SAFETY: the repr(C) spans retain live, initialized, nonempty input borrows.
   // Their checked total equals exclusive output. The public entry validated
@@ -223,16 +253,6 @@ pub(super) fn seal_gather<'input, 'output>(
   // data has the unchanged aligned ABI; its copied key's remaining half clears
   // after the tag overwrites the first half, as in seal_in_place.
   unsafe {
-    #[cfg(target_os = "macos")]
-    rscrypto_chacha20_poly1305_seal_gather_aarch64_apple_darwin(
-      output.as_mut_ptr().cast(),
-      input.as_ptr(),
-      total,
-      aad.as_ptr(),
-      aad.len(),
-      core::ptr::from_mut(&mut data),
-    );
-    #[cfg(target_os = "linux")]
     rscrypto_chacha20_poly1305_seal_gather_aarch64(
       output.as_mut_ptr().cast(),
       input.as_ptr(),
@@ -269,16 +289,6 @@ pub(super) fn open_in_place(key: &[u8; KEY_SIZE], nonce: &[u8; 12], aad: &[u8], 
   // 5. After that write, the tag replaces the first 16 copied key bytes; the second half remains initialized key
   //    material and is volatile-zeroed before the stack allocation expires.
   unsafe {
-    #[cfg(target_os = "macos")]
-    rscrypto_chacha20_poly1305_open_aarch64_apple_darwin(
-      buffer.as_mut_ptr(),
-      buffer.as_ptr(),
-      buffer.len(),
-      aad.as_ptr(),
-      aad.len(),
-      core::ptr::from_mut(&mut data),
-    );
-    #[cfg(target_os = "linux")]
     rscrypto_chacha20_poly1305_open_aarch64(
       buffer.as_mut_ptr(),
       buffer.as_ptr(),
@@ -316,16 +326,6 @@ pub(super) fn open_scatter(key: &[u8; KEY_SIZE], nonce: &[u8; 12], aad: &[u8], s
   // 4. The tag overwrites the first half of the copied key; the second half
   //    is cleared before the stack slot expires.
   unsafe {
-    #[cfg(target_os = "macos")]
-    rscrypto_chacha20_poly1305_open_scatter_aarch64_apple_darwin(
-      spans.as_ptr(),
-      spans.as_ptr(),
-      len,
-      aad.as_ptr(),
-      aad.len(),
-      core::ptr::from_mut(&mut data),
-    );
-    #[cfg(target_os = "linux")]
     rscrypto_chacha20_poly1305_open_scatter_aarch64(
       spans.as_ptr(),
       spans.as_ptr(),
