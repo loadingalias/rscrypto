@@ -62,8 +62,9 @@ Measure the complete operation, including applicable import, validation, randomn
 preparation, output handling, and cleanup. Separate compact and prepared keys.
 Report latency distributions, throughput, stack, heap, allocations, artifact size, and bytes
 transmitted or stored. Match parameters and security properties between comparison rows.
-Use the [benchmarking guide](benchmarking.md) and [retained results](../benchmark_results/OVERVIEW.md)
-for the measurement contract and its current evidence.
+Use the [benchmarking guide](benchmarking.md) for the measurement contract.
+See the [retained post-quantum measurements](../benchmark_results/OVERVIEW.md#post-quantum-operations)
+for results by operation, parameter set, and platform.
 
 Hash-based signatures make short hash inputs, independent chains, tree traversal, and signature
 size important. Bulk hash throughput alone does not measure those operations.
@@ -81,6 +82,15 @@ and retained evidence. Review [test coverage](test-vector-coverage.md),
 [constant-time boundaries](constant-time.md), [secret lifecycle](secret-lifecycle.md),
 and [platform qualification](platforms.md) separately. Configured checks are requirements;
 only the corresponding retained results establish what passed.
+
+| Migration path | Interoperability and correctness | Timing and resource evidence |
+| --- | --- | --- |
+| ML-KEM-768 and hybrid TLS | [ML-KEM vectors and key exchange](test-vector-coverage.md#ml-kem-evidence) | [Native timing results](constant-time.md#ml-kem-x-wing-and-hpke-timing), [Linux whole-call stack bounds](provider-resource-evidence.md#whole-call-bounds) |
+| ML-DSA server authentication | [ML-DSA vectors and encoding tests](mldsa.md#standard-and-provenance) | [Signing timing limits](constant-time.md#ml-dsa), [prepared and compact key storage](provider-resource-evidence.md#production-paths-and-storage) |
+| SLH-DSA-SHA2-128s update verification | [Vectors, encoding tests, and independent implementations](slhdsa.md#evidence) | [Timing and stack scope](slhdsa.md#limits) |
+
+The [AWS-LC interoperability tests](https://github.com/loadingalias/rscrypto/blob/ab5552fd6d778dadc3f8aa9862f0385931ca2906/rscrypto-rustls/src/tests/profiles.rs)
+cover hybrid TLS and ML-DSA authentication in both roles, with full and resumed handshakes.
 
 Formal verification establishes specified properties under its model and assumptions.
 Functional correctness, source-level secret independence, compiled timing, and cleanup are

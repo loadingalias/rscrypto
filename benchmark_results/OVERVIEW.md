@@ -310,6 +310,29 @@ the cipher built once, from the base run and the Apple run:
 | RISC-V | 1.46 µs | 1.94 µs | 6.15 µs | 4.77 µs | 6.15 µs | 4.77 µs |
 | Apple M1 Pro | 9.5 ns | 15.6 ns | 66.1 ns | 54.8 ns | 66.4 ns | 55.9 ns |
 
+### Post-quantum operations
+
+Each cell gives the median in µs for rscrypto and the fastest peer on that host.
+The signature rows use 32-byte messages. ML-KEM encapsulation uses caller-supplied randomness.
+
+| Parameter set and operation | Intel Linux | Graviton5 Linux | RISC-V Linux |
+| --- | ---: | ---: | ---: |
+| ML-KEM-768 encapsulate, reuse key | 4.94 / 16.9 (libcrux) | 6.12 / 18.4 (libcrux) | 157 / 288 (fips203) |
+| ML-KEM-768 encapsulate, import key | 14.3 / 18.0 (libcrux) | 11.5 / 19.0 (libcrux) | 241 / 297 (fips203) |
+| ML-KEM-768 decapsulate, reuse key | 8.82 / 13.8 (AWS-LC) | 9.73 / 10.5 (AWS-LC) | 240 / 249 (AWS-LC) |
+| ML-KEM-768 decapsulate, import key | 17.7 / 14.1 (AWS-LC) | 15.0 / 10.8 (AWS-LC) | 324 / 260 (AWS-LC) |
+| ML-DSA-65 randomized sign, reuse key | 113 / 131 (AWS-LC) | 97.9 / 90.3 (AWS-LC) | 2,997 / 1,816 (AWS-LC) |
+| ML-DSA-65 verify, reuse key | 13.8 / 39.4 (AWS-LC) | 12.0 / 28.7 (AWS-LC) | 342 / 546 (AWS-LC) |
+| ML-DSA-65 verify, import key | 44.3 / 39.9 (AWS-LC) | 37.5 / 28.8 (AWS-LC) | 774 / 552 (AWS-LC) |
+| SLH-DSA-SHA2-128s verify | 135 / 187 (RustCrypto) | 120 / 177 (RustCrypto) | 2,880 / 3,450 (RustCrypto) |
+
+Reuse rows start with each library's reusable key. Import rows include decoding and applicable validation.
+See the [ML-KEM](../docs/benchmarking.md#ml-kem-and-argon2-comparison-contracts) and [ML-DSA comparison contracts](../docs/benchmarking.md#ml-dsa-comparison-contracts).
+The [ML-KEM update scorecard](https://github.com/loadingalias/rscrypto/actions/runs/44979516803/artifacts/14738975565) used `50c708b2`.
+The [release scorecard](https://github.com/loadingalias/rscrypto/actions/runs/44681056190/artifacts/14621750310) used `5d35d69a` for the signature rows.
+The scorecards carry the other parameter sets, operations, and CI platforms.
+See also [hybrid TLS handshake measurements with P-256 credentials](#tls-13-and-quic).
+
 ### IBM Z ECDH operations
 
 The six headline points cover private-scalar import and agreement with a parsed or encoded peer on each curve.
