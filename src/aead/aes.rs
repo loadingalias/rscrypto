@@ -6164,7 +6164,8 @@ mod tests {
       0x8e, 0xa2, 0xb7, 0xca, 0x51, 0x67, 0x45, 0xbf, 0xea, 0xfc, 0x49, 0x90, 0x4b, 0x49, 0x60, 0x89,
     ];
 
-    let keys128 = rv_scalar_aes::from_portable_128(&aes128_expand_key_portable(&key128));
+    // SAFETY: Zkne availability checked above.
+    let keys128 = unsafe { rv_scalar_aes::expand_key_128(&key128) };
     let mut block = plaintext;
     // SAFETY: Zkne availability checked above.
     unsafe { rv_scalar_aes::encrypt_block_128(&keys128, &mut block) };
@@ -6174,7 +6175,8 @@ mod tests {
     unsafe { rv_scalar_aes::encrypt_4blocks_128(&keys128, &mut blocks) };
     assert_eq!(blocks, [expected128; 4], "AES-128 four blocks");
 
-    let keys256 = rv_scalar_aes::from_portable(&aes256_expand_key_portable(&key256));
+    // SAFETY: Zkne availability checked above.
+    let keys256 = unsafe { rv_scalar_aes::expand_key(&key256) };
     let mut block = plaintext;
     // SAFETY: Zkne availability checked above.
     unsafe { rv_scalar_aes::encrypt_block(&keys256, &mut block) };
