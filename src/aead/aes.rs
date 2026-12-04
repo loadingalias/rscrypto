@@ -553,7 +553,7 @@ enum KeyInner {
   #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
   Power8Crypto(ppc::Ppc256RoundKeys),
   #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-  ScalarCrypto(rv_scalar_aes::RvScalarRoundKeys),
+  ScalarCrypto(rv_scalar_aes::RvScalar256RoundKeys),
   #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
   VectorCrypto(rv_aes::Rv256RoundKeys),
   /// The table-free fixslice schedule: the backend of each target without AES hardware.
@@ -2821,7 +2821,7 @@ pub(crate) fn aes128_encrypt_block(ek: &Aes128EncKey, block: &mut [u8; BLOCK_SIZ
     #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
     Key128Inner::ScalarCrypto(rv_rk) => {
       // SAFETY: ScalarCrypto is only constructed after runtime detection confirms Zkne.
-      unsafe { rv_scalar_aes::encrypt_block_128(rv_rk, block) }
+      unsafe { rv_scalar_aes::encrypt_block(rv_rk, block) }
     }
     #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
     Key128Inner::VectorCrypto(rv_rk) => {
@@ -3006,7 +3006,7 @@ pub(crate) fn aes128_xor_encrypt_blocks(ek: &Aes128EncKey, state: &mut [u8; BLOC
       for block in blocks {
         xor_block(state, block);
         // SAFETY: this key variant is constructed only after Zkne runtime detection.
-        unsafe { rv_scalar_aes::encrypt_block_128(rk, state) }
+        unsafe { rv_scalar_aes::encrypt_block(rk, state) }
       }
     }
     #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
@@ -3115,12 +3115,12 @@ pub(crate) fn aes128_encrypt_blocks_ecb(ek: &Aes128EncKey, blocks: &mut [[u8; BL
         let batch: &mut [[u8; BLOCK_SIZE]; 4] =
           unsafe { &mut *batch_slice.as_mut_ptr().cast::<[[u8; BLOCK_SIZE]; 4]>() };
         // SAFETY: `ScalarCrypto` proves Zkne availability for this key.
-        unsafe { rv_scalar_aes::encrypt_4blocks_128(rk, batch) };
+        unsafe { rv_scalar_aes::encrypt_4blocks(rk, batch) };
         offset = offset.strict_add(4);
       }
       while offset < blocks.len() {
         // SAFETY: same Zkne availability guarantee as the wide path above.
-        unsafe { rv_scalar_aes::encrypt_block_128(rk, &mut blocks[offset]) };
+        unsafe { rv_scalar_aes::encrypt_block(rk, &mut blocks[offset]) };
         offset = offset.strict_add(1);
       }
     }
@@ -6168,11 +6168,11 @@ mod tests {
     let keys128 = unsafe { rv_scalar_aes::expand_key_128(&key128) };
     let mut block = plaintext;
     // SAFETY: Zkne availability checked above.
-    unsafe { rv_scalar_aes::encrypt_block_128(&keys128, &mut block) };
+    unsafe { rv_scalar_aes::encrypt_block(&keys128, &mut block) };
     assert_eq!(block, expected128, "AES-128 single block");
     let mut blocks = [plaintext; 4];
     // SAFETY: Zkne availability checked above.
-    unsafe { rv_scalar_aes::encrypt_4blocks_128(&keys128, &mut blocks) };
+    unsafe { rv_scalar_aes::encrypt_4blocks(&keys128, &mut blocks) };
     assert_eq!(blocks, [expected128; 4], "AES-128 four blocks");
 
     // SAFETY: Zkne availability checked above.

@@ -2,20 +2,26 @@ crate::aead::rv64_aes_wrappers!("zkne": aes64es(rs1, rs2), aes64esm(rs1, rs2), a
 #[cfg(feature = "aes-gcm")]
 crate::aead::rv64_aes_wrappers!("zknd": aes64ds(rs1, rs2), aes64dsm(rs1, rs2), aes64im(rs1));
 
-/// AES-256 round keys stored as 15 pairs of 64-bit halves for scalar AES.
+/// AES round keys stored as `N` pairs of 64-bit halves for scalar AES: 11 for AES-128 and 15 for
+/// AES-256.
 ///
 /// Each round key is split into the two register halves that [`load_halves`]
 /// describes.
 #[repr(C, align(64))]
-pub(super) struct RvScalarRoundKeys {
-  rk: [(u64, u64); 15],
+pub(super) struct RvScalarRoundKeys<const N: usize> {
+  rk: [(u64, u64); N],
 }
 
-impl RvScalarRoundKeys {
+/// The AES-128 schedule: 11 round keys, 10 rounds.
+pub(super) type RvScalar128RoundKeys = RvScalarRoundKeys<11>;
+/// The AES-256 schedule: 15 round keys, 14 rounds.
+pub(super) type RvScalar256RoundKeys = RvScalarRoundKeys<15>;
+
+impl<const N: usize> RvScalarRoundKeys<N> {
   /// Zeroize all round keys via volatile writes.
   pub(super) fn zeroize(&mut self) {
-    // SAFETY: [(u64, u64); 15] is layout-compatible with [u8; 240].
-    let bytes = unsafe { core::slice::from_raw_parts_mut(self.rk.as_mut_ptr().cast::<u8>(), 15usize.strict_mul(16)) };
+    // SAFETY: [(u64, u64); N] is layout-compatible with [u8; N * 16].
+    let bytes = unsafe { core::slice::from_raw_parts_mut(self.rk.as_mut_ptr().cast::<u8>(), N.strict_mul(16)) };
     crate::traits::ct::zeroize(bytes);
   }
 }
@@ -61,7 +67,7 @@ fn next_round_key(t: u64, (lo, hi): (u64, u64)) -> (u64, u64) {
 /// # Safety
 /// Caller must ensure the CPU supports Zkne.
 #[target_feature(enable = "zkne")]
-pub(super) unsafe fn expand_key(key: &[u8; 32]) -> RvScalarRoundKeys {
+pub(super) unsafe fn expand_key(key: &[u8; 32]) -> RvScalar256RoundKeys {
   let (first, second) = key.split_at(16);
   let mut rk = [(0, 0); 15];
   rk[0] = load_halves(first.try_into().expect("16-byte half"));
@@ -124,7 +130,7 @@ fn store_halves(block: &mut [u8; 16], lo: u64, hi: u64) {
   block[8..16].copy_from_slice(&hi.to_le_bytes());
 }
 
-/// Encrypt a single 16-byte block using AES-256 with scalar RV64 AES.
+/// Encrypt a single 16-byte block using AES with scalar RV64 AES.
 ///
 /// The scalar AES instructions transform one 64-bit half of the AES state at
 /// a time. The second instruction for each round reverses the source register
@@ -133,7 +139,7 @@ fn store_halves(block: &mut [u8; 16], lo: u64, hi: u64) {
 /// # Safety
 /// Caller must ensure the CPU supports Zkne.
 #[target_feature(enable = "zkne")]
-pub(super) unsafe fn encrypt_block(keys: &RvScalarRoundKeys, block: &mut [u8; 16]) {
+pub(super) unsafe fn encrypt_block<const N: usize>(keys: &RvScalarRoundKeys<N>, block: &mut [u8; 16]) {
   let (mut lo, mut hi) = load_halves(block);
 
   let (rk0_lo, rk0_hi) = keys.rk[0];
@@ -141,7 +147,7 @@ pub(super) unsafe fn encrypt_block(keys: &RvScalarRoundKeys, block: &mut [u8; 16
   hi ^= rk0_hi;
 
   let mut round = 1usize;
-  while round < 14 {
+  while round < N.strict_sub(1) {
     let next_lo = aes64esm(lo, hi);
     let next_hi = aes64esm(hi, lo);
     let (rk_lo, rk_hi) = keys.rk[round];
@@ -152,7 +158,7 @@ pub(super) unsafe fn encrypt_block(keys: &RvScalarRoundKeys, block: &mut [u8; 16
 
   let next_lo = aes64es(lo, hi);
   let next_hi = aes64es(hi, lo);
-  let (rk_lo, rk_hi) = keys.rk[14];
+  let (rk_lo, rk_hi) = keys.rk[N.strict_sub(1)];
   lo = next_lo ^ rk_lo;
   hi = next_hi ^ rk_hi;
 
@@ -196,12 +202,12 @@ fn store4(blocks: &mut [[u8; 16]; 4], state: [u64; 8]) {
   }
 }
 
-/// Encrypt four independent 16-byte blocks using AES-256 with scalar RV64 AES.
+/// Encrypt four independent 16-byte blocks using AES with scalar RV64 AES.
 ///
 /// # Safety
 /// Caller must ensure the CPU supports Zkne.
 #[target_feature(enable = "zkne")]
-pub(super) unsafe fn encrypt_4blocks(keys: &RvScalarRoundKeys, blocks: &mut [[u8; 16]; 4]) {
+pub(super) unsafe fn encrypt_4blocks<const N: usize>(keys: &RvScalarRoundKeys<N>, blocks: &mut [[u8; 16]; 4]) {
   let rk = &keys.rk;
   let mut state = load4(blocks, rk[0]);
   state = round4(state, aes64esm, rk[1]);
@@ -212,30 +218,17 @@ pub(super) unsafe fn encrypt_4blocks(keys: &RvScalarRoundKeys, blocks: &mut [[u8
   state = round4(state, aes64esm, rk[6]);
   state = round4(state, aes64esm, rk[7]);
   state = round4(state, aes64esm, rk[8]);
-  state = round4(state, aes64esm, rk[9]);
-  state = round4(state, aes64esm, rk[10]);
-  state = round4(state, aes64esm, rk[11]);
-  state = round4(state, aes64esm, rk[12]);
-  state = round4(state, aes64esm, rk[13]);
-  store4(blocks, round4(state, aes64es, rk[14]));
+  if N == 15 {
+    state = round4(state, aes64esm, rk[9]);
+    state = round4(state, aes64esm, rk[10]);
+    state = round4(state, aes64esm, rk[11]);
+    state = round4(state, aes64esm, rk[12]);
+  }
+  state = round4(state, aes64esm, rk[N.strict_sub(2)]);
+  store4(blocks, round4(state, aes64es, rk[N.strict_sub(1)]));
 }
 
 // AES-128 (11 round keys, 10 rounds)
-
-/// AES-128 round keys stored as 11 pairs of 64-bit halves for scalar AES.
-#[repr(C, align(64))]
-pub(super) struct RvScalar128RoundKeys {
-  rk: [(u64, u64); 11],
-}
-
-impl RvScalar128RoundKeys {
-  /// Zeroize all round keys via volatile writes.
-  pub(super) fn zeroize(&mut self) {
-    // SAFETY: [(u64, u64); 11] is layout-compatible with [u8; 176].
-    let bytes = unsafe { core::slice::from_raw_parts_mut(self.rk.as_mut_ptr().cast::<u8>(), 11usize.strict_mul(16)) };
-    crate::traits::ct::zeroize(bytes);
-  }
-}
 
 /// Expand an AES-128 key into the scalar encryption schedule.
 ///
@@ -296,55 +289,4 @@ pub(super) unsafe fn decrypt_block_128(keys: &RvScalar128RoundKeys, block: &mut 
   let next_hi = aes64ds(hi, lo);
   let (rk_lo, rk_hi) = keys.rk[10];
   store_halves(block, next_lo ^ rk_lo, next_hi ^ rk_hi);
-}
-
-/// Encrypt a single 16-byte block using AES-128 with scalar RV64 AES.
-///
-/// # Safety
-/// Caller must ensure the CPU supports Zkne.
-#[target_feature(enable = "zkne")]
-pub(super) unsafe fn encrypt_block_128(keys: &RvScalar128RoundKeys, block: &mut [u8; 16]) {
-  let (mut lo, mut hi) = load_halves(block);
-
-  let (rk0_lo, rk0_hi) = keys.rk[0];
-  lo ^= rk0_lo;
-  hi ^= rk0_hi;
-
-  let mut round = 1usize;
-  while round < 10 {
-    let next_lo = aes64esm(lo, hi);
-    let next_hi = aes64esm(hi, lo);
-    let (rk_lo, rk_hi) = keys.rk[round];
-    lo = next_lo ^ rk_lo;
-    hi = next_hi ^ rk_hi;
-    round = round.strict_add(1);
-  }
-
-  let next_lo = aes64es(lo, hi);
-  let next_hi = aes64es(hi, lo);
-  let (rk_lo, rk_hi) = keys.rk[10];
-  lo = next_lo ^ rk_lo;
-  hi = next_hi ^ rk_hi;
-
-  store_halves(block, lo, hi);
-}
-
-/// Encrypt four independent 16-byte blocks using AES-128 with scalar RV64 AES.
-///
-/// # Safety
-/// Caller must ensure the CPU supports Zkne.
-#[target_feature(enable = "zkne")]
-pub(super) unsafe fn encrypt_4blocks_128(keys: &RvScalar128RoundKeys, blocks: &mut [[u8; 16]; 4]) {
-  let rk = &keys.rk;
-  let mut state = load4(blocks, rk[0]);
-  state = round4(state, aes64esm, rk[1]);
-  state = round4(state, aes64esm, rk[2]);
-  state = round4(state, aes64esm, rk[3]);
-  state = round4(state, aes64esm, rk[4]);
-  state = round4(state, aes64esm, rk[5]);
-  state = round4(state, aes64esm, rk[6]);
-  state = round4(state, aes64esm, rk[7]);
-  state = round4(state, aes64esm, rk[8]);
-  state = round4(state, aes64esm, rk[9]);
-  store4(blocks, round4(state, aes64es, rk[10]));
 }
