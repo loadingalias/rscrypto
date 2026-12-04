@@ -115,18 +115,26 @@ fn has_bmi2_adx() -> bool {
   platform::caps().has(x86::BMI2.union(x86::ADX))
 }
 
+/// Reduces a 64-byte big-endian value modulo the P-256 group order.
+///
+/// Returns `None` when the CPU lacks BMI2: the routine uses `mulx`. The caller then takes the
+/// portable reduction.
 #[inline]
-pub(super) fn p256_reduce_order_64(bytes: &[u8; 64]) -> [u64; 4] {
+pub(super) fn p256_reduce_order_64(bytes: &[u8; 64]) -> Option<[u64; 4]> {
+  if !platform::caps().has(x86::BMI2) {
+    return None;
+  }
   let input = ZeroizingWords::new(words_from_be_bytes_reversed::<8, 64>(bytes));
   let mut out = [0u64; 4];
   // SAFETY: P-256 order reduction call because:
   // 1. The `extern "sysv64"` declaration matches the embedded System V assembly ABI.
-  // 2. `out` has four `u64` limbs, which is the exact P-256 group-order output size.
-  // 3. `input` has eight `u64` limbs and `len` is 8, so the assembly reads exactly the provided
+  // 2. Runtime capabilities prove BMI2, which the routine's `mulx` needs.
+  // 3. `out` has four `u64` limbs, which is the exact P-256 group-order output size.
+  // 4. `input` has eight `u64` limbs and `len` is 8, so the assembly reads exactly the provided
   //    input.
-  // 4. The routine runs a fixed-size reduction for public length 8; the reduced value may be secret.
+  // 5. The routine runs a fixed-size reduction for public length 8; the reduced value may be secret.
   unsafe { rscrypto_bignum_mod_n256(out.as_mut_ptr(), 8, input.as_array().as_ptr()) };
-  out
+  Some(out)
 }
 
 #[inline]

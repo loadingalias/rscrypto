@@ -2829,11 +2829,13 @@ cfg_select! {
         if N == 64 && is_p256_order_modulus(modulus) {
           let mut fixed = ZeroizingBytes::zeroed();
           fixed.as_mut_array().copy_from_slice(bytes);
-          let reduced_words = ZeroizingWords::new(ecdsa_platform_asm::p256_reduce_order_64(fixed.as_array()));
-          let mut out = [0u64; L];
-          out.copy_from_slice(reduced_words.as_array());
-          let reduced = Uint(out);
-          return Uint::select(reduced, Uint::ONE, reduced.ct_is_zero_mask());
+          if let Some(words) = ecdsa_platform_asm::p256_reduce_order_64(fixed.as_array()) {
+            let reduced_words = ZeroizingWords::new(words);
+            let mut out = [0u64; L];
+            out.copy_from_slice(reduced_words.as_array());
+            let reduced = Uint(out);
+            return Uint::select(reduced, Uint::ONE, reduced.ct_is_zero_mask());
+          }
         }
       }
 

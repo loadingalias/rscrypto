@@ -146,8 +146,12 @@ unsafe extern "C" fn rscrypto_p384_montjmixadd_alt(out: *mut u64, lhs: *const u6
   );
 }
 
+/// Reduces a 64-byte big-endian value modulo the P-256 group order.
+///
+/// Always returns `Some`: every supported AArch64 CPU runs the routine. The `Option` matches the
+/// x86-64 backend, which needs BMI2.
 #[inline]
-pub(super) fn p256_reduce_order_64(bytes: &[u8; 64]) -> [u64; 4] {
+pub(super) fn p256_reduce_order_64(bytes: &[u8; 64]) -> Option<[u64; 4]> {
   let input = ZeroizingWords::new(words_from_be_bytes_reversed::<8, 64>(bytes));
   let mut out = [0u64; 4];
   // SAFETY: P-256 order reduction call because:
@@ -157,7 +161,7 @@ pub(super) fn p256_reduce_order_64(bytes: &[u8; 64]) -> [u64; 4] {
   //    input.
   // 4. The routine runs a fixed-size reduction for public length 8; the reduced value may be secret.
   unsafe { rscrypto_bignum_mod_n256(out.as_mut_ptr(), 8, input.as_array().as_ptr()) };
-  out
+  Some(out)
 }
 
 #[inline]
