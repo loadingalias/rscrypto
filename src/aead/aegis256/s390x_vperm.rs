@@ -1,7 +1,7 @@
 use core::{arch::asm, simd::i64x2};
 
 use super::{BLOCK_SIZE, C0, C1, KEY_SIZE, NONCE_SIZE, TAG_SIZE};
-use crate::aead::aes_round::{
+use crate::aead::aes_vperm::{
   AES_AFFINE, MC_ROT1, MC_ROT2, NIBBLE_MASK, VPERM_INV_HI, VPERM_INV_LO, VPERM_IPT_HI, VPERM_IPT_LO, VPERM_SBOT,
   VPERM_SBOU, VPERM_SR, XTIME_REDUCE,
 };

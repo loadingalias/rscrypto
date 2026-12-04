@@ -1,6 +1,6 @@
 //! Bitsliced AES steps on four blocks at once.
 //!
-//! The portable AES cipher in the parent module and the RISC-V AEGIS-256 update share these steps.
+//! The portable AES cipher in the parent module and the portable AEGIS-256 update share these steps.
 //! Each step uses only bitwise operations, shifts, and rotations, with no table, multiplication,
 //! secret-dependent branch, or secret-dependent index.
 
@@ -14,10 +14,7 @@ const BLOCK_SIZE: usize = 16;
 pub(in crate::aead) type State = [u64; 8];
 
 #[inline]
-#[cfg(all(
-  feature = "aegis256",
-  any(target_arch = "riscv64", all(test, not(target_arch = "s390x")))
-))]
+#[cfg(feature = "aegis256")]
 /// One AEGIS-256 state update: state word `i - 1` passes through one AES round and is XORed into
 /// word `i`, and the message block is XORed into the new word 0. The six rounds run as two
 /// 4-lane bitsliced batches read straight from the state; the second batch repeats its two inputs
@@ -291,12 +288,37 @@ pub(in crate::aead) fn mix_columns<const TWIST: u32>(state: &mut State) {
 }
 
 #[inline(always)]
-#[cfg(all(
-  feature = "aegis256",
-  any(target_arch = "riscv64", all(test, not(target_arch = "s390x")))
-))]
+#[cfg(feature = "aegis256")]
 fn xor_block(dst: &mut [u8; BLOCK_SIZE], src: &[u8; BLOCK_SIZE]) {
   for (d, s) in dst.as_chunks_mut::<8>().0.iter_mut().zip(src.as_chunks::<8>().0) {
     *d = (u64::from_ne_bytes(*d) ^ u64::from_ne_bytes(*s)).to_ne_bytes();
+  }
+}
+
+#[cfg(all(test, not(miri), feature = "portable-only"))]
+mod binsec {
+  use super::*;
+  use crate::binsec::*;
+
+  /// One AES round on one block through the bitsliced steps: SubBytes, ShiftRows, MixColumns, and
+  /// AddRoundKey.
+  #[unsafe(no_mangle)]
+  #[inline(never)]
+  pub(super) extern "C" fn ct_binsec_aes_round_portable() -> ! {
+    // SAFETY: These pointers reference fixed harness globals with static storage.
+    let block = unsafe { array_from_global(&raw const CT_BINSEC_TAG_16) };
+    // SAFETY: These pointers reference fixed harness globals with static storage.
+    let round_key = unsafe { array_from_global(&raw const CT_BINSEC_KEY_16) };
+    let mut state = pack([&block; 4]);
+    sub_bytes(&mut state);
+    add_sbox_constant(&mut state);
+    shift_rows::<1>(&mut state);
+    mix_columns::<0>(&mut state);
+    let [out, ..] = unpack(&state);
+    let mut acc = 0u8;
+    for (byte, key) in out.iter().zip(&round_key) {
+      acc ^= byte ^ key;
+    }
+    ct_binsec_done(acc)
   }
 }

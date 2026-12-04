@@ -112,7 +112,7 @@ mod aes;
   feature = "aes-gcm",
   feature = "aes-gcm-siv",
   feature = "aes-siv",
-  all(feature = "aegis256", any(test, target_arch = "riscv64"))
+  feature = "aegis256"
 ))]
 #[path = "aes/fixslice64/round.rs"]
 mod aes_fixslice_round;
@@ -120,17 +120,13 @@ mod aes_fixslice_round;
 mod aes_gcm;
 #[cfg(feature = "aes-gcm-siv")]
 mod aes_gcm_siv;
-#[cfg(any(
-  feature = "aegis256",
-  all(
-    target_arch = "riscv64",
-    not(feature = "portable-only"),
-    any(feature = "aes-gcm", feature = "aes-gcm-siv")
-  )
-))]
-mod aes_round;
 #[cfg(feature = "aes-siv")]
 mod aes_siv_cmac256;
+#[cfg(all(
+  feature = "aegis256",
+  any(test, all(target_arch = "s390x", not(feature = "portable-only")))
+))]
+mod aes_vperm;
 #[cfg(all(
   test,
   any(

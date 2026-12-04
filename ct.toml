@@ -3373,7 +3373,7 @@ secrets = [
 ]
 public = [{ name = "AES_ROUND_BLOCK_LEN", kind = "const", value = 16 }]
 assumptions = []
-notes = "Bounded portable AES round leaf used by AES-GCM, AES-GCM-SIV, and AEGIS evidence where whole accelerated aarch64 API kernels use instructions unsupported by BINSEC."
+notes = "Bounded portable AES round leaf: one round of the bitsliced portable AES on one block, through the SubBytes, ShiftRows, and MixColumns steps that the portable AES-GCM, AES-GCM-SIV, AES-SIV, and AEGIS-256 paths share. Those evidence units use it where whole accelerated aarch64 API kernels use instructions unsupported by BINSEC."
 claim = "ct-intended"
 
 [[binsec_kernel]]
@@ -3392,7 +3392,7 @@ secrets = [
 ]
 public = [{ name = "AES_ROUND_BLOCK_LEN", kind = "const", value = 16 }]
 assumptions = []
-notes = "Bounded portable AES round leaf used by AES-GCM, AES-GCM-SIV, and AEGIS evidence where whole accelerated aarch64 API kernels use instructions unsupported by BINSEC."
+notes = "Bounded portable AES round leaf: one round of the bitsliced portable AES on one block, through the SubBytes, ShiftRows, and MixColumns steps that the portable AES-GCM, AES-GCM-SIV, AES-SIV, and AEGIS-256 paths share. Those evidence units use it where whole accelerated aarch64 API kernels use instructions unsupported by BINSEC."
 claim = "ct-intended"
 
 [[binsec_kernel]]

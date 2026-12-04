@@ -76,41 +76,13 @@ fn zero_block() -> Block {
 
 type State = [Block; 6];
 
-#[cfg(not(target_arch = "riscv64"))]
-#[inline(always)]
-fn aes_round(block: &Block, round_key: &Block) -> Block {
-  super::aes_round::aes_enc_round_portable(block, round_key)
-}
-
-#[cfg(any(target_arch = "riscv64", all(test, not(target_arch = "s390x"))))]
+/// AEGIS-256 Update function: absorb one 128-bit message block into the state.
+///
+/// Each block passes through one AES round keyed by the next block, with the bitsliced steps of
+/// the portable AES. The message block is XORed into S0 after the round.
 #[inline]
-fn update_riscv_fixslice(s: &mut State, m: &Block) {
+fn update(s: &mut State, m: &Block) {
   super::aes_fixslice_round::aegis256_update(s, m);
-}
-
-cfg_select! {
-  target_arch = "riscv64" => {
-    #[inline]
-    fn update(s: &mut State, m: &Block) {
-      update_riscv_fixslice(s, m);
-    }
-  }
-  _ => {
-    /// AEGIS-256 Update function: absorb one 128-bit message block into the state.
-    ///
-    /// Each step applies a single AES round to rotate the state pipeline.
-    /// The message block is XORed into S0 after the round.
-    #[inline]
-    fn update(s: &mut State, m: &Block) {
-      let tmp = s[5];
-      s[5] = aes_round(&s[4], &s[5]);
-      s[4] = aes_round(&s[3], &s[4]);
-      s[3] = aes_round(&s[2], &s[3]);
-      s[2] = aes_round(&s[1], &s[2]);
-      s[1] = aes_round(&s[0], &s[1]);
-      s[0] = xor_block(&aes_round(&tmp, &s[0]), m);
-    }
-  }
 }
 
 /// Initialize AEGIS-256 state from key and nonce.
@@ -619,10 +591,15 @@ mod tests {
     test_vectors::{hex_array, hex_vec as hex},
   };
 
-  #[cfg(not(all(target_arch = "s390x", not(feature = "portable-only"))))]
-  #[inline(always)]
+  /// AESRound of the draft on one block, through the bitsliced steps of the portable AES.
   fn portable_aes_round(block: &[u8; 16], round_key: &[u8; 16]) -> [u8; 16] {
-    super::super::aes_round::aes_enc_round_portable(block, round_key)
+    use super::super::aes_fixslice_round::{add_sbox_constant, mix_columns, pack, shift_rows, sub_bytes, unpack};
+    let mut state = pack([block; 4]);
+    sub_bytes(&mut state);
+    add_sbox_constant(&mut state);
+    shift_rows::<1>(&mut state);
+    mix_columns::<0>(&mut state);
+    xor_block(&unpack(&state)[0], round_key)
   }
 
   fn hex_block(s: &str) -> [u8; 16] {
@@ -631,7 +608,6 @@ mod tests {
 
   // -- AESRound test vector (Appendix A.1) --
 
-  #[cfg(not(all(target_arch = "s390x", not(feature = "portable-only"))))]
   #[test]
   fn aes_round_matches_spec_vector() {
     let input = hex_block("000102030405060708090a0b0c0d0e0f");
@@ -643,7 +619,6 @@ mod tests {
 
   // -- Update test vector (Appendix A.2) --
 
-  #[cfg(not(all(target_arch = "s390x", not(feature = "portable-only"))))]
   #[test]
   fn update_matches_spec_vector() {
     let mut s: State = [
@@ -664,32 +639,6 @@ mod tests {
     assert_eq!(s[3], hex_block("2f1498ae19b80da13fba698f088a8590"));
     assert_eq!(s[4], hex_block("a54c2ee95e8c2a2c3dae2ec743ae6b86"));
     assert_eq!(s[5], hex_block("a3240fceb68e32d5d114df1b5363ab67"));
-  }
-
-  #[cfg(not(target_arch = "s390x"))]
-  #[test]
-  fn riscv_fixslice_update_matches_portable_update() {
-    let mut portable: State = [
-      hex_block("1fa1207ed76c86f2c4bb40e8b395b43e"),
-      hex_block("b44c375e6c1e1978db64bcd12e9e332f"),
-      hex_block("0dab84bfa9f0226432ff630f233d4e5b"),
-      hex_block("d7ef65c9b93e8ee60c75161407b066e7"),
-      hex_block("a760bb3da073fbd92bdc24734b1f56fb"),
-      hex_block("a828a18d6a964497ac6e7e53c5f55c73"),
-    ];
-    let mut fixslice = portable;
-    let m = hex_block("b165617ed04ab738afb2612c6d18a1ec");
-
-    let tmp = portable[5];
-    portable[5] = portable_aes_round(&portable[4], &portable[5]);
-    portable[4] = portable_aes_round(&portable[3], &portable[4]);
-    portable[3] = portable_aes_round(&portable[2], &portable[3]);
-    portable[2] = portable_aes_round(&portable[1], &portable[2]);
-    portable[1] = portable_aes_round(&portable[0], &portable[1]);
-    portable[0] = xor_block(&portable_aes_round(&tmp, &portable[0]), &m);
-
-    update_riscv_fixslice(&mut fixslice, &m);
-    assert_eq!(fixslice, portable);
   }
 
   // -- Spec test vectors (Appendix A.3) --
@@ -914,8 +863,8 @@ mod tests {
     }
   }
 
-  // Import the Hamburg vperm tables from the shared constants in aes_round.rs.
-  use super::super::aes_round::{
+  // The Hamburg vperm tables of the IBM Z kernel.
+  use super::super::aes_vperm::{
     VPERM_INV_HI as T_INV_HI, VPERM_INV_LO as T_INV_LO, VPERM_IPT_HI as T_IPT_HI, VPERM_IPT_LO as T_IPT_LO,
     VPERM_SBOT as T_SBOT, VPERM_SBOU as T_SBOU,
   };
@@ -987,7 +936,7 @@ mod tests {
       let got = vperm_sbox_scalar(input);
       // The Hamburg vperm S-box omits the AES affine constant.
       // vpaes_sbox(x) = AES_sbox(x) ^ AES_AFFINE for all x.
-      use super::super::aes_round::AES_AFFINE;
+      use super::super::aes_vperm::AES_AFFINE;
       let expected = AES_SBOX[usize::from(input)] ^ AES_AFFINE;
       assert_eq!(got, expected, "vperm S-box mismatch at input 0x{input:02X}");
     }
@@ -997,14 +946,12 @@ mod tests {
   //
   // Simulates the complete vperm AES round (SubBytes + ShiftRows +
   // MixColumns + AddRoundKey) using scalar operations and verifies
-  // it matches the portable aes_enc_round_portable() for multiple
-  // test vectors.
+  // it matches the portable AES round for multiple test vectors.
 
   /// Full vperm AES round simulation (scalar): SubBytes → ShiftRows → MixColumns → AddRoundKey.
-  #[cfg(not(all(target_arch = "s390x", not(feature = "portable-only"))))]
   fn vperm_aes_round_scalar(block: &[u8; 16], round_key: &[u8; 16]) -> [u8; 16] {
     // SubBytes via vperm tower field (includes affine constant compensation)
-    use super::super::aes_round::{AES_AFFINE, VPERM_SR as SR};
+    use super::super::aes_vperm::{AES_AFFINE, VPERM_SR as SR};
     let mut sb = [0u8; 16];
     for (substituted, &input) in sb.iter_mut().zip(block) {
       *substituted = vperm_sbox_scalar(input) ^ AES_AFFINE;
@@ -1041,7 +988,6 @@ mod tests {
     result
   }
 
-  #[cfg(not(all(target_arch = "s390x", not(feature = "portable-only"))))]
   #[test]
   fn vperm_full_round_matches_portable() {
     let input = hex_block("000102030405060708090a0b0c0d0e0f");
@@ -1073,40 +1019,5 @@ mod tests {
       let expected = portable_aes_round(&block, &key);
       assert_eq!(got, expected, "vperm round mismatch for block[0]=0x{:02X}", val,);
     }
-  }
-}
-
-#[cfg(all(test, not(miri), feature = "portable-only", feature = "aegis256"))]
-mod binsec {
-  use super::*;
-  use crate::binsec::*;
-
-  fn aegis256_update_portable(
-    key: &[u8; KEY_SIZE],
-    nonce: &[u8; NONCE_SIZE],
-    block: &[u8; BLOCK_SIZE],
-  ) -> [u8; TAG_SIZE] {
-    let mut s = init(key, nonce);
-    update(&mut s, block);
-    let tag = finalize(&mut s, 0, BLOCK_SIZE);
-    ct::zeroize(s.as_flattened_mut());
-    tag
-  }
-
-  #[unsafe(no_mangle)]
-  #[inline(never)]
-  pub(super) extern "C" fn ct_binsec_aegis256_update_portable() -> ! {
-    // SAFETY: These pointers reference fixed harness globals with static storage.
-    let key = unsafe { array_from_global(&raw const CT_BINSEC_KEY_32) };
-    // SAFETY: These pointers reference fixed harness globals with static storage.
-    let nonce = unsafe { array_from_global(&raw const CT_BINSEC_AEGIS_NONCE_32) };
-    // SAFETY: These pointers reference fixed harness globals with static storage.
-    let block = unsafe { array_from_global(&raw const CT_BINSEC_TAG_16) };
-    let out = aegis256_update_portable(&key, &nonce, &block);
-    let mut acc = 0u8;
-    for byte in out {
-      acc ^= byte;
-    }
-    ct_binsec_done(acc)
   }
 }
