@@ -318,22 +318,19 @@ impl HmacSha256 {
       }
     }
 
-    // The owner is built inside the closure and its inner state is reset from the stored prefix, so no
-    // prefix state leaves this frame by value. The two digest states clear themselves on drop.
+    // Each pad is compressed in its own digest state, which clears itself on drop. The owner is one
+    // literal whose fields copy straight from those states: no call takes its address, so it is built
+    // in its final place, and the clone comes first, so no prefix value is held across a call.
     hmac_prefix_state(&mut key_block, |ipad, opad| {
       let mut inner = new_hash();
       inner.update(ipad);
-
       let mut outer = new_hash();
       outer.update(opad);
-
-      let mut owner = Self {
-        inner: new_hash(),
+      Self {
+        inner: inner.clone(),
         inner_init: inner.aligned_prefix(),
         outer_init: outer.aligned_prefix(),
-      };
-      owner.inner.reset_to_aligned_prefix(&owner.inner_init);
-      owner
+      }
     })
   }
 }
@@ -577,22 +574,19 @@ impl HmacSha384 {
       }
     }
 
-    // The owner is built inside the closure and its inner state is reset from the stored prefix, so no
-    // prefix state leaves this frame by value. The two digest states clear themselves on drop.
+    // Each pad is compressed in its own digest state, which clears itself on drop. The owner is one
+    // literal whose fields copy straight from those states: no call takes its address, so it is built
+    // in its final place, and the clone comes first, so no prefix value is held across a call.
     hmac_prefix_state(&mut key_block, |ipad, opad| {
       let mut inner = new_hash();
       inner.update(ipad);
-
       let mut outer = new_hash();
       outer.update(opad);
-
-      let mut owner = Self {
-        inner: new_hash(),
+      Self {
+        inner: inner.clone(),
         inner_init: inner.aligned_prefix(),
         outer_init: outer.aligned_prefix(),
-      };
-      owner.inner.reset_to_aligned_prefix(&owner.inner_init);
-      owner
+      }
     })
   }
 }
@@ -836,22 +830,19 @@ impl HmacSha512 {
       }
     }
 
-    // The owner is built inside the closure and its inner state is reset from the stored prefix, so no
-    // prefix state leaves this frame by value. The two digest states clear themselves on drop.
+    // Each pad is compressed in its own digest state, which clears itself on drop. The owner is one
+    // literal whose fields copy straight from those states: no call takes its address, so it is built
+    // in its final place, and the clone comes first, so no prefix value is held across a call.
     hmac_prefix_state(&mut key_block, |ipad, opad| {
       let mut inner = new_hash();
       inner.update(ipad);
-
       let mut outer = new_hash();
       outer.update(opad);
-
-      let mut owner = Self {
-        inner: new_hash(),
+      Self {
+        inner: inner.clone(),
         inner_init: inner.aligned_prefix(),
         outer_init: outer.aligned_prefix(),
-      };
-      owner.inner.reset_to_aligned_prefix(&owner.inner_init);
-      owner
+      }
     })
   }
 }
