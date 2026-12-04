@@ -3,12 +3,9 @@
 // Adapted for rscrypto from upstream BLAKE3 1.8.5:
 //   c/blake3_avx2_x86-64_windows_msvc.asm
 // Symbols are renamed into the rscrypto namespace and retargeted to the
-// Rust global_asm! syntax used by this crate.
-
-.globl rscrypto_blake3_hash_many_avx2
-.text
-        .p2align  6
-rscrypto_blake3_hash_many_avx2:
+// Rust naked_asm! syntax used by this crate.
+// The routine is the body of a Rust naked function, which names, aligns, and places its entry.
+// Each label ends with the symbol of that function, so two rscrypto instances do not collide.
         push    r15
         push    r14
         push    r13
@@ -22,15 +19,15 @@ rscrypto_blake3_hash_many_avx2:
         vmovd   xmm0, r9d
         vpbroadcastd ymm0, xmm0
         vmovdqa ymmword ptr [rsp+0x280], ymm0
-        vpand   ymm1, ymm0, ymmword ptr [RSCRYPTO_AVX2_ADD0+rip]
-        vpand   ymm2, ymm0, ymmword ptr [RSCRYPTO_AVX2_ADD1+rip]
+        vpand   ymm1, ymm0, ymmword ptr [RSCRYPTO_AVX2_ADD0_{me}+rip]
+        vpand   ymm2, ymm0, ymmword ptr [RSCRYPTO_AVX2_ADD1_{me}+rip]
         vmovdqa ymmword ptr [rsp+0x220], ymm2
         vmovd   xmm2, r8d
         vpbroadcastd ymm2, xmm2
         vpaddd  ymm2, ymm2, ymm1
         vmovdqa ymmword ptr [rsp+0x240], ymm2
-        vpxor   ymm1, ymm1, ymmword ptr [CMP_MSB_MASK+rip]
-        vpxor   ymm2, ymm2, ymmword ptr [CMP_MSB_MASK+rip]
+        vpxor   ymm1, ymm1, ymmword ptr [CMP_MSB_MASK_{me}+rip]
+        vpxor   ymm2, ymm2, ymmword ptr [CMP_MSB_MASK_{me}+rip]
         vpcmpgtd ymm2, ymm1, ymm2
         shr     r8, 32
         vmovd   xmm3, r8d
@@ -169,17 +166,17 @@ rscrypto_blake3_hash_many_avx2:
         vpaddd  ymm3, ymm3, ymm7
         vpxor   ymm12, ymm0, ymmword ptr [rsp+0x240]
         vpxor   ymm13, ymm1, ymmword ptr [rsp+0x260]
-        vpxor   ymm14, ymm2, ymmword ptr [RSCRYPTO_AVX2_BLAKE3_BLOCK_LEN+rip]
+        vpxor   ymm14, ymm2, ymmword ptr [RSCRYPTO_AVX2_BLAKE3_BLOCK_LEN_{me}+rip]
         vpxor   ymm15, ymm3, ymm15
-        vbroadcasti128 ymm8, xmmword ptr [ROT16+rip]
+        vbroadcasti128 ymm8, xmmword ptr [ROT16_{me}+rip]
         vpshufb ymm12, ymm12, ymm8
         vpshufb ymm13, ymm13, ymm8
         vpshufb ymm14, ymm14, ymm8
         vpshufb ymm15, ymm15, ymm8
-        vpaddd  ymm8, ymm12, ymmword ptr [RSCRYPTO_AVX2_BLAKE3_IV_0+rip]
-        vpaddd  ymm9, ymm13, ymmword ptr [RSCRYPTO_AVX2_BLAKE3_IV_1+rip]
-        vpaddd  ymm10, ymm14, ymmword ptr [RSCRYPTO_AVX2_BLAKE3_IV_2+rip]
-        vpaddd  ymm11, ymm15, ymmword ptr [RSCRYPTO_AVX2_BLAKE3_IV_3+rip]
+        vpaddd  ymm8, ymm12, ymmword ptr [RSCRYPTO_AVX2_BLAKE3_IV_0_{me}+rip]
+        vpaddd  ymm9, ymm13, ymmword ptr [RSCRYPTO_AVX2_BLAKE3_IV_1_{me}+rip]
+        vpaddd  ymm10, ymm14, ymmword ptr [RSCRYPTO_AVX2_BLAKE3_IV_2_{me}+rip]
+        vpaddd  ymm11, ymm15, ymmword ptr [RSCRYPTO_AVX2_BLAKE3_IV_3_{me}+rip]
         vpxor   ymm4, ymm4, ymm8
         vpxor   ymm5, ymm5, ymm9
         vpxor   ymm6, ymm6, ymm10
@@ -209,7 +206,7 @@ rscrypto_blake3_hash_many_avx2:
         vpxor   ymm13, ymm13, ymm1
         vpxor   ymm14, ymm14, ymm2
         vpxor   ymm15, ymm15, ymm3
-        vbroadcasti128 ymm8, xmmword ptr [ROT8+rip]
+        vbroadcasti128 ymm8, xmmword ptr [ROT8_{me}+rip]
         vpshufb ymm12, ymm12, ymm8
         vpshufb ymm13, ymm13, ymm8
         vpshufb ymm14, ymm14, ymm8
@@ -247,7 +244,7 @@ rscrypto_blake3_hash_many_avx2:
         vpxor   ymm12, ymm12, ymm1
         vpxor   ymm13, ymm13, ymm2
         vpxor   ymm14, ymm14, ymm3
-        vbroadcasti128 ymm8, xmmword ptr [ROT16+rip]
+        vbroadcasti128 ymm8, xmmword ptr [ROT16_{me}+rip]
         vpshufb ymm15, ymm15, ymm8
         vpshufb ymm12, ymm12, ymm8
         vpshufb ymm13, ymm13, ymm8
@@ -285,7 +282,7 @@ rscrypto_blake3_hash_many_avx2:
         vpxor   ymm12, ymm12, ymm1
         vpxor   ymm13, ymm13, ymm2
         vpxor   ymm14, ymm14, ymm3
-        vbroadcasti128 ymm8, xmmword ptr [ROT8+rip]
+        vbroadcasti128 ymm8, xmmword ptr [ROT8_{me}+rip]
         vpshufb ymm15, ymm15, ymm8
         vpshufb ymm12, ymm12, ymm8
         vpshufb ymm13, ymm13, ymm8
@@ -323,7 +320,7 @@ rscrypto_blake3_hash_many_avx2:
         vpxor   ymm13, ymm13, ymm1
         vpxor   ymm14, ymm14, ymm2
         vpxor   ymm15, ymm15, ymm3
-        vbroadcasti128 ymm8, xmmword ptr [ROT16+rip]
+        vbroadcasti128 ymm8, xmmword ptr [ROT16_{me}+rip]
         vpshufb ymm12, ymm12, ymm8
         vpshufb ymm13, ymm13, ymm8
         vpshufb ymm14, ymm14, ymm8
@@ -361,7 +358,7 @@ rscrypto_blake3_hash_many_avx2:
         vpxor   ymm13, ymm13, ymm1
         vpxor   ymm14, ymm14, ymm2
         vpxor   ymm15, ymm15, ymm3
-        vbroadcasti128 ymm8, xmmword ptr [ROT8+rip]
+        vbroadcasti128 ymm8, xmmword ptr [ROT8_{me}+rip]
         vpshufb ymm12, ymm12, ymm8
         vpshufb ymm13, ymm13, ymm8
         vpshufb ymm14, ymm14, ymm8
@@ -399,7 +396,7 @@ rscrypto_blake3_hash_many_avx2:
         vpxor   ymm12, ymm12, ymm1
         vpxor   ymm13, ymm13, ymm2
         vpxor   ymm14, ymm14, ymm3
-        vbroadcasti128 ymm8, xmmword ptr [ROT16+rip]
+        vbroadcasti128 ymm8, xmmword ptr [ROT16_{me}+rip]
         vpshufb ymm15, ymm15, ymm8
         vpshufb ymm12, ymm12, ymm8
         vpshufb ymm13, ymm13, ymm8
@@ -437,7 +434,7 @@ rscrypto_blake3_hash_many_avx2:
         vpxor   ymm12, ymm12, ymm1
         vpxor   ymm13, ymm13, ymm2
         vpxor   ymm14, ymm14, ymm3
-        vbroadcasti128 ymm8, xmmword ptr [ROT8+rip]
+        vbroadcasti128 ymm8, xmmword ptr [ROT8_{me}+rip]
         vpshufb ymm15, ymm15, ymm8
         vpshufb ymm12, ymm12, ymm8
         vpshufb ymm13, ymm13, ymm8
@@ -475,7 +472,7 @@ rscrypto_blake3_hash_many_avx2:
         vpxor   ymm13, ymm13, ymm1
         vpxor   ymm14, ymm14, ymm2
         vpxor   ymm15, ymm15, ymm3
-        vbroadcasti128 ymm8, xmmword ptr [ROT16+rip]
+        vbroadcasti128 ymm8, xmmword ptr [ROT16_{me}+rip]
         vpshufb ymm12, ymm12, ymm8
         vpshufb ymm13, ymm13, ymm8
         vpshufb ymm14, ymm14, ymm8
@@ -513,7 +510,7 @@ rscrypto_blake3_hash_many_avx2:
         vpxor   ymm13, ymm13, ymm1
         vpxor   ymm14, ymm14, ymm2
         vpxor   ymm15, ymm15, ymm3
-        vbroadcasti128 ymm8, xmmword ptr [ROT8+rip]
+        vbroadcasti128 ymm8, xmmword ptr [ROT8_{me}+rip]
         vpshufb ymm12, ymm12, ymm8
         vpshufb ymm13, ymm13, ymm8
         vpshufb ymm14, ymm14, ymm8
@@ -551,7 +548,7 @@ rscrypto_blake3_hash_many_avx2:
         vpxor   ymm12, ymm12, ymm1
         vpxor   ymm13, ymm13, ymm2
         vpxor   ymm14, ymm14, ymm3
-        vbroadcasti128 ymm8, xmmword ptr [ROT16+rip]
+        vbroadcasti128 ymm8, xmmword ptr [ROT16_{me}+rip]
         vpshufb ymm15, ymm15, ymm8
         vpshufb ymm12, ymm12, ymm8
         vpshufb ymm13, ymm13, ymm8
@@ -589,7 +586,7 @@ rscrypto_blake3_hash_many_avx2:
         vpxor   ymm12, ymm12, ymm1
         vpxor   ymm13, ymm13, ymm2
         vpxor   ymm14, ymm14, ymm3
-        vbroadcasti128 ymm8, xmmword ptr [ROT8+rip]
+        vbroadcasti128 ymm8, xmmword ptr [ROT8_{me}+rip]
         vpshufb ymm15, ymm15, ymm8
         vpshufb ymm12, ymm12, ymm8
         vpshufb ymm13, ymm13, ymm8
@@ -627,7 +624,7 @@ rscrypto_blake3_hash_many_avx2:
         vpxor   ymm13, ymm13, ymm1
         vpxor   ymm14, ymm14, ymm2
         vpxor   ymm15, ymm15, ymm3
-        vbroadcasti128 ymm8, xmmword ptr [ROT16+rip]
+        vbroadcasti128 ymm8, xmmword ptr [ROT16_{me}+rip]
         vpshufb ymm12, ymm12, ymm8
         vpshufb ymm13, ymm13, ymm8
         vpshufb ymm14, ymm14, ymm8
@@ -665,7 +662,7 @@ rscrypto_blake3_hash_many_avx2:
         vpxor   ymm13, ymm13, ymm1
         vpxor   ymm14, ymm14, ymm2
         vpxor   ymm15, ymm15, ymm3
-        vbroadcasti128 ymm8, xmmword ptr [ROT8+rip]
+        vbroadcasti128 ymm8, xmmword ptr [ROT8_{me}+rip]
         vpshufb ymm12, ymm12, ymm8
         vpshufb ymm13, ymm13, ymm8
         vpshufb ymm14, ymm14, ymm8
@@ -703,7 +700,7 @@ rscrypto_blake3_hash_many_avx2:
         vpxor   ymm12, ymm12, ymm1
         vpxor   ymm13, ymm13, ymm2
         vpxor   ymm14, ymm14, ymm3
-        vbroadcasti128 ymm8, xmmword ptr [ROT16+rip]
+        vbroadcasti128 ymm8, xmmword ptr [ROT16_{me}+rip]
         vpshufb ymm15, ymm15, ymm8
         vpshufb ymm12, ymm12, ymm8
         vpshufb ymm13, ymm13, ymm8
@@ -741,7 +738,7 @@ rscrypto_blake3_hash_many_avx2:
         vpxor   ymm12, ymm12, ymm1
         vpxor   ymm13, ymm13, ymm2
         vpxor   ymm14, ymm14, ymm3
-        vbroadcasti128 ymm8, xmmword ptr [ROT8+rip]
+        vbroadcasti128 ymm8, xmmword ptr [ROT8_{me}+rip]
         vpshufb ymm15, ymm15, ymm8
         vpshufb ymm12, ymm12, ymm8
         vpshufb ymm13, ymm13, ymm8
@@ -779,7 +776,7 @@ rscrypto_blake3_hash_many_avx2:
         vpxor   ymm13, ymm13, ymm1
         vpxor   ymm14, ymm14, ymm2
         vpxor   ymm15, ymm15, ymm3
-        vbroadcasti128 ymm8, xmmword ptr [ROT16+rip]
+        vbroadcasti128 ymm8, xmmword ptr [ROT16_{me}+rip]
         vpshufb ymm12, ymm12, ymm8
         vpshufb ymm13, ymm13, ymm8
         vpshufb ymm14, ymm14, ymm8
@@ -817,7 +814,7 @@ rscrypto_blake3_hash_many_avx2:
         vpxor   ymm13, ymm13, ymm1
         vpxor   ymm14, ymm14, ymm2
         vpxor   ymm15, ymm15, ymm3
-        vbroadcasti128 ymm8, xmmword ptr [ROT8+rip]
+        vbroadcasti128 ymm8, xmmword ptr [ROT8_{me}+rip]
         vpshufb ymm12, ymm12, ymm8
         vpshufb ymm13, ymm13, ymm8
         vpshufb ymm14, ymm14, ymm8
@@ -855,7 +852,7 @@ rscrypto_blake3_hash_many_avx2:
         vpxor   ymm12, ymm12, ymm1
         vpxor   ymm13, ymm13, ymm2
         vpxor   ymm14, ymm14, ymm3
-        vbroadcasti128 ymm8, xmmword ptr [ROT16+rip]
+        vbroadcasti128 ymm8, xmmword ptr [ROT16_{me}+rip]
         vpshufb ymm15, ymm15, ymm8
         vpshufb ymm12, ymm12, ymm8
         vpshufb ymm13, ymm13, ymm8
@@ -893,7 +890,7 @@ rscrypto_blake3_hash_many_avx2:
         vpxor   ymm12, ymm12, ymm1
         vpxor   ymm13, ymm13, ymm2
         vpxor   ymm14, ymm14, ymm3
-        vbroadcasti128 ymm8, xmmword ptr [ROT8+rip]
+        vbroadcasti128 ymm8, xmmword ptr [ROT8_{me}+rip]
         vpshufb ymm15, ymm15, ymm8
         vpshufb ymm12, ymm12, ymm8
         vpshufb ymm13, ymm13, ymm8
@@ -931,7 +928,7 @@ rscrypto_blake3_hash_many_avx2:
         vpxor   ymm13, ymm13, ymm1
         vpxor   ymm14, ymm14, ymm2
         vpxor   ymm15, ymm15, ymm3
-        vbroadcasti128 ymm8, xmmword ptr [ROT16+rip]
+        vbroadcasti128 ymm8, xmmword ptr [ROT16_{me}+rip]
         vpshufb ymm12, ymm12, ymm8
         vpshufb ymm13, ymm13, ymm8
         vpshufb ymm14, ymm14, ymm8
@@ -969,7 +966,7 @@ rscrypto_blake3_hash_many_avx2:
         vpxor   ymm13, ymm13, ymm1
         vpxor   ymm14, ymm14, ymm2
         vpxor   ymm15, ymm15, ymm3
-        vbroadcasti128 ymm8, xmmword ptr [ROT8+rip]
+        vbroadcasti128 ymm8, xmmword ptr [ROT8_{me}+rip]
         vpshufb ymm12, ymm12, ymm8
         vpshufb ymm13, ymm13, ymm8
         vpshufb ymm14, ymm14, ymm8
@@ -1007,7 +1004,7 @@ rscrypto_blake3_hash_many_avx2:
         vpxor   ymm12, ymm12, ymm1
         vpxor   ymm13, ymm13, ymm2
         vpxor   ymm14, ymm14, ymm3
-        vbroadcasti128 ymm8, xmmword ptr [ROT16+rip]
+        vbroadcasti128 ymm8, xmmword ptr [ROT16_{me}+rip]
         vpshufb ymm15, ymm15, ymm8
         vpshufb ymm12, ymm12, ymm8
         vpshufb ymm13, ymm13, ymm8
@@ -1045,7 +1042,7 @@ rscrypto_blake3_hash_many_avx2:
         vpxor   ymm12, ymm12, ymm1
         vpxor   ymm13, ymm13, ymm2
         vpxor   ymm14, ymm14, ymm3
-        vbroadcasti128 ymm8, xmmword ptr [ROT8+rip]
+        vbroadcasti128 ymm8, xmmword ptr [ROT8_{me}+rip]
         vpshufb ymm15, ymm15, ymm8
         vpshufb ymm12, ymm12, ymm8
         vpshufb ymm13, ymm13, ymm8
@@ -1083,7 +1080,7 @@ rscrypto_blake3_hash_many_avx2:
         vpxor   ymm13, ymm13, ymm1
         vpxor   ymm14, ymm14, ymm2
         vpxor   ymm15, ymm15, ymm3
-        vbroadcasti128 ymm8, xmmword ptr [ROT16+rip]
+        vbroadcasti128 ymm8, xmmword ptr [ROT16_{me}+rip]
         vpshufb ymm12, ymm12, ymm8
         vpshufb ymm13, ymm13, ymm8
         vpshufb ymm14, ymm14, ymm8
@@ -1121,7 +1118,7 @@ rscrypto_blake3_hash_many_avx2:
         vpxor   ymm13, ymm13, ymm1
         vpxor   ymm14, ymm14, ymm2
         vpxor   ymm15, ymm15, ymm3
-        vbroadcasti128 ymm8, xmmword ptr [ROT8+rip]
+        vbroadcasti128 ymm8, xmmword ptr [ROT8_{me}+rip]
         vpshufb ymm12, ymm12, ymm8
         vpshufb ymm13, ymm13, ymm8
         vpshufb ymm14, ymm14, ymm8
@@ -1159,7 +1156,7 @@ rscrypto_blake3_hash_many_avx2:
         vpxor   ymm12, ymm12, ymm1
         vpxor   ymm13, ymm13, ymm2
         vpxor   ymm14, ymm14, ymm3
-        vbroadcasti128 ymm8, xmmword ptr [ROT16+rip]
+        vbroadcasti128 ymm8, xmmword ptr [ROT16_{me}+rip]
         vpshufb ymm15, ymm15, ymm8
         vpshufb ymm12, ymm12, ymm8
         vpshufb ymm13, ymm13, ymm8
@@ -1197,7 +1194,7 @@ rscrypto_blake3_hash_many_avx2:
         vpxor   ymm12, ymm12, ymm1
         vpxor   ymm13, ymm13, ymm2
         vpxor   ymm14, ymm14, ymm3
-        vbroadcasti128 ymm8, xmmword ptr [ROT8+rip]
+        vbroadcasti128 ymm8, xmmword ptr [ROT8_{me}+rip]
         vpshufb ymm15, ymm15, ymm8
         vpshufb ymm12, ymm12, ymm8
         vpshufb ymm13, ymm13, ymm8
@@ -1272,8 +1269,8 @@ rscrypto_blake3_hash_many_avx2:
         vmovdqa ymm0, ymmword ptr [rsp+0x220]
         vpaddd  ymm1, ymm0, ymmword ptr [rsp+0x240]
         vmovdqa ymmword ptr [rsp+0x240], ymm1
-        vpxor   ymm0, ymm0, ymmword ptr [CMP_MSB_MASK+rip]
-        vpxor   ymm2, ymm1, ymmword ptr [CMP_MSB_MASK+rip]
+        vpxor   ymm0, ymm0, ymmword ptr [CMP_MSB_MASK_{me}+rip]
+        vpxor   ymm2, ymm1, ymmword ptr [CMP_MSB_MASK_{me}+rip]
         vpcmpgtd ymm2, ymm0, ymm2
         vmovdqa ymm0, ymmword ptr [rsp+0x260]
         vpsubd  ymm2, ymm0, ymm2
@@ -1314,7 +1311,7 @@ rscrypto_blake3_hash_many_avx2:
         vpunpckhdq ymm15, ymm12, ymm13
         vpermq  ymm14, ymm14, 0x50
         vpermq  ymm15, ymm15, 0x50
-        vbroadcasti128 ymm12, xmmword ptr [RSCRYPTO_AVX2_BLAKE3_BLOCK_LEN+rip]
+        vbroadcasti128 ymm12, xmmword ptr [RSCRYPTO_AVX2_BLAKE3_BLOCK_LEN_{me}+rip]
         vpblendd ymm14, ymm14, ymm12, 0x44
         vpblendd ymm15, ymm15, ymm12, 0x44
         vmovdqa ymmword ptr [rsp], ymm14
@@ -1371,7 +1368,7 @@ rscrypto_blake3_hash_many_avx2:
         vmovdqa ymm11, ymmword ptr [rsp+0x20]
         vpblendd ymm3, ymm3, ymm2, 0x88
         vpblendd ymm11, ymm11, ymm2, 0x88
-        vbroadcasti128 ymm2, xmmword ptr [RSCRYPTO_AVX2_BLAKE3_IV+rip]
+        vbroadcasti128 ymm2, xmmword ptr [RSCRYPTO_AVX2_BLAKE3_IV_{me}+rip]
         vmovdqa ymm10, ymm2
         mov     al, 7
 9:
@@ -1385,7 +1382,7 @@ rscrypto_blake3_hash_many_avx2:
         vpaddd  ymm8, ymm8, ymm9
         vpxor   ymm3, ymm3, ymm0
         vpxor   ymm11, ymm11, ymm8
-        vbroadcasti128 ymm4, xmmword ptr [ROT16+rip]
+        vbroadcasti128 ymm4, xmmword ptr [ROT16_{me}+rip]
         vpshufb ymm3, ymm3, ymm4
         vpshufb ymm11, ymm11, ymm4
         vpaddd  ymm2, ymm2, ymm3
@@ -1406,7 +1403,7 @@ rscrypto_blake3_hash_many_avx2:
         vmovdqa ymmword ptr [rsp+0xA0], ymm13
         vpxor   ymm3, ymm3, ymm0
         vpxor   ymm11, ymm11, ymm8
-        vbroadcasti128 ymm4, xmmword ptr [ROT8+rip]
+        vbroadcasti128 ymm4, xmmword ptr [ROT8_{me}+rip]
         vpshufb ymm3, ymm3, ymm4
         vpshufb ymm11, ymm11, ymm4
         vpaddd  ymm2, ymm2, ymm3
@@ -1431,7 +1428,7 @@ rscrypto_blake3_hash_many_avx2:
         vpaddd  ymm8, ymm8, ymm9
         vpxor   ymm3, ymm3, ymm0
         vpxor   ymm11, ymm11, ymm8
-        vbroadcasti128 ymm4, xmmword ptr [ROT16+rip]
+        vbroadcasti128 ymm4, xmmword ptr [ROT16_{me}+rip]
         vpshufb ymm3, ymm3, ymm4
         vpshufb ymm11, ymm11, ymm4
         vpaddd  ymm2, ymm2, ymm3
@@ -1450,7 +1447,7 @@ rscrypto_blake3_hash_many_avx2:
         vpaddd  ymm8, ymm8, ymm9
         vpxor   ymm3, ymm3, ymm0
         vpxor   ymm11, ymm11, ymm8
-        vbroadcasti128 ymm4, xmmword ptr [ROT8+rip]
+        vbroadcasti128 ymm4, xmmword ptr [ROT8_{me}+rip]
         vpshufb ymm3, ymm3, ymm4
         vpshufb ymm11, ymm11, ymm4
         vpaddd  ymm2, ymm2, ymm3
@@ -1539,13 +1536,13 @@ rscrypto_blake3_hash_many_avx2:
         vbroadcasti128 ymm1, xmmword ptr [rcx+0x10]
         vmovd   xmm13, dword ptr [rsp+0x240]
         vpinsrd xmm13, xmm13, dword ptr [rsp+0x260], 1
-        vpinsrd xmm13, xmm13, dword ptr [RSCRYPTO_AVX2_BLAKE3_BLOCK_LEN+rip], 2
+        vpinsrd xmm13, xmm13, dword ptr [RSCRYPTO_AVX2_BLAKE3_BLOCK_LEN_{me}+rip], 2
         vmovd   xmm14, dword ptr [rsp+0x244]
         vpinsrd xmm14, xmm14, dword ptr [rsp+0x264], 1
-        vpinsrd xmm14, xmm14, dword ptr [RSCRYPTO_AVX2_BLAKE3_BLOCK_LEN+rip], 2
+        vpinsrd xmm14, xmm14, dword ptr [RSCRYPTO_AVX2_BLAKE3_BLOCK_LEN_{me}+rip], 2
         vinserti128 ymm13, ymm13, xmm14, 0x01
-        vbroadcasti128 ymm14, xmmword ptr [ROT16+rip]
-        vbroadcasti128 ymm15, xmmword ptr [ROT8+rip]
+        vbroadcasti128 ymm14, xmmword ptr [ROT16_{me}+rip]
+        vbroadcasti128 ymm15, xmmword ptr [ROT8_{me}+rip]
         mov     r8, qword ptr [rdi]
         mov     r9, qword ptr [rdi+0x8]
         movzx   eax, byte ptr [rbp+0x40]
@@ -1559,7 +1556,7 @@ rscrypto_blake3_hash_many_avx2:
         cmp     rdx, r15
         cmovne  eax, r14d
         mov     dword ptr [rsp+0x200], eax
-        vbroadcasti128 ymm2, xmmword ptr [RSCRYPTO_AVX2_BLAKE3_IV+rip]
+        vbroadcasti128 ymm2, xmmword ptr [RSCRYPTO_AVX2_BLAKE3_IV_{me}+rip]
         vpbroadcastd ymm8, dword ptr [rsp+0x200]
         vpblendd ymm3, ymm13, ymm8, 0x88
         vmovups ymm8, ymmword ptr [r8+rdx-0x40]
@@ -1665,9 +1662,9 @@ rscrypto_blake3_hash_many_avx2:
         vmovdqu xmm1, xmmword ptr [rcx+0x10]
         vmovd   xmm3, dword ptr [rsp+0x240]
         vpinsrd xmm3, xmm3, dword ptr [rsp+0x260], 1
-        vpinsrd xmm13, xmm3, dword ptr [RSCRYPTO_AVX2_BLAKE3_BLOCK_LEN+rip], 2
-        vmovdqa xmm14, xmmword ptr [ROT16+rip]
-        vmovdqa xmm15, xmmword ptr [ROT8+rip]
+        vpinsrd xmm13, xmm3, dword ptr [RSCRYPTO_AVX2_BLAKE3_BLOCK_LEN_{me}+rip], 2
+        vmovdqa xmm14, xmmword ptr [ROT16_{me}+rip]
+        vmovdqa xmm15, xmmword ptr [ROT8_{me}+rip]
         mov     r8, qword ptr [rdi]
         movzx   eax, byte ptr [rbp+0x40]
         or      eax, r13d
@@ -1679,7 +1676,7 @@ rscrypto_blake3_hash_many_avx2:
         add     rdx, 64
         cmp     rdx, r15
         cmovne  eax, r14d
-        vmovdqa xmm2, xmmword ptr [RSCRYPTO_AVX2_BLAKE3_IV+rip]
+        vmovdqa xmm2, xmmword ptr [RSCRYPTO_AVX2_BLAKE3_IV_{me}+rip]
         vmovdqa xmm3, xmm13
         vpinsrd xmm3, xmm3, eax, 3
         vmovups xmm8, xmmword ptr [r8+rdx-0x40]
@@ -1763,33 +1760,34 @@ rscrypto_blake3_hash_many_avx2:
         jmp     4b
 
 
-.section .rdata,"dr"
+.pushsection .rdata,"dr"
 .p2align  6
-RSCRYPTO_AVX2_ADD0:
+RSCRYPTO_AVX2_ADD0_{me}:
         .long  0, 1, 2, 3, 4, 5, 6, 7
-RSCRYPTO_AVX2_ADD1:
+RSCRYPTO_AVX2_ADD1_{me}:
         .long  8, 8, 8, 8, 8, 8, 8, 8
-RSCRYPTO_AVX2_BLAKE3_IV_0:
+RSCRYPTO_AVX2_BLAKE3_IV_0_{me}:
         .long  0x6A09E667, 0x6A09E667, 0x6A09E667, 0x6A09E667
         .long  0x6A09E667, 0x6A09E667, 0x6A09E667, 0x6A09E667
-RSCRYPTO_AVX2_BLAKE3_IV_1:
+RSCRYPTO_AVX2_BLAKE3_IV_1_{me}:
         .long  0xBB67AE85, 0xBB67AE85, 0xBB67AE85, 0xBB67AE85
         .long  0xBB67AE85, 0xBB67AE85, 0xBB67AE85, 0xBB67AE85
-RSCRYPTO_AVX2_BLAKE3_IV_2:
+RSCRYPTO_AVX2_BLAKE3_IV_2_{me}:
         .long  0x3C6EF372, 0x3C6EF372, 0x3C6EF372, 0x3C6EF372
         .long  0x3C6EF372, 0x3C6EF372, 0x3C6EF372, 0x3C6EF372
-RSCRYPTO_AVX2_BLAKE3_IV_3:
+RSCRYPTO_AVX2_BLAKE3_IV_3_{me}:
         .long  0xA54FF53A, 0xA54FF53A, 0xA54FF53A, 0xA54FF53A
         .long  0xA54FF53A, 0xA54FF53A, 0xA54FF53A, 0xA54FF53A
-RSCRYPTO_AVX2_BLAKE3_BLOCK_LEN:
+RSCRYPTO_AVX2_BLAKE3_BLOCK_LEN_{me}:
         .long  0x00000040, 0x00000040, 0x00000040, 0x00000040
         .long  0x00000040, 0x00000040, 0x00000040, 0x00000040
-ROT16:
+ROT16_{me}:
         .byte  2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13
-ROT8:
+ROT8_{me}:
         .byte  1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12
-CMP_MSB_MASK:
+CMP_MSB_MASK_{me}:
         .long  0x80000000, 0x80000000, 0x80000000, 0x80000000
         .long  0x80000000, 0x80000000, 0x80000000, 0x80000000
-RSCRYPTO_AVX2_BLAKE3_IV:
+RSCRYPTO_AVX2_BLAKE3_IV_{me}:
         .long  0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A
+.popsection

@@ -4,12 +4,7 @@
 // x0 = four input chunks, x1 = eight key words, x2 = counter, w3 = flags, x4 = four output CVs.
 // Input and output are disjoint. Each SVE2 instruction acts independently on 32-bit words.
 // Only the low four words of each vector contribute to an output, at every supported vector length.
-.text
-.p2align 4
-.globl rscrypto_blake3_hash4_chunks_aarch64_sve2
-.hidden rscrypto_blake3_hash4_chunks_aarch64_sve2
-.type rscrypto_blake3_hash4_chunks_aarch64_sve2, %function
-rscrypto_blake3_hash4_chunks_aarch64_sve2:
+// The routine is the body of a Rust naked function, which names, aligns, and places its entry.
 .cfi_startproc
     sub sp, sp, #96
 .cfi_def_cfa_offset 96
@@ -158,7 +153,6 @@ rscrypto_blake3_hash4_chunks_aarch64_sve2:
 .cfi_restore 79
     ret
 .cfi_endproc
-.size rscrypto_blake3_hash4_chunks_aarch64_sve2, . - rscrypto_blake3_hash4_chunks_aarch64_sve2
 .arch_extension nosve2
 .p2align 4
 8:

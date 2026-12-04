@@ -4,16 +4,15 @@
 // rscrypto-owned Linux AArch64 SVE2-SHA3 Keccak-f[1600] x4 kernel.
 // Provenance: introduced in rscrypto local history by commit 315cc93 for the
 // Linux AArch64 Keccak dispatch path.
+// The routine is the body of a Rust naked function, which names, aligns, and places its entry.
+// Each label ends with the symbol of that function, so two rscrypto instances do not collide.
+// The body enables SVE2 and SVE-SHA3 for itself and disables them again at its end.
 
-.text
-.arch armv9.2-a+sve2+sve-sha3
-
-.global rscrypto_keccakf1600_aarch64_sve2_sha3_x4
-.type rscrypto_keccakf1600_aarch64_sve2_sha3_x4, %function
-rscrypto_keccakf1600_aarch64_sve2_sha3_x4:
+.arch_extension sve2
+.arch_extension sve-sha3
   cntd x4
   cmp x4, #4
-  b.lo .Lsve2_sha3_x4_unavailable
+  b.lo .Lsve2_sha3_x4_unavailable_{me}
 
   sub sp, sp, #96
   stp d8, d9, [sp]
@@ -25,39 +24,39 @@ rscrypto_keccakf1600_aarch64_sve2_sha3_x4:
 
   ptrue p0.d, vl4
   add x6, sp, #64
-  ld1d { z30.d }, p0/z, [x6]
+  ld1d {{ z30.d }}, p0/z, [x6]
 
-  ld1d { z0.d }, p0/z, [z30.d, #0]
-  ld1d { z1.d }, p0/z, [z30.d, #8]
-  ld1d { z2.d }, p0/z, [z30.d, #16]
-  ld1d { z3.d }, p0/z, [z30.d, #24]
-  ld1d { z4.d }, p0/z, [z30.d, #32]
-  ld1d { z5.d }, p0/z, [z30.d, #40]
-  ld1d { z6.d }, p0/z, [z30.d, #48]
-  ld1d { z7.d }, p0/z, [z30.d, #56]
-  ld1d { z8.d }, p0/z, [z30.d, #64]
-  ld1d { z9.d }, p0/z, [z30.d, #72]
-  ld1d { z10.d }, p0/z, [z30.d, #80]
-  ld1d { z11.d }, p0/z, [z30.d, #88]
-  ld1d { z12.d }, p0/z, [z30.d, #96]
-  ld1d { z13.d }, p0/z, [z30.d, #104]
-  ld1d { z14.d }, p0/z, [z30.d, #112]
-  ld1d { z15.d }, p0/z, [z30.d, #120]
-  ld1d { z16.d }, p0/z, [z30.d, #128]
-  ld1d { z17.d }, p0/z, [z30.d, #136]
-  ld1d { z18.d }, p0/z, [z30.d, #144]
-  ld1d { z19.d }, p0/z, [z30.d, #152]
-  ld1d { z20.d }, p0/z, [z30.d, #160]
-  ld1d { z21.d }, p0/z, [z30.d, #168]
-  ld1d { z22.d }, p0/z, [z30.d, #176]
-  ld1d { z23.d }, p0/z, [z30.d, #184]
-  ld1d { z24.d }, p0/z, [z30.d, #192]
+  ld1d {{ z0.d }}, p0/z, [z30.d, #0]
+  ld1d {{ z1.d }}, p0/z, [z30.d, #8]
+  ld1d {{ z2.d }}, p0/z, [z30.d, #16]
+  ld1d {{ z3.d }}, p0/z, [z30.d, #24]
+  ld1d {{ z4.d }}, p0/z, [z30.d, #32]
+  ld1d {{ z5.d }}, p0/z, [z30.d, #40]
+  ld1d {{ z6.d }}, p0/z, [z30.d, #48]
+  ld1d {{ z7.d }}, p0/z, [z30.d, #56]
+  ld1d {{ z8.d }}, p0/z, [z30.d, #64]
+  ld1d {{ z9.d }}, p0/z, [z30.d, #72]
+  ld1d {{ z10.d }}, p0/z, [z30.d, #80]
+  ld1d {{ z11.d }}, p0/z, [z30.d, #88]
+  ld1d {{ z12.d }}, p0/z, [z30.d, #96]
+  ld1d {{ z13.d }}, p0/z, [z30.d, #104]
+  ld1d {{ z14.d }}, p0/z, [z30.d, #112]
+  ld1d {{ z15.d }}, p0/z, [z30.d, #120]
+  ld1d {{ z16.d }}, p0/z, [z30.d, #128]
+  ld1d {{ z17.d }}, p0/z, [z30.d, #136]
+  ld1d {{ z18.d }}, p0/z, [z30.d, #144]
+  ld1d {{ z19.d }}, p0/z, [z30.d, #152]
+  ld1d {{ z20.d }}, p0/z, [z30.d, #160]
+  ld1d {{ z21.d }}, p0/z, [z30.d, #168]
+  ld1d {{ z22.d }}, p0/z, [z30.d, #176]
+  ld1d {{ z23.d }}, p0/z, [z30.d, #184]
+  ld1d {{ z24.d }}, p0/z, [z30.d, #192]
 
-  adrp x4, .Lrscrypto_keccakf1600_sve2_sha3_rc
-  add x4, x4, :lo12:.Lrscrypto_keccakf1600_sve2_sha3_rc
+  adrp x4, .Lrscrypto_keccakf1600_sve2_sha3_rc_{me}
+  add x4, x4, :lo12:.Lrscrypto_keccakf1600_sve2_sha3_rc_{me}
   mov x6, #24
 
-.Lsve2_sha3_x4_round:
+.Lsve2_sha3_x4_round_{me}:
   mov z25.d, z0.d
   eor3 z25.d, z25.d, z5.d, z10.d
   eor3 z25.d, z25.d, z15.d, z20.d
@@ -263,35 +262,35 @@ rscrypto_keccakf1600_aarch64_sve2_sha3_x4:
   eor z0.d, z0.d, z25.d
 
   subs x6, x6, #1
-  b.ne .Lsve2_sha3_x4_round
+  b.ne .Lsve2_sha3_x4_round_{me}
 
   add x6, sp, #64
-  ld1d { z30.d }, p0/z, [x6]
-  st1d { z0.d }, p0, [z30.d, #0]
-  st1d { z1.d }, p0, [z30.d, #8]
-  st1d { z2.d }, p0, [z30.d, #16]
-  st1d { z3.d }, p0, [z30.d, #24]
-  st1d { z4.d }, p0, [z30.d, #32]
-  st1d { z5.d }, p0, [z30.d, #40]
-  st1d { z6.d }, p0, [z30.d, #48]
-  st1d { z7.d }, p0, [z30.d, #56]
-  st1d { z8.d }, p0, [z30.d, #64]
-  st1d { z9.d }, p0, [z30.d, #72]
-  st1d { z10.d }, p0, [z30.d, #80]
-  st1d { z11.d }, p0, [z30.d, #88]
-  st1d { z12.d }, p0, [z30.d, #96]
-  st1d { z13.d }, p0, [z30.d, #104]
-  st1d { z14.d }, p0, [z30.d, #112]
-  st1d { z15.d }, p0, [z30.d, #120]
-  st1d { z16.d }, p0, [z30.d, #128]
-  st1d { z17.d }, p0, [z30.d, #136]
-  st1d { z18.d }, p0, [z30.d, #144]
-  st1d { z19.d }, p0, [z30.d, #152]
-  st1d { z20.d }, p0, [z30.d, #160]
-  st1d { z21.d }, p0, [z30.d, #168]
-  st1d { z22.d }, p0, [z30.d, #176]
-  st1d { z23.d }, p0, [z30.d, #184]
-  st1d { z24.d }, p0, [z30.d, #192]
+  ld1d {{ z30.d }}, p0/z, [x6]
+  st1d {{ z0.d }}, p0, [z30.d, #0]
+  st1d {{ z1.d }}, p0, [z30.d, #8]
+  st1d {{ z2.d }}, p0, [z30.d, #16]
+  st1d {{ z3.d }}, p0, [z30.d, #24]
+  st1d {{ z4.d }}, p0, [z30.d, #32]
+  st1d {{ z5.d }}, p0, [z30.d, #40]
+  st1d {{ z6.d }}, p0, [z30.d, #48]
+  st1d {{ z7.d }}, p0, [z30.d, #56]
+  st1d {{ z8.d }}, p0, [z30.d, #64]
+  st1d {{ z9.d }}, p0, [z30.d, #72]
+  st1d {{ z10.d }}, p0, [z30.d, #80]
+  st1d {{ z11.d }}, p0, [z30.d, #88]
+  st1d {{ z12.d }}, p0, [z30.d, #96]
+  st1d {{ z13.d }}, p0, [z30.d, #104]
+  st1d {{ z14.d }}, p0, [z30.d, #112]
+  st1d {{ z15.d }}, p0, [z30.d, #120]
+  st1d {{ z16.d }}, p0, [z30.d, #128]
+  st1d {{ z17.d }}, p0, [z30.d, #136]
+  st1d {{ z18.d }}, p0, [z30.d, #144]
+  st1d {{ z19.d }}, p0, [z30.d, #152]
+  st1d {{ z20.d }}, p0, [z30.d, #160]
+  st1d {{ z21.d }}, p0, [z30.d, #168]
+  st1d {{ z22.d }}, p0, [z30.d, #176]
+  st1d {{ z23.d }}, p0, [z30.d, #184]
+  st1d {{ z24.d }}, p0, [z30.d, #192]
 
   ldp d8, d9, [sp]
   ldp d10, d11, [sp, #16]
@@ -301,12 +300,12 @@ rscrypto_keccakf1600_aarch64_sve2_sha3_x4:
   mov w0, #1
   ret
 
-.Lsve2_sha3_x4_unavailable:
+.Lsve2_sha3_x4_unavailable_{me}:
   mov w0, #0
   ret
 
 .p2align 3
-.Lrscrypto_keccakf1600_sve2_sha3_rc:
+.Lrscrypto_keccakf1600_sve2_sha3_rc_{me}:
   .quad 0x0000000000000001
   .quad 0x0000000000008082
   .quad 0x800000000000808a
@@ -332,4 +331,5 @@ rscrypto_keccakf1600_aarch64_sve2_sha3_x4:
   .quad 0x0000000080000001
   .quad 0x8000000080008008
 
-.size rscrypto_keccakf1600_aarch64_sve2_sha3_x4, .-rscrypto_keccakf1600_aarch64_sve2_sha3_x4
+.arch_extension nosve-sha3
+.arch_extension nosve2

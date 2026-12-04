@@ -20,9 +20,6 @@
 #[cfg(target_arch = "aarch64")]
 use core::arch::aarch64::*;
 
-#[cfg(all(target_arch = "aarch64", target_os = "linux", not(miri), feature = "ml-kem"))]
-core::arch::global_asm!(include_str!("aarch64_sve2_sha3.S"), options(raw));
-
 // Shared NEON round macro (2-state and hybrid kernels)
 
 /// One round of Keccak-f[1600] using full-width SHA3 CE on uint64x2_t.
@@ -724,14 +721,25 @@ pub(crate) fn keccakf_aarch64_sha3_x3_hybrid(
   unsafe { keccakf_sha3_x3_hybrid_impl(state_a, state_b, state_c) }
 }
 
+/// Permutes four Keccak-f[1600] states and returns 1, or returns 0 when the SVE vector length is
+/// below four 64-bit lanes.
+///
+/// # Safety
+///
+/// The CPU supports SVE2-SHA3. Each pointer references a distinct, readable, and writable
+/// `[u64; 25]`.
 #[cfg(all(target_arch = "aarch64", target_os = "linux", not(miri), feature = "ml-kem"))]
-unsafe extern "C" {
-  fn rscrypto_keccakf1600_aarch64_sve2_sha3_x4(
-    state_a: *mut u64,
-    state_b: *mut u64,
-    state_c: *mut u64,
-    state_d: *mut u64,
-  ) -> u32;
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_keccakf1600_aarch64_sve2_sha3_x4(
+  state_a: *mut u64,
+  state_b: *mut u64,
+  state_c: *mut u64,
+  state_d: *mut u64,
+) -> u32 {
+  core::arch::naked_asm!(
+    include_str!("aarch64_sve2_sha3.S"),
+    me = sym rscrypto_keccakf1600_aarch64_sve2_sha3_x4,
+  )
 }
 
 /// Try to permute four Keccak-f[1600] states using SVE2-SHA3.
