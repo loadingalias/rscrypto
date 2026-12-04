@@ -7,15 +7,16 @@
 
 use core::arch::naked_asm;
 
-/// Expands to one kernel body: the shared macro file, one kernel macro call, and the purges
-/// that remove the shared macros from the assembler stream before the next body.
+/// Expands to the body of kernel `$me`: the shared macro file, one kernel macro call, and the
+/// purges that remove the shared macros from the assembler stream before the next body.
+/// `$me` gives the body's macro names a stem that is unique to each crate instance.
 macro_rules! kernel_body {
-  ($call:literal) => {
+  ($me:ident, $call:literal) => {
     naked_asm!(
       include_str!("asm/rscrypto_aes_gcm_aarch64_apple_darwin.s"),
       $call,
       include_str!("asm/rscrypto_aes_gcm_aarch64_apple_darwin_purge.s"),
-      options(raw),
+      me = sym $me,
     )
   };
 }
@@ -90,7 +91,7 @@ macro_rules! gcm8_kernel {
       h_powers_rev_8: *const u128,
       state: *mut AesGcmAarch64State,
     ) {
-      kernel_body!($call)
+      kernel_body!($name, $call)
     }
   };
 }
@@ -115,16 +116,16 @@ macro_rules! gcm16_kernel {
       h_powers_rev_16_pair: *const u128,
       state: *mut AesGcmAarch64State,
     ) {
-      kernel_body!($call)
+      kernel_body!($name, $call)
     }
   };
 }
 
-gcm8_kernel!(rscrypto_aes128_gcm_seal_8x_aarch64, "DEFINE_SEAL 10");
-gcm8_kernel!(rscrypto_aes128_gcm_open_8x_aarch64, "DEFINE_OPEN 10");
-gcm8_kernel!(rscrypto_aes256_gcm_seal_8x_aarch64, "DEFINE_SEAL 14");
-gcm8_kernel!(rscrypto_aes256_gcm_open_8x_aarch64, "DEFINE_OPEN 14");
-gcm16_kernel!(rscrypto_aes128_gcm_seal_16x_eor3_aarch64, "DEFINE_SEAL16_EOR3 10");
-gcm16_kernel!(rscrypto_aes128_gcm_open_16x_eor3_aarch64, "DEFINE_OPEN16_EOR3 10");
-gcm16_kernel!(rscrypto_aes256_gcm_seal_16x_eor3_aarch64, "DEFINE_SEAL16_EOR3 14");
-gcm16_kernel!(rscrypto_aes256_gcm_open_16x_eor3_aarch64, "DEFINE_OPEN16_EOR3 14");
+gcm8_kernel!(rscrypto_aes128_gcm_seal_8x_aarch64, "DEFINE_SEAL_{me} 10");
+gcm8_kernel!(rscrypto_aes128_gcm_open_8x_aarch64, "DEFINE_OPEN_{me} 10");
+gcm8_kernel!(rscrypto_aes256_gcm_seal_8x_aarch64, "DEFINE_SEAL_{me} 14");
+gcm8_kernel!(rscrypto_aes256_gcm_open_8x_aarch64, "DEFINE_OPEN_{me} 14");
+gcm16_kernel!(rscrypto_aes128_gcm_seal_16x_eor3_aarch64, "DEFINE_SEAL16_EOR3_{me} 10");
+gcm16_kernel!(rscrypto_aes128_gcm_open_16x_eor3_aarch64, "DEFINE_OPEN16_EOR3_{me} 10");
+gcm16_kernel!(rscrypto_aes256_gcm_seal_16x_eor3_aarch64, "DEFINE_SEAL16_EOR3_{me} 14");
+gcm16_kernel!(rscrypto_aes256_gcm_open_16x_eor3_aarch64, "DEFINE_OPEN16_EOR3_{me} 14");

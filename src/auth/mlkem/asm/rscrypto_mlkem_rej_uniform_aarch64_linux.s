@@ -43,9 +43,9 @@
 //
 // Each entry is the body of a Rust naked function, which names, aligns, and places
 // it. The triple and bounded operands select the entry. Each body carries its own
-// copy of the compaction table. Each named label ends in the function's own symbol,
-// so two rscrypto instances in one assembler stream, as fat LTO makes, define
-// different labels. Bodies share that stream, so each body purges its macros.
+// copy of the compaction table. Each macro and named label ends in the function's own
+// symbol, so two rscrypto instances in one assembler stream, as fat LTO makes, define
+// different names. Bodies share that stream, so each body purges its macros.
 
 .pushsection .rodata
 .balign 16
@@ -69,7 +69,7 @@
         .endr
 .popsection
 
-.macro SAMPLE_NTT_SETUP_CONSTANTS
+.macro SAMPLE_NTT_SETUP_CONSTANTS_{me}
         adrp    x3, .Lrscrypto_mlkem_rej_uniform_compact_table_{me}
         add     x3, x3, :lo12:.Lrscrypto_mlkem_rej_uniform_compact_table_{me}
         mov     x8, #1
@@ -86,7 +86,7 @@
         dup     v30.8h, w8
 .endm
 
-.macro SAMPLE_NTT_COMPACT_STORE candidates
+.macro SAMPLE_NTT_COMPACT_STORE_{me} candidates
         cmhi    v4.8h, v30.8h, \candidates\().8h
         and     v5.16b, v4.16b, v31.16b
         uaddlv  s20, v5.8h
@@ -101,7 +101,7 @@
         add     x9, x9, x12
 .endm
 
-.macro SAMPLE_NTT_DECODE_COMPACT_32 in_ptr
+.macro SAMPLE_NTT_DECODE_COMPACT_32_{me} in_ptr
         ld3     {{ v0.16b, v1.16b, v2.16b }}, [\in_ptr], #48
         zip1    v4.16b, v0.16b, v1.16b
         zip2    v5.16b, v0.16b, v1.16b
@@ -115,13 +115,13 @@
         zip2    v17.8h, v4.8h, v6.8h
         zip1    v18.8h, v5.8h, v7.8h
         zip2    v19.8h, v5.8h, v7.8h
-        SAMPLE_NTT_COMPACT_STORE v16
-        SAMPLE_NTT_COMPACT_STORE v17
-        SAMPLE_NTT_COMPACT_STORE v18
-        SAMPLE_NTT_COMPACT_STORE v19
+        SAMPLE_NTT_COMPACT_STORE_{me} v16
+        SAMPLE_NTT_COMPACT_STORE_{me} v17
+        SAMPLE_NTT_COMPACT_STORE_{me} v18
+        SAMPLE_NTT_COMPACT_STORE_{me} v19
 .endm
 
-.macro SAMPLE_NTT_DECODE_COMPACT_16 in_ptr
+.macro SAMPLE_NTT_DECODE_COMPACT_16_{me} in_ptr
         ld3     {{ v0.8b, v1.8b, v2.8b }}, [\in_ptr], #24
         zip1    v4.16b, v0.16b, v1.16b
         zip1    v5.16b, v1.16b, v2.16b
@@ -129,11 +129,11 @@
         ushr    v5.8h, v5.8h, #4
         zip1    v16.8h, v4.8h, v5.8h
         zip2    v17.8h, v4.8h, v5.8h
-        SAMPLE_NTT_COMPACT_STORE v16
-        SAMPLE_NTT_COMPACT_STORE v17
+        SAMPLE_NTT_COMPACT_STORE_{me} v16
+        SAMPLE_NTT_COMPACT_STORE_{me} v17
 .endm
 
-.macro SAMPLE_NTT_SCALAR_STORE_LANE candidates, lane, done
+.macro SAMPLE_NTT_SCALAR_STORE_LANE_{me} candidates, lane, done
         umov    w15, \candidates\().h[\lane]
         cmp     w15, w8
         b.hs    1f
@@ -144,25 +144,25 @@
 1:
 .endm
 
-.macro SAMPLE_NTT_SCALAR_STORE candidates, done
-        SAMPLE_NTT_SCALAR_STORE_LANE \candidates, 0, \done
-        SAMPLE_NTT_SCALAR_STORE_LANE \candidates, 1, \done
-        SAMPLE_NTT_SCALAR_STORE_LANE \candidates, 2, \done
-        SAMPLE_NTT_SCALAR_STORE_LANE \candidates, 3, \done
-        SAMPLE_NTT_SCALAR_STORE_LANE \candidates, 4, \done
-        SAMPLE_NTT_SCALAR_STORE_LANE \candidates, 5, \done
-        SAMPLE_NTT_SCALAR_STORE_LANE \candidates, 6, \done
-        SAMPLE_NTT_SCALAR_STORE_LANE \candidates, 7, \done
+.macro SAMPLE_NTT_SCALAR_STORE_{me} candidates, done
+        SAMPLE_NTT_SCALAR_STORE_LANE_{me} \candidates, 0, \done
+        SAMPLE_NTT_SCALAR_STORE_LANE_{me} \candidates, 1, \done
+        SAMPLE_NTT_SCALAR_STORE_LANE_{me} \candidates, 2, \done
+        SAMPLE_NTT_SCALAR_STORE_LANE_{me} \candidates, 3, \done
+        SAMPLE_NTT_SCALAR_STORE_LANE_{me} \candidates, 4, \done
+        SAMPLE_NTT_SCALAR_STORE_LANE_{me} \candidates, 5, \done
+        SAMPLE_NTT_SCALAR_STORE_LANE_{me} \candidates, 6, \done
+        SAMPLE_NTT_SCALAR_STORE_LANE_{me} \candidates, 7, \done
 .endm
 
-.macro SAMPLE_NTT_COMPACT_STORE_BOUNDED candidates, done
+.macro SAMPLE_NTT_COMPACT_STORE_BOUNDED_{me} candidates, done
         // Bounded tail parsing must not use the compact eight-lane store: it
         // writes slack lanes beyond the accepted count, which is safe only for
         // full-capacity scratch buffers. Store accepted lanes exactly here.
-        SAMPLE_NTT_SCALAR_STORE \candidates, \done
+        SAMPLE_NTT_SCALAR_STORE_{me} \candidates, \done
 .endm
 
-.macro SAMPLE_NTT_DECODE_COMPACT_32_BOUNDED in_ptr, done
+.macro SAMPLE_NTT_DECODE_COMPACT_32_BOUNDED_{me} in_ptr, done
         ld3     {{ v0.16b, v1.16b, v2.16b }}, [\in_ptr], #48
         zip1    v4.16b, v0.16b, v1.16b
         zip2    v5.16b, v0.16b, v1.16b
@@ -176,13 +176,13 @@
         zip2    v17.8h, v4.8h, v6.8h
         zip1    v18.8h, v5.8h, v7.8h
         zip2    v19.8h, v5.8h, v7.8h
-        SAMPLE_NTT_COMPACT_STORE_BOUNDED v16, \done
-        SAMPLE_NTT_COMPACT_STORE_BOUNDED v17, \done
-        SAMPLE_NTT_COMPACT_STORE_BOUNDED v18, \done
-        SAMPLE_NTT_COMPACT_STORE_BOUNDED v19, \done
+        SAMPLE_NTT_COMPACT_STORE_BOUNDED_{me} v16, \done
+        SAMPLE_NTT_COMPACT_STORE_BOUNDED_{me} v17, \done
+        SAMPLE_NTT_COMPACT_STORE_BOUNDED_{me} v18, \done
+        SAMPLE_NTT_COMPACT_STORE_BOUNDED_{me} v19, \done
 .endm
 
-.macro SAMPLE_NTT_DECODE_COMPACT_16_BOUNDED in_ptr, done
+.macro SAMPLE_NTT_DECODE_COMPACT_16_BOUNDED_{me} in_ptr, done
         ld3     {{ v0.8b, v1.8b, v2.8b }}, [\in_ptr], #24
         zip1    v4.16b, v0.16b, v1.16b
         zip1    v5.16b, v1.16b, v2.16b
@@ -190,26 +190,26 @@
         ushr    v5.8h, v5.8h, #4
         zip1    v16.8h, v4.8h, v5.8h
         zip2    v17.8h, v4.8h, v5.8h
-        SAMPLE_NTT_COMPACT_STORE_BOUNDED v16, \done
-        SAMPLE_NTT_COMPACT_STORE_BOUNDED v17, \done
+        SAMPLE_NTT_COMPACT_STORE_BOUNDED_{me} v16, \done
+        SAMPLE_NTT_COMPACT_STORE_BOUNDED_{me} v17, \done
 .endm
 
-.macro SAMPLE_NTT_PARSE_BLOCK_FULL out_reg, in_reg, count_reg, loop_label
+.macro SAMPLE_NTT_PARSE_BLOCK_FULL_{me} out_reg, in_reg, count_reg, loop_label
         mov     x0, \out_reg
         mov     x13, \in_reg
         mov     x9, #0
 
         mov     w14, #3
 \loop_label:
-        SAMPLE_NTT_DECODE_COMPACT_32 x13
+        SAMPLE_NTT_DECODE_COMPACT_32_{me} x13
         subs    w14, w14, #1
         b.ne    \loop_label
 
-        SAMPLE_NTT_DECODE_COMPACT_16 x13
+        SAMPLE_NTT_DECODE_COMPACT_16_{me} x13
         mov     \count_reg, x9
 .endm
 
-.macro SAMPLE_NTT_PARSE_BLOCK_BOUNDED out_reg, in_reg, cap_reg, count_reg, loop_label, done_label
+.macro SAMPLE_NTT_PARSE_BLOCK_BOUNDED_{me} out_reg, in_reg, cap_reg, count_reg, loop_label, done_label
         mov     x0, \out_reg
         mov     x13, \in_reg
         mov     x2, \cap_reg
@@ -218,11 +218,11 @@
 
         mov     w14, #3
 \loop_label:
-        SAMPLE_NTT_DECODE_COMPACT_32_BOUNDED x13, \done_label
+        SAMPLE_NTT_DECODE_COMPACT_32_BOUNDED_{me} x13, \done_label
         subs    w14, w14, #1
         b.ne    \loop_label
 
-        SAMPLE_NTT_DECODE_COMPACT_16_BOUNDED x13, \done_label
+        SAMPLE_NTT_DECODE_COMPACT_16_BOUNDED_{me} x13, \done_label
 \done_label:
         mov     \count_reg, x9
 .endm
@@ -230,15 +230,15 @@
 .if {triple} == 0 && {bounded} == 0
         mov     x13, x1
         mov     x9, #0
-        SAMPLE_NTT_SETUP_CONSTANTS
+        SAMPLE_NTT_SETUP_CONSTANTS_{me}
 
         mov     w14, #3
 .Lsample_ntt_block_loop_{me}:
-        SAMPLE_NTT_DECODE_COMPACT_32 x13
+        SAMPLE_NTT_DECODE_COMPACT_32_{me} x13
         subs    w14, w14, #1
         b.ne    .Lsample_ntt_block_loop_{me}
 
-        SAMPLE_NTT_DECODE_COMPACT_16 x13
+        SAMPLE_NTT_DECODE_COMPACT_16_{me} x13
 
         mov     x0, x9
         ret
@@ -246,15 +246,15 @@
         mov     x9, #0
         cbz     x2, .Lsample_ntt_bounded_done_{me}
         mov     x13, x1
-        SAMPLE_NTT_SETUP_CONSTANTS
+        SAMPLE_NTT_SETUP_CONSTANTS_{me}
 
         mov     w14, #3
 .Lsample_ntt_bounded_block_loop_{me}:
-        SAMPLE_NTT_DECODE_COMPACT_32_BOUNDED x13, .Lsample_ntt_bounded_done_{me}
+        SAMPLE_NTT_DECODE_COMPACT_32_BOUNDED_{me} x13, .Lsample_ntt_bounded_done_{me}
         subs    w14, w14, #1
         b.ne    .Lsample_ntt_bounded_block_loop_{me}
 
-        SAMPLE_NTT_DECODE_COMPACT_16_BOUNDED x13, .Lsample_ntt_bounded_done_{me}
+        SAMPLE_NTT_DECODE_COMPACT_16_BOUNDED_{me} x13, .Lsample_ntt_bounded_done_{me}
 
 .Lsample_ntt_bounded_done_{me}:
         mov     x0, x9
@@ -266,11 +266,11 @@
         mov     x11, x3
         mov     x6, x4
         mov     x7, x5
-        SAMPLE_NTT_SETUP_CONSTANTS
+        SAMPLE_NTT_SETUP_CONSTANTS_{me}
 
-        SAMPLE_NTT_PARSE_BLOCK_FULL x16, x17, x1, .Lsample_ntt_triple_block_lane0_loop_{me}
-        SAMPLE_NTT_PARSE_BLOCK_FULL x10, x11, x2, .Lsample_ntt_triple_block_lane1_loop_{me}
-        SAMPLE_NTT_PARSE_BLOCK_FULL x6, x7, x4, .Lsample_ntt_triple_block_lane2_loop_{me}
+        SAMPLE_NTT_PARSE_BLOCK_FULL_{me} x16, x17, x1, .Lsample_ntt_triple_block_lane0_loop_{me}
+        SAMPLE_NTT_PARSE_BLOCK_FULL_{me} x10, x11, x2, .Lsample_ntt_triple_block_lane1_loop_{me}
+        SAMPLE_NTT_PARSE_BLOCK_FULL_{me} x6, x7, x4, .Lsample_ntt_triple_block_lane2_loop_{me}
 
         and     x1, x1, #0xffff
         and     x2, x2, #0xffff
@@ -283,14 +283,14 @@
         mov     x17, x1
         mov     x11, x2
         mov     x1, x3
-        SAMPLE_NTT_SETUP_CONSTANTS
+        SAMPLE_NTT_SETUP_CONSTANTS_{me}
 
         ldr     x2, [x6]
-        SAMPLE_NTT_PARSE_BLOCK_BOUNDED x16, x17, x2, x7, .Lsample_ntt_triple_bounded_lane0_loop_{me}, .Lsample_ntt_triple_bounded_lane0_done_{me}
+        SAMPLE_NTT_PARSE_BLOCK_BOUNDED_{me} x16, x17, x2, x7, .Lsample_ntt_triple_bounded_lane0_loop_{me}, .Lsample_ntt_triple_bounded_lane0_done_{me}
         ldr     x2, [x6, #8]
-        SAMPLE_NTT_PARSE_BLOCK_BOUNDED x11, x1, x2, x16, .Lsample_ntt_triple_bounded_lane1_loop_{me}, .Lsample_ntt_triple_bounded_lane1_done_{me}
+        SAMPLE_NTT_PARSE_BLOCK_BOUNDED_{me} x11, x1, x2, x16, .Lsample_ntt_triple_bounded_lane1_loop_{me}, .Lsample_ntt_triple_bounded_lane1_done_{me}
         ldr     x2, [x6, #16]
-        SAMPLE_NTT_PARSE_BLOCK_BOUNDED x4, x5, x2, x17, .Lsample_ntt_triple_bounded_lane2_loop_{me}, .Lsample_ntt_triple_bounded_lane2_done_{me}
+        SAMPLE_NTT_PARSE_BLOCK_BOUNDED_{me} x4, x5, x2, x17, .Lsample_ntt_triple_bounded_lane2_loop_{me}, .Lsample_ntt_triple_bounded_lane2_done_{me}
 
         and     x7, x7, #0xffff
         and     x16, x16, #0xffff
@@ -300,14 +300,14 @@
         ret
 .endif
 
-.purgem SAMPLE_NTT_SETUP_CONSTANTS
-.purgem SAMPLE_NTT_COMPACT_STORE
-.purgem SAMPLE_NTT_DECODE_COMPACT_32
-.purgem SAMPLE_NTT_DECODE_COMPACT_16
-.purgem SAMPLE_NTT_SCALAR_STORE_LANE
-.purgem SAMPLE_NTT_SCALAR_STORE
-.purgem SAMPLE_NTT_COMPACT_STORE_BOUNDED
-.purgem SAMPLE_NTT_DECODE_COMPACT_32_BOUNDED
-.purgem SAMPLE_NTT_DECODE_COMPACT_16_BOUNDED
-.purgem SAMPLE_NTT_PARSE_BLOCK_FULL
-.purgem SAMPLE_NTT_PARSE_BLOCK_BOUNDED
+.purgem SAMPLE_NTT_SETUP_CONSTANTS_{me}
+.purgem SAMPLE_NTT_COMPACT_STORE_{me}
+.purgem SAMPLE_NTT_DECODE_COMPACT_32_{me}
+.purgem SAMPLE_NTT_DECODE_COMPACT_16_{me}
+.purgem SAMPLE_NTT_SCALAR_STORE_LANE_{me}
+.purgem SAMPLE_NTT_SCALAR_STORE_{me}
+.purgem SAMPLE_NTT_COMPACT_STORE_BOUNDED_{me}
+.purgem SAMPLE_NTT_DECODE_COMPACT_32_BOUNDED_{me}
+.purgem SAMPLE_NTT_DECODE_COMPACT_16_BOUNDED_{me}
+.purgem SAMPLE_NTT_PARSE_BLOCK_FULL_{me}
+.purgem SAMPLE_NTT_PARSE_BLOCK_BOUNDED_{me}

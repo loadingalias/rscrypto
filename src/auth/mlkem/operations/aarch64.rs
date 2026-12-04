@@ -14,7 +14,11 @@ unsafe extern "C" fn rscrypto_mlkem_basemul_accumulate_aarch64_apple_darwin(
   b: *const u16,
   gammas_mont: *const i16,
 ) {
-  naked_asm!(include_str!("../asm/rscrypto_mlkem_basemul_aarch64_apple_darwin.s"), k = const 1);
+  naked_asm!(
+    include_str!("../asm/rscrypto_mlkem_basemul_aarch64_apple_darwin.s"),
+    k = const 1,
+    me = sym rscrypto_mlkem_basemul_accumulate_aarch64_apple_darwin,
+  );
 }
 
 /// # Safety
@@ -29,7 +33,11 @@ unsafe extern "C" fn rscrypto_mlkem_basemul_accumulate_k2_aarch64_apple_darwin(
   b: *const u16,
   gammas_mont: *const i16,
 ) {
-  naked_asm!(include_str!("../asm/rscrypto_mlkem_basemul_aarch64_apple_darwin.s"), k = const 2);
+  naked_asm!(
+    include_str!("../asm/rscrypto_mlkem_basemul_aarch64_apple_darwin.s"),
+    k = const 2,
+    me = sym rscrypto_mlkem_basemul_accumulate_k2_aarch64_apple_darwin,
+  );
 }
 
 /// # Safety
@@ -44,7 +52,11 @@ unsafe extern "C" fn rscrypto_mlkem_basemul_accumulate_k3_aarch64_apple_darwin(
   b: *const u16,
   gammas_mont: *const i16,
 ) {
-  naked_asm!(include_str!("../asm/rscrypto_mlkem_basemul_aarch64_apple_darwin.s"), k = const 3);
+  naked_asm!(
+    include_str!("../asm/rscrypto_mlkem_basemul_aarch64_apple_darwin.s"),
+    k = const 3,
+    me = sym rscrypto_mlkem_basemul_accumulate_k3_aarch64_apple_darwin,
+  );
 }
 
 /// # Safety
@@ -59,7 +71,11 @@ unsafe extern "C" fn rscrypto_mlkem_basemul_accumulate_k4_aarch64_apple_darwin(
   b: *const u16,
   gammas_mont: *const i16,
 ) {
-  naked_asm!(include_str!("../asm/rscrypto_mlkem_basemul_aarch64_apple_darwin.s"), k = const 4);
+  naked_asm!(
+    include_str!("../asm/rscrypto_mlkem_basemul_aarch64_apple_darwin.s"),
+    k = const 4,
+    me = sym rscrypto_mlkem_basemul_accumulate_k4_aarch64_apple_darwin,
+  );
 }
 
 /// # Safety

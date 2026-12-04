@@ -14,25 +14,25 @@
 // All branches and memory addresses depend only on public ML-KEM dimensions.
 //
 // Each entry is the body of a Rust naked function, which names, aligns, and places
-// it. The k operand selects the entry by the K of the dot product. Each named label
-// ends in the function's own symbol, so two rscrypto instances in one assembler
-// stream, as fat LTO makes, define different labels. Bodies share that stream, so
+// it. The k operand selects the entry by the K of the dot product. Each macro and named
+// label ends in the function's own symbol, so two rscrypto instances in one assembler
+// stream, as fat LTO makes, define different names. Bodies share that stream, so
 // each body purges its macros.
 
-.macro SIGNED_TO_MOD_Q value
+.macro SIGNED_TO_MOD_Q_{me} value
         sshr    v20.8h, \value\().8h, #15
         and     v20.16b, v20.16b, v30.16b
         add     \value\().8h, \value\().8h, v20.8h
 .endm
 
-.macro ADD_MOD_Q acc, addend
+.macro ADD_MOD_Q_{me} acc, addend
         add     \acc\().8h, \acc\().8h, \addend\().8h
         cmhs    v20.8h, \acc\().8h, v30.8h
         bic     v20.8h, #13, lsl #8
         add     \acc\().8h, \acc\().8h, v20.8h
 .endm
 
-.macro BASEMUL_PRODUCT_16 a_ptr, b_ptr
+.macro BASEMUL_PRODUCT_16_{me} a_ptr, b_ptr
         ld2     {{ v2.8h, v3.8h }}, [\a_ptr], #32
         ld2     {{ v4.8h, v5.8h }}, [\b_ptr], #32
         mov     v6.16b, v21.16b
@@ -69,7 +69,7 @@
         smull   v18.4s, v18.4h, v30.4h
         uzp2    v17.8h, v17.8h, v18.8h
         sub     v6.8h, v16.8h, v17.8h
-        SIGNED_TO_MOD_Q v6
+        SIGNED_TO_MOD_Q_{me} v6
 
         smull   v16.4s, v2.4h, v5.4h
         smull2  v17.4s, v2.8h, v5.8h
@@ -87,20 +87,20 @@
         smull   v19.4s, v19.4h, v30.4h
         uzp2    v18.8h, v18.8h, v19.8h
         sub     v7.8h, v20.8h, v18.8h
-        SIGNED_TO_MOD_Q v7
+        SIGNED_TO_MOD_Q_{me} v7
 .endm
 
-.macro BASEMUL_ACCUMULATE_K2_16
+.macro BASEMUL_ACCUMULATE_K2_16_{me}
         ldr     q21, [x3], #16
         ld2     {{ v23.8h, v24.8h }}, [x0]
 
-        BASEMUL_PRODUCT_16 x1, x2
-        ADD_MOD_Q v23, v6
-        ADD_MOD_Q v24, v7
+        BASEMUL_PRODUCT_16_{me} x1, x2
+        ADD_MOD_Q_{me} v23, v6
+        ADD_MOD_Q_{me} v24, v7
 
-        BASEMUL_PRODUCT_16 x4, x5
-        ADD_MOD_Q v23, v6
-        ADD_MOD_Q v24, v7
+        BASEMUL_PRODUCT_16_{me} x4, x5
+        ADD_MOD_Q_{me} v23, v6
+        ADD_MOD_Q_{me} v24, v7
 
         st2     {{ v23.8h, v24.8h }}, [x0], #32
 .endm
@@ -114,8 +114,8 @@
         add     x5, x2, #512
         mov     w9, #8
 1:
-        BASEMUL_ACCUMULATE_K2_16
-        BASEMUL_ACCUMULATE_K2_16
+        BASEMUL_ACCUMULATE_K2_16_{me}
+        BASEMUL_ACCUMULATE_K2_16_{me}
         subs    w9, w9, #1
         b.ne    1b
         ret
@@ -617,7 +617,7 @@
         ret
 .endif
 
-.purgem SIGNED_TO_MOD_Q
-.purgem ADD_MOD_Q
-.purgem BASEMUL_PRODUCT_16
-.purgem BASEMUL_ACCUMULATE_K2_16
+.purgem SIGNED_TO_MOD_Q_{me}
+.purgem ADD_MOD_Q_{me}
+.purgem BASEMUL_PRODUCT_16_{me}
+.purgem BASEMUL_ACCUMULATE_K2_16_{me}

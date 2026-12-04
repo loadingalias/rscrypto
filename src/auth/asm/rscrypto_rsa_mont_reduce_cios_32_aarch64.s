@@ -6,8 +6,8 @@
 // RSA private-operation assembly backend and hardened by commit 643dd44.
 //
 // The routine is the body of a Rust naked function, which names, aligns, and places its entry.
-// Each label ends in the function's own symbol, so two rscrypto instances in one assembler
-// stream, as fat LTO makes, define different labels.
+// Each label and macro ends in the function's own symbol, so two rscrypto instances in one
+// assembler stream, as fat LTO makes, define different names.
 //
 // ABI:
 //   x0 = out[32] mut u64
@@ -18,7 +18,7 @@
 //
 // Computes out = value * R^-1 mod modulus using CIOS Montgomery reduction.
 
-        .macro RSCRYPTO_RSA_CIOS32_REDC_STEP offset
+        .macro RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} offset
         ldr x10, [x3, #\offset]
         ldr x11, [x15, #\offset]
         mul x12, x10, x7
@@ -91,38 +91,38 @@ Lrscrypto_rsa_redc32_outer_{me}:
         ldr x7, [x15]
         mul x7, x7, x4
         mov x8, #0
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 0
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 8
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 16
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 24
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 32
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 40
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 48
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 56
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 64
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 72
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 80
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 88
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 96
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 104
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 112
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 120
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 128
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 136
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 144
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 152
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 160
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 168
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 176
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 184
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 192
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 200
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 208
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 216
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 224
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 232
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 240
-        RSCRYPTO_RSA_CIOS32_REDC_STEP 248
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 0
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 8
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 16
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 24
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 32
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 40
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 48
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 56
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 64
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 72
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 80
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 88
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 96
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 104
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 112
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 120
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 128
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 136
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 144
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 152
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 160
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 168
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 176
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 184
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 192
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 200
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 208
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 216
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 224
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 232
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 240
+        RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} 248
 
         ldr x10, [x15, #256]
         adds x10, x10, x8
@@ -316,4 +316,4 @@ Lrscrypto_rsa_redc32_subtract_{me}:
 Lrscrypto_rsa_redc32_done_{me}:
         ret
 
-        .purgem RSCRYPTO_RSA_CIOS32_REDC_STEP
+        .purgem RSCRYPTO_RSA_CIOS32_REDC_STEP_{me}

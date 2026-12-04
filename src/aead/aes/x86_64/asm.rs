@@ -10,7 +10,8 @@ const ELF: u8 = cfg!(not(target_os = "windows")) as u8;
 
 /// Expands to the body of kernel `$me`: the shared macro file, one kernel macro call, and the
 /// purges that remove the shared macros from the assembler stream before the next body.
-/// `$me` gives the body's labels and constants a stem that is unique to each crate instance.
+/// `$me` gives the body's macros, labels, and constants a stem that is unique to each crate
+/// instance.
 macro_rules! kernel_body {
   ($me:ident, $call:literal) => {
     naked_asm!(
@@ -129,68 +130,68 @@ macro_rules! gcmsiv_kernel {
 gcm_kernel!(
   rscrypto_aes128_gcm_seal_16x_vaes512_x86_64_sysv,
   h_powers_rev_32,
-  "AES_GCM_16X_FUNC {me}, 0, 0"
+  "AES_GCM_16X_FUNC_{me} {me}, 0, 0"
 );
 gcm_kernel!(
   rscrypto_aes128_gcm_open_16x_vaes512_x86_64_sysv,
   h_powers_rev_32,
-  "AES_GCM_16X_FUNC {me}, 0, 1"
+  "AES_GCM_16X_FUNC_{me} {me}, 0, 1"
 );
 gcm_kernel!(
   rscrypto_aes128_gcm_seal_64x_vaes512_x86_64_sysv,
   h_powers_rev_64,
-  "AES_GCM_64X_FUNC {me}, 0, 0"
+  "AES_GCM_64X_FUNC_{me} {me}, 0, 0"
 );
 gcm_kernel!(
   rscrypto_aes128_gcm_open_64x_vaes512_x86_64_sysv,
   h_powers_rev_64,
-  "AES_GCM_64X_FUNC {me}, 0, 1"
+  "AES_GCM_64X_FUNC_{me} {me}, 0, 1"
 );
 gcm_kernel!(
   rscrypto_aes128_gcm_seal_128x_vaes512_x86_64_sysv,
   h_powers_rev_128,
-  "AES_GCM_128X_FUNC {me}, 0, 0"
+  "AES_GCM_128X_FUNC_{me} {me}, 0, 0"
 );
 gcm_kernel!(
   rscrypto_aes128_gcm_open_128x_vaes512_x86_64_sysv,
   h_powers_rev_128,
-  "AES_GCM_128X_FUNC {me}, 0, 1"
+  "AES_GCM_128X_FUNC_{me} {me}, 0, 1"
 );
 gcm_kernel!(
   rscrypto_aes256_gcm_seal_16x_vaes512_x86_64_sysv,
   h_powers_rev_32,
-  "AES_GCM_16X_FUNC {me}, 1, 0"
+  "AES_GCM_16X_FUNC_{me} {me}, 1, 0"
 );
 gcm_kernel!(
   rscrypto_aes256_gcm_open_16x_vaes512_x86_64_sysv,
   h_powers_rev_32,
-  "AES_GCM_16X_FUNC {me}, 1, 1"
+  "AES_GCM_16X_FUNC_{me} {me}, 1, 1"
 );
 gcm_kernel!(
   rscrypto_aes256_gcm_seal_64x_vaes512_x86_64_sysv,
   h_powers_rev_64,
-  "AES_GCM_64X_FUNC {me}, 1, 0"
+  "AES_GCM_64X_FUNC_{me} {me}, 1, 0"
 );
 gcm_kernel!(
   rscrypto_aes256_gcm_open_64x_vaes512_x86_64_sysv,
   h_powers_rev_64,
-  "AES_GCM_64X_FUNC {me}, 1, 1"
+  "AES_GCM_64X_FUNC_{me} {me}, 1, 1"
 );
 gcm_kernel!(
   rscrypto_aes256_gcm_seal_128x_vaes512_x86_64_sysv,
   h_powers_rev_128,
-  "AES_GCM_128X_FUNC {me}, 1, 0"
+  "AES_GCM_128X_FUNC_{me} {me}, 1, 0"
 );
 gcm_kernel!(
   rscrypto_aes256_gcm_open_128x_vaes512_x86_64_sysv,
   h_powers_rev_128,
-  "AES_GCM_128X_FUNC {me}, 1, 1"
+  "AES_GCM_128X_FUNC_{me} {me}, 1, 1"
 );
 gcmsiv_kernel!(
   rscrypto_aes128_gcmsiv_ctr_16x_vaes512_x86_64_sysv,
-  "AES_GCMSIV_CTR_16X_FUNC {me}, 0"
+  "AES_GCMSIV_CTR_16X_FUNC_{me} {me}, 0"
 );
 gcmsiv_kernel!(
   rscrypto_aes256_gcmsiv_ctr_16x_vaes512_x86_64_sysv,
-  "AES_GCMSIV_CTR_16X_FUNC {me}, 1"
+  "AES_GCMSIV_CTR_16X_FUNC_{me} {me}, 1"
 );
