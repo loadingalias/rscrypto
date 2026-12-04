@@ -4,19 +4,8 @@
 // Adapted for rscrypto from s2n-bignum:
 // - p256/bignum_tomont_p256.S
 //
-// The public symbol is renamed to the rscrypto namespace and embedded with Rust global_asm!.
+// The routine is the body of a Rust naked function, which names, aligns, and places its entry.
 
-        .globl rscrypto_bignum_tomont_p256
-
-        .hidden rscrypto_bignum_tomont_p256
-        .globl rscrypto_bignum_tomont_p256_alt
-
-        .hidden rscrypto_bignum_tomont_p256_alt
-        .text
-        .balign 4
-rscrypto_bignum_tomont_p256:
-
-rscrypto_bignum_tomont_p256_alt:
         .cfi_startproc
 
 

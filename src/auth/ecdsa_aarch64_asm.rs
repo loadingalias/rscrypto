@@ -5,56 +5,145 @@
 //! ABI boundary; `ecdsa.rs` owns scalar validation, blinding, affine
 //! conversion, and public API semantics.
 
-use core::arch::global_asm;
+use core::arch::naked_asm;
 
 use super::ZeroizingWords;
 
-#[cfg(target_os = "macos")]
-global_asm!(include_str!("asm/rscrypto_bignum_mod_n256_aarch64_apple_darwin.s"));
-#[cfg(target_os = "macos")]
-global_asm!(include_str!("asm/rscrypto_bignum_mod_n384_aarch64_apple_darwin.s"));
-#[cfg(target_os = "macos")]
-global_asm!(include_str!("asm/rscrypto_bignum_montmul_p384_aarch64_apple_darwin.s"));
-#[cfg(target_os = "macos")]
-global_asm!(include_str!("asm/rscrypto_bignum_montsqr_p384_aarch64_apple_darwin.s"));
-#[cfg(target_os = "macos")]
-global_asm!(include_str!("asm/rscrypto_bignum_montinv_p384_aarch64_apple_darwin.s"));
-#[cfg(target_os = "macos")]
-global_asm!(include_str!("asm/rscrypto_bignum_modinv_aarch64_apple_darwin.s"));
-#[cfg(target_os = "macos")]
-global_asm!(include_str!("asm/rscrypto_p384_montjdouble_alt_aarch64_apple_darwin.s"));
-#[cfg(target_os = "macos")]
-global_asm!(include_str!("asm/rscrypto_p384_montjmixadd_alt_aarch64_apple_darwin.s"));
-#[cfg(target_os = "linux")]
-global_asm!(include_str!("asm/rscrypto_bignum_mod_n256_aarch64_unknown_linux.s"));
-#[cfg(target_os = "linux")]
-global_asm!(include_str!("asm/rscrypto_bignum_mod_n384_aarch64_unknown_linux.s"));
-#[cfg(target_os = "linux")]
-global_asm!(include_str!("asm/rscrypto_bignum_montmul_p384_aarch64_unknown_linux.s"));
-#[cfg(target_os = "linux")]
-global_asm!(include_str!("asm/rscrypto_bignum_montsqr_p384_aarch64_unknown_linux.s"));
-#[cfg(target_os = "linux")]
-global_asm!(include_str!("asm/rscrypto_bignum_montinv_p384_aarch64_unknown_linux.s"));
-#[cfg(target_os = "linux")]
-global_asm!(include_str!("asm/rscrypto_bignum_modinv_aarch64_unknown_linux.s"));
-#[cfg(target_os = "linux")]
-global_asm!(include_str!(
-  "asm/rscrypto_p384_montjdouble_alt_aarch64_unknown_linux.s"
-));
-#[cfg(target_os = "linux")]
-global_asm!(include_str!(
-  "asm/rscrypto_p384_montjmixadd_alt_aarch64_unknown_linux.s"
-));
+/// # Safety
+///
+/// `out` must be valid for writes of 4 `u64` words.
+/// `input` must be valid for reads of `len` `u64` words.
+/// `out` must not overlap an input.
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_bignum_mod_n256(out: *mut u64, len: u64, input: *const u64) {
+  #[cfg(target_os = "macos")]
+  naked_asm!(include_str!("asm/rscrypto_bignum_mod_n256_aarch64_apple_darwin.s"), me = sym rscrypto_bignum_mod_n256);
+  #[cfg(target_os = "linux")]
+  naked_asm!(include_str!("asm/rscrypto_bignum_mod_n256_aarch64_unknown_linux.s"), me = sym rscrypto_bignum_mod_n256);
+}
 
-unsafe extern "C" {
-  fn rscrypto_bignum_mod_n256(out: *mut u64, len: u64, input: *const u64);
-  fn rscrypto_bignum_mod_n384(out: *mut u64, len: u64, input: *const u64);
-  fn rscrypto_bignum_montmul_p384(out: *mut u64, lhs: *const u64, rhs: *const u64);
-  fn rscrypto_bignum_montsqr_p384(out: *mut u64, value: *const u64);
-  fn rscrypto_bignum_montinv_p384(out: *mut u64, value: *const u64);
-  fn rscrypto_bignum_modinv(k: u64, out: *mut u64, value: *const u64, modulus: *const u64, tmp: *mut u64);
-  fn rscrypto_p384_montjdouble_alt(out: *mut u64, point: *const u64);
-  fn rscrypto_p384_montjmixadd_alt(out: *mut u64, lhs: *const u64, rhs: *const u64);
+/// # Safety
+///
+/// `out` must be valid for writes of 6 `u64` words.
+/// `input` must be valid for reads of `len` `u64` words.
+/// `out` must not overlap an input.
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_bignum_mod_n384(out: *mut u64, len: u64, input: *const u64) {
+  #[cfg(target_os = "macos")]
+  naked_asm!(include_str!("asm/rscrypto_bignum_mod_n384_aarch64_apple_darwin.s"), me = sym rscrypto_bignum_mod_n384);
+  #[cfg(target_os = "linux")]
+  naked_asm!(include_str!("asm/rscrypto_bignum_mod_n384_aarch64_unknown_linux.s"), me = sym rscrypto_bignum_mod_n384);
+}
+
+/// # Safety
+///
+/// `out`, `lhs`, and `rhs` must each be valid for 6 `u64` words.
+/// `out` must not overlap an input.
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_bignum_montmul_p384(out: *mut u64, lhs: *const u64, rhs: *const u64) {
+  #[cfg(target_os = "macos")]
+  naked_asm!(
+    include_str!("asm/rscrypto_bignum_montmul_p384_aarch64_apple_darwin.s"),
+    options(raw)
+  );
+  #[cfg(target_os = "linux")]
+  naked_asm!(
+    include_str!("asm/rscrypto_bignum_montmul_p384_aarch64_unknown_linux.s"),
+    options(raw)
+  );
+}
+
+/// # Safety
+///
+/// `out` and `value` must each be valid for 6 `u64` words.
+/// `out` must not overlap an input.
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_bignum_montsqr_p384(out: *mut u64, value: *const u64) {
+  #[cfg(target_os = "macos")]
+  naked_asm!(
+    include_str!("asm/rscrypto_bignum_montsqr_p384_aarch64_apple_darwin.s"),
+    options(raw)
+  );
+  #[cfg(target_os = "linux")]
+  naked_asm!(
+    include_str!("asm/rscrypto_bignum_montsqr_p384_aarch64_unknown_linux.s"),
+    options(raw)
+  );
+}
+
+/// # Safety
+///
+/// `out` and `value` must each be valid for 6 `u64` words.
+/// `out` must not overlap an input.
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_bignum_montinv_p384(out: *mut u64, value: *const u64) {
+  #[cfg(target_os = "macos")]
+  naked_asm!(
+    include_str!("asm/rscrypto_bignum_montinv_p384_aarch64_apple_darwin.s"),
+    me = sym rscrypto_bignum_montinv_p384
+  );
+  #[cfg(target_os = "linux")]
+  naked_asm!(
+    include_str!("asm/rscrypto_bignum_montinv_p384_aarch64_unknown_linux.s"),
+    me = sym rscrypto_bignum_montinv_p384
+  );
+}
+
+/// # Safety
+///
+/// `out`, `value`, and `modulus` must each be valid for `k` `u64` words.
+/// `tmp` must be valid for writes of `3 * k` `u64` words.
+/// `modulus` must be odd.
+/// `out` must not overlap an input.
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_bignum_modinv(
+  k: u64,
+  out: *mut u64,
+  value: *const u64,
+  modulus: *const u64,
+  tmp: *mut u64,
+) {
+  #[cfg(target_os = "macos")]
+  naked_asm!(include_str!("asm/rscrypto_bignum_modinv_aarch64_apple_darwin.s"), me = sym rscrypto_bignum_modinv);
+  #[cfg(target_os = "linux")]
+  naked_asm!(include_str!("asm/rscrypto_bignum_modinv_aarch64_unknown_linux.s"), me = sym rscrypto_bignum_modinv);
+}
+
+/// # Safety
+///
+/// `out` and `point` must each be valid for 18 `u64` words (Jacobian coordinates).
+/// `out` must not overlap an input.
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_p384_montjdouble_alt(out: *mut u64, point: *const u64) {
+  #[cfg(target_os = "macos")]
+  naked_asm!(
+    include_str!("asm/rscrypto_p384_montjdouble_alt_aarch64_apple_darwin.s"),
+    options(raw)
+  );
+  #[cfg(target_os = "linux")]
+  naked_asm!(
+    include_str!("asm/rscrypto_p384_montjdouble_alt_aarch64_unknown_linux.s"),
+    options(raw)
+  );
+}
+
+/// # Safety
+///
+/// `out` and `lhs` must each be valid for 18 `u64` words (Jacobian coordinates).
+/// `rhs` must be valid for reads of 12 `u64` words (affine coordinates).
+/// `out` must not overlap an input.
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_p384_montjmixadd_alt(out: *mut u64, lhs: *const u64, rhs: *const u64) {
+  #[cfg(target_os = "macos")]
+  naked_asm!(
+    include_str!("asm/rscrypto_p384_montjmixadd_alt_aarch64_apple_darwin.s"),
+    options(raw)
+  );
+  #[cfg(target_os = "linux")]
+  naked_asm!(
+    include_str!("asm/rscrypto_p384_montjmixadd_alt_aarch64_unknown_linux.s"),
+    options(raw)
+  );
 }
 
 #[inline]

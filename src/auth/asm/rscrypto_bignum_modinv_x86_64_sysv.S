@@ -4,15 +4,8 @@
 // Adapted for rscrypto from s2n-bignum:
 // - x86_att/generic/bignum_modinv.S
 //
-// Public symbol is renamed and embedded with Rust global_asm!.
+// The routine is the body of a Rust naked function, which names, aligns, and places its entry.
 
- .globl rscrypto_bignum_modinv
-        .if {elf}
-        .type rscrypto_bignum_modinv, %function
-        .hidden rscrypto_bignum_modinv
-        .endif
-        .text
-rscrypto_bignum_modinv:
         .cfi_startproc
         .byte 0xf3,0x0f,0x1e,0xfa
         pushq %rbp ; .cfi_adjust_cfa_offset 8 ; .cfi_rel_offset %rbp, 0
@@ -23,7 +16,7 @@ rscrypto_bignum_modinv:
         pushq %r15 ; .cfi_adjust_cfa_offset 8 ; .cfi_rel_offset %r15, 0
         subq $80, %rsp ; .cfi_adjust_cfa_offset 80
         testq %rdi, %rdi
-        jz Lrscrypto_bignum_modinv_end
+        jz Lrscrypto_bignum_modinv_end_{me}
         movq %rsi, 64(%rsp)
         movq %r8, 56(%rsp)
         movq %rcx, 72(%rsp)
@@ -32,7 +25,7 @@ rscrypto_bignum_modinv:
         leaq (%r10,%rdi,8), %r15
         xorq %r11, %r11
         xorq %r9, %r9
-Lrscrypto_bignum_modinv_copyloop:
+Lrscrypto_bignum_modinv_copyloop_{me}:
         movq (%rdx,%r9,8), %rax
         movq (%rcx,%r9,8), %rbx
         movq %rax, (%r10,%r9,8)
@@ -41,7 +34,7 @@ Lrscrypto_bignum_modinv_copyloop:
         movq %r11, (%rsi,%r9,8)
         incq %r9
         cmpq %rdi, %r9
-        jc Lrscrypto_bignum_modinv_copyloop
+        jc Lrscrypto_bignum_modinv_copyloop_{me}
         movq (%r8), %rax
         movq %rax, %rbx
         decq %rbx
@@ -73,7 +66,7 @@ Lrscrypto_bignum_modinv_copyloop:
         movq %rdi, %rax
         shlq $7, %rax
         movq %rax, 32(%rsp)
-Lrscrypto_bignum_modinv_outerloop:
+Lrscrypto_bignum_modinv_outerloop_{me}:
         movq 32(%rsp), %r13
         addq $63, %r13
         shrq $6, %r13
@@ -87,7 +80,7 @@ Lrscrypto_bignum_modinv_outerloop:
         movq 48(%rsp), %r8
         leaq (%r8,%rdi,8), %r15
         xorq %r9, %r9
-Lrscrypto_bignum_modinv_toploop:
+Lrscrypto_bignum_modinv_toploop_{me}:
         movq (%r8,%r9,8), %rbx
         movq (%r15,%r9,8), %rcx
         movq %r11, %r10
@@ -103,7 +96,7 @@ Lrscrypto_bignum_modinv_toploop:
         sbbq %r11, %r11
         incq %r9
         cmpq %r13, %r9
-        jc Lrscrypto_bignum_modinv_toploop
+        jc Lrscrypto_bignum_modinv_toploop_{me}
         movq %r12, %rax
         orq %rbp, %rax
         bsrq %rax, %rcx
@@ -123,7 +116,7 @@ Lrscrypto_bignum_modinv_toploop:
         movq %r13, 16(%rsp)
         movq %r8, (%rsp)
         movq %r15, 24(%rsp)
-Lrscrypto_bignum_modinv_innerloop:
+Lrscrypto_bignum_modinv_innerloop_{me}:
         xorl %eax, %eax
         xorl %ebx, %ebx
         xorq %r8, %r8
@@ -153,7 +146,7 @@ Lrscrypto_bignum_modinv_innerloop:
         addq %rcx, %rcx
         addq %rdx, %rdx
         decq %r9
-        jnz Lrscrypto_bignum_modinv_innerloop
+        jnz Lrscrypto_bignum_modinv_innerloop_{me}
         movq 8(%rsp), %rdi
         movq 16(%rsp), %r13
         movq (%rsp), %r8
@@ -169,7 +162,7 @@ Lrscrypto_bignum_modinv_innerloop:
         xorq %r10, %r10
         xorq %r11, %r11
         xorq %r9, %r9
-Lrscrypto_bignum_modinv_congloop:
+Lrscrypto_bignum_modinv_congloop_{me}:
         movq (%r8,%r9,8), %rcx
         movq (%rsp), %rax
         mulq %rcx
@@ -200,7 +193,7 @@ Lrscrypto_bignum_modinv_congloop:
         movq %rbp, %rsi
         incq %r9
         cmpq %rdi, %r9
-        jc Lrscrypto_bignum_modinv_congloop
+        jc Lrscrypto_bignum_modinv_congloop_{me}
         shldq $64-58, %r10, %r14
         shldq $64-58, %r11, %rsi
         movq 72(%rsp), %r15
@@ -214,8 +207,8 @@ Lrscrypto_bignum_modinv_congloop:
         movl $1, %r9d
         movq %rdi, %rcx
         decq %rcx
-        jz Lrscrypto_bignum_modinv_wmontend
-Lrscrypto_bignum_modinv_wmontloop:
+        jz Lrscrypto_bignum_modinv_wmontend_{me}
+Lrscrypto_bignum_modinv_wmontloop_{me}:
         adcq (%r8,%r9,8), %r10
         sbbq %rbx, %rbx
         movq (%r15,%r9,8), %rax
@@ -226,26 +219,26 @@ Lrscrypto_bignum_modinv_wmontloop:
         movq %rdx, %r10
         incq %r9
         decq %rcx
-        jnz Lrscrypto_bignum_modinv_wmontloop
-Lrscrypto_bignum_modinv_wmontend:
+        jnz Lrscrypto_bignum_modinv_wmontloop_{me}
+Lrscrypto_bignum_modinv_wmontend_{me}:
         adcq %r14, %r10
         movq %r10, -8(%r8,%rdi,8)
         sbbq %r10, %r10
         negq %r10
         movq %rdi, %rcx
         xorq %r9, %r9
-Lrscrypto_bignum_modinv_wcmploop:
+Lrscrypto_bignum_modinv_wcmploop_{me}:
         movq (%r8,%r9,8), %rax
         sbbq (%r15,%r9,8), %rax
         incq %r9
         decq %rcx
-        jnz Lrscrypto_bignum_modinv_wcmploop
+        jnz Lrscrypto_bignum_modinv_wcmploop_{me}
         sbbq $0, %r10
         sbbq %r10, %r10
         notq %r10
         xorq %rcx, %rcx
         xorq %r9, %r9
-Lrscrypto_bignum_modinv_wcorrloop:
+Lrscrypto_bignum_modinv_wcorrloop_{me}:
         movq (%r8,%r9,8), %rax
         movq (%r15,%r9,8), %rbx
         andq %r10, %rbx
@@ -255,7 +248,7 @@ Lrscrypto_bignum_modinv_wcorrloop:
         movq %rax, (%r8,%r9,8)
         incq %r9
         cmpq %rdi, %r9
-        jc Lrscrypto_bignum_modinv_wcorrloop
+        jc Lrscrypto_bignum_modinv_wcorrloop_{me}
         movq 64(%rsp), %r8
         movq (%r8), %rbx
         movq 40(%rsp), %rbp
@@ -267,8 +260,8 @@ Lrscrypto_bignum_modinv_wcorrloop:
         movl $1, %r9d
         movq %rdi, %rcx
         decq %rcx
-        jz Lrscrypto_bignum_modinv_zmontend
-Lrscrypto_bignum_modinv_zmontloop:
+        jz Lrscrypto_bignum_modinv_zmontend_{me}
+Lrscrypto_bignum_modinv_zmontloop_{me}:
         adcq (%r8,%r9,8), %r11
         sbbq %rbx, %rbx
         movq (%r15,%r9,8), %rax
@@ -279,26 +272,26 @@ Lrscrypto_bignum_modinv_zmontloop:
         movq %rdx, %r11
         incq %r9
         decq %rcx
-        jnz Lrscrypto_bignum_modinv_zmontloop
-Lrscrypto_bignum_modinv_zmontend:
+        jnz Lrscrypto_bignum_modinv_zmontloop_{me}
+Lrscrypto_bignum_modinv_zmontend_{me}:
         adcq %rsi, %r11
         movq %r11, -8(%r8,%rdi,8)
         sbbq %r11, %r11
         negq %r11
         movq %rdi, %rcx
         xorq %r9, %r9
-Lrscrypto_bignum_modinv_zcmploop:
+Lrscrypto_bignum_modinv_zcmploop_{me}:
         movq (%r8,%r9,8), %rax
         sbbq (%r15,%r9,8), %rax
         incq %r9
         decq %rcx
-        jnz Lrscrypto_bignum_modinv_zcmploop
+        jnz Lrscrypto_bignum_modinv_zcmploop_{me}
         sbbq $0, %r11
         sbbq %r11, %r11
         notq %r11
         xorq %rcx, %rcx
         xorq %r9, %r9
-Lrscrypto_bignum_modinv_zcorrloop:
+Lrscrypto_bignum_modinv_zcorrloop_{me}:
         movq (%r8,%r9,8), %rax
         movq (%r15,%r9,8), %rbx
         andq %r11, %rbx
@@ -308,7 +301,7 @@ Lrscrypto_bignum_modinv_zcorrloop:
         movq %rax, (%r8,%r9,8)
         incq %r9
         cmpq %rdi, %r9
-        jc Lrscrypto_bignum_modinv_zcorrloop
+        jc Lrscrypto_bignum_modinv_zcorrloop_{me}
         movq 48(%rsp), %r8
         leaq (%r8,%rdi,8), %r15
         xorq %r9, %r9
@@ -316,7 +309,7 @@ Lrscrypto_bignum_modinv_zcorrloop:
         xorq %r14, %r14
         xorq %rbp, %rbp
         xorq %rsi, %rsi
-Lrscrypto_bignum_modinv_crossloop:
+Lrscrypto_bignum_modinv_crossloop_{me}:
         movq (%r8,%r9,8), %rcx
         movq (%rsp), %rax
         mulq %rcx
@@ -347,13 +340,13 @@ Lrscrypto_bignum_modinv_crossloop:
         movq %r11, %rsi
         incq %r9
         cmpq %r13, %r9
-        jc Lrscrypto_bignum_modinv_crossloop
+        jc Lrscrypto_bignum_modinv_crossloop_{me}
         xorq %r9, %r9
         movq %r12, %r10
         movq %rbp, %r11
         xorq %r12, %r14
         xorq %rbp, %rsi
-Lrscrypto_bignum_modinv_optnegloop:
+Lrscrypto_bignum_modinv_optnegloop_{me}:
         movq (%r8,%r9,8), %rax
         xorq %r12, %rax
         negq %r10
@@ -368,11 +361,11 @@ Lrscrypto_bignum_modinv_optnegloop:
         movq %rax, (%r15,%r9,8)
         incq %r9
         cmpq %r13, %r9
-        jc Lrscrypto_bignum_modinv_optnegloop
+        jc Lrscrypto_bignum_modinv_optnegloop_{me}
         subq %r10, %r14
         subq %r11, %rsi
         movq %r13, %r9
-Lrscrypto_bignum_modinv_shiftloop:
+Lrscrypto_bignum_modinv_shiftloop_{me}:
         movq -8(%r8,%r9,8), %rax
         movq %rax, %r10
         shrdq $58, %r14, %rax
@@ -384,7 +377,7 @@ Lrscrypto_bignum_modinv_shiftloop:
         movq %rax, -8(%r15,%r9,8)
         movq %r11, %rsi
         decq %r9
-        jnz Lrscrypto_bignum_modinv_shiftloop
+        jnz Lrscrypto_bignum_modinv_shiftloop_{me}
         notq %rbp
         movq 72(%rsp), %rcx
         movq 56(%rsp), %r8
@@ -392,7 +385,7 @@ Lrscrypto_bignum_modinv_shiftloop:
         movq %r12, %r10
         movq %rbp, %r11
         xorq %r9, %r9
-Lrscrypto_bignum_modinv_fliploop:
+Lrscrypto_bignum_modinv_fliploop_{me}:
         movq %rbp, %rdx
         movq (%rcx,%r9,8), %rax
         andq %rax, %rdx
@@ -411,10 +404,10 @@ Lrscrypto_bignum_modinv_fliploop:
         movq %rdx, (%r15,%r9,8)
         incq %r9
         cmpq %rdi, %r9
-        jc Lrscrypto_bignum_modinv_fliploop
+        jc Lrscrypto_bignum_modinv_fliploop_{me}
         subq $58, 32(%rsp)
-        jnbe Lrscrypto_bignum_modinv_outerloop
-Lrscrypto_bignum_modinv_end:
+        jnbe Lrscrypto_bignum_modinv_outerloop_{me}
+Lrscrypto_bignum_modinv_end_{me}:
         addq $80, %rsp ; .cfi_adjust_cfa_offset -80
         popq %r15 ; .cfi_adjust_cfa_offset -8 ; .cfi_restore %r15
         popq %r14 ; .cfi_adjust_cfa_offset -8 ; .cfi_restore %r14
@@ -423,6 +416,3 @@ Lrscrypto_bignum_modinv_end:
         popq %rbx ; .cfi_adjust_cfa_offset -8 ; .cfi_restore %rbx
         popq %rbp ; .cfi_adjust_cfa_offset -8 ; .cfi_restore %rbp
         retq ; .cfi_endproc
-.if {elf}
-.size rscrypto_bignum_modinv, .-rscrypto_bignum_modinv
-.endif

@@ -4,7 +4,7 @@
 //! fixed-base multiplication backend. This module owns the ABI boundary;
 //! `ed25519.rs` owns signing semantics.
 
-use core::arch::global_asm;
+use core::arch::naked_asm;
 
 use super::{
   constants::{PUBLIC_KEY_LENGTH, SECRET_KEY_LENGTH},
@@ -15,22 +15,35 @@ use crate::platform::{self, caps::x86};
 const AFFINE_POINT_LIMBS: usize = 8;
 const FIELD_LIMBS: usize = 4;
 
-global_asm!(
-  include_str!("asm/rscrypto_ed25519_base_table.inc"),
-  include_str!("asm/rscrypto_ed25519_scalarmulbase_x86_64_unknown_linux.s"),
-  ".purgem rscrypto_ed25519_base_table",
-  options(att_syntax)
-);
-global_asm!(
-  include_str!("asm/rscrypto_ed25519_base_table.inc"),
-  include_str!("asm/rscrypto_ed25519_scalarmulbase_alt_x86_64_unknown_linux.s"),
-  ".purgem rscrypto_ed25519_base_table",
-  options(att_syntax)
-);
+/// # Safety
+///
+/// `out` must be valid for writes of 8 `u64` words, and `scalar` for reads of 4.
+/// The CPU must support BMI2 and ADX.
+/// `out` must not overlap an input.
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_edwards25519_scalarmulbase(out: *mut u64, scalar: *const u64) {
+  naked_asm!(
+    include_str!("asm/rscrypto_ed25519_base_table.inc"),
+    include_str!("asm/rscrypto_ed25519_scalarmulbase_x86_64_unknown_linux.s"),
+    ".purgem rscrypto_ed25519_base_table",
+    me = sym rscrypto_edwards25519_scalarmulbase,
+    options(att_syntax)
+  );
+}
 
-unsafe extern "C" {
-  fn rscrypto_edwards25519_scalarmulbase(out: *mut u64, scalar: *const u64);
-  fn rscrypto_edwards25519_scalarmulbase_alt(out: *mut u64, scalar: *const u64);
+/// # Safety
+///
+/// `out` must be valid for writes of 8 `u64` words, and `scalar` for reads of 4.
+/// `out` must not overlap an input.
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_edwards25519_scalarmulbase_alt(out: *mut u64, scalar: *const u64) {
+  naked_asm!(
+    include_str!("asm/rscrypto_ed25519_base_table.inc"),
+    include_str!("asm/rscrypto_ed25519_scalarmulbase_alt_x86_64_unknown_linux.s"),
+    ".purgem rscrypto_ed25519_base_table",
+    me = sym rscrypto_edwards25519_scalarmulbase_alt,
+    options(att_syntax)
+  );
 }
 
 #[inline]

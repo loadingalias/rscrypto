@@ -8,7 +8,7 @@
 //! equivalent target-native evidence exists. The caller owns scalar
 //! validation, point validation, result typing, and Rust-side cleanup.
 
-use core::arch::global_asm;
+use core::arch::naked_asm;
 
 #[cfg(feature = "p256-ecdh")]
 use super::p256_portable::PublicPoint;
@@ -17,127 +17,258 @@ use super::p256_portable::PublicPoint;
 #[rustfmt::skip]
 mod fixed_base_tables;
 
-#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-global_asm!(include_str!(
-  "asm/rscrypto_p256_scalarmulbase_alt_aarch64_apple_darwin.s"
-));
-#[cfg(all(target_arch = "aarch64", target_os = "macos", feature = "p256-ecdh"))]
-global_asm!(include_str!("asm/rscrypto_bignum_tomont_p256_aarch64_apple_darwin.s"));
-#[cfg(all(target_arch = "aarch64", target_os = "macos", feature = "p256-ecdh"))]
-global_asm!(include_str!("asm/rscrypto_bignum_montsqr_p256_aarch64_apple_darwin.s"));
-#[cfg(all(target_arch = "aarch64", target_os = "macos", feature = "p256-ecdh"))]
-global_asm!(include_str!("asm/rscrypto_bignum_montmul_p256_aarch64_apple_darwin.s"));
-#[cfg(all(
-  target_arch = "aarch64",
-  any(target_os = "linux", target_os = "macos"),
-  feature = "p256-ecdh"
-))]
-global_asm!(include_str!("asm/rscrypto_p256_scalarmul_alt_aarch64.s"), macho = const cfg!(target_os = "macos") as u8);
-#[cfg(all(target_arch = "aarch64", target_os = "linux", feature = "p256-ecdh"))]
-global_asm!(include_str!("asm/rscrypto_bignum_tomont_p256_aarch64_unknown_linux.s"));
-#[cfg(all(target_arch = "aarch64", target_os = "linux", feature = "p256-ecdh"))]
-global_asm!(include_str!("asm/rscrypto_bignum_montsqr_p256_aarch64_unknown_linux.s"));
-#[cfg(all(target_arch = "aarch64", target_os = "linux", feature = "p256-ecdh"))]
-global_asm!(include_str!("asm/rscrypto_bignum_montmul_p256_aarch64_unknown_linux.s"));
-#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
-global_asm!(include_str!(
-  "asm/rscrypto_p256_scalarmulbase_alt_aarch64_unknown_linux.s"
-));
-#[cfg(target_arch = "x86_64")]
-global_asm!(
-  include_str!("asm/rscrypto_p256_scalarmulbase_x86_64_sysv.S"),
-  elf = const ELF,
-  options(att_syntax)
-);
-#[cfg(all(target_arch = "x86_64", feature = "p256-ecdh"))]
-global_asm!(
-  include_str!("asm/rscrypto_p256_scalarmul_x86_64_sysv.S"),
-  elf = const ELF,
-  options(att_syntax)
-);
-#[cfg(all(target_arch = "x86_64", feature = "p256-ecdh"))]
-global_asm!(
-  include_str!("asm/rscrypto_p256_scalarmul_alt_x86_64_sysv.S"),
-  elf = const ELF,
-  options(att_syntax)
-);
-#[cfg(all(target_arch = "x86_64", feature = "p256-ecdh"))]
-global_asm!(
-  include_str!("asm/rscrypto_bignum_tomont_p256_x86_64_sysv.S"),
-  elf = const ELF,
-  options(att_syntax)
-);
-#[cfg(all(target_arch = "x86_64", feature = "p256-ecdh"))]
-global_asm!(
-  include_str!("asm/rscrypto_bignum_montsqr_p256_x86_64_sysv.S"),
-  elf = const ELF,
-  options(att_syntax)
-);
-#[cfg(all(target_arch = "x86_64", feature = "p256-ecdh"))]
-global_asm!(
-  include_str!("asm/rscrypto_bignum_montmul_p256_x86_64_sysv.S"),
-  elf = const ELF,
-  options(att_syntax)
-);
-#[cfg(all(target_arch = "x86_64", feature = "p256-ecdh"))]
-global_asm!(
-  include_str!("asm/rscrypto_bignum_tomont_p256_alt_x86_64_sysv.S"),
-  elf = const ELF,
-  options(att_syntax)
-);
-#[cfg(all(target_arch = "x86_64", feature = "p256-ecdh"))]
-global_asm!(
-  include_str!("asm/rscrypto_bignum_montsqr_p256_alt_x86_64_sysv.S"),
-  elf = const ELF,
-  options(att_syntax)
-);
-#[cfg(all(target_arch = "x86_64", feature = "p256-ecdh"))]
-global_asm!(
-  include_str!("asm/rscrypto_bignum_montmul_p256_alt_x86_64_sysv.S"),
-  elf = const ELF,
-  options(att_syntax)
-);
-#[cfg(target_arch = "x86_64")]
-global_asm!(
-  include_str!("asm/rscrypto_p256_scalarmulbase_alt_x86_64_sysv.S"),
-  elf = const ELF,
-  options(att_syntax)
-);
-
-/// `1` when the System V bodies assemble as ELF; `0` drops their ELF-only
-/// `.type`, `.size`, and `.hidden` directives from the Windows COFF object.
+/// `1` when the System V fixed-base bodies assemble as ELF; `0` drops the ELF-only
+/// `.type` and `.size` directives of their local helpers from the Windows COFF object.
 #[cfg(target_arch = "x86_64")]
 const ELF: u8 = cfg!(not(target_os = "windows")) as u8;
 
+/// # Safety
+///
+/// `out` must be valid for writes of 8 `u64` words, and `scalar` for reads of 4.
+/// `table` must be the complete fixed-base table that the generator built for `blocksize`.
+/// `out` must not overlap an input.
 #[cfg(target_arch = "aarch64")]
-unsafe extern "C" {
-  fn rscrypto_p256_scalarmulbase_alt(out: *mut u64, scalar: *const u64, blocksize: u64, table: *const u64);
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_p256_scalarmulbase_alt(
+  out: *mut u64,
+  scalar: *const u64,
+  blocksize: u64,
+  table: *const u64,
+) {
+  #[cfg(target_os = "macos")]
+  naked_asm!(
+    include_str!("asm/rscrypto_p256_scalarmulbase_alt_aarch64_apple_darwin.s"),
+    me = sym rscrypto_p256_scalarmulbase_alt
+  );
+  #[cfg(target_os = "linux")]
+  naked_asm!(
+    include_str!("asm/rscrypto_p256_scalarmulbase_alt_aarch64_unknown_linux.s"),
+    me = sym rscrypto_p256_scalarmulbase_alt
+  );
 }
 
+/// # Safety
+///
+/// `out` and `input` must each be valid for 4 `u64` words.
+/// `out` must not overlap an input.
 #[cfg(all(target_arch = "aarch64", feature = "p256-ecdh"))]
-unsafe extern "C" {
-  fn rscrypto_bignum_tomont_p256(out: *mut u64, input: *const u64);
-  fn rscrypto_bignum_montsqr_p256(out: *mut u64, input: *const u64);
-  fn rscrypto_bignum_montmul_p256(out: *mut u64, left: *const u64, right: *const u64);
-  fn rscrypto_p256_scalarmul_alt(out: *mut u64, scalar: *const u64, point: *const u64);
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_bignum_tomont_p256(out: *mut u64, input: *const u64) {
+  #[cfg(target_os = "macos")]
+  naked_asm!(
+    include_str!("asm/rscrypto_bignum_tomont_p256_aarch64_apple_darwin.s"),
+    options(raw)
+  );
+  #[cfg(target_os = "linux")]
+  naked_asm!(
+    include_str!("asm/rscrypto_bignum_tomont_p256_aarch64_unknown_linux.s"),
+    options(raw)
+  );
 }
 
+/// # Safety
+///
+/// `out` and `input` must each be valid for 4 `u64` words.
+/// `out` must not overlap an input.
+#[cfg(all(target_arch = "aarch64", feature = "p256-ecdh"))]
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_bignum_montsqr_p256(out: *mut u64, input: *const u64) {
+  #[cfg(target_os = "macos")]
+  naked_asm!(
+    include_str!("asm/rscrypto_bignum_montsqr_p256_aarch64_apple_darwin.s"),
+    options(raw)
+  );
+  #[cfg(target_os = "linux")]
+  naked_asm!(
+    include_str!("asm/rscrypto_bignum_montsqr_p256_aarch64_unknown_linux.s"),
+    options(raw)
+  );
+}
+
+/// # Safety
+///
+/// `out`, `left`, and `right` must each be valid for 4 `u64` words.
+/// `out` must not overlap an input.
+#[cfg(all(target_arch = "aarch64", feature = "p256-ecdh"))]
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_bignum_montmul_p256(out: *mut u64, left: *const u64, right: *const u64) {
+  #[cfg(target_os = "macos")]
+  naked_asm!(
+    include_str!("asm/rscrypto_bignum_montmul_p256_aarch64_apple_darwin.s"),
+    options(raw)
+  );
+  #[cfg(target_os = "linux")]
+  naked_asm!(
+    include_str!("asm/rscrypto_bignum_montmul_p256_aarch64_unknown_linux.s"),
+    options(raw)
+  );
+}
+
+/// # Safety
+///
+/// `out` must be valid for writes of 8 `u64` words, `scalar` for reads of 4, and `point` for reads of 8.
+/// `out` must not overlap an input.
+#[cfg(all(target_arch = "aarch64", feature = "p256-ecdh"))]
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_p256_scalarmul_alt(out: *mut u64, scalar: *const u64, point: *const u64) {
+  naked_asm!(
+    include_str!("asm/rscrypto_p256_scalarmul_alt_aarch64.s"),
+    me = sym rscrypto_p256_scalarmul_alt,
+    macho = const cfg!(target_os = "macos") as u8
+  );
+}
+
+/// # Safety
+///
+/// `out` must be valid for writes of 8 `u64` words, and `scalar` for reads of 4.
+/// `table` must be the complete fixed-base table that the generator built for `blocksize`.
+/// The CPU must support BMI2 and ADX.
+/// `out` must not overlap an input.
 #[cfg(target_arch = "x86_64")]
-unsafe extern "sysv64" {
-  fn rscrypto_p256_scalarmulbase(out: *mut u64, scalar: *const u64, blocksize: u64, table: *const u64);
-  fn rscrypto_p256_scalarmulbase_alt(out: *mut u64, scalar: *const u64, blocksize: u64, table: *const u64);
+#[unsafe(naked)]
+unsafe extern "sysv64" fn rscrypto_p256_scalarmulbase(
+  out: *mut u64,
+  scalar: *const u64,
+  blocksize: u64,
+  table: *const u64,
+) {
+  naked_asm!(
+    include_str!("asm/rscrypto_p256_scalarmulbase_x86_64_sysv.S"),
+    me = sym rscrypto_p256_scalarmulbase,
+    elf = const ELF,
+    options(att_syntax)
+  );
 }
 
+/// # Safety
+///
+/// `out` must be valid for writes of 8 `u64` words, and `scalar` for reads of 4.
+/// `table` must be the complete fixed-base table that the generator built for `blocksize`.
+/// `out` must not overlap an input.
+#[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
+unsafe extern "sysv64" fn rscrypto_p256_scalarmulbase_alt(
+  out: *mut u64,
+  scalar: *const u64,
+  blocksize: u64,
+  table: *const u64,
+) {
+  naked_asm!(
+    include_str!("asm/rscrypto_p256_scalarmulbase_alt_x86_64_sysv.S"),
+    me = sym rscrypto_p256_scalarmulbase_alt,
+    elf = const ELF,
+    options(att_syntax)
+  );
+}
+
+/// # Safety
+///
+/// `out` and `input` must each be valid for 4 `u64` words.
+/// The CPU must support BMI2 and ADX.
+/// `out` must not overlap an input.
 #[cfg(all(target_arch = "x86_64", feature = "p256-ecdh"))]
-unsafe extern "sysv64" {
-  fn rscrypto_bignum_tomont_p256(out: *mut u64, input: *const u64);
-  fn rscrypto_bignum_montsqr_p256(out: *mut u64, input: *const u64);
-  fn rscrypto_bignum_montmul_p256(out: *mut u64, left: *const u64, right: *const u64);
-  fn rscrypto_bignum_tomont_p256_alt(out: *mut u64, input: *const u64);
-  fn rscrypto_bignum_montsqr_p256_alt(out: *mut u64, input: *const u64);
-  fn rscrypto_bignum_montmul_p256_alt(out: *mut u64, left: *const u64, right: *const u64);
-  fn rscrypto_p256_scalarmul(out: *mut u64, scalar: *const u64, point: *const u64);
-  fn rscrypto_p256_scalarmul_alt(out: *mut u64, scalar: *const u64, point: *const u64);
+#[unsafe(naked)]
+unsafe extern "sysv64" fn rscrypto_bignum_tomont_p256(out: *mut u64, input: *const u64) {
+  naked_asm!(
+    include_str!("asm/rscrypto_bignum_tomont_p256_x86_64_sysv.S"),
+    options(att_syntax, raw)
+  );
+}
+
+/// # Safety
+///
+/// `out` and `input` must each be valid for 4 `u64` words.
+/// The CPU must support BMI2 and ADX.
+/// `out` must not overlap an input.
+#[cfg(all(target_arch = "x86_64", feature = "p256-ecdh"))]
+#[unsafe(naked)]
+unsafe extern "sysv64" fn rscrypto_bignum_montsqr_p256(out: *mut u64, input: *const u64) {
+  naked_asm!(
+    include_str!("asm/rscrypto_bignum_montsqr_p256_x86_64_sysv.S"),
+    options(att_syntax, raw)
+  );
+}
+
+/// # Safety
+///
+/// `out`, `left`, and `right` must each be valid for 4 `u64` words.
+/// The CPU must support BMI2 and ADX.
+/// `out` must not overlap an input.
+#[cfg(all(target_arch = "x86_64", feature = "p256-ecdh"))]
+#[unsafe(naked)]
+unsafe extern "sysv64" fn rscrypto_bignum_montmul_p256(out: *mut u64, left: *const u64, right: *const u64) {
+  naked_asm!(
+    include_str!("asm/rscrypto_bignum_montmul_p256_x86_64_sysv.S"),
+    options(att_syntax, raw)
+  );
+}
+
+/// # Safety
+///
+/// `out` and `input` must each be valid for 4 `u64` words.
+/// `out` must not overlap an input.
+#[cfg(all(target_arch = "x86_64", feature = "p256-ecdh"))]
+#[unsafe(naked)]
+unsafe extern "sysv64" fn rscrypto_bignum_tomont_p256_alt(out: *mut u64, input: *const u64) {
+  naked_asm!(
+    include_str!("asm/rscrypto_bignum_tomont_p256_alt_x86_64_sysv.S"),
+    options(att_syntax, raw)
+  );
+}
+
+/// # Safety
+///
+/// `out` and `input` must each be valid for 4 `u64` words.
+/// `out` must not overlap an input.
+#[cfg(all(target_arch = "x86_64", feature = "p256-ecdh"))]
+#[unsafe(naked)]
+unsafe extern "sysv64" fn rscrypto_bignum_montsqr_p256_alt(out: *mut u64, input: *const u64) {
+  naked_asm!(
+    include_str!("asm/rscrypto_bignum_montsqr_p256_alt_x86_64_sysv.S"),
+    options(att_syntax, raw)
+  );
+}
+
+/// # Safety
+///
+/// `out`, `left`, and `right` must each be valid for 4 `u64` words.
+/// `out` must not overlap an input.
+#[cfg(all(target_arch = "x86_64", feature = "p256-ecdh"))]
+#[unsafe(naked)]
+unsafe extern "sysv64" fn rscrypto_bignum_montmul_p256_alt(out: *mut u64, left: *const u64, right: *const u64) {
+  naked_asm!(
+    include_str!("asm/rscrypto_bignum_montmul_p256_alt_x86_64_sysv.S"),
+    options(att_syntax, raw)
+  );
+}
+
+/// # Safety
+///
+/// `out` must be valid for writes of 8 `u64` words, `scalar` for reads of 4, and `point` for reads of 8.
+/// The CPU must support BMI2 and ADX.
+/// `out` must not overlap an input.
+#[cfg(all(target_arch = "x86_64", feature = "p256-ecdh"))]
+#[unsafe(naked)]
+unsafe extern "sysv64" fn rscrypto_p256_scalarmul(out: *mut u64, scalar: *const u64, point: *const u64) {
+  naked_asm!(
+    include_str!("asm/rscrypto_p256_scalarmul_x86_64_sysv.S"),
+    me = sym rscrypto_p256_scalarmul,
+    options(att_syntax)
+  );
+}
+
+/// # Safety
+///
+/// `out` must be valid for writes of 8 `u64` words, `scalar` for reads of 4, and `point` for reads of 8.
+/// `out` must not overlap an input.
+#[cfg(all(target_arch = "x86_64", feature = "p256-ecdh"))]
+#[unsafe(naked)]
+unsafe extern "sysv64" fn rscrypto_p256_scalarmul_alt(out: *mut u64, scalar: *const u64, point: *const u64) {
+  naked_asm!(
+    include_str!("asm/rscrypto_p256_scalarmul_alt_x86_64_sysv.S"),
+    me = sym rscrypto_p256_scalarmul_alt,
+    options(att_syntax)
+  );
 }
 
 #[cfg(feature = "p256-ecdh")]

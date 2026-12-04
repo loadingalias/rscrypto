@@ -4,26 +4,48 @@
 //! byte backends. This module owns the ABI boundary and keeps the public
 //! rscrypto API semantics in `x25519.rs`.
 
-use core::arch::global_asm;
+use core::arch::naked_asm;
 
 use super::POINT_LENGTH;
 
-#[cfg(target_os = "macos")]
-global_asm!(
-  include_str!("asm/rscrypto_x25519_base_table.inc"),
-  include_str!("asm/rscrypto_x25519_aarch64_apple_darwin.s"),
-  ".purgem rscrypto_x25519_base_table"
-);
-#[cfg(target_os = "linux")]
-global_asm!(
-  include_str!("asm/rscrypto_x25519_base_table.inc"),
-  include_str!("asm/rscrypto_x25519_aarch64_unknown_linux.s"),
-  ".purgem rscrypto_x25519_base_table"
-);
+/// # Safety
+///
+/// `out`, `scalar`, and `point` must each be valid for 32 bytes.
+/// `out` must not overlap an input.
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_curve25519_x25519_byte_alt(out: *mut u8, scalar: *const u8, point: *const u8) {
+  #[cfg(target_os = "macos")]
+  naked_asm!(
+    include_str!("asm/rscrypto_x25519_byte_alt_aarch64_apple_darwin.s"),
+    me = sym rscrypto_curve25519_x25519_byte_alt
+  );
+  #[cfg(target_os = "linux")]
+  naked_asm!(
+    include_str!("asm/rscrypto_x25519_byte_alt_aarch64_unknown_linux.s"),
+    me = sym rscrypto_curve25519_x25519_byte_alt
+  );
+}
 
-unsafe extern "C" {
-  fn rscrypto_curve25519_x25519_byte_alt(out: *mut u8, scalar: *const u8, point: *const u8);
-  fn rscrypto_curve25519_x25519base_byte_alt(out: *mut u8, scalar: *const u8);
+/// # Safety
+///
+/// `out` and `scalar` must each be valid for 32 bytes.
+/// `out` must not overlap an input.
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_curve25519_x25519base_byte_alt(out: *mut u8, scalar: *const u8) {
+  #[cfg(target_os = "macos")]
+  naked_asm!(
+    include_str!("asm/rscrypto_x25519_base_table.inc"),
+    include_str!("asm/rscrypto_x25519base_byte_alt_aarch64_apple_darwin.s"),
+    ".purgem rscrypto_x25519_base_table",
+    me = sym rscrypto_curve25519_x25519base_byte_alt
+  );
+  #[cfg(target_os = "linux")]
+  naked_asm!(
+    include_str!("asm/rscrypto_x25519_base_table.inc"),
+    include_str!("asm/rscrypto_x25519base_byte_alt_aarch64_unknown_linux.s"),
+    ".purgem rscrypto_x25519_base_table",
+    me = sym rscrypto_curve25519_x25519base_byte_alt
+  );
 }
 
 #[inline]

@@ -4,15 +4,8 @@
 // Adapted for rscrypto from s2n-bignum:
 // - p384/bignum_montsqr_p384.S
 //
-// The public symbol is renamed to the rscrypto namespace and embedded with Rust global_asm!.
+// The routine is the body of a Rust naked function, which names, aligns, and places its entry.
 
-        .globl rscrypto_bignum_montsqr_p384
-
-        .hidden rscrypto_bignum_montsqr_p384
-        .text
-        .balign 4
-
-rscrypto_bignum_montsqr_p384:
         .cfi_startproc
 
         ldr q1, [x1]

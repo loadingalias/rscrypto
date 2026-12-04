@@ -6,58 +6,108 @@
 //! boundary; `ecdsa.rs` owns scalar validation, blinding, affine conversion,
 //! and public API semantics.
 
-use core::arch::global_asm;
+use core::arch::naked_asm;
 
 use super::ZeroizingWords;
 use crate::platform::{self, caps::x86};
 
-/// `1` when the System V bodies assemble as ELF; `0` drops their ELF-only
-/// `.type`, `.size`, and `.hidden` directives from the Windows COFF object.
-const ELF: u8 = cfg!(not(target_os = "windows")) as u8;
+/// # Safety
+///
+/// `out` must be valid for writes of 4 `u64` words.
+/// `input` must be valid for reads of `len` `u64` words.
+/// The CPU must support BMI2.
+/// `out` must not overlap an input.
+#[unsafe(naked)]
+unsafe extern "sysv64" fn rscrypto_bignum_mod_n256(out: *mut u64, len: u64, input: *const u64) {
+  naked_asm!(
+    include_str!("asm/rscrypto_bignum_mod_n256_x86_64_sysv.S"),
+    me = sym rscrypto_bignum_mod_n256,
+    options(att_syntax)
+  );
+}
 
-global_asm!(
-  include_str!("asm/rscrypto_bignum_mod_n256_x86_64_sysv.S"),
-  elf = const ELF,
-  options(att_syntax)
-);
-global_asm!(
-  include_str!("asm/rscrypto_bignum_modinv_x86_64_sysv.S"),
-  elf = const ELF,
-  options(att_syntax)
-);
-global_asm!(
-  include_str!("asm/rscrypto_bignum_montmul_p384_x86_64_sysv.S"),
-  elf = const ELF,
-  options(att_syntax)
-);
-global_asm!(
-  include_str!("asm/rscrypto_bignum_montmul_p384_alt_x86_64_sysv.S"),
-  elf = const ELF,
-  options(att_syntax)
-);
-global_asm!(
-  include_str!("asm/rscrypto_bignum_montsqr_p384_x86_64_sysv.S"),
-  elf = const ELF,
-  options(att_syntax)
-);
-global_asm!(
-  include_str!("asm/rscrypto_bignum_montsqr_p384_alt_x86_64_sysv.S"),
-  elf = const ELF,
-  options(att_syntax)
-);
-global_asm!(
-  include_str!("asm/rscrypto_bignum_montinv_p384_x86_64_sysv.S"),
-  elf = const ELF,
-  options(att_syntax)
-);
-unsafe extern "sysv64" {
-  fn rscrypto_bignum_mod_n256(out: *mut u64, len: u64, input: *const u64);
-  fn rscrypto_bignum_modinv(k: u64, out: *mut u64, value: *const u64, modulus: *const u64, tmp: *mut u64);
-  fn rscrypto_bignum_montmul_p384(out: *mut u64, lhs: *const u64, rhs: *const u64);
-  fn rscrypto_bignum_montmul_p384_alt(out: *mut u64, lhs: *const u64, rhs: *const u64);
-  fn rscrypto_bignum_montsqr_p384(out: *mut u64, value: *const u64);
-  fn rscrypto_bignum_montsqr_p384_alt(out: *mut u64, value: *const u64);
-  fn rscrypto_bignum_montinv_p384(out: *mut u64, value: *const u64);
+/// # Safety
+///
+/// `out`, `value`, and `modulus` must each be valid for `k` `u64` words.
+/// `tmp` must be valid for writes of `3 * k` `u64` words.
+/// `modulus` must be odd.
+/// `out` must not overlap an input.
+#[unsafe(naked)]
+unsafe extern "sysv64" fn rscrypto_bignum_modinv(
+  k: u64,
+  out: *mut u64,
+  value: *const u64,
+  modulus: *const u64,
+  tmp: *mut u64,
+) {
+  naked_asm!(
+    include_str!("asm/rscrypto_bignum_modinv_x86_64_sysv.S"),
+    me = sym rscrypto_bignum_modinv,
+    options(att_syntax)
+  );
+}
+
+/// # Safety
+///
+/// `out`, `lhs`, and `rhs` must each be valid for 6 `u64` words.
+/// The CPU must support BMI2 and ADX.
+/// `out` must not overlap an input.
+#[unsafe(naked)]
+unsafe extern "sysv64" fn rscrypto_bignum_montmul_p384(out: *mut u64, lhs: *const u64, rhs: *const u64) {
+  naked_asm!(
+    include_str!("asm/rscrypto_bignum_montmul_p384_x86_64_sysv.S"),
+    options(att_syntax, raw)
+  );
+}
+
+/// # Safety
+///
+/// `out`, `lhs`, and `rhs` must each be valid for 6 `u64` words.
+/// `out` must not overlap an input.
+#[unsafe(naked)]
+unsafe extern "sysv64" fn rscrypto_bignum_montmul_p384_alt(out: *mut u64, lhs: *const u64, rhs: *const u64) {
+  naked_asm!(
+    include_str!("asm/rscrypto_bignum_montmul_p384_alt_x86_64_sysv.S"),
+    options(att_syntax, raw)
+  );
+}
+
+/// # Safety
+///
+/// `out` and `value` must each be valid for 6 `u64` words.
+/// The CPU must support BMI2 and ADX.
+/// `out` must not overlap an input.
+#[unsafe(naked)]
+unsafe extern "sysv64" fn rscrypto_bignum_montsqr_p384(out: *mut u64, value: *const u64) {
+  naked_asm!(
+    include_str!("asm/rscrypto_bignum_montsqr_p384_x86_64_sysv.S"),
+    options(att_syntax, raw)
+  );
+}
+
+/// # Safety
+///
+/// `out` and `value` must each be valid for 6 `u64` words.
+/// `out` must not overlap an input.
+#[unsafe(naked)]
+unsafe extern "sysv64" fn rscrypto_bignum_montsqr_p384_alt(out: *mut u64, value: *const u64) {
+  naked_asm!(
+    include_str!("asm/rscrypto_bignum_montsqr_p384_alt_x86_64_sysv.S"),
+    options(att_syntax, raw)
+  );
+}
+
+/// # Safety
+///
+/// `out` and `value` must each be valid for 6 `u64` words.
+/// `out` must not overlap an input.
+#[unsafe(naked)]
+unsafe extern "sysv64" fn rscrypto_bignum_montinv_p384(out: *mut u64, value: *const u64) {
+  naked_asm!(
+    include_str!("asm/rscrypto_bignum_montinv_p384_x86_64_sysv.S"),
+    me = sym rscrypto_bignum_montinv_p384,
+    options(att_syntax)
+  );
 }
 
 #[inline]

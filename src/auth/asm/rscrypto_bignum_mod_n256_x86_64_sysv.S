@@ -4,21 +4,14 @@
 // Adapted for rscrypto from s2n-bignum:
 // - x86_att/p256/bignum_mod_n256.S
 //
-// Public symbol is renamed and embedded with Rust global_asm!.
+// The routine is the body of a Rust naked function, which names, aligns, and places its entry.
 
- .globl rscrypto_bignum_mod_n256
-        .if {elf}
-        .type rscrypto_bignum_mod_n256, %function
-        .hidden rscrypto_bignum_mod_n256
-        .endif
-        .text
-rscrypto_bignum_mod_n256:
         .cfi_startproc
         .byte 0xf3,0x0f,0x1e,0xfa
         pushq %rbx ; .cfi_adjust_cfa_offset 8 ; .cfi_rel_offset %rbx, 0
         pushq %r12 ; .cfi_adjust_cfa_offset 8 ; .cfi_rel_offset %r12, 0
         cmpq $4, %rsi
-        jc Lrscrypto_bignum_mod_n256_shortinput
+        jc Lrscrypto_bignum_mod_n256_shortinput_{me}
         subq $4, %rsi
         movq 24(%rdx,%rsi,8), %r11
         movq 16(%rdx,%rsi,8), %r10
@@ -42,8 +35,8 @@ rscrypto_bignum_mod_n256:
         sbbq $0, %r10
         sbbq %rdx, %r11
         testq %rsi, %rsi
-        jz Lrscrypto_bignum_mod_n256_writeback
-Lrscrypto_bignum_mod_n256_loop:
+        jz Lrscrypto_bignum_mod_n256_writeback_{me}
+Lrscrypto_bignum_mod_n256_loop_{me}:
         movq %r11, %rax
         shldq $32, %r10, %rax
         movq %r11, %rdx
@@ -84,8 +77,8 @@ Lrscrypto_bignum_mod_n256_loop:
         movq %r8, %r9
         movq %r12, %r8
         decq %rsi
-        jnz Lrscrypto_bignum_mod_n256_loop
-Lrscrypto_bignum_mod_n256_writeback:
+        jnz Lrscrypto_bignum_mod_n256_loop_{me}
+Lrscrypto_bignum_mod_n256_writeback_{me}:
         movq %r8, (%rdi)
         movq %r9, 8(%rdi)
         movq %r10, 16(%rdi)
@@ -93,21 +86,18 @@ Lrscrypto_bignum_mod_n256_writeback:
         popq %r12 ; .cfi_adjust_cfa_offset -8 ; .cfi_restore %r12
         popq %rbx ; .cfi_adjust_cfa_offset -8 ; .cfi_restore %rbx
         retq ; .cfi_endproc
-Lrscrypto_bignum_mod_n256_shortinput:
+Lrscrypto_bignum_mod_n256_shortinput_{me}:
         xorq %r8, %r8
         xorq %r9, %r9
         xorq %r10, %r10
         xorq %r11, %r11
         testq %rsi, %rsi
-        jz Lrscrypto_bignum_mod_n256_writeback
+        jz Lrscrypto_bignum_mod_n256_writeback_{me}
         movq (%rdx), %r8
         decq %rsi
-        jz Lrscrypto_bignum_mod_n256_writeback
+        jz Lrscrypto_bignum_mod_n256_writeback_{me}
         movq 8(%rdx), %r9
         decq %rsi
-        jz Lrscrypto_bignum_mod_n256_writeback
+        jz Lrscrypto_bignum_mod_n256_writeback_{me}
         movq 16(%rdx), %r10
-        jmp Lrscrypto_bignum_mod_n256_writeback
-.if {elf}
-.size rscrypto_bignum_mod_n256, .-rscrypto_bignum_mod_n256
-.endif
+        jmp Lrscrypto_bignum_mod_n256_writeback_{me}

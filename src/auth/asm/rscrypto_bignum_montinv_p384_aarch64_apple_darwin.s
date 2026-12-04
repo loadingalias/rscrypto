@@ -4,15 +4,8 @@
 // Adapted for rscrypto from s2n-bignum:
 // - p384/bignum_montinv_p384.S
 //
-// The public symbol is renamed to the rscrypto namespace and embedded with Rust global_asm!.
+// The routine is the body of a Rust naked function, which names, aligns, and places its entry.
 
-        .globl _rscrypto_bignum_montinv_p384
-
-        .private_extern _rscrypto_bignum_montinv_p384
-
-        .text
-        .balign 4
-_rscrypto_bignum_montinv_p384:
         .cfi_startproc
 
 
@@ -84,9 +77,9 @@ _rscrypto_bignum_montinv_p384:
 
         mov x21, #15
         mov x22, #1
-        b Lbignum_montinv_p384_midloop
+        b Lbignum_montinv_p384_midloop_{me}
 
-Lbignum_montinv_p384_loop:
+Lbignum_montinv_p384_loop_{me}:
 
 
 
@@ -517,7 +510,7 @@ Lbignum_montinv_p384_loop:
         stp x3, x4, [sp, #(24*8)+16]
         stp x5, x6, [sp, #(24*8)+32]
 
-Lbignum_montinv_p384_midloop:
+Lbignum_montinv_p384_midloop_{me}:
 
         mov x1, x22
         ldr x2, [sp, #0]
@@ -528,7 +521,7 @@ Lbignum_montinv_p384_midloop:
 
 
         subs x21, x21, #1
-        bne Lbignum_montinv_p384_loop
+        bne Lbignum_montinv_p384_loop_{me}
         ldr x0, [sp, #0]
         ldr x1, [sp, #(8*8)]
         mul x0, x0, x10

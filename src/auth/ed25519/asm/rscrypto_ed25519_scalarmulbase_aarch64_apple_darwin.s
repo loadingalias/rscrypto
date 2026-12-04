@@ -4,15 +4,8 @@
 // Adapted for rscrypto from s2n-bignum:
 // - edwards25519_scalarmulbase_alt.S
 //
-// The public symbol is renamed to the rscrypto namespace and embedded with Rust global_asm!.
+// The routine is the body of a Rust naked function, which names, aligns, and places its entry.
 
-
-
-        .globl _rscrypto_edwards25519_scalarmulbase_alt
-        .private_extern _rscrypto_edwards25519_scalarmulbase_alt
-        .text
-        .balign 4
-_rscrypto_edwards25519_scalarmulbase_alt:
         .cfi_startproc
         stp x19, x20, [sp, #-16]! %% .cfi_adjust_cfa_offset 16 %% .cfi_rel_offset x19, 0 %% .cfi_rel_offset x20, 8
         stp x21, x22, [sp, #-16]! %% .cfi_adjust_cfa_offset 16 %% .cfi_rel_offset x21, 0 %% .cfi_rel_offset x22, 8
@@ -51,8 +44,8 @@ _rscrypto_edwards25519_scalarmulbase_alt:
         tst x13, #0x0800000000000000
         bic x13, x13, #0x0800000000000000
         stp x12, x13, [sp, #(0*32)+16]
-        adrp x19, _rscrypto_edwards25519_scalarmulbase_alt_constant@PAGE
-        add x19, x19, _rscrypto_edwards25519_scalarmulbase_alt_constant@PAGEOFF
+        adrp x19, _rscrypto_edwards25519_scalarmulbase_alt_constant_{me}@PAGE
+        add x19, x19, _rscrypto_edwards25519_scalarmulbase_alt_constant_{me}@PAGEOFF
         ldp x0, x1, [x19]
         ldp x2, x3, [x19, #96]
         csel x0, x0, x2, eq
@@ -89,7 +82,7 @@ _rscrypto_edwards25519_scalarmulbase_alt:
         mov x20, 0
         add x19, x19, #192
         mov x21, xzr
-Ledwards25519_scalarmulbase_alt_scalarloop:
+Ledwards25519_scalarmulbase_alt_scalarloop_{me}:
         lsr x0, x20, #6
         ldr x2, [sp, x0, lsl #3]
         lsr x2, x2, x20
@@ -317,7 +310,7 @@ Ledwards25519_scalarmulbase_alt_scalarloop:
         ldp x3, x4, [sp, #(13*32)] %% ldp x7, x8, [sp, #(9*32)] %% mul x12, x3, x7 %% umulh x13, x3, x7 %% mul x11, x3, x8 %% umulh x14, x3, x8 %% adds x13, x13, x11 %% ldp x9, x10, [sp, #(9*32)+16] %% mul x11, x3, x9 %% umulh x15, x3, x9 %% adcs x14, x14, x11 %% mul x11, x3, x10 %% umulh x16, x3, x10 %% adcs x15, x15, x11 %% adc x16, x16, xzr %% ldp x5, x6, [sp, #(13*32)+16] %% mul x11, x4, x7 %% adds x13, x13, x11 %% mul x11, x4, x8 %% adcs x14, x14, x11 %% mul x11, x4, x9 %% adcs x15, x15, x11 %% mul x11, x4, x10 %% adcs x16, x16, x11 %% umulh x3, x4, x10 %% adc x3, x3, xzr %% umulh x11, x4, x7 %% adds x14, x14, x11 %% umulh x11, x4, x8 %% adcs x15, x15, x11 %% umulh x11, x4, x9 %% adcs x16, x16, x11 %% adc x3, x3, xzr %% mul x11, x5, x7 %% adds x14, x14, x11 %% mul x11, x5, x8 %% adcs x15, x15, x11 %% mul x11, x5, x9 %% adcs x16, x16, x11 %% mul x11, x5, x10 %% adcs x3, x3, x11 %% umulh x4, x5, x10 %% adc x4, x4, xzr %% umulh x11, x5, x7 %% adds x15, x15, x11 %% umulh x11, x5, x8 %% adcs x16, x16, x11 %% umulh x11, x5, x9 %% adcs x3, x3, x11 %% adc x4, x4, xzr %% mul x11, x6, x7 %% adds x15, x15, x11 %% mul x11, x6, x8 %% adcs x16, x16, x11 %% mul x11, x6, x9 %% adcs x3, x3, x11 %% mul x11, x6, x10 %% adcs x4, x4, x11 %% umulh x5, x6, x10 %% adc x5, x5, xzr %% umulh x11, x6, x7 %% adds x16, x16, x11 %% umulh x11, x6, x8 %% adcs x3, x3, x11 %% umulh x11, x6, x9 %% adcs x4, x4, x11 %% adc x5, x5, xzr %% mov x7, #0x26 %% mul x11, x7, x16 %% umulh x9, x7, x16 %% adds x12, x12, x11 %% mul x11, x7, x3 %% umulh x3, x7, x3 %% adcs x13, x13, x11 %% mul x11, x7, x4 %% umulh x4, x7, x4 %% adcs x14, x14, x11 %% mul x11, x7, x5 %% umulh x5, x7, x5 %% adcs x15, x15, x11 %% cset x16, cs %% adds x15, x15, x4 %% adc x16, x16, x5 %% cmn x15, x15 %% bic x15, x15, #0x8000000000000000 %% adc x8, x16, x16 %% mov x7, #0x13 %% mul x11, x7, x8 %% adds x12, x12, x11 %% adcs x13, x13, x9 %% adcs x14, x14, x3 %% adc x15, x15, xzr %% stp x12, x13, [sp, #(7*32)] %% stp x14, x15, [sp, #(7*32)+16]
         add x20, x20, 4
         cmp x20, 252
-        bcc Ledwards25519_scalarmulbase_alt_scalarloop
+        bcc Ledwards25519_scalarmulbase_alt_scalarloop_{me}
         ldp x0, x1, [sp, #(4*32)]
         ldp x2, x3, [sp, #(4*32)+16]
         mov x4, #0xffffffffffffffda
@@ -382,8 +375,8 @@ Ledwards25519_scalarmulbase_alt_scalarloop:
         stp x12, x13, [sp, #112]
         mov x21, #0xa
         mov x22, #0x1
-        b Ledwards25519_scalarmulbase_alt_invmidloop
-Ledwards25519_scalarmulbase_alt_invloop:
+        b Ledwards25519_scalarmulbase_alt_invmidloop_{me}
+Ledwards25519_scalarmulbase_alt_invloop_{me}:
         cmp x10, xzr
         csetm x14, mi
         cneg x10, x10, mi
@@ -650,7 +643,7 @@ Ledwards25519_scalarmulbase_alt_invloop:
         adc x2, x2, x5
         stp x0, x1, [sp, #96]
         stp x3, x2, [sp, #112]
-Ledwards25519_scalarmulbase_alt_invmidloop:
+Ledwards25519_scalarmulbase_alt_invmidloop_{me}:
         mov x1, x22
         ldr x2, [sp]
         ldr x3, [sp, #32]
@@ -1261,7 +1254,7 @@ Ledwards25519_scalarmulbase_alt_invmidloop:
         msub x13, x15, x17, x5
         mov x22, x1
         subs x21, x21, #0x1
-        b.ne Ledwards25519_scalarmulbase_alt_invloop
+        b.ne Ledwards25519_scalarmulbase_alt_invloop_{me}
         ldr x0, [sp]
         ldr x1, [sp, #32]
         mul x0, x0, x10
@@ -1372,7 +1365,7 @@ Ledwards25519_scalarmulbase_alt_invmidloop:
         ldp x19, x20, [sp], #16 %% .cfi_adjust_cfa_offset -16 %% .cfi_restore x19 %% .cfi_restore x20
         ret %% .cfi_endproc
 .const_data
-_rscrypto_edwards25519_scalarmulbase_alt_constant:
+_rscrypto_edwards25519_scalarmulbase_alt_constant_{me}:
         .quad 0x0000000000000000
         .quad 0x0000000000000000
         .quad 0x0000000000000000

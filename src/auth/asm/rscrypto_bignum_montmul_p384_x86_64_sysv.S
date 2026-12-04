@@ -4,15 +4,8 @@
 // Adapted for rscrypto from s2n-bignum:
 // - x86_att/p384/bignum_montmul_p384.S
 //
-// Public symbol is renamed and embedded with Rust global_asm!.
+// The routine is the body of a Rust naked function, which names, aligns, and places its entry.
 
- .globl rscrypto_bignum_montmul_p384
-        .if {elf}
-        .type rscrypto_bignum_montmul_p384, %function
-        .hidden rscrypto_bignum_montmul_p384
-        .endif
-        .text
-rscrypto_bignum_montmul_p384:
         .cfi_startproc
         .byte 0xf3,0x0f,0x1e,0xfa
         pushq %rbx ; .cfi_adjust_cfa_offset 8 ; .cfi_rel_offset %rbx, 0
@@ -134,6 +127,3 @@ rscrypto_bignum_montmul_p384:
         popq %rbp ; .cfi_adjust_cfa_offset -8 ; .cfi_restore %rbp
         popq %rbx ; .cfi_adjust_cfa_offset -8 ; .cfi_restore %rbx
         retq ; .cfi_endproc
-.if {elf}
-.size rscrypto_bignum_montmul_p384, .-rscrypto_bignum_montmul_p384
-.endif

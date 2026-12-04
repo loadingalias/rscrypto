@@ -4,14 +4,8 @@
 // Adapted for rscrypto from s2n-bignum:
 // - generic/bignum_modinv.S
 //
-// The public symbol is renamed to the rscrypto namespace and embedded with Rust global_asm!.
+// The routine is the body of a Rust naked function, which names, aligns, and places its entry.
 
-        .globl rscrypto_bignum_modinv
-
-        .hidden rscrypto_bignum_modinv
-        .text
-        .balign 4
-rscrypto_bignum_modinv:
         .cfi_startproc
 
 
@@ -27,7 +21,7 @@ rscrypto_bignum_modinv:
 
 
 
-        cbz x0, Lbignum_modinv_end
+        cbz x0, Lbignum_modinv_end_{me}
 
 
 
@@ -39,7 +33,7 @@ rscrypto_bignum_modinv:
 
 
         mov x10, xzr
-Lbignum_modinv_copyloop:
+Lbignum_modinv_copyloop_{me}:
         ldr x11, [x2, x10, lsl #3]
         ldr x12, [x3, x10, lsl #3]
         str x11, [x21, x10, lsl #3]
@@ -48,7 +42,7 @@ Lbignum_modinv_copyloop:
         str xzr, [x1, x10, lsl #3]
         add x10, x10, #1
         cmp x10, x0
-        bcc Lbignum_modinv_copyloop
+        bcc Lbignum_modinv_copyloop_{me}
         ldr x11, [x4]
         sub x12, x11, #1
         str x12, [x4]
@@ -76,7 +70,7 @@ Lbignum_modinv_copyloop:
 
 
 
-Lbignum_modinv_outerloop:
+Lbignum_modinv_outerloop_{me}:
 
 
 
@@ -101,7 +95,7 @@ Lbignum_modinv_outerloop:
         mov x19, xzr
 
         mov x10, xzr
-Lbignum_modinv_toploop:
+Lbignum_modinv_toploop_{me}:
         ldr x11, [x21, x10, lsl #3]
         ldr x12, [x22, x10, lsl #3]
         orr x17, x11, x12
@@ -115,7 +109,7 @@ Lbignum_modinv_toploop:
         csetm x19, ne
         add x10, x10, #1
         cmp x10, x5
-        bcc Lbignum_modinv_toploop
+        bcc Lbignum_modinv_toploop_{me}
 
         orr x11, x13, x14
         clz x12, x11
@@ -139,7 +133,7 @@ Lbignum_modinv_toploop:
         mov x10, #58
         ands xzr, x15, #1
 
-Lbignum_modinv_innerloop:
+Lbignum_modinv_innerloop_{me}:
 
 
 
@@ -180,14 +174,14 @@ Lbignum_modinv_innerloop:
 
 
         sub x10, x10, #1
-        cbnz x10, Lbignum_modinv_innerloop
+        cbnz x10, Lbignum_modinv_innerloop_{me}
         mov x13, xzr
         mov x14, xzr
         mov x17, xzr
         mov x19, xzr
 
         mov x10, xzr
-Lbignum_modinv_congloop:
+Lbignum_modinv_congloop_{me}:
         ldr x11, [x4, x10, lsl #3]
         ldr x12, [x1, x10, lsl #3]
 
@@ -217,7 +211,7 @@ Lbignum_modinv_congloop:
 
         add x10, x10, #1
         cmp x10, x0
-        bcc Lbignum_modinv_congloop
+        bcc Lbignum_modinv_congloop_{me}
 
         extr x13, x13, x17, #58
         extr x14, x14, x19, #58
@@ -233,8 +227,8 @@ Lbignum_modinv_congloop:
 
         mov x10, #1
         sub x11, x0, #1
-        cbz x11, Lbignum_modinv_wmontend
-Lbignum_modinv_wmontloop:
+        cbz x11, Lbignum_modinv_wmontend_{me}
+Lbignum_modinv_wmontloop_{me}:
         ldr x11, [x3, x10, lsl #3]
         ldr x12, [x4, x10, lsl #3]
         mul x15, x17, x11
@@ -246,27 +240,27 @@ Lbignum_modinv_wmontloop:
         str x12, [x4, x15, lsl #3]
         add x10, x10, #1
         sub x11, x10, x0
-        cbnz x11, Lbignum_modinv_wmontloop
-Lbignum_modinv_wmontend:
+        cbnz x11, Lbignum_modinv_wmontloop_{me}
+Lbignum_modinv_wmontend_{me}:
         adcs x16, x16, x13
         adc x13, xzr, xzr
         sub x15, x10, #1
         str x16, [x4, x15, lsl #3]
 
         subs x10, xzr, xzr
-Lbignum_modinv_wcmploop:
+Lbignum_modinv_wcmploop_{me}:
         ldr x11, [x4, x10, lsl #3]
         ldr x12, [x3, x10, lsl #3]
         sbcs xzr, x11, x12
         add x10, x10, #1
         sub x11, x10, x0
-        cbnz x11, Lbignum_modinv_wcmploop
+        cbnz x11, Lbignum_modinv_wcmploop_{me}
 
         sbcs xzr, x13, xzr
         csetm x13, cs
 
         subs x10, xzr, xzr
-Lbignum_modinv_wcorrloop:
+Lbignum_modinv_wcorrloop_{me}:
         ldr x11, [x4, x10, lsl #3]
         ldr x12, [x3, x10, lsl #3]
         and x12, x12, x13
@@ -274,7 +268,7 @@ Lbignum_modinv_wcorrloop:
         str x11, [x4, x10, lsl #3]
         add x10, x10, #1
         sub x11, x10, x0
-        cbnz x11, Lbignum_modinv_wcorrloop
+        cbnz x11, Lbignum_modinv_wcorrloop_{me}
 
 
 
@@ -287,8 +281,8 @@ Lbignum_modinv_wcorrloop:
 
         mov x10, #1
         sub x11, x0, #1
-        cbz x11, Lbignum_modinv_zmontend
-Lbignum_modinv_zmontloop:
+        cbz x11, Lbignum_modinv_zmontend_{me}
+Lbignum_modinv_zmontloop_{me}:
         ldr x11, [x3, x10, lsl #3]
         ldr x12, [x1, x10, lsl #3]
         mul x15, x17, x11
@@ -300,27 +294,27 @@ Lbignum_modinv_zmontloop:
         str x12, [x1, x15, lsl #3]
         add x10, x10, #1
         sub x11, x10, x0
-        cbnz x11, Lbignum_modinv_zmontloop
-Lbignum_modinv_zmontend:
+        cbnz x11, Lbignum_modinv_zmontloop_{me}
+Lbignum_modinv_zmontend_{me}:
         adcs x16, x16, x14
         adc x14, xzr, xzr
         sub x15, x10, #1
         str x16, [x1, x15, lsl #3]
 
         subs x10, xzr, xzr
-Lbignum_modinv_zcmploop:
+Lbignum_modinv_zcmploop_{me}:
         ldr x11, [x1, x10, lsl #3]
         ldr x12, [x3, x10, lsl #3]
         sbcs xzr, x11, x12
         add x10, x10, #1
         sub x11, x10, x0
-        cbnz x11, Lbignum_modinv_zcmploop
+        cbnz x11, Lbignum_modinv_zcmploop_{me}
 
         sbcs xzr, x14, xzr
         csetm x14, cs
 
         subs x10, xzr, xzr
-Lbignum_modinv_zcorrloop:
+Lbignum_modinv_zcorrloop_{me}:
         ldr x11, [x1, x10, lsl #3]
         ldr x12, [x3, x10, lsl #3]
         and x12, x12, x14
@@ -328,13 +322,13 @@ Lbignum_modinv_zcorrloop:
         str x11, [x1, x10, lsl #3]
         add x10, x10, #1
         sub x11, x10, x0
-        cbnz x11, Lbignum_modinv_zcorrloop
+        cbnz x11, Lbignum_modinv_zcorrloop_{me}
         mov x13, xzr
         mov x14, xzr
         mov x17, xzr
         mov x19, xzr
         mov x10, xzr
-Lbignum_modinv_crossloop:
+Lbignum_modinv_crossloop_{me}:
         ldr x11, [x21, x10, lsl #3]
         ldr x12, [x22, x10, lsl #3]
 
@@ -364,7 +358,7 @@ Lbignum_modinv_crossloop:
 
         add x10, x10, #1
         cmp x10, x5
-        bcc Lbignum_modinv_crossloop
+        bcc Lbignum_modinv_crossloop_{me}
 
 
 
@@ -373,9 +367,9 @@ Lbignum_modinv_crossloop:
         ldr x15, [x21]
         mov x10, xzr
         sub x6, x5, #1
-        cbz x6, Lbignum_modinv_negskip1
+        cbz x6, Lbignum_modinv_negskip1_{me}
 
-Lbignum_modinv_negloop1:
+Lbignum_modinv_negloop1_{me}:
         add x11, x10, #8
         ldr x12, [x21, x11]
         extr x15, x12, x15, #58
@@ -385,8 +379,8 @@ Lbignum_modinv_negloop1:
         mov x15, x12
         add x10, x10, #8
         sub x6, x6, #1
-        cbnz x6, Lbignum_modinv_negloop1
-Lbignum_modinv_negskip1:
+        cbnz x6, Lbignum_modinv_negloop1_{me}
+Lbignum_modinv_negskip1_{me}:
         extr x15, x13, x15, #58
         eor x15, x15, x17
         adcs x15, x15, xzr
@@ -399,8 +393,8 @@ Lbignum_modinv_negskip1:
         ldr x15, [x22]
         mov x10, xzr
         sub x6, x5, #1
-        cbz x6, Lbignum_modinv_negskip2
-Lbignum_modinv_negloop2:
+        cbz x6, Lbignum_modinv_negskip2_{me}
+Lbignum_modinv_negloop2_{me}:
         add x11, x10, #8
         ldr x12, [x22, x11]
         extr x15, x12, x15, #58
@@ -410,15 +404,15 @@ Lbignum_modinv_negloop2:
         mov x15, x12
         add x10, x10, #8
         sub x6, x6, #1
-        cbnz x6, Lbignum_modinv_negloop2
-Lbignum_modinv_negskip2:
+        cbnz x6, Lbignum_modinv_negloop2_{me}
+Lbignum_modinv_negskip2_{me}:
         extr x15, x14, x15, #58
         eor x15, x15, x19
         adcs x15, x15, xzr
         str x15, [x22, x10]
         mov x10, xzr
         adds xzr, x17, x17
-Lbignum_modinv_wfliploop:
+Lbignum_modinv_wfliploop_{me}:
         ldr x11, [x3, x10, lsl #3]
         ldr x12, [x4, x10, lsl #3]
         and x11, x11, x17
@@ -427,13 +421,13 @@ Lbignum_modinv_wfliploop:
         str x11, [x4, x10, lsl #3]
         add x10, x10, #1
         sub x11, x10, x0
-        cbnz x11, Lbignum_modinv_wfliploop
+        cbnz x11, Lbignum_modinv_wfliploop_{me}
 
         mvn x19, x19
 
         mov x10, xzr
         adds xzr, x19, x19
-Lbignum_modinv_zfliploop:
+Lbignum_modinv_zfliploop_{me}:
         ldr x11, [x3, x10, lsl #3]
         ldr x12, [x1, x10, lsl #3]
         and x11, x11, x19
@@ -442,7 +436,7 @@ Lbignum_modinv_zfliploop:
         str x11, [x1, x10, lsl #3]
         add x10, x10, #1
         sub x11, x10, x0
-        cbnz x11, Lbignum_modinv_zfliploop
+        cbnz x11, Lbignum_modinv_zfliploop_{me}
 
 
 
@@ -451,9 +445,9 @@ Lbignum_modinv_zfliploop:
 
 
         subs x2, x2, #58
-        bhi Lbignum_modinv_outerloop
+        bhi Lbignum_modinv_outerloop_{me}
 
-Lbignum_modinv_end:
+Lbignum_modinv_end_{me}:
         ldp x21, x22, [sp], #16
         .cfi_adjust_cfa_offset -16
         .cfi_restore x21

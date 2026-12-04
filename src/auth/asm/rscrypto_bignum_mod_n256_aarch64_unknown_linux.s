@@ -4,26 +4,14 @@
 // Adapted for rscrypto from s2n-bignum:
 // - p256/bignum_mod_n256.S
 //
-// The public symbol is renamed to the rscrypto namespace and embedded with Rust global_asm!.
+// The routine is the body of a Rust naked function, which names, aligns, and places its entry.
 
-
-        .globl rscrypto_bignum_mod_n256
-
-        .hidden rscrypto_bignum_mod_n256
-        .globl rscrypto_bignum_mod_n256_alt
-
-        .hidden rscrypto_bignum_mod_n256_alt
-        .text
-        .balign 4
-rscrypto_bignum_mod_n256:
-
-rscrypto_bignum_mod_n256_alt:
         .cfi_startproc
 
 
 
         cmp x1, #4
-        bcc Lbignum_mod_n256_short
+        bcc Lbignum_mod_n256_short_{me}
 
 
 
@@ -58,8 +46,8 @@ rscrypto_bignum_mod_n256_alt:
 
 
 
-        cbz x1, Lbignum_mod_n256_writeback
-Lbignum_mod_n256_loop:
+        cbz x1, Lbignum_mod_n256_writeback_{me}
+Lbignum_mod_n256_loop_{me}:
 
 
 
@@ -112,11 +100,11 @@ Lbignum_mod_n256_loop:
         and x15, x11, x14
         sbc x6, x10, x15
 
-        cbnz x1, Lbignum_mod_n256_loop
+        cbnz x1, Lbignum_mod_n256_loop_{me}
 
 
 
-Lbignum_mod_n256_writeback:
+Lbignum_mod_n256_writeback_{me}:
         stp x3, x4, [x0]
         stp x5, x6, [x0, #16]
         ret
@@ -124,18 +112,18 @@ Lbignum_mod_n256_writeback:
 
 
 
-Lbignum_mod_n256_short:
+Lbignum_mod_n256_short_{me}:
         mov x3, xzr
         mov x4, xzr
         mov x5, xzr
         mov x6, xzr
 
-        cbz x1, Lbignum_mod_n256_writeback
+        cbz x1, Lbignum_mod_n256_writeback_{me}
         ldr x3, [x2]
         subs x1, x1, #1
-        beq Lbignum_mod_n256_writeback
+        beq Lbignum_mod_n256_writeback_{me}
         ldr x4, [x2, #8]
         subs x1, x1, #1
-        beq Lbignum_mod_n256_writeback
+        beq Lbignum_mod_n256_writeback_{me}
         ldr x5, [x2, #16]
-        b Lbignum_mod_n256_writeback
+        b Lbignum_mod_n256_writeback_{me}

@@ -4,14 +4,8 @@
 // Adapted for rscrypto from s2n-bignum:
 // - edwards25519_scalarmulbase_alt.S
 //
-// The public symbol is renamed to the rscrypto namespace and embedded with Rust global_asm!.
+// The routine is the body of a Rust naked function, which names, aligns, and places its entry.
 
-
- .globl rscrypto_edwards25519_scalarmulbase_alt
-        .type rscrypto_edwards25519_scalarmulbase_alt, %function
-        .hidden rscrypto_edwards25519_scalarmulbase_alt
-        .text
-rscrypto_edwards25519_scalarmulbase_alt:
         .cfi_startproc
         .byte 0xf3,0x0f,0x1e,0xfa
         pushq %rbx ; .cfi_adjust_cfa_offset 8 ; .cfi_rel_offset %rbx, 0
@@ -58,8 +52,8 @@ rscrypto_edwards25519_scalarmulbase_alt:
         movq %r10, 0 +16(%rsp)
         btr $59, %r11
         movq %r11, 0 +24(%rsp)
-        leaq Lrscrypto_edwards25519_scalarmulbase_alt_0g(%rip), %r10
-        leaq Lrscrypto_edwards25519_scalarmulbase_alt_251g(%rip), %r11
+        leaq Lrscrypto_edwards25519_scalarmulbase_alt_0g_{me}(%rip), %r10
+        leaq Lrscrypto_edwards25519_scalarmulbase_alt_251g_{me}(%rip), %r11
         movq (%r10), %rax
         movq (%r11), %rcx
         cmovcq %rcx, %rax
@@ -115,10 +109,10 @@ rscrypto_edwards25519_scalarmulbase_alt:
         cmovcq %rcx, %rax
         movq %rax, (10*32)+120(%rsp)
         movq $0, 14*32 +8(%rsp)
-        leaq Lrscrypto_edwards25519_scalarmulbase_alt_gtable(%rip), %rax
+        leaq Lrscrypto_edwards25519_scalarmulbase_alt_gtable_{me}(%rip), %rax
         movq %rax, 15*32(%rsp)
         movq $0, 14*32 +16(%rsp)
-Lrscrypto_edwards25519_scalarmulbase_alt_scalarloop:
+Lrscrypto_edwards25519_scalarmulbase_alt_scalarloop_{me}:
         movq 14*32 +8(%rsp), %rax
         movq %rax, %rcx
         shrq $6, %rax
@@ -416,7 +410,7 @@ Lrscrypto_edwards25519_scalarmulbase_alt_scalarloop:
         movq (9*32)(%rsp), %rax ; mulq (5*32)(%rsp); movq %rax, %r8 ; movq %rdx, %r9 ; xorq %r10, %r10 ; xorq %r11, %r11 ; movq (9*32)(%rsp), %rax ; mulq 0x8+(5*32)(%rsp); addq %rax, %r9 ; adcq %rdx, %r10 ; movq 0x8+(9*32)(%rsp), %rax ; mulq (5*32)(%rsp); addq %rax, %r9 ; adcq %rdx, %r10 ; adcq $0x0, %r11 ; xorq %r12, %r12 ; movq (9*32)(%rsp), %rax ; mulq 0x10+(5*32)(%rsp); addq %rax, %r10 ; adcq %rdx, %r11 ; adcq %r12, %r12 ; movq 0x8+(9*32)(%rsp), %rax ; mulq 0x8+(5*32)(%rsp); addq %rax, %r10 ; adcq %rdx, %r11 ; adcq $0x0, %r12 ; movq 0x10+(9*32)(%rsp), %rax ; mulq (5*32)(%rsp); addq %rax, %r10 ; adcq %rdx, %r11 ; adcq $0x0, %r12 ; xorq %r13, %r13 ; movq (9*32)(%rsp), %rax ; mulq 0x18+(5*32)(%rsp); addq %rax, %r11 ; adcq %rdx, %r12 ; adcq %r13, %r13 ; movq 0x8+(9*32)(%rsp), %rax ; mulq 0x10+(5*32)(%rsp); addq %rax, %r11 ; adcq %rdx, %r12 ; adcq $0x0, %r13 ; movq 0x10+(9*32)(%rsp), %rax ; mulq 0x8+(5*32)(%rsp); addq %rax, %r11 ; adcq %rdx, %r12 ; adcq $0x0, %r13 ; movq 0x18+(9*32)(%rsp), %rax ; mulq (5*32)(%rsp); addq %rax, %r11 ; adcq %rdx, %r12 ; adcq $0x0, %r13 ; xorq %r14, %r14 ; movq 0x8+(9*32)(%rsp), %rax ; mulq 0x18+(5*32)(%rsp); addq %rax, %r12 ; adcq %rdx, %r13 ; adcq %r14, %r14 ; movq 0x10+(9*32)(%rsp), %rax ; mulq 0x10+(5*32)(%rsp); addq %rax, %r12 ; adcq %rdx, %r13 ; adcq $0x0, %r14 ; movq 0x18+(9*32)(%rsp), %rax ; mulq 0x8+(5*32)(%rsp); addq %rax, %r12 ; adcq %rdx, %r13 ; adcq $0x0, %r14 ; xorq %r15, %r15 ; movq 0x10+(9*32)(%rsp), %rax ; mulq 0x18+(5*32)(%rsp); addq %rax, %r13 ; adcq %rdx, %r14 ; adcq %r15, %r15 ; movq 0x18+(9*32)(%rsp), %rax ; mulq 0x10+(5*32)(%rsp); addq %rax, %r13 ; adcq %rdx, %r14 ; adcq $0x0, %r15 ; movq 0x18+(9*32)(%rsp), %rax ; mulq 0x18+(5*32)(%rsp); addq %rax, %r14 ; adcq %rdx, %r15 ; movl $0x26, %ebx ; movq %r12, %rax ; mulq %rbx; addq %rax, %r8 ; adcq %rdx, %r9 ; sbbq %rcx, %rcx ; movq %r13, %rax ; mulq %rbx; subq %rcx, %rdx ; addq %rax, %r9 ; adcq %rdx, %r10 ; sbbq %rcx, %rcx ; movq %r14, %rax ; mulq %rbx; subq %rcx, %rdx ; addq %rax, %r10 ; adcq %rdx, %r11 ; sbbq %rcx, %rcx ; movq %r15, %rax ; mulq %rbx; subq %rcx, %rdx ; xorq %rcx, %rcx ; addq %rax, %r11 ; movq %rdx, %r12 ; adcq %rcx, %r12 ; shldq $0x1, %r11, %r12 ; btr $0x3f, %r11 ; movl $0x13, %edx ; imulq %r12, %rdx ; addq %rdx, %r8 ; adcq %rcx, %r9 ; adcq %rcx, %r10 ; adcq %rcx, %r11 ; movq %r8, (13*32)(%rsp) ; movq %r9, 0x8+(13*32)(%rsp) ; movq %r10, 0x10+(13*32)(%rsp) ; movq %r11, 0x18+(13*32)(%rsp)
         addq $4, 14*32 +8(%rsp)
         cmpq $252, 14*32 +8(%rsp)
-        jc Lrscrypto_edwards25519_scalarmulbase_alt_scalarloop
+        jc Lrscrypto_edwards25519_scalarmulbase_alt_scalarloop_{me}
         movq (10*32)(%rsp), %r8
         movq (10*32)+8(%rsp), %r9
         movq (10*32)+16(%rsp), %r10
@@ -489,8 +483,8 @@ Lrscrypto_edwards25519_scalarmulbase_alt_scalarloop:
         movq %rax, 0x78(%rsp)
         movq $0xa, 0x90(%rsp)
         movq $0x1, 0x98(%rsp)
-        jmp Lrscrypto_edwards25519_scalarmulbase_alt_midloop
-Lrscrypto_edwards25519_scalarmulbase_alt_inverseloop:
+        jmp Lrscrypto_edwards25519_scalarmulbase_alt_midloop_{me}
+Lrscrypto_edwards25519_scalarmulbase_alt_inverseloop_{me}:
         movq %r8, %r9
         sarq $0x3f, %r9
         xorq %r9, %r8
@@ -781,7 +775,7 @@ Lrscrypto_edwards25519_scalarmulbase_alt_inverseloop:
         shlq $0x3f, %rax
         addq %rax, %rsi
         movq %rsi, 0x78(%rsp)
-Lrscrypto_edwards25519_scalarmulbase_alt_midloop:
+Lrscrypto_edwards25519_scalarmulbase_alt_midloop_{me}:
         movq 0x98(%rsp), %rsi
         movq (%rsp), %rdx
         movq 0x20(%rsp), %rcx
@@ -1682,7 +1676,7 @@ Lrscrypto_edwards25519_scalarmulbase_alt_midloop:
         leaq (%rax,%rdx), %r12
         movq %rsi, 0x98(%rsp)
         decq 0x90(%rsp)
-        jne Lrscrypto_edwards25519_scalarmulbase_alt_inverseloop
+        jne Lrscrypto_edwards25519_scalarmulbase_alt_inverseloop_{me}
         movq (%rsp), %rax
         movq 0x20(%rsp), %rcx
         imulq %r8, %rax
@@ -1797,11 +1791,10 @@ Lrscrypto_edwards25519_scalarmulbase_alt_midloop:
         popq %rbp ; .cfi_adjust_cfa_offset -8 ; .cfi_restore %rbp
         popq %rbx ; .cfi_adjust_cfa_offset -8 ; .cfi_restore %rbx
         retq ; .cfi_endproc
-.size rscrypto_edwards25519_scalarmulbase_alt, .-rscrypto_edwards25519_scalarmulbase_alt
-        .section .rodata.rscrypto_edwards25519_scalarmulbase_alt, "a", %progbits
+        .pushsection .rodata.rscrypto_edwards25519_scalarmulbase_alt, "a", %progbits
 // The tables are read-only data: in .text, a disassembler would read them as instructions.
         .p2align 3
-Lrscrypto_edwards25519_scalarmulbase_alt_0g:
+Lrscrypto_edwards25519_scalarmulbase_alt_0g_{me}:
         .quad 0x0000000000000000
         .quad 0x0000000000000000
         .quad 0x0000000000000000
@@ -1814,7 +1807,7 @@ Lrscrypto_edwards25519_scalarmulbase_alt_0g:
         .quad 0x0000000000000000
         .quad 0x0000000000000000
         .quad 0x0000000000000000
-Lrscrypto_edwards25519_scalarmulbase_alt_251g:
+Lrscrypto_edwards25519_scalarmulbase_alt_251g_{me}:
         .quad 0x525f946d7c7220e7
         .quad 0x4636b0b2f1e35444
         .quad 0x796e9d70e892ae0f
@@ -1827,6 +1820,6 @@ Lrscrypto_edwards25519_scalarmulbase_alt_251g:
         .quad 0x4d1f08c073b9860e
         .quad 0x07716e8b2d00af9d
         .quad 0x70d685f68f859714
-Lrscrypto_edwards25519_scalarmulbase_alt_gtable:
+Lrscrypto_edwards25519_scalarmulbase_alt_gtable_{me}:
         rscrypto_ed25519_base_table
-.section .note.GNU-stack, "", %progbits
+.popsection

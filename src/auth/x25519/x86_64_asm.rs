@@ -5,29 +5,73 @@
 //! module owns the ABI boundary and keeps the public rscrypto API semantics in
 //! `x25519.rs`.
 
-use core::arch::global_asm;
+use core::arch::naked_asm;
 
 use super::POINT_LENGTH;
 use crate::platform::{self, caps::x86};
 
-/// `1` when the System V body assembles as ELF; `0` drops its ELF-only
-/// `.type`, `.size`, `.hidden`, and `.note.GNU-stack` directives from the
-/// Windows COFF object.
+/// `1` when the System V base-point bodies assemble as ELF; `0` places their tables in the
+/// Windows COFF `.rdata` section.
 const ELF: u8 = cfg!(not(target_os = "windows")) as u8;
 
-global_asm!(
-  include_str!("asm/rscrypto_x25519_base_table.inc"),
-  include_str!("asm/rscrypto_x25519_x86_64_sysv.s"),
-  ".purgem rscrypto_x25519_base_table",
-  elf = const ELF,
-  options(att_syntax)
-);
+/// # Safety
+///
+/// `out`, `scalar`, and `point` must each be valid for 32 bytes.
+/// The CPU must support BMI2 and ADX.
+/// `out` must not overlap an input.
+#[unsafe(naked)]
+unsafe extern "sysv64" fn rscrypto_curve25519_x25519_byte(out: *mut u8, scalar: *const u8, point: *const u8) {
+  naked_asm!(
+    include_str!("asm/rscrypto_x25519_byte_x86_64_sysv.s"),
+    me = sym rscrypto_curve25519_x25519_byte,
+    options(att_syntax)
+  );
+}
 
-unsafe extern "sysv64" {
-  fn rscrypto_curve25519_x25519_byte(out: *mut u8, scalar: *const u8, point: *const u8);
-  fn rscrypto_curve25519_x25519_byte_alt(out: *mut u8, scalar: *const u8, point: *const u8);
-  fn rscrypto_curve25519_x25519base_byte(out: *mut u8, scalar: *const u8);
-  fn rscrypto_curve25519_x25519base_byte_alt(out: *mut u8, scalar: *const u8);
+/// # Safety
+///
+/// `out`, `scalar`, and `point` must each be valid for 32 bytes.
+/// `out` must not overlap an input.
+#[unsafe(naked)]
+unsafe extern "sysv64" fn rscrypto_curve25519_x25519_byte_alt(out: *mut u8, scalar: *const u8, point: *const u8) {
+  naked_asm!(
+    include_str!("asm/rscrypto_x25519_byte_alt_x86_64_sysv.s"),
+    me = sym rscrypto_curve25519_x25519_byte_alt,
+    options(att_syntax)
+  );
+}
+
+/// # Safety
+///
+/// `out` and `scalar` must each be valid for 32 bytes.
+/// The CPU must support BMI2 and ADX.
+/// `out` must not overlap an input.
+#[unsafe(naked)]
+unsafe extern "sysv64" fn rscrypto_curve25519_x25519base_byte(out: *mut u8, scalar: *const u8) {
+  naked_asm!(
+    include_str!("asm/rscrypto_x25519_base_table.inc"),
+    include_str!("asm/rscrypto_x25519base_byte_x86_64_sysv.s"),
+    ".purgem rscrypto_x25519_base_table",
+    me = sym rscrypto_curve25519_x25519base_byte,
+    elf = const ELF,
+    options(att_syntax)
+  );
+}
+
+/// # Safety
+///
+/// `out` and `scalar` must each be valid for 32 bytes.
+/// `out` must not overlap an input.
+#[unsafe(naked)]
+unsafe extern "sysv64" fn rscrypto_curve25519_x25519base_byte_alt(out: *mut u8, scalar: *const u8) {
+  naked_asm!(
+    include_str!("asm/rscrypto_x25519_base_table.inc"),
+    include_str!("asm/rscrypto_x25519base_byte_alt_x86_64_sysv.s"),
+    ".purgem rscrypto_x25519_base_table",
+    me = sym rscrypto_curve25519_x25519base_byte_alt,
+    elf = const ELF,
+    options(att_syntax)
+  );
 }
 
 #[inline]

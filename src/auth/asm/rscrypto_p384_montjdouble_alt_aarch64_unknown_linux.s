@@ -4,14 +4,8 @@
 // Adapted for rscrypto from s2n-bignum:
 // - p384/p384_montjdouble_alt.S
 //
-// The public symbol is renamed to the rscrypto namespace and embedded with Rust global_asm!.
+// The routine is the body of a Rust naked function, which names, aligns, and places its entry.
 
-        .globl rscrypto_p384_montjdouble_alt
-
-        .hidden rscrypto_p384_montjdouble_alt
-        .text
-        .balign 4
-rscrypto_p384_montjdouble_alt:
         .cfi_startproc
 
 

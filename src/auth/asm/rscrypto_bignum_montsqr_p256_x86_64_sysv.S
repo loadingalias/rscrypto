@@ -4,15 +4,8 @@
 // Adapted for rscrypto from s2n-bignum:
 // - x86_att/p256/bignum_montsqr_p256.S
 //
-// Public symbol is renamed and embedded with Rust global_asm!.
+// The routine is the body of a Rust naked function, which names, aligns, and places its entry.
 
- .globl rscrypto_bignum_montsqr_p256
-        .if {elf}
-        .type rscrypto_bignum_montsqr_p256, %function
-        .hidden rscrypto_bignum_montsqr_p256
-        .endif
-        .text
-rscrypto_bignum_montsqr_p256:
         .cfi_startproc
         .byte 0xf3,0x0f,0x1e,0xfa
         pushq %rbx ; .cfi_adjust_cfa_offset 8 ; .cfi_rel_offset %rbx, 0
@@ -106,6 +99,3 @@ rscrypto_bignum_montsqr_p256:
         popq %rbp ; .cfi_adjust_cfa_offset -8 ; .cfi_restore %rbp
         popq %rbx ; .cfi_adjust_cfa_offset -8 ; .cfi_restore %rbx
         retq ; .cfi_endproc
-.if {elf}
-.size rscrypto_bignum_montsqr_p256, .-rscrypto_bignum_montsqr_p256
-.endif

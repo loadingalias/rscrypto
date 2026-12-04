@@ -1,11 +1,10 @@
 //! Linux and Apple AArch64 Ed25519 assembly backend.
 //!
 //! The embedded routines are adapted from the s2n-bignum AArch64 Ed25519
-//! decode, fixed-base multiplication, and double-scalar multiplication
-//! backends. This module owns the ABI boundary; `ed25519.rs` owns
+//! fixed-base multiplication and double-scalar multiplication backends. This module owns the ABI boundary; `ed25519.rs` owns
 //! public-key/signature validation semantics.
 
-use core::arch::global_asm;
+use core::arch::naked_asm;
 
 use super::{
   constants::{PUBLIC_KEY_LENGTH, SECRET_KEY_LENGTH},
@@ -16,30 +15,49 @@ use super::{
 const AFFINE_POINT_LIMBS: usize = 8;
 const FIELD_LIMBS: usize = 4;
 
-#[cfg(target_os = "macos")]
-global_asm!(include_str!("asm/rscrypto_ed25519_aarch64_apple_darwin.s"));
-#[cfg(target_os = "linux")]
-global_asm!(include_str!("asm/rscrypto_ed25519_aarch64_unknown_linux.s"));
-#[cfg(target_os = "macos")]
-global_asm!(
-  include_str!("asm/rscrypto_ed25519_base_table.inc"),
-  include_str!("asm/rscrypto_ed25519_scalarmulbase_aarch64_apple_darwin.s"),
-  ".purgem rscrypto_ed25519_base_table"
-);
-#[cfg(target_os = "linux")]
-global_asm!(
-  include_str!("asm/rscrypto_ed25519_base_table.inc"),
-  include_str!("asm/rscrypto_ed25519_scalarmulbase_aarch64_unknown_linux.s"),
-  ".purgem rscrypto_ed25519_base_table"
-);
+/// # Safety
+///
+/// `out` must be valid for writes of 8 `u64` words, and `scalar` for reads of 4.
+/// `out` must not overlap an input.
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_edwards25519_scalarmulbase_alt(out: *mut u64, scalar: *const u64) {
+  #[cfg(target_os = "macos")]
+  naked_asm!(
+    include_str!("asm/rscrypto_ed25519_base_table.inc"),
+    include_str!("asm/rscrypto_ed25519_scalarmulbase_aarch64_apple_darwin.s"),
+    ".purgem rscrypto_ed25519_base_table",
+    me = sym rscrypto_edwards25519_scalarmulbase_alt
+  );
+  #[cfg(target_os = "linux")]
+  naked_asm!(
+    include_str!("asm/rscrypto_ed25519_base_table.inc"),
+    include_str!("asm/rscrypto_ed25519_scalarmulbase_aarch64_unknown_linux.s"),
+    ".purgem rscrypto_ed25519_base_table",
+    me = sym rscrypto_edwards25519_scalarmulbase_alt
+  );
+}
 
-unsafe extern "C" {
-  fn rscrypto_edwards25519_scalarmulbase_alt(out: *mut u64, scalar: *const u64);
-  fn rscrypto_edwards25519_scalarmuldouble_alt(
-    out: *mut u64,
-    scalar: *const u64,
-    point: *const u64,
-    basepoint_scalar: *const u64,
+/// # Safety
+///
+/// `out` must be valid for writes of 8 `u64` words, and `point` for reads of 8.
+/// `scalar` and `basepoint_scalar` must each be valid for reads of 4 `u64` words.
+/// `out` must not overlap an input.
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_edwards25519_scalarmuldouble_alt(
+  out: *mut u64,
+  scalar: *const u64,
+  point: *const u64,
+  basepoint_scalar: *const u64,
+) {
+  #[cfg(target_os = "macos")]
+  naked_asm!(
+    include_str!("asm/rscrypto_ed25519_aarch64_apple_darwin.s"),
+    me = sym rscrypto_edwards25519_scalarmuldouble_alt
+  );
+  #[cfg(target_os = "linux")]
+  naked_asm!(
+    include_str!("asm/rscrypto_ed25519_aarch64_unknown_linux.s"),
+    me = sym rscrypto_edwards25519_scalarmuldouble_alt
   );
 }
 

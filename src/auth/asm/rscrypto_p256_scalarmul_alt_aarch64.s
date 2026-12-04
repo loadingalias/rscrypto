@@ -5,30 +5,16 @@
 // - p256/p256_scalarmul_alt.S
 // - deterministic secret-frame and volatile-register cleanup
 //
-// The public symbol is renamed to the rscrypto namespace and embedded with Rust global_asm!.
+// The routine is the body of a Rust naked function, which names, aligns, and places its entry.
+
 
 .if {macho}
-        .globl _rscrypto_p256_scalarmul_alt
-
-        .private_extern _rscrypto_p256_scalarmul_alt
-.else // macho
-        .globl rscrypto_p256_scalarmul_alt
-
-        .hidden rscrypto_p256_scalarmul_alt
-.endif // macho
-
-
-        .text
-        .balign 4
-.if {macho}
-_rscrypto_p256_scalarmul_alt:
         .cfi_startproc
 
         stp x19, x20, [sp, #-16]! %% .cfi_adjust_cfa_offset 16 %% .cfi_rel_offset x19, 0 %% .cfi_rel_offset x20, 8
         stp x21, x30, [sp, #-16]! %% .cfi_adjust_cfa_offset 16 %% .cfi_rel_offset x21, 0 %% .cfi_rel_offset x30, 8
         sub sp, sp, #(31*32 +0) %% .cfi_adjust_cfa_offset 31*32
 .else // macho
-rscrypto_p256_scalarmul_alt:
         .cfi_startproc
 
         stp x19, x20, [sp, #-16]!
@@ -117,11 +103,11 @@ rscrypto_p256_scalarmul_alt:
 
         add x0, sp, #(7*32)
         mov x1, x21
-        bl Lp256_scalarmul_alt_local_tomont_p256
+        bl Lp256_scalarmul_alt_local_tomont_p256_{me}
 
         add x1, x21, #32
         add x0, sp, #(7*32)+32
-        bl Lp256_scalarmul_alt_local_tomont_p256
+        bl Lp256_scalarmul_alt_local_tomont_p256_{me}
 
         mov x0, #0x0000000000000001
         mov x1, #0xffffffff00000000
@@ -156,34 +142,34 @@ rscrypto_p256_scalarmul_alt:
 
         add x0, sp, #(7*32)+96*1
         add x1, sp, #(7*32)
-        bl Lp256_scalarmul_alt_local_p256_montjdouble
+        bl Lp256_scalarmul_alt_local_p256_montjdouble_{me}
 
         add x0, sp, #(7*32)+96*2
         add x1, sp, #(7*32)+96*1
         add x2, sp, #(7*32)
-        bl Lp256_scalarmul_alt_local_p256_montjmixadd
+        bl Lp256_scalarmul_alt_local_p256_montjmixadd_{me}
 
         add x0, sp, #(7*32)+96*3
         add x1, sp, #(7*32)+96*1
-        bl Lp256_scalarmul_alt_local_p256_montjdouble
+        bl Lp256_scalarmul_alt_local_p256_montjdouble_{me}
 
         add x0, sp, #(7*32)+96*4
         add x1, sp, #(7*32)+96*3
         add x2, sp, #(7*32)
-        bl Lp256_scalarmul_alt_local_p256_montjmixadd
+        bl Lp256_scalarmul_alt_local_p256_montjmixadd_{me}
 
         add x0, sp, #(7*32)+96*5
         add x1, sp, #(7*32)+96*2
-        bl Lp256_scalarmul_alt_local_p256_montjdouble
+        bl Lp256_scalarmul_alt_local_p256_montjdouble_{me}
 
         add x0, sp, #(7*32)+96*6
         add x1, sp, #(7*32)+96*5
         add x2, sp, #(7*32)
-        bl Lp256_scalarmul_alt_local_p256_montjmixadd
+        bl Lp256_scalarmul_alt_local_p256_montjmixadd_{me}
 
         add x0, sp, #(7*32)+96*7
         add x1, sp, #(7*32)+96*3
-        bl Lp256_scalarmul_alt_local_p256_montjdouble
+        bl Lp256_scalarmul_alt_local_p256_montjdouble_{me}
 
 
 
@@ -204,9 +190,9 @@ rscrypto_p256_scalarmul_alt:
         mov x11, xzr
         add x15, sp, #(7*32)
 
-        .set i, 1
+        .set i_{me}, 1
 .rep 8
-        cmp x14, #i
+        cmp x14, #i_{me}
         ldp x12, x13, [x15]
         csel x0, x12, x0, eq
         csel x1, x13, x1, eq
@@ -226,7 +212,7 @@ rscrypto_p256_scalarmul_alt:
         csel x10, x12, x10, eq
         csel x11, x13, x11, eq
         add x15, x15, #96
-        .set i, (i+1)
+        .set i_{me}, (i_{me}+1)
 .endr
         stp x0, x1, [sp, #(1*32)]
         stp x2, x3, [sp, #(1*32)+16]
@@ -239,24 +225,24 @@ rscrypto_p256_scalarmul_alt:
 
 
 
-Lp256_scalarmul_alt_loop:
+Lp256_scalarmul_alt_loop_{me}:
         sub x20, x20, #4
 
         add x0, sp, #(1*32)
         add x1, sp, #(1*32)
-        bl Lp256_scalarmul_alt_local_p256_montjdouble
+        bl Lp256_scalarmul_alt_local_p256_montjdouble_{me}
 
         add x0, sp, #(1*32)
         add x1, sp, #(1*32)
-        bl Lp256_scalarmul_alt_local_p256_montjdouble
+        bl Lp256_scalarmul_alt_local_p256_montjdouble_{me}
 
         add x0, sp, #(1*32)
         add x1, sp, #(1*32)
-        bl Lp256_scalarmul_alt_local_p256_montjdouble
+        bl Lp256_scalarmul_alt_local_p256_montjdouble_{me}
 
         add x0, sp, #(1*32)
         add x1, sp, #(1*32)
-        bl Lp256_scalarmul_alt_local_p256_montjdouble
+        bl Lp256_scalarmul_alt_local_p256_montjdouble_{me}
 
         lsr x2, x20, #6
         ldr x14, [sp, x2, lsl #3]
@@ -282,9 +268,9 @@ Lp256_scalarmul_alt_loop:
         mov x10, xzr
         mov x11, xzr
         add x15, sp, #(7*32)
-        .set i, 1
+        .set i_{me}, 1
 .rep 8
-        cmp x14, #i
+        cmp x14, #i_{me}
         ldp x12, x13, [x15]
         csel x0, x12, x0, eq
         csel x1, x13, x1, eq
@@ -304,7 +290,7 @@ Lp256_scalarmul_alt_loop:
         csel x10, x12, x10, eq
         csel x11, x13, x11, eq
         add x15, x15, #96
-        .set i, (i+1)
+        .set i_{me}, (i_{me}+1)
 .endr
 
 
@@ -334,9 +320,9 @@ Lp256_scalarmul_alt_loop:
         add x0, sp, #(1*32)
         add x1, sp, #(1*32)
         add x2, sp, #(4*32)
-        bl Lp256_scalarmul_alt_local_p256_montjadd
+        bl Lp256_scalarmul_alt_local_p256_montjadd_{me}
 
-        cbnz x20, Lp256_scalarmul_alt_loop
+        cbnz x20, Lp256_scalarmul_alt_loop_{me}
 
 
 
@@ -344,52 +330,52 @@ Lp256_scalarmul_alt_loop:
 
         add x0, sp, #(7*32)
         add x1, sp, #(1*32)+64
-        bl Lp256_scalarmul_alt_local_montsqr_p256
+        bl Lp256_scalarmul_alt_local_montsqr_p256_{me}
 
         add x0, sp, #(8*32)
         add x2, sp, #(7*32)
         add x1, sp, #(1*32)+64
-        bl Lp256_scalarmul_alt_local_montmul_p256
+        bl Lp256_scalarmul_alt_local_montmul_p256_{me}
 
         add x0, sp, #(7*32)
         add x1, sp, #(8*32)
-        bl Lp256_scalarmul_alt_local_demont_p256
+        bl Lp256_scalarmul_alt_local_demont_p256_{me}
 
         add x0, sp, #(8*32)
         add x1, sp, #(7*32)
-        bl Lp256_scalarmul_alt_local_inv_p256
+        bl Lp256_scalarmul_alt_local_inv_p256_{me}
 
         add x0, sp, #(7*32)
         add x2, sp, #(8*32)
         add x1, sp, #(1*32)+64
-        bl Lp256_scalarmul_alt_local_montmul_p256
+        bl Lp256_scalarmul_alt_local_montmul_p256_{me}
 
 
 
         add x1, sp, #(1*32)
         add x2, sp, #(7*32)
         mov x0, x19
-        bl Lp256_scalarmul_alt_local_montmul_p256
+        bl Lp256_scalarmul_alt_local_montmul_p256_{me}
 
         add x0, x19, #32
         add x1, sp, #(1*32)+32
         add x2, sp, #(8*32)
-        bl Lp256_scalarmul_alt_local_montmul_p256
+        bl Lp256_scalarmul_alt_local_montmul_p256_{me}
 
 
 
         mov x16, sp
         mov x17, #62
 .if {macho}
-Lrscrypto_p256_scalarmul_alt_clear_frame:
+Lrscrypto_p256_scalarmul_alt_clear_frame_{me}:
         stp xzr, xzr, [x16], #16
         subs x17, x17, #1
-        b.ne Lrscrypto_p256_scalarmul_alt_clear_frame
+        b.ne Lrscrypto_p256_scalarmul_alt_clear_frame_{me}
 .else // macho
-.Lrscrypto_p256_scalarmul_alt_clear_frame:
+.Lrscrypto_p256_scalarmul_alt_clear_frame_{me}:
         stp xzr, xzr, [x16], #16
         subs x17, x17, #1
-        b.ne .Lrscrypto_p256_scalarmul_alt_clear_frame
+        b.ne .Lrscrypto_p256_scalarmul_alt_clear_frame_{me}
 .endif // macho
         mov x0, xzr
         mov x1, xzr
@@ -443,7 +429,7 @@ Lrscrypto_p256_scalarmul_alt_clear_frame:
 
 
 
-Lp256_scalarmul_alt_local_demont_p256:
+Lp256_scalarmul_alt_local_demont_p256_{me}:
         .cfi_startproc
         ldp x2, x3, [x1]
         ldp x4, x5, [x1, #16]
@@ -492,7 +478,7 @@ Lp256_scalarmul_alt_local_demont_p256:
 
 
 
-Lp256_scalarmul_alt_local_inv_p256:
+Lp256_scalarmul_alt_local_inv_p256_{me}:
         .cfi_startproc
 .if {macho}
         stp x19, x20, [sp, #-16]! %% .cfi_adjust_cfa_offset 16 %% .cfi_rel_offset x19, 0 %% .cfi_rel_offset x20, 8
@@ -542,8 +528,8 @@ Lp256_scalarmul_alt_local_inv_p256:
         stp xzr, xzr, [sp, #144]
         mov x21, #0xa
         mov x22, #0x1
-        b Lp256_scalarmul_alt_inv_midloop
-Lp256_scalarmul_alt_inv_loop:
+        b Lp256_scalarmul_alt_inv_midloop_{me}
+Lp256_scalarmul_alt_inv_loop_{me}:
         cmp x10, xzr
         csetm x14, mi
         cneg x10, x10, mi
@@ -848,7 +834,7 @@ Lp256_scalarmul_alt_inv_loop:
         sbc x5, x5, x10
         stp x1, x3, [sp, #128]
         stp x2, x5, [sp, #144]
-Lp256_scalarmul_alt_inv_midloop:
+Lp256_scalarmul_alt_inv_midloop_{me}:
         mov x1, x22
         ldr x2, [sp]
         ldr x3, [sp, #48]
@@ -1459,7 +1445,7 @@ Lp256_scalarmul_alt_inv_midloop:
         msub x13, x15, x17, x5
         mov x22, x1
         subs x21, x21, #0x1
-        b.ne Lp256_scalarmul_alt_inv_loop
+        b.ne Lp256_scalarmul_alt_inv_loop_{me}
         ldr x0, [sp]
         ldr x1, [sp, #48]
         mul x0, x0, x10
@@ -1584,10 +1570,10 @@ Lp256_scalarmul_alt_inv_midloop:
         mov x16, sp
         mov x17, #10
 .if {macho}
-Lrscrypto_p256_scalarmul_alt_clear_inverse_frame:
+Lrscrypto_p256_scalarmul_alt_clear_inverse_frame_{me}:
         stp xzr, xzr, [x16], #16
         subs x17, x17, #1
-        b.ne Lrscrypto_p256_scalarmul_alt_clear_inverse_frame
+        b.ne Lrscrypto_p256_scalarmul_alt_clear_inverse_frame_{me}
         add sp, sp, #(160 +0) %% .cfi_adjust_cfa_offset -160
         ldp x23, x24, [sp]
         stp xzr, xzr, [sp]
@@ -1600,10 +1586,10 @@ Lrscrypto_p256_scalarmul_alt_clear_inverse_frame:
         add sp, sp, #16 %% .cfi_adjust_cfa_offset -16 %% .cfi_restore x19 %% .cfi_restore x20
         ret %% .cfi_endproc
 .else // macho
-.Lrscrypto_p256_scalarmul_alt_clear_inverse_frame:
+.Lrscrypto_p256_scalarmul_alt_clear_inverse_frame_{me}:
         stp xzr, xzr, [x16], #16
         subs x17, x17, #1
-        b.ne .Lrscrypto_p256_scalarmul_alt_clear_inverse_frame
+        b.ne .Lrscrypto_p256_scalarmul_alt_clear_inverse_frame_{me}
         add sp, sp, #(160 +0)
         .cfi_adjust_cfa_offset -160
         ldp x23, x24, [sp]
@@ -1632,7 +1618,7 @@ Lrscrypto_p256_scalarmul_alt_clear_inverse_frame:
 
 
 
-Lp256_scalarmul_alt_local_montmul_p256:
+Lp256_scalarmul_alt_local_montmul_p256_{me}:
         .cfi_startproc
         ldp x3, x4, [x1]
         ldp x7, x8, [x2]
@@ -1758,7 +1744,7 @@ Lp256_scalarmul_alt_local_montmul_p256:
 
 
 
-Lp256_scalarmul_alt_local_montsqr_p256:
+Lp256_scalarmul_alt_local_montsqr_p256_{me}:
         .cfi_startproc
         ldp x2, x3, [x1]
         mul x9, x2, x3
@@ -1862,7 +1848,7 @@ Lp256_scalarmul_alt_local_montsqr_p256:
 
 
 
-Lp256_scalarmul_alt_local_tomont_p256:
+Lp256_scalarmul_alt_local_tomont_p256_{me}:
         .cfi_startproc
         ldp x2, x3, [x1]
         ldp x4, x5, [x1, #16]
@@ -1998,7 +1984,7 @@ Lp256_scalarmul_alt_local_tomont_p256:
 
 
 
-Lp256_scalarmul_alt_local_p256_montjadd:
+Lp256_scalarmul_alt_local_p256_montjadd_{me}:
         .cfi_startproc
 .if {macho}
         sub sp, sp, #(224 +0) %% .cfi_adjust_cfa_offset 224
@@ -3934,17 +3920,17 @@ Lp256_scalarmul_alt_local_p256_montjadd:
         mov x16, sp
         mov x17, #14
 .if {macho}
-Lrscrypto_p256_scalarmul_alt_clear_add_frame:
+Lrscrypto_p256_scalarmul_alt_clear_add_frame_{me}:
         stp xzr, xzr, [x16], #16
         subs x17, x17, #1
-        b.ne Lrscrypto_p256_scalarmul_alt_clear_add_frame
+        b.ne Lrscrypto_p256_scalarmul_alt_clear_add_frame_{me}
         add sp, sp, #(224 +0) %% .cfi_adjust_cfa_offset -224
         ret %% .cfi_endproc
 .else // macho
-.Lrscrypto_p256_scalarmul_alt_clear_add_frame:
+.Lrscrypto_p256_scalarmul_alt_clear_add_frame_{me}:
         stp xzr, xzr, [x16], #16
         subs x17, x17, #1
-        b.ne .Lrscrypto_p256_scalarmul_alt_clear_add_frame
+        b.ne .Lrscrypto_p256_scalarmul_alt_clear_add_frame_{me}
         add sp, sp, #(224 +0)
         .cfi_adjust_cfa_offset -224
         ret
@@ -3955,7 +3941,7 @@ Lrscrypto_p256_scalarmul_alt_clear_add_frame:
 
 
 
-Lp256_scalarmul_alt_local_p256_montjdouble:
+Lp256_scalarmul_alt_local_p256_montjdouble_{me}:
         .cfi_startproc
 .if {macho}
         sub sp, sp, #(192 +0) %% .cfi_adjust_cfa_offset 192
@@ -5002,17 +4988,17 @@ Lp256_scalarmul_alt_local_p256_montjdouble:
         mov x16, sp
         mov x17, #12
 .if {macho}
-Lrscrypto_p256_scalarmul_alt_clear_double_frame:
+Lrscrypto_p256_scalarmul_alt_clear_double_frame_{me}:
         stp xzr, xzr, [x16], #16
         subs x17, x17, #1
-        b.ne Lrscrypto_p256_scalarmul_alt_clear_double_frame
+        b.ne Lrscrypto_p256_scalarmul_alt_clear_double_frame_{me}
         add sp, sp, #(192 +0) %% .cfi_adjust_cfa_offset -192
         ret %% .cfi_endproc
 .else // macho
-.Lrscrypto_p256_scalarmul_alt_clear_double_frame:
+.Lrscrypto_p256_scalarmul_alt_clear_double_frame_{me}:
         stp xzr, xzr, [x16], #16
         subs x17, x17, #1
-        b.ne .Lrscrypto_p256_scalarmul_alt_clear_double_frame
+        b.ne .Lrscrypto_p256_scalarmul_alt_clear_double_frame_{me}
         add sp, sp, #(192 +0)
         .cfi_adjust_cfa_offset -192
         ret
@@ -5023,7 +5009,7 @@ Lrscrypto_p256_scalarmul_alt_clear_double_frame:
 
 
 
-Lp256_scalarmul_alt_local_p256_montjmixadd:
+Lp256_scalarmul_alt_local_p256_montjmixadd_{me}:
         .cfi_startproc
 .if {macho}
         sub sp, sp, #(192 +0) %% .cfi_adjust_cfa_offset 192
@@ -6393,17 +6379,17 @@ Lp256_scalarmul_alt_local_p256_montjmixadd:
         mov x16, sp
         mov x17, #12
 .if {macho}
-Lrscrypto_p256_scalarmul_alt_clear_mixadd_frame:
+Lrscrypto_p256_scalarmul_alt_clear_mixadd_frame_{me}:
         stp xzr, xzr, [x16], #16
         subs x17, x17, #1
-        b.ne Lrscrypto_p256_scalarmul_alt_clear_mixadd_frame
+        b.ne Lrscrypto_p256_scalarmul_alt_clear_mixadd_frame_{me}
         add sp, sp, #(192 +0) %% .cfi_adjust_cfa_offset -192
         ret %% .cfi_endproc
 .else // macho
-.Lrscrypto_p256_scalarmul_alt_clear_mixadd_frame:
+.Lrscrypto_p256_scalarmul_alt_clear_mixadd_frame_{me}:
         stp xzr, xzr, [x16], #16
         subs x17, x17, #1
-        b.ne .Lrscrypto_p256_scalarmul_alt_clear_mixadd_frame
+        b.ne .Lrscrypto_p256_scalarmul_alt_clear_mixadd_frame_{me}
         add sp, sp, #(192 +0)
         .cfi_adjust_cfa_offset -192
         ret

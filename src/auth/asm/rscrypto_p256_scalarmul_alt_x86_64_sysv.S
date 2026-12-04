@@ -5,16 +5,8 @@
 // - x86_att/p256/p256_scalarmul_alt.S
 // - deterministic secret-frame, saved-register-spill, and volatile-register cleanup
 //
-// The public symbol is renamed to the rscrypto namespace and embedded with Rust global_asm!.
+// The routine is the body of a Rust naked function, which names, aligns, and places its entry.
 
- .globl rscrypto_p256_scalarmul_alt
-        .if {elf}
-        .type rscrypto_p256_scalarmul_alt, %function
-        .hidden rscrypto_p256_scalarmul_alt
-        .endif
-        .text
-        .balign 4
-rscrypto_p256_scalarmul_alt:
         .cfi_startproc
         .byte 0xf3,0x0f,0x1e,0xfa
         pushq %r15 ; .cfi_adjust_cfa_offset 8 ; .cfi_rel_offset %r15, 0
@@ -64,10 +56,10 @@ rscrypto_p256_scalarmul_alt:
         movq %r11, (0*32)+24(%rsp)
         leaq (7*32)(%rsp), %rdi
         movq %rbx, %rsi
-        callq Lrscrypto_p256_scalarmul_alt_local_tomont_p256
+        callq Lrscrypto_p256_scalarmul_alt_local_tomont_p256_{me}
         leaq 32(%rbx), %rsi
         leaq (7*32)+32(%rsp), %rdi
-        callq Lrscrypto_p256_scalarmul_alt_local_tomont_p256
+        callq Lrscrypto_p256_scalarmul_alt_local_tomont_p256_{me}
         movl $1, %eax
         movq %rax, (7*32)+64(%rsp)
         movq $0xffffffff00000000, %rdx
@@ -100,28 +92,28 @@ rscrypto_p256_scalarmul_alt:
         movq %r11, (7*32)+56(%rsp)
         leaq (7*32)+96*1(%rsp), %rdi
         leaq (7*32)(%rsp), %rsi
-        callq Lrscrypto_p256_scalarmul_alt_local_p256_montjdouble
+        callq Lrscrypto_p256_scalarmul_alt_local_p256_montjdouble_{me}
         leaq (7*32)+96*2(%rsp), %rdi
         leaq (7*32)+96*1(%rsp), %rsi
         leaq (7*32)(%rsp), %rdx
-        callq Lrscrypto_p256_scalarmul_alt_local_p256_montjmixadd
+        callq Lrscrypto_p256_scalarmul_alt_local_p256_montjmixadd_{me}
         leaq (7*32)+96*3(%rsp), %rdi
         leaq (7*32)+96*1(%rsp), %rsi
-        callq Lrscrypto_p256_scalarmul_alt_local_p256_montjdouble
+        callq Lrscrypto_p256_scalarmul_alt_local_p256_montjdouble_{me}
         leaq (7*32)+96*4(%rsp), %rdi
         leaq (7*32)+96*3(%rsp), %rsi
         leaq (7*32)(%rsp), %rdx
-        callq Lrscrypto_p256_scalarmul_alt_local_p256_montjmixadd
+        callq Lrscrypto_p256_scalarmul_alt_local_p256_montjmixadd_{me}
         leaq (7*32)+96*5(%rsp), %rdi
         leaq (7*32)+96*2(%rsp), %rsi
-        callq Lrscrypto_p256_scalarmul_alt_local_p256_montjdouble
+        callq Lrscrypto_p256_scalarmul_alt_local_p256_montjdouble_{me}
         leaq (7*32)+96*6(%rsp), %rdi
         leaq (7*32)+96*5(%rsp), %rsi
         leaq (7*32)(%rsp), %rdx
-        callq Lrscrypto_p256_scalarmul_alt_local_p256_montjmixadd
+        callq Lrscrypto_p256_scalarmul_alt_local_p256_montjmixadd_{me}
         leaq (7*32)+96*7(%rsp), %rdi
         leaq (7*32)+96*3(%rsp), %rsi
-        callq Lrscrypto_p256_scalarmul_alt_local_p256_montjdouble
+        callq Lrscrypto_p256_scalarmul_alt_local_p256_montjdouble_{me}
         movq (0*32)+24(%rsp), %rdi
         shrq $60, %rdi
         xorl %eax, %eax
@@ -136,22 +128,22 @@ rscrypto_p256_scalarmul_alt:
         xorl %r13d, %r13d
         xorl %r14d, %r14d
         xorl %r15d, %r15d
-        .set I, 1
+        .set I_{me}, 1
 .rep 8
-        cmpq $I, %rdi
-        cmovzq (7*32)+96*(I-1)(%rsp), %rax
-        cmovzq (7*32)+96*(I-1)+8(%rsp), %rbx
-        cmovzq (7*32)+96*(I-1)+16(%rsp), %rcx
-        cmovzq (7*32)+96*(I-1)+24(%rsp), %rdx
-        cmovzq (7*32)+96*(I-1)+32(%rsp), %r8
-        cmovzq (7*32)+96*(I-1)+40(%rsp), %r9
-        cmovzq (7*32)+96*(I-1)+48(%rsp), %r10
-        cmovzq (7*32)+96*(I-1)+56(%rsp), %r11
-        cmovzq (7*32)+96*(I-1)+64(%rsp), %r12
-        cmovzq (7*32)+96*(I-1)+72(%rsp), %r13
-        cmovzq (7*32)+96*(I-1)+80(%rsp), %r14
-        cmovzq (7*32)+96*(I-1)+88(%rsp), %r15
-        .set I, (I+1)
+        cmpq $I_{me}, %rdi
+        cmovzq (7*32)+96*(I_{me}-1)(%rsp), %rax
+        cmovzq (7*32)+96*(I_{me}-1)+8(%rsp), %rbx
+        cmovzq (7*32)+96*(I_{me}-1)+16(%rsp), %rcx
+        cmovzq (7*32)+96*(I_{me}-1)+24(%rsp), %rdx
+        cmovzq (7*32)+96*(I_{me}-1)+32(%rsp), %r8
+        cmovzq (7*32)+96*(I_{me}-1)+40(%rsp), %r9
+        cmovzq (7*32)+96*(I_{me}-1)+48(%rsp), %r10
+        cmovzq (7*32)+96*(I_{me}-1)+56(%rsp), %r11
+        cmovzq (7*32)+96*(I_{me}-1)+64(%rsp), %r12
+        cmovzq (7*32)+96*(I_{me}-1)+72(%rsp), %r13
+        cmovzq (7*32)+96*(I_{me}-1)+80(%rsp), %r14
+        cmovzq (7*32)+96*(I_{me}-1)+88(%rsp), %r15
+        .set I_{me}, (I_{me}+1)
 .endr
         movq %rax, (1*32)(%rsp)
         movq %rbx, (1*32)+8(%rsp)
@@ -166,20 +158,20 @@ rscrypto_p256_scalarmul_alt:
         movq %r14, (1*32)+80(%rsp)
         movq %r15, (1*32)+88(%rsp)
         movl $252, %ebp
-Lrscrypto_p256_scalarmul_alt_loop:
+Lrscrypto_p256_scalarmul_alt_loop_{me}:
         subq $4, %rbp
         leaq (1*32)(%rsp), %rsi
         leaq (1*32)(%rsp), %rdi
-        callq Lrscrypto_p256_scalarmul_alt_local_p256_montjdouble
+        callq Lrscrypto_p256_scalarmul_alt_local_p256_montjdouble_{me}
         leaq (1*32)(%rsp), %rsi
         leaq (1*32)(%rsp), %rdi
-        callq Lrscrypto_p256_scalarmul_alt_local_p256_montjdouble
+        callq Lrscrypto_p256_scalarmul_alt_local_p256_montjdouble_{me}
         leaq (1*32)(%rsp), %rsi
         leaq (1*32)(%rsp), %rdi
-        callq Lrscrypto_p256_scalarmul_alt_local_p256_montjdouble
+        callq Lrscrypto_p256_scalarmul_alt_local_p256_montjdouble_{me}
         leaq (1*32)(%rsp), %rsi
         leaq (1*32)(%rsp), %rdi
-        callq Lrscrypto_p256_scalarmul_alt_local_p256_montjdouble
+        callq Lrscrypto_p256_scalarmul_alt_local_p256_montjdouble_{me}
         movq %rbp, %rax
         shrq $6, %rax
         movq (%rsp,%rax,8), %rdi
@@ -202,22 +194,22 @@ Lrscrypto_p256_scalarmul_alt_loop:
         xorl %r13d, %r13d
         xorl %r14d, %r14d
         xorl %r15d, %r15d
-        .set I, 1
+        .set I_{me}, 1
 .rep 8
-        cmpq $I, %rdi
-        cmovzq (7*32)+96*(I-1)(%rsp), %rax
-        cmovzq (7*32)+96*(I-1)+8(%rsp), %rbx
-        cmovzq (7*32)+96*(I-1)+16(%rsp), %rcx
-        cmovzq (7*32)+96*(I-1)+24(%rsp), %rdx
-        cmovzq (7*32)+96*(I-1)+32(%rsp), %r8
-        cmovzq (7*32)+96*(I-1)+40(%rsp), %r9
-        cmovzq (7*32)+96*(I-1)+48(%rsp), %r10
-        cmovzq (7*32)+96*(I-1)+56(%rsp), %r11
-        cmovzq (7*32)+96*(I-1)+64(%rsp), %r12
-        cmovzq (7*32)+96*(I-1)+72(%rsp), %r13
-        cmovzq (7*32)+96*(I-1)+80(%rsp), %r14
-        cmovzq (7*32)+96*(I-1)+88(%rsp), %r15
-        .set I, (I+1)
+        cmpq $I_{me}, %rdi
+        cmovzq (7*32)+96*(I_{me}-1)(%rsp), %rax
+        cmovzq (7*32)+96*(I_{me}-1)+8(%rsp), %rbx
+        cmovzq (7*32)+96*(I_{me}-1)+16(%rsp), %rcx
+        cmovzq (7*32)+96*(I_{me}-1)+24(%rsp), %rdx
+        cmovzq (7*32)+96*(I_{me}-1)+32(%rsp), %r8
+        cmovzq (7*32)+96*(I_{me}-1)+40(%rsp), %r9
+        cmovzq (7*32)+96*(I_{me}-1)+48(%rsp), %r10
+        cmovzq (7*32)+96*(I_{me}-1)+56(%rsp), %r11
+        cmovzq (7*32)+96*(I_{me}-1)+64(%rsp), %r12
+        cmovzq (7*32)+96*(I_{me}-1)+72(%rsp), %r13
+        cmovzq (7*32)+96*(I_{me}-1)+80(%rsp), %r14
+        cmovzq (7*32)+96*(I_{me}-1)+88(%rsp), %r15
+        .set I_{me}, (I_{me}+1)
 .endr
         movq %r12, (4*32)+64(%rsp)
         movq %r13, (4*32)+72(%rsp)
@@ -248,35 +240,35 @@ Lrscrypto_p256_scalarmul_alt_loop:
         leaq (4*32)(%rsp), %rdx
         leaq (1*32)(%rsp), %rsi
         leaq (1*32)(%rsp), %rdi
-        callq Lrscrypto_p256_scalarmul_alt_local_p256_montjadd
+        callq Lrscrypto_p256_scalarmul_alt_local_p256_montjadd_{me}
         testq %rbp, %rbp
-        jne Lrscrypto_p256_scalarmul_alt_loop
+        jne Lrscrypto_p256_scalarmul_alt_loop_{me}
         leaq (7*32)(%rsp), %rdi
         leaq (1*32)+64(%rsp), %rsi
-        callq Lrscrypto_p256_scalarmul_alt_local_montsqr_p256
+        callq Lrscrypto_p256_scalarmul_alt_local_montsqr_p256_{me}
         leaq (8*32)(%rsp), %rdi
         leaq (1*32)+64(%rsp), %rsi
         leaq (7*32)(%rsp), %rdx
-        callq Lrscrypto_p256_scalarmul_alt_local_montmul_p256
+        callq Lrscrypto_p256_scalarmul_alt_local_montmul_p256_{me}
         leaq (7*32)(%rsp), %rdi
         leaq (8*32)(%rsp), %rsi
-        callq Lrscrypto_p256_scalarmul_alt_local_demont_p256
+        callq Lrscrypto_p256_scalarmul_alt_local_demont_p256_{me}
         leaq (8*32)(%rsp), %rdi
         leaq (7*32)(%rsp), %rsi
-        callq Lrscrypto_p256_scalarmul_alt_local_inv_p256
+        callq Lrscrypto_p256_scalarmul_alt_local_inv_p256_{me}
         leaq (7*32)(%rsp), %rdi
         leaq (1*32)+64(%rsp), %rsi
         leaq (8*32)(%rsp), %rdx
-        callq Lrscrypto_p256_scalarmul_alt_local_montmul_p256
+        callq Lrscrypto_p256_scalarmul_alt_local_montmul_p256_{me}
         movq (31*32)(%rsp), %rdi
         leaq (1*32)(%rsp), %rsi
         leaq (7*32)(%rsp), %rdx
         movq %rdi, %rbx
-        callq Lrscrypto_p256_scalarmul_alt_local_montmul_p256
+        callq Lrscrypto_p256_scalarmul_alt_local_montmul_p256_{me}
         leaq 32(%rbx), %rdi
         leaq (1*32)+32(%rsp), %rsi
         leaq (8*32)(%rsp), %rdx
-        callq Lrscrypto_p256_scalarmul_alt_local_montmul_p256
+        callq Lrscrypto_p256_scalarmul_alt_local_montmul_p256_{me}
         movq $0, 0(%rsp)
         movq $0, 8(%rsp)
         movq $0, 16(%rsp)
@@ -434,10 +426,7 @@ Lrscrypto_p256_scalarmul_alt_loop:
         movl $0, %r10d
         movl $0, %r11d
         retq ; .cfi_endproc
-.if {elf}
-.size rscrypto_p256_scalarmul_alt, .-rscrypto_p256_scalarmul_alt
-.endif
-Lrscrypto_p256_scalarmul_alt_local_demont_p256:
+Lrscrypto_p256_scalarmul_alt_local_demont_p256_{me}:
         .cfi_startproc
         movq (%rsi), %r8
         movq 0x8(%rsi), %r9
@@ -499,7 +488,7 @@ Lrscrypto_p256_scalarmul_alt_local_demont_p256:
         movq %r9, 0x10(%rdi)
         movq %r10, 0x18(%rdi)
         retq ; .cfi_endproc
-Lrscrypto_p256_scalarmul_alt_local_inv_p256:
+Lrscrypto_p256_scalarmul_alt_local_inv_p256_{me}:
         .cfi_startproc
         pushq %rbx ; .cfi_adjust_cfa_offset 8 ; .cfi_rel_offset %rbx, 0
         pushq %rbp ; .cfi_adjust_cfa_offset 8 ; .cfi_rel_offset %rbp, 0
@@ -553,8 +542,8 @@ Lrscrypto_p256_scalarmul_alt_local_inv_p256:
         movq %rax, 0x90(%rsp)
         movq $0xa, 0xb0(%rsp)
         movq $0x1, 0xb8(%rsp)
-        jmp Lrscrypto_p256_scalarmul_alt_inv_midloop
-Lrscrypto_p256_scalarmul_alt_inv_loop:
+        jmp Lrscrypto_p256_scalarmul_alt_inv_midloop_{me}
+Lrscrypto_p256_scalarmul_alt_inv_loop_{me}:
         movq %r8, %r9
         sarq $0x3f, %r9
         xorq %r9, %r8
@@ -879,7 +868,7 @@ Lrscrypto_p256_scalarmul_alt_inv_loop:
         movq %r11, 0x88(%rsp)
         sbbq %rdx, %r12
         movq %r12, 0x90(%rsp)
-Lrscrypto_p256_scalarmul_alt_inv_midloop:
+Lrscrypto_p256_scalarmul_alt_inv_midloop_{me}:
         movq 0xb8(%rsp), %rsi
         movq (%rsp), %rdx
         movq 0x28(%rsp), %rcx
@@ -1780,7 +1769,7 @@ Lrscrypto_p256_scalarmul_alt_inv_midloop:
         leaq (%rax,%rdx), %r12
         movq %rsi, 0xb8(%rsp)
         decq 0xb0(%rsp)
-        jne Lrscrypto_p256_scalarmul_alt_inv_loop
+        jne Lrscrypto_p256_scalarmul_alt_inv_loop_{me}
         movq (%rsp), %rax
         movq 0x28(%rsp), %rcx
         imulq %r8, %rax
@@ -1969,7 +1958,7 @@ Lrscrypto_p256_scalarmul_alt_inv_midloop:
         movq $0, (%rsp)
         leaq 8(%rsp), %rsp ; .cfi_adjust_cfa_offset -8 ; .cfi_restore %rbx
         retq ; .cfi_endproc
-Lrscrypto_p256_scalarmul_alt_local_montmul_p256:
+Lrscrypto_p256_scalarmul_alt_local_montmul_p256_{me}:
         .cfi_startproc
         pushq %rbx ; .cfi_adjust_cfa_offset 8 ; .cfi_rel_offset %rbx, 0
         pushq %r12 ; .cfi_adjust_cfa_offset 8 ; .cfi_rel_offset %r12, 0
@@ -2159,7 +2148,7 @@ Lrscrypto_p256_scalarmul_alt_local_montmul_p256:
         movq $0, (%rsp)
         leaq 8(%rsp), %rsp ; .cfi_adjust_cfa_offset -8 ; .cfi_restore %rbx
         retq ; .cfi_endproc
-Lrscrypto_p256_scalarmul_alt_local_montsqr_p256:
+Lrscrypto_p256_scalarmul_alt_local_montsqr_p256_{me}:
         .cfi_startproc
         pushq %rbx ; .cfi_adjust_cfa_offset 8 ; .cfi_rel_offset %rbx, 0
         pushq %r12 ; .cfi_adjust_cfa_offset 8 ; .cfi_rel_offset %r12, 0
@@ -2319,7 +2308,7 @@ Lrscrypto_p256_scalarmul_alt_local_montsqr_p256:
         movq $0, (%rsp)
         leaq 8(%rsp), %rsp ; .cfi_adjust_cfa_offset -8 ; .cfi_restore %rbx
         retq ; .cfi_endproc
-Lrscrypto_p256_scalarmul_alt_local_tomont_p256:
+Lrscrypto_p256_scalarmul_alt_local_tomont_p256_{me}:
         .cfi_startproc
         pushq %r12 ; .cfi_adjust_cfa_offset 8 ; .cfi_rel_offset %r12, 0
         pushq %r13 ; .cfi_adjust_cfa_offset 8 ; .cfi_rel_offset %r13, 0
@@ -2505,7 +2494,7 @@ Lrscrypto_p256_scalarmul_alt_local_tomont_p256:
         movq $0, (%rsp)
         leaq 8(%rsp), %rsp ; .cfi_adjust_cfa_offset -8 ; .cfi_restore %r12
         retq ; .cfi_endproc
-Lrscrypto_p256_scalarmul_alt_local_p256_montjadd:
+Lrscrypto_p256_scalarmul_alt_local_p256_montjadd_{me}:
         .cfi_startproc
         pushq %rbx ; .cfi_adjust_cfa_offset 8 ; .cfi_rel_offset %rbx, 0
         pushq %rbp ; .cfi_adjust_cfa_offset 8 ; .cfi_rel_offset %rbp, 0
@@ -5317,7 +5306,7 @@ Lrscrypto_p256_scalarmul_alt_local_p256_montjadd:
         movq $0, (%rsp)
         leaq 8(%rsp), %rsp ; .cfi_adjust_cfa_offset -8 ; .cfi_restore %rbx
         retq ; .cfi_endproc
-Lrscrypto_p256_scalarmul_alt_local_p256_montjdouble:
+Lrscrypto_p256_scalarmul_alt_local_p256_montjdouble_{me}:
         .cfi_startproc
         pushq %rbx ; .cfi_adjust_cfa_offset 8 ; .cfi_rel_offset %rbx, 0
         pushq %r12 ; .cfi_adjust_cfa_offset 8 ; .cfi_rel_offset %r12, 0
@@ -6835,7 +6824,7 @@ Lrscrypto_p256_scalarmul_alt_local_p256_montjdouble:
         movq $0, (%rsp)
         leaq 8(%rsp), %rsp ; .cfi_adjust_cfa_offset -8 ; .cfi_restore %rbx
         retq ; .cfi_endproc
-Lrscrypto_p256_scalarmul_alt_local_p256_montjmixadd:
+Lrscrypto_p256_scalarmul_alt_local_p256_montjmixadd_{me}:
         .cfi_startproc
         pushq %rbx ; .cfi_adjust_cfa_offset 8 ; .cfi_rel_offset %rbx, 0
         pushq %rbp ; .cfi_adjust_cfa_offset 8 ; .cfi_rel_offset %rbp, 0
