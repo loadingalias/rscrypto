@@ -911,6 +911,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rscrypto-portable-aes"
+version = "0.0.0"
+dependencies = [
+ "rscrypto",
+]
+
+[[package]]
 name = "rscrypto-provider-bench"
 version = "0.0.0"
 dependencies = [

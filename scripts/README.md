@@ -874,6 +874,7 @@ registers or the other parameter sets.
 | `bench/transfer.py`   | Compile-only preparation and verified native consumption for RISC-V, POWER, and IBM Z |
 | `bench/bounded.py`    | `just bench`, `just bench-structural`, `just profile`: process-tree deadline |
 | `bench/mldsa_tail.py` | `just bench-mldsa-tail`: ML-DSA signing-tail baseline |
+| `bench/portable_aes.py` | `just bench-portable-aes`: portable AES timing and Wasm stack use |
 | `bench/compare.py`    | `just bench-compare`, Bench `Score comparisons` job: catalog comparison scorecard |
 
 - `bench/benchmark_catalog.py` owns the selector name space (targets, algorithms, groups, and `all`),
@@ -932,6 +933,17 @@ It does not run cryptographic benchmarks.
 `just bench-mldsa-tail` measures production signing latency for fixed keys and messages.
 It measures compact and prepared keys with deterministic and hedged signatures.
 It writes raw rows, summaries, and build provenance to `benchmark_results/mldsa-tail-<time>/`.
+
+`just bench-portable-aes [--target host|wasm32-wasip1] [--portable]` times the AES of hosts without AES
+instructions. It builds `tools/portable-aes` with the shipping release profile. The default target,
+`wasm32-wasip1`, runs under the `wasmtime` on the `PATH`, and the report records its version.
+`--target host --portable` measures the native portable dispatch, as on x86-64 without AES-NI.
+For AES-128 and AES-256, each of 31 samples times a fixed number of production calls:
+header-protection key setup (one key expansion), one header-protection mask (one block), and
+AES-GCM sealing of 16 KiB in place. The report gives the minimum and median nanoseconds per call.
+On wasm32 it also gives the deepest shadow-stack use of one call; 256 bytes is the floor of a call
+that stays in Wasm locals. It writes the rows and build provenance to
+`benchmark_results/portable-aes-<time>/`.
 
 Local and development-machine benchmarks share unique run directories under `benchmark_results/criterion/<run-id>/`, with logs, the plan,
 provenance, raw data, and completion status.

@@ -1,0 +1,18 @@
+[package]
+name = "rscrypto-portable-aes"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[dependencies]
+rscrypto = { path = "../..", default-features = false, features = ["aes-gcm", "std"] }
+
+[[bin]]
+name = "rscrypto-portable-aes"
+path = "src/main.rs"
+bench = false
+test = false
+
+[features]
+portable-only = ["rscrypto/portable-only"]

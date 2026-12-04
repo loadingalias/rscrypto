@@ -1073,8 +1073,9 @@ Filters keep the selected cases together within each target.
 - Direct Cargo invocation limits each Criterion harness separately.
   Use `just bench` to run a selection across harnesses with separate build and measurement deadlines.
   Use `just bench-structural` for the structural benchmark deadline.
-- `just bench-mldsa-tail` and `just bench-provider-scorecard` are separate tools with their own timeouts:
-  20 minutes per build and 60 per run for the ML-DSA tail, 10 minutes for each scorecard build and run.
+- `just bench-mldsa-tail`, `just bench-portable-aes`, and `just bench-provider-scorecard` are separate
+  tools with their own timeouts: 20 minutes per build and 60 per run for the ML-DSA tail, 20 minutes per
+  build and 10 per run for portable AES, and 10 minutes for each scorecard build and run.
 
 A planned comparison must fit within this limit, including every repetition.
 Do not split an over-budget comparison across repeated invocations to bypass it.
