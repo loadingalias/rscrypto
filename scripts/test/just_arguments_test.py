@@ -63,6 +63,7 @@ if os.environ.get('ENV_LOG'):
       'bench-provider-scorecard': ['scripts/bench/provider_scorecard.py'],
       'bench-provider-resources': ['scripts/bench/provider_resources.py'],
       'bench-mldsa-tail': ['scripts/bench/mldsa_tail.py'],
+      'bench-portable-aes': ['scripts/bench/portable_aes.py'],
       'bench-compare': ['scripts/bench/compare.py'],
       'ct-dudect': [], 'ct-artifacts': [],
       'ct-full': ['scripts/ct/full.py'], 'ct-binsec': ['scripts/ct/binsec.py'],
