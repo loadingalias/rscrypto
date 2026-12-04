@@ -545,7 +545,7 @@ pub(crate) struct Aes256EncKey {
 )]
 enum KeyInner {
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  X86AesNi(ni::NiRoundKeys),
+  X86AesNi(ni::Ni256RoundKeys),
   #[cfg(target_arch = "aarch64")]
   Aarch64Aes(ce::CeRoundKeys),
   #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
@@ -1408,14 +1408,14 @@ impl AesKey for Aes128EncKey {
   #[inline(always)]
   unsafe fn x86_encrypt_block(keys: &Self::X86Keys, block: &mut [u8; BLOCK_SIZE]) {
     // SAFETY: the caller establishes AES-NI and SSE2.
-    unsafe { ni::encrypt_block_128(keys, block) }
+    unsafe { ni::encrypt_block(keys, block) }
   }
 
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm-siv"))]
   #[inline(always)]
   unsafe fn x86_ctr32_le_xor(keys: &Self::X86Keys, initial_counter: &[u8; BLOCK_SIZE], data: &mut [u8]) {
     // SAFETY: the caller establishes the kernel's CPU features.
-    unsafe { x86_ctr32_le_xor_128(keys, initial_counter, data) }
+    unsafe { x86_ctr32_le_xor(keys, initial_counter, data) }
   }
 
   #[cfg(all(target_arch = "aarch64", feature = "aes-gcm-siv"))]
@@ -1546,7 +1546,7 @@ impl AesKey for Aes256EncKey {
   }
 
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm-siv"))]
-  type X86Keys = ni::NiRoundKeys;
+  type X86Keys = ni::Ni256RoundKeys;
 
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm-siv"))]
   #[inline(always)]
@@ -1576,7 +1576,7 @@ impl AesKey for Aes256EncKey {
   #[inline(always)]
   unsafe fn x86_ctr32_le_xor(keys: &Self::X86Keys, initial_counter: &[u8; BLOCK_SIZE], data: &mut [u8]) {
     // SAFETY: the caller establishes the kernel's CPU features.
-    unsafe { x86_ctr32_le_xor_256(keys, initial_counter, data) }
+    unsafe { x86_ctr32_le_xor(keys, initial_counter, data) }
   }
 
   #[cfg(all(target_arch = "aarch64", feature = "aes-gcm-siv"))]
@@ -2801,7 +2801,7 @@ pub(crate) fn aes128_encrypt_block(ek: &Aes128EncKey, block: &mut [u8; BLOCK_SIZ
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     Key128Inner::X86AesNi(ni_rk) => {
       // SAFETY: X86AesNi variant is only constructed after runtime detection confirms AES-NI.
-      unsafe { ni::encrypt_block_128(ni_rk, block) }
+      unsafe { ni::encrypt_block(ni_rk, block) }
     }
     #[cfg(target_arch = "aarch64")]
     Key128Inner::Aarch64Aes(ce_rk) => {
@@ -2870,7 +2870,7 @@ pub(crate) fn aes128_encrypt_block_prefix_5(ek: &Aes128EncKey, block: &[u8; BLOC
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
   if let Key128Inner::X86AesNi(ni_rk) = &ek.inner {
     // SAFETY: this variant is constructed only after runtime detection confirms AES-NI.
-    return unsafe { ni::encrypt_block_prefix_5_128(ni_rk, block) };
+    return unsafe { ni::encrypt_block_prefix_5(ni_rk, block) };
   }
 
   #[cfg(target_arch = "aarch64")]
@@ -4658,7 +4658,7 @@ pub(crate) unsafe fn aes128_ctr32_encrypt_be_aesni_pclmul_ghash(
       let ctr1 = x86_gcm_ctr_block_be(iv_words, ctr.wrapping_add(1));
       let ctr2 = x86_gcm_ctr_block_be(iv_words, ctr.wrapping_add(2));
       let ctr3 = x86_gcm_ctr_block_be(iv_words, ctr.wrapping_add(3));
-      let (ks0, ks1, ks2, ks3) = ni::encrypt_4blocks_128_aesni(ni_rk, ctr0, ctr1, ctr2, ctr3);
+      let (ks0, ks1, ks2, ks3) = ni::encrypt_4blocks_aesni(ni_rk, ctr0, ctr1, ctr2, ctr3);
 
       let ptr = data.as_mut_ptr().add(offset);
       let p0 = _mm_loadu_si128(ptr.cast());
@@ -4689,7 +4689,7 @@ pub(crate) unsafe fn aes128_ctr32_encrypt_be_aesni_pclmul_ghash(
       let keystream = keystream_storage.as_mut_array();
 
       *keystream = counter_block;
-      ni::encrypt_block_128(ni_rk, keystream);
+      ni::encrypt_block(ni_rk, keystream);
 
       let remaining = data.len().strict_sub(offset);
       if remaining >= BLOCK_SIZE {
@@ -4774,7 +4774,7 @@ pub(crate) unsafe fn aes128_ctr32_decrypt_be_aesni_pclmul_ghash(
       let ctr1 = x86_gcm_ctr_block_be(iv_words, ctr.wrapping_add(1));
       let ctr2 = x86_gcm_ctr_block_be(iv_words, ctr.wrapping_add(2));
       let ctr3 = x86_gcm_ctr_block_be(iv_words, ctr.wrapping_add(3));
-      let (ks0, ks1, ks2, ks3) = ni::encrypt_4blocks_128_aesni(ni_rk, ctr0, ctr1, ctr2, ctr3);
+      let (ks0, ks1, ks2, ks3) = ni::encrypt_4blocks_aesni(ni_rk, ctr0, ctr1, ctr2, ctr3);
 
       let ptr = data.as_mut_ptr().add(offset);
       let c0 = _mm_loadu_si128(ptr.cast());
@@ -4801,7 +4801,7 @@ pub(crate) unsafe fn aes128_ctr32_decrypt_be_aesni_pclmul_ghash(
       let keystream = keystream_storage.as_mut_array();
 
       *keystream = counter_block;
-      ni::encrypt_block_128(ni_rk, keystream);
+      ni::encrypt_block(ni_rk, keystream);
 
       let remaining = data.len().strict_sub(offset);
       if remaining >= BLOCK_SIZE {
@@ -4845,100 +4845,103 @@ const fn usize_low_u32(value: usize) -> u32 {
   u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
 }
 
-/// Defines a GCM-SIV CTR function over AES-NI round keys: the 16-block assembly loop on Linux,
-/// then 16-block and 4-block VAES loops, then one four-lane VAES operation for the last 1 to 63
-/// bytes. The counter occupies bytes 0..4, little-endian (RFC 8452 section 4).
-macro_rules! define_x86_gcmsiv_ctr {
-  ($(#[$doc:meta])* $name:ident, $keys:ty, $asm:ident, $encrypt_16:ident, $encrypt_4:ident, $short:ident) => {
-    $(#[$doc])*
-    ///
-    /// # Safety
-    /// Caller must ensure AES-NI, SSE2, AVX-512F, AVX-512VL, and VAES are available.
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm-siv"))]
-    #[target_feature(enable = "aes,sse2,avx512f,avx512vl,vaes")]
-    #[inline]
-    pub(super) unsafe fn $name(ni_rk: &$keys, initial_counter: &[u8; BLOCK_SIZE], data: &mut [u8]) {
-      use core::arch::x86_64::*;
+/// GCM-SIV CTR over AES-NI round keys, for any length: the 16-block assembly loop on Linux and
+/// Windows, then 16-block and 4-block VAES loops, then one four-lane VAES operation for the last 1
+/// to 63 bytes. The counter occupies bytes 0..4, little-endian (RFC 8452 section 4).
+///
+/// # Safety
+/// Caller must ensure AES-NI, SSE2, AVX-512F, AVX-512VL, and VAES are available.
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm-siv"))]
+#[target_feature(enable = "aes,sse2,avx512f,avx512vl,vaes")]
+#[inline]
+pub(super) unsafe fn x86_ctr32_le_xor<const N: usize>(
+  ni_rk: &ni::NiRoundKeys<N>,
+  initial_counter: &[u8; BLOCK_SIZE],
+  data: &mut [u8],
+) {
+  use core::arch::x86_64::*;
+  const { assert!(N == 11 || N == 15, "an AES-128 or AES-256 schedule") };
 
-      // SAFETY: GCM-SIV CTR because:
-      // 1. The target features above enable every VAES, AES-NI, and AVX-512 instruction used.
-      // 2. Every 512-bit load and store covers 64 bytes inside `data[offset..]`, which the loop
-      //    bounds establish before each access.
-      // 3. The assembly kernel reads the round keys and counter, and writes only whole blocks of
-      //    `data`, returning the number of bytes it processed.
-      // 4. The final short operation receives at most 63 bytes.
-      unsafe {
-        let suffix_words = [
-          u32::from_le_bytes([initial_counter[4], initial_counter[5], initial_counter[6], initial_counter[7]]),
-          u32::from_le_bytes([initial_counter[8], initial_counter[9], initial_counter[10], initial_counter[11]]),
-          u32::from_le_bytes([initial_counter[12], initial_counter[13], initial_counter[14], initial_counter[15]]),
-        ];
-        let mut ctr = u32::from_le_bytes([
-          initial_counter[0],
-          initial_counter[1],
-          initial_counter[2],
-          initial_counter[3],
-        ]);
-        let mut offset = 0usize;
+  // SAFETY: GCM-SIV CTR because:
+  // 1. The target features above enable every VAES, AES-NI, and AVX-512 instruction used.
+  // 2. Every 512-bit load and store covers 64 bytes inside `data[offset..]`, which the loop
+  //    bounds establish before each access.
+  // 3. The assembly kernel reads the round keys and counter, and writes only whole blocks of
+  //    `data`, returning the number of bytes it processed.
+  // 4. The final short operation receives at most 63 bytes.
+  unsafe {
+    let suffix_words = [
+      u32::from_le_bytes([
+        initial_counter[4],
+        initial_counter[5],
+        initial_counter[6],
+        initial_counter[7],
+      ]),
+      u32::from_le_bytes([
+        initial_counter[8],
+        initial_counter[9],
+        initial_counter[10],
+        initial_counter[11],
+      ]),
+      u32::from_le_bytes([
+        initial_counter[12],
+        initial_counter[13],
+        initial_counter[14],
+        initial_counter[15],
+      ]),
+    ];
+    let mut ctr = u32::from_le_bytes([
+      initial_counter[0],
+      initial_counter[1],
+      initial_counter[2],
+      initial_counter[3],
+    ]);
+    let mut offset = 0usize;
 
-        #[cfg(any(target_os = "linux", target_os = "windows"))]
-        if data.len() >= 256 {
-          let processed = x86_64_asm::$asm(ni_rk.as_ptr(), initial_counter.as_ptr(), data.as_mut_ptr(), data.len());
-          ctr = ctr.wrapping_add(usize_low_u32(processed.strict_div(BLOCK_SIZE)));
-          offset = processed;
-        }
-
-        while offset.strict_add(256) <= data.len() {
-          let ctr0 = x86_gcmsiv_ctr_blocks_le_4(suffix_words, ctr);
-          let ctr1 = x86_gcmsiv_ctr_blocks_le_4(suffix_words, ctr.wrapping_add(4));
-          let ctr2 = x86_gcmsiv_ctr_blocks_le_4(suffix_words, ctr.wrapping_add(8));
-          let ctr3 = x86_gcmsiv_ctr_blocks_le_4(suffix_words, ctr.wrapping_add(12));
-          let keystream = ni::$encrypt_16(ni_rk, ctr0, ctr1, ctr2, ctr3);
-          for (lane, ks) in [keystream.0, keystream.1, keystream.2, keystream.3].into_iter().enumerate() {
-            let at = data.as_mut_ptr().add(offset.strict_add(lane.strict_mul(64)));
-            _mm512_storeu_si512(at.cast(), _mm512_xor_si512(_mm512_loadu_si512(at.cast()), ks));
-          }
-          ctr = ctr.wrapping_add(16);
-          offset = offset.strict_add(256);
-        }
-
-        while offset.strict_add(64) <= data.len() {
-          let keystream = ni::$encrypt_4(ni_rk, x86_gcmsiv_ctr_blocks_le_4(suffix_words, ctr));
-          let at = data.as_mut_ptr().add(offset);
-          _mm512_storeu_si512(at.cast(), _mm512_xor_si512(_mm512_loadu_si512(at.cast()), keystream));
-          ctr = ctr.wrapping_add(4);
-          offset = offset.strict_add(64);
-        }
-
-        if offset < data.len() {
-          let mut counter_block = *initial_counter;
-          counter_block[0..4].copy_from_slice(&ctr.to_le_bytes());
-          ni::$short(ni_rk, &counter_block, &mut data[offset..]);
-        }
-      }
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    if data.len() >= 256 {
+      let (keys, counter, out, len) = (ni_rk.as_ptr(), initial_counter.as_ptr(), data.as_mut_ptr(), data.len());
+      let processed = if N == 11 {
+        x86_64_asm::rscrypto_aes128_gcmsiv_ctr_16x_vaes512_x86_64_sysv(keys, counter, out, len)
+      } else {
+        x86_64_asm::rscrypto_aes256_gcmsiv_ctr_16x_vaes512_x86_64_sysv(keys, counter, out, len)
+      };
+      ctr = ctr.wrapping_add(usize_low_u32(processed.strict_div(BLOCK_SIZE)));
+      offset = processed;
     }
-  };
+
+    while offset.strict_add(256) <= data.len() {
+      let ctr0 = x86_gcmsiv_ctr_blocks_le_4(suffix_words, ctr);
+      let ctr1 = x86_gcmsiv_ctr_blocks_le_4(suffix_words, ctr.wrapping_add(4));
+      let ctr2 = x86_gcmsiv_ctr_blocks_le_4(suffix_words, ctr.wrapping_add(8));
+      let ctr3 = x86_gcmsiv_ctr_blocks_le_4(suffix_words, ctr.wrapping_add(12));
+      let keystream = ni::encrypt_16blocks(ni_rk, ctr0, ctr1, ctr2, ctr3);
+      for (lane, ks) in [keystream.0, keystream.1, keystream.2, keystream.3]
+        .into_iter()
+        .enumerate()
+      {
+        let at = data.as_mut_ptr().add(offset.strict_add(lane.strict_mul(64)));
+        _mm512_storeu_si512(at.cast(), _mm512_xor_si512(_mm512_loadu_si512(at.cast()), ks));
+      }
+      ctr = ctr.wrapping_add(16);
+      offset = offset.strict_add(256);
+    }
+
+    while offset.strict_add(64) <= data.len() {
+      let keystream = ni::encrypt_4blocks(ni_rk, x86_gcmsiv_ctr_blocks_le_4(suffix_words, ctr));
+      let at = data.as_mut_ptr().add(offset);
+      _mm512_storeu_si512(at.cast(), _mm512_xor_si512(_mm512_loadu_si512(at.cast()), keystream));
+      ctr = ctr.wrapping_add(4);
+      offset = offset.strict_add(64);
+    }
+
+    if offset < data.len() {
+      let mut counter_block = *initial_counter;
+      counter_block[0..4].copy_from_slice(&ctr.to_le_bytes());
+      ni::ctr32_le_xor_short(ni_rk, &counter_block, &mut data[offset..]);
+    }
+  }
 }
-
-define_x86_gcmsiv_ctr!(
-  /// AES-128-GCM-SIV CTR over AES-NI round keys, for any length.
-  x86_ctr32_le_xor_128,
-  ni::Ni128RoundKeys,
-  rscrypto_aes128_gcmsiv_ctr_16x_vaes512_x86_64_sysv,
-  encrypt_16blocks_128,
-  encrypt_4blocks_128,
-  ctr32_le_xor_short_128
-);
-
-define_x86_gcmsiv_ctr!(
-  /// AES-256-GCM-SIV CTR over AES-NI round keys, for any length.
-  x86_ctr32_le_xor_256,
-  ni::NiRoundKeys,
-  rscrypto_aes256_gcmsiv_ctr_16x_vaes512_x86_64_sysv,
-  encrypt_16blocks,
-  encrypt_4blocks,
-  ctr32_le_xor_short_256
-);
 
 // Tests
 
