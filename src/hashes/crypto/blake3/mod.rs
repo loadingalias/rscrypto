@@ -266,11 +266,13 @@ thread_local! {
 struct SendPtr<T>(*mut T);
 
 #[cfg(feature = "parallel")]
-// SAFETY: Callers must ensure no two tasks access overlapping ranges through the pointer.
-unsafe impl<T> Send for SendPtr<T> {}
+// SAFETY: Each task writes only its own disjoint range of `T` values through the pointer, as with a
+// `&mut [T]` split across tasks, so `T: Send` is the requirement. Callers ensure the ranges are disjoint.
+unsafe impl<T: Send> Send for SendPtr<T> {}
 #[cfg(feature = "parallel")]
-// SAFETY: Callers must ensure no two tasks access overlapping ranges through the pointer.
-unsafe impl<T> Sync for SendPtr<T> {}
+// SAFETY: A shared `SendPtr` only lets each task copy the pointer and write its own disjoint range, as
+// above, so `T: Send` is the requirement. Callers ensure the ranges are disjoint.
+unsafe impl<T: Send> Sync for SendPtr<T> {}
 
 #[cfg(feature = "parallel")]
 impl<T> SendPtr<T> {
