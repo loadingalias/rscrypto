@@ -1,0 +1,58 @@
+// Copyright (c) 2026 rscrypto contributors
+// SPDX-License-Identifier: Apache-2.0
+//
+// Each x86-64 AES-GCM naked body ends with these purges. They remove the macros of
+// rscrypto_aes_gcm_x86_64_sysv.s from the shared assembler stream, so the next body
+// can define them again.
+
+.purgem GCM_COUNTERS_16_SLOW
+.purgem GCM_COUNTERS_16
+.purgem GCMSIV_COUNTERS_16
+.purgem AES_ROUND
+.purgem AES_START
+.purgem AES_LAST
+.purgem AES_ENCRYPT_16
+.purgem GHASH_FOLD
+.purgem GHASH_FOLD_MID
+.purgem GHASH_FOLD_MID_MEM
+.purgem GHASH_PREP
+.purgem GHASH_REDUCE_ASSEMBLE
+.purgem GHASH_REDUCE_COLLAPSE
+.purgem GHASH_REDUCE_FOLD_LO
+.purgem GHASH_REDUCE_RIGHT
+.purgem GHASH_REDUCE_LEFT2
+.purgem GHASH_REDUCE_STORE
+.purgem GHASH_REDUCE
+.purgem GHASH16_REG
+.purgem GHASH16_REG_H
+.purgem GHASH16
+.purgem GHASH32_PREP
+.purgem GHASH32_PREP_CONT
+.purgem GHASH32_REG
+.purgem GHASH32_REG_MID
+.purgem GHASH32_REG_MID_CONT
+.purgem GHASH32_PRECOMPUTE_MID
+.purgem GHASH32_PRECOMPUTE_MID_H64
+.purgem GHASH32_PRECOMPUTE_MID_MEM
+.purgem GCM_LOAD_H64_FIRST
+.purgem GCM_LOAD_H64_SECOND
+.purgem GCM_LOAD_H128_LAST
+.purgem AES_ENCRYPT_16_WITH_GHASH
+.purgem AES_ENCRYPT_16_WITH_GHASH32_LOW
+.purgem AES_ENCRYPT_16_WITH_GHASH32_HIGH
+.purgem AES_ENCRYPT_16_WITH_GHASH64_FIRST_LOW
+.purgem AES_ENCRYPT_16_WITH_GHASH64_FIRST_HIGH
+.purgem AES_ENCRYPT_16_WITH_GHASH32_LOW_CONT
+.purgem AES_ENCRYPT_16_WITH_GHASH32_MEM_LOW_INIT
+.purgem AES_ENCRYPT_16_WITH_GHASH32_MEM_LOW_CONT
+.purgem AES_ENCRYPT_16_WITH_GHASH32_MEM_HIGH
+.purgem GCM_CLEAR_SCRATCH
+.purgem GCM_ADVANCE_READ256
+.purgem AES_GCM_STORE_Z
+.purgem AES_GCM_STORE_Z_LOADED
+.purgem AES_GCM_16X_FUNC
+.purgem AES_GCM_64X_FUNC
+.purgem AES_GCM_128X_FUNC
+.purgem AES_GCMSIV_CTR_16X_FUNC
+.purgem GCM_CONSTANTS
+.purgem GCMSIV_CONSTANTS

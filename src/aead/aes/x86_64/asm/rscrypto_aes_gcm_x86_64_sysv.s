@@ -2,12 +2,17 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // rscrypto-owned System V x86-64 AES-GCM fused CTR/GHASH kernels. Linux and
-// Windows call them through extern "sysv64". The `elf` argument is 0 for the
-// Windows COFF object, which drops the ELF-only .type, .size, and section flags.
+// Windows call them through extern "sysv64".
 // Provenance: introduced in rscrypto local history by commit 11ebc4a and
 // widened in commits 56f75c5, 1818785, and 819da76 for the rscrypto AES-GCM ABI.
-
-.text
+//
+// Each kernel is the body of a Rust naked function, which names, aligns, and places it.
+// The body is this file, one kernel macro call, and the purges in
+// rscrypto_aes_gcm_x86_64_sysv_purge.s. The me argument is the function's own symbol.
+// Each named label and constant ends in it, so two rscrypto instances in one assembler
+// stream, as fat LTO makes, define different labels. Each body carries the constants
+// that it reads. The elf argument is 0 for the Windows COFF object, which has no
+// mergeable constant section.
 
 .macro GCM_COUNTERS_16_SLOW
   vpbroadcastd zmm25, r10d
@@ -18,21 +23,21 @@
   vmovdqa64 zmm3, zmm0
 
   vmovdqa32 zmm24, zmm25
-  vpaddd zmm24, zmm24, ZMMWORD PTR [rip + .Lrscrypto_x86_ctr_inc_z0]
+  vpaddd zmm24, zmm24, ZMMWORD PTR [rip + .Lrscrypto_x86_ctr_inc_z0_{me}]
   vpshufb zmm24, zmm24, zmm26
   vmovdqu32 zmm0{{k1}}, zmm24
 
   vmovdqa32 zmm24, zmm25
-  vpaddd zmm24, zmm24, ZMMWORD PTR [rip + .Lrscrypto_x86_ctr_inc_z1]
+  vpaddd zmm24, zmm24, ZMMWORD PTR [rip + .Lrscrypto_x86_ctr_inc_z1_{me}]
   vpshufb zmm24, zmm24, zmm26
   vmovdqu32 zmm1{{k1}}, zmm24
 
   vmovdqa32 zmm24, zmm25
-  vpaddd zmm24, zmm24, ZMMWORD PTR [rip + .Lrscrypto_x86_ctr_inc_z2]
+  vpaddd zmm24, zmm24, ZMMWORD PTR [rip + .Lrscrypto_x86_ctr_inc_z2_{me}]
   vpshufb zmm24, zmm24, zmm26
   vmovdqu32 zmm2{{k1}}, zmm24
 
-  vpaddd zmm25, zmm25, ZMMWORD PTR [rip + .Lrscrypto_x86_ctr_inc_z3]
+  vpaddd zmm25, zmm25, ZMMWORD PTR [rip + .Lrscrypto_x86_ctr_inc_z3_{me}]
   vpshufb zmm25, zmm25, zmm26
   vmovdqu32 zmm3{{k1}}, zmm25
 .endm
@@ -47,10 +52,10 @@
   vbroadcasti32x4 zmm25, XMMWORD PTR [rsi]
   vmovdqu32 zmm25{{k1}}, zmm24
 
-  vpaddd zmm0, zmm25, ZMMWORD PTR [rip + .Lrscrypto_x86_ctr_incbe_z0]
-  vpaddd zmm1, zmm25, ZMMWORD PTR [rip + .Lrscrypto_x86_ctr_incbe_z1]
-  vpaddd zmm2, zmm25, ZMMWORD PTR [rip + .Lrscrypto_x86_ctr_incbe_z2]
-  vpaddd zmm3, zmm25, ZMMWORD PTR [rip + .Lrscrypto_x86_ctr_incbe_z3]
+  vpaddd zmm0, zmm25, ZMMWORD PTR [rip + .Lrscrypto_x86_ctr_incbe_z0_{me}]
+  vpaddd zmm1, zmm25, ZMMWORD PTR [rip + .Lrscrypto_x86_ctr_incbe_z1_{me}]
+  vpaddd zmm2, zmm25, ZMMWORD PTR [rip + .Lrscrypto_x86_ctr_incbe_z2_{me}]
+  vpaddd zmm3, zmm25, ZMMWORD PTR [rip + .Lrscrypto_x86_ctr_incbe_z3_{me}]
   jmp 2f
 1:
   GCM_COUNTERS_16_SLOW
@@ -66,18 +71,18 @@
   vmovdqa64 zmm3, zmm0
 
   vmovdqa32 zmm24, zmm25
-  vpaddd zmm24, zmm24, ZMMWORD PTR [rip + .Lrscrypto_x86_gcmsiv_ctr_inc_z0]
+  vpaddd zmm24, zmm24, ZMMWORD PTR [rip + .Lrscrypto_x86_gcmsiv_ctr_inc_z0_{me}]
   vmovdqu32 zmm0{{k1}}, zmm24
 
   vmovdqa32 zmm24, zmm25
-  vpaddd zmm24, zmm24, ZMMWORD PTR [rip + .Lrscrypto_x86_gcmsiv_ctr_inc_z1]
+  vpaddd zmm24, zmm24, ZMMWORD PTR [rip + .Lrscrypto_x86_gcmsiv_ctr_inc_z1_{me}]
   vmovdqu32 zmm1{{k1}}, zmm24
 
   vmovdqa32 zmm24, zmm25
-  vpaddd zmm24, zmm24, ZMMWORD PTR [rip + .Lrscrypto_x86_gcmsiv_ctr_inc_z2]
+  vpaddd zmm24, zmm24, ZMMWORD PTR [rip + .Lrscrypto_x86_gcmsiv_ctr_inc_z2_{me}]
   vmovdqu32 zmm2{{k1}}, zmm24
 
-  vpaddd zmm25, zmm25, ZMMWORD PTR [rip + .Lrscrypto_x86_gcmsiv_ctr_inc_z3]
+  vpaddd zmm25, zmm25, ZMMWORD PTR [rip + .Lrscrypto_x86_gcmsiv_ctr_inc_z3_{me}]
   vmovdqu32 zmm3{{k1}}, zmm25
 .endm
 
@@ -812,12 +817,6 @@
 .endm
 
 .macro AES_GCM_16X_FUNC name, aes256, open
-  .p2align 5
-  .globl \name
-  .if {elf}
-  .type \name, @function
-  .endif
-\name:
   push r12
   push r13
   mov r12, QWORD PTR [r9 + 32]
@@ -840,8 +839,8 @@
   ret
 
 .L\name\()_have_min:
-  vmovdqu64 zmm31, ZMMWORD PTR [rip + .Lrscrypto_x86_gcm_bswap]
-  vmovdqu64 zmm26, ZMMWORD PTR [rip + .Lrscrypto_x86_dword_bswap]
+  vmovdqu64 zmm31, ZMMWORD PTR [rip + .Lrscrypto_x86_gcm_bswap_{me}]
+  vmovdqu64 zmm26, ZMMWORD PTR [rip + .Lrscrypto_x86_dword_bswap_{me}]
   vpxord zmm30, zmm30, zmm30
   vmovdqu64 xmm30, XMMWORD PTR [r9]
   mov eax, 0x8888
@@ -980,18 +979,10 @@
   mov QWORD PTR [rsp - 16], 0
   mov QWORD PTR [rsp - 8], 0
   ret
-  .if {elf}
-  .size \name, . - \name
-  .endif
+  GCM_CONSTANTS
 .endm
 
 .macro AES_GCM_64X_FUNC name, aes256, open
-  .p2align 5
-  .globl \name
-  .if {elf}
-  .type \name, @function
-  .endif
-\name:
   push r12
   push r13
   mov r12, QWORD PTR [r9 + 32]
@@ -1014,8 +1005,8 @@
   ret
 
 .L\name\()_have_min:
-  vmovdqu64 zmm31, ZMMWORD PTR [rip + .Lrscrypto_x86_gcm_bswap]
-  vmovdqu64 zmm26, ZMMWORD PTR [rip + .Lrscrypto_x86_dword_bswap]
+  vmovdqu64 zmm31, ZMMWORD PTR [rip + .Lrscrypto_x86_gcm_bswap_{me}]
+  vmovdqu64 zmm26, ZMMWORD PTR [rip + .Lrscrypto_x86_dword_bswap_{me}]
   vpxord zmm30, zmm30, zmm30
   vmovdqu64 xmm30, XMMWORD PTR [r9]
   mov eax, 0x8888
@@ -1196,18 +1187,10 @@
   mov QWORD PTR [rsp - 16], 0
   mov QWORD PTR [rsp - 8], 0
   ret
-  .if {elf}
-  .size \name, . - \name
-  .endif
+  GCM_CONSTANTS
 .endm
 
 .macro AES_GCM_128X_FUNC name, aes256, open
-  .p2align 5
-  .globl \name
-  .if {elf}
-  .type \name, @function
-  .endif
-\name:
   push r12
   push r13
   mov r12, QWORD PTR [r9 + 32]
@@ -1236,8 +1219,8 @@
   ret
 
 .L\name\()_have_min:
-  vmovdqu64 zmm31, ZMMWORD PTR [rip + .Lrscrypto_x86_gcm_bswap]
-  vmovdqu64 zmm26, ZMMWORD PTR [rip + .Lrscrypto_x86_dword_bswap]
+  vmovdqu64 zmm31, ZMMWORD PTR [rip + .Lrscrypto_x86_gcm_bswap_{me}]
+  vmovdqu64 zmm26, ZMMWORD PTR [rip + .Lrscrypto_x86_dword_bswap_{me}]
   vpxord zmm30, zmm30, zmm30
   vmovdqu64 xmm30, XMMWORD PTR [r9]
   mov eax, 0x8888
@@ -1459,18 +1442,10 @@
   mov QWORD PTR [rsp - 16], 0
   mov QWORD PTR [rsp - 8], 0
   ret
-  .if {elf}
-  .size \name, . - \name
-  .endif
+  GCM_CONSTANTS
 .endm
 
 .macro AES_GCMSIV_CTR_16X_FUNC name, aes256
-  .p2align 5
-  .globl \name
-  .if {elf}
-  .type \name, @function
-  .endif
-\name:
   xor r11d, r11d
   cmp rcx, 256
   jb .L\name\()_done
@@ -1501,72 +1476,67 @@
   mov rax, r11
   vzeroupper
   ret
-  .if {elf}
-  .size \name, . - \name
-  .endif
+  GCMSIV_CONSTANTS
 .endm
 
-
-AES_GCM_16X_FUNC rscrypto_aes128_gcm_seal_16x_vaes512_x86_64_sysv, 0, 0
-AES_GCM_16X_FUNC rscrypto_aes128_gcm_open_16x_vaes512_x86_64_sysv, 0, 1
-AES_GCM_16X_FUNC rscrypto_aes256_gcm_seal_16x_vaes512_x86_64_sysv, 1, 0
-AES_GCM_16X_FUNC rscrypto_aes256_gcm_open_16x_vaes512_x86_64_sysv, 1, 1
-AES_GCM_64X_FUNC rscrypto_aes128_gcm_seal_64x_vaes512_x86_64_sysv, 0, 0
-AES_GCM_64X_FUNC rscrypto_aes128_gcm_open_64x_vaes512_x86_64_sysv, 0, 1
-AES_GCM_64X_FUNC rscrypto_aes256_gcm_seal_64x_vaes512_x86_64_sysv, 1, 0
-AES_GCM_64X_FUNC rscrypto_aes256_gcm_open_64x_vaes512_x86_64_sysv, 1, 1
-AES_GCM_128X_FUNC rscrypto_aes128_gcm_seal_128x_vaes512_x86_64_sysv, 0, 0
-AES_GCM_128X_FUNC rscrypto_aes128_gcm_open_128x_vaes512_x86_64_sysv, 0, 1
-AES_GCM_128X_FUNC rscrypto_aes256_gcm_seal_128x_vaes512_x86_64_sysv, 1, 0
-AES_GCM_128X_FUNC rscrypto_aes256_gcm_open_128x_vaes512_x86_64_sysv, 1, 1
-AES_GCMSIV_CTR_16X_FUNC rscrypto_aes128_gcmsiv_ctr_16x_vaes512_x86_64_sysv, 0
-AES_GCMSIV_CTR_16X_FUNC rscrypto_aes256_gcmsiv_ctr_16x_vaes512_x86_64_sysv, 1
-
-.if {elf}
-.section .rodata.cst64,"aM",@progbits,64
-.else
-.section .rdata,"dr"
-.endif
+// The 64-byte constants that the AES-GCM kernels read.
+.macro GCM_CONSTANTS
+  .if {elf}
+  .pushsection .rodata.cst64,"aM",@progbits,64
+  .else
+  .pushsection .rdata,"dr"
+  .endif
 .p2align 6
-.Lrscrypto_x86_gcm_bswap:
+.Lrscrypto_x86_gcm_bswap_{me}:
   .byte 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0
   .byte 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0
   .byte 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0
   .byte 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0
 
 .p2align 6
-.Lrscrypto_x86_dword_bswap:
+.Lrscrypto_x86_dword_bswap_{me}:
   .byte 3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12
   .byte 3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12
   .byte 3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12
   .byte 3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12
 
 .p2align 6
-.Lrscrypto_x86_ctr_inc_z0:
+.Lrscrypto_x86_ctr_inc_z0_{me}:
   .long 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3
-.Lrscrypto_x86_ctr_inc_z1:
+.Lrscrypto_x86_ctr_inc_z1_{me}:
   .long 0, 0, 0, 4, 0, 0, 0, 5, 0, 0, 0, 6, 0, 0, 0, 7
-.Lrscrypto_x86_ctr_inc_z2:
+.Lrscrypto_x86_ctr_inc_z2_{me}:
   .long 0, 0, 0, 8, 0, 0, 0, 9, 0, 0, 0, 10, 0, 0, 0, 11
-.Lrscrypto_x86_ctr_inc_z3:
+.Lrscrypto_x86_ctr_inc_z3_{me}:
   .long 0, 0, 0, 12, 0, 0, 0, 13, 0, 0, 0, 14, 0, 0, 0, 15
 
 .p2align 6
-.Lrscrypto_x86_ctr_incbe_z0:
+.Lrscrypto_x86_ctr_incbe_z0_{me}:
   .long 0, 0, 0, 0x00000000, 0, 0, 0, 0x01000000, 0, 0, 0, 0x02000000, 0, 0, 0, 0x03000000
-.Lrscrypto_x86_ctr_incbe_z1:
+.Lrscrypto_x86_ctr_incbe_z1_{me}:
   .long 0, 0, 0, 0x04000000, 0, 0, 0, 0x05000000, 0, 0, 0, 0x06000000, 0, 0, 0, 0x07000000
-.Lrscrypto_x86_ctr_incbe_z2:
+.Lrscrypto_x86_ctr_incbe_z2_{me}:
   .long 0, 0, 0, 0x08000000, 0, 0, 0, 0x09000000, 0, 0, 0, 0x0a000000, 0, 0, 0, 0x0b000000
-.Lrscrypto_x86_ctr_incbe_z3:
+.Lrscrypto_x86_ctr_incbe_z3_{me}:
   .long 0, 0, 0, 0x0c000000, 0, 0, 0, 0x0d000000, 0, 0, 0, 0x0e000000, 0, 0, 0, 0x0f000000
+  .popsection
+.endm
 
+// The 64-byte constants that the AES-GCM-SIV CTR kernel reads.
+.macro GCMSIV_CONSTANTS
+  .if {elf}
+  .pushsection .rodata.cst64,"aM",@progbits,64
+  .else
+  .pushsection .rdata,"dr"
+  .endif
 .p2align 6
-.Lrscrypto_x86_gcmsiv_ctr_inc_z0:
+.Lrscrypto_x86_gcmsiv_ctr_inc_z0_{me}:
   .long 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0
-.Lrscrypto_x86_gcmsiv_ctr_inc_z1:
+.Lrscrypto_x86_gcmsiv_ctr_inc_z1_{me}:
   .long 4, 0, 0, 0, 5, 0, 0, 0, 6, 0, 0, 0, 7, 0, 0, 0
-.Lrscrypto_x86_gcmsiv_ctr_inc_z2:
+.Lrscrypto_x86_gcmsiv_ctr_inc_z2_{me}:
   .long 8, 0, 0, 0, 9, 0, 0, 0, 10, 0, 0, 0, 11, 0, 0, 0
-.Lrscrypto_x86_gcmsiv_ctr_inc_z3:
+.Lrscrypto_x86_gcmsiv_ctr_inc_z3_{me}:
   .long 12, 0, 0, 0, 13, 0, 0, 0, 14, 0, 0, 0, 15, 0, 0, 0
+  .popsection
+.endm

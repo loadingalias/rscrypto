@@ -1,80 +1,198 @@
-use core::arch::global_asm;
+use core::arch::naked_asm;
 
 use super::{GAMMAS_MONT, Poly};
 
+/// # Safety
+/// `acc` is a readable and writable 256-coefficient polynomial. `a` and `b` are readable
+/// 256-coefficient polynomials that do not overlap `acc`. `gammas_mont` holds the 128
+/// Montgomery gammas.
 #[cfg(target_os = "macos")]
-global_asm!(include_str!("../asm/rscrypto_mlkem_basemul_aarch64_apple_darwin.s"));
-#[cfg(target_os = "linux")]
-global_asm!(include_str!("../asm/rscrypto_mlkem_rej_uniform_aarch64_linux.s"));
-#[cfg(target_os = "linux")]
-global_asm!(include_str!("../asm/rscrypto_mlkem_basemul_aarch64_linux.s"));
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_mlkem_basemul_accumulate_aarch64_apple_darwin(
+  acc: *mut u16,
+  a: *const u16,
+  b: *const u16,
+  gammas_mont: *const i16,
+) {
+  naked_asm!(include_str!("../asm/rscrypto_mlkem_basemul_aarch64_apple_darwin.s"), k = const 1);
+}
 
+/// # Safety
+/// `acc` is a readable and writable 256-coefficient polynomial. `a` and `b` each hold 2
+/// contiguous 256-coefficient polynomials that do not overlap `acc`. `gammas_mont` holds the
+/// 128 Montgomery gammas.
 #[cfg(target_os = "macos")]
-unsafe extern "C" {
-  fn rscrypto_mlkem_basemul_accumulate_aarch64_apple_darwin(
-    acc: *mut u16,
-    a: *const u16,
-    b: *const u16,
-    gammas_mont: *const i16,
-  );
-  fn rscrypto_mlkem_basemul_accumulate_k2_aarch64_apple_darwin(
-    acc: *mut u16,
-    a: *const u16,
-    b: *const u16,
-    gammas_mont: *const i16,
-  );
-  fn rscrypto_mlkem_basemul_accumulate_k3_aarch64_apple_darwin(
-    acc: *mut u16,
-    a: *const u16,
-    b: *const u16,
-    gammas_mont: *const i16,
-  );
-  fn rscrypto_mlkem_basemul_accumulate_k4_aarch64_apple_darwin(
-    acc: *mut u16,
-    a: *const u16,
-    b: *const u16,
-    gammas_mont: *const i16,
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_mlkem_basemul_accumulate_k2_aarch64_apple_darwin(
+  acc: *mut u16,
+  a: *const u16,
+  b: *const u16,
+  gammas_mont: *const i16,
+) {
+  naked_asm!(include_str!("../asm/rscrypto_mlkem_basemul_aarch64_apple_darwin.s"), k = const 2);
+}
+
+/// # Safety
+/// `acc` is a readable and writable 256-coefficient polynomial. `a` and `b` each hold 3
+/// contiguous 256-coefficient polynomials that do not overlap `acc`. `gammas_mont` holds the
+/// 128 Montgomery gammas.
+#[cfg(target_os = "macos")]
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_mlkem_basemul_accumulate_k3_aarch64_apple_darwin(
+  acc: *mut u16,
+  a: *const u16,
+  b: *const u16,
+  gammas_mont: *const i16,
+) {
+  naked_asm!(include_str!("../asm/rscrypto_mlkem_basemul_aarch64_apple_darwin.s"), k = const 3);
+}
+
+/// # Safety
+/// `acc` is a readable and writable 256-coefficient polynomial. `a` and `b` each hold 4
+/// contiguous 256-coefficient polynomials that do not overlap `acc`. `gammas_mont` holds the
+/// 128 Montgomery gammas.
+#[cfg(target_os = "macos")]
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_mlkem_basemul_accumulate_k4_aarch64_apple_darwin(
+  acc: *mut u16,
+  a: *const u16,
+  b: *const u16,
+  gammas_mont: *const i16,
+) {
+  naked_asm!(include_str!("../asm/rscrypto_mlkem_basemul_aarch64_apple_darwin.s"), k = const 4);
+}
+
+/// # Safety
+/// `input` holds 168 readable bytes. `out` is writable for 112 `u16` values and does not
+/// overlap `input`. The parser can write slack lanes beyond the count that it returns.
+#[cfg(target_os = "linux")]
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_mlkem_rej_uniform_block_aarch64_linux(out: *mut u16, input: *const u8) -> usize {
+  naked_asm!(
+    include_str!("../asm/rscrypto_mlkem_rej_uniform_aarch64_linux.s"),
+    triple = const 0,
+    bounded = const 0,
+    me = sym rscrypto_mlkem_rej_uniform_block_aarch64_linux,
   );
 }
 
+/// # Safety
+/// `input` holds 168 readable bytes. `out` is writable for `cap` `u16` values and does not
+/// overlap `input`. The parser writes at most `cap` values and returns their count.
 #[cfg(target_os = "linux")]
-unsafe extern "C" {
-  fn rscrypto_mlkem_rej_uniform_block_aarch64_linux(out: *mut u16, input: *const u8) -> usize;
-  fn rscrypto_mlkem_rej_uniform_block_bounded_aarch64_linux(out: *mut u16, input: *const u8, cap: usize) -> usize;
-  fn rscrypto_mlkem_rej_uniform_triple_block_aarch64_linux(
-    out0: *mut u16,
-    input0: *const u8,
-    out1: *mut u16,
-    input1: *const u8,
-    out2: *mut u16,
-    input2: *const u8,
-  ) -> u64;
-  fn rscrypto_mlkem_rej_uniform_triple_block_bounded_aarch64_linux(
-    out0: *mut u16,
-    input0: *const u8,
-    out1: *mut u16,
-    input1: *const u8,
-    out2: *mut u16,
-    input2: *const u8,
-    caps: *const usize,
-  ) -> u64;
-  fn rscrypto_mlkem_basemul_accumulate_k2_aarch64_linux(
-    acc: *mut u16,
-    a: *const u16,
-    b: *const u16,
-    gammas_mont: *const i16,
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_mlkem_rej_uniform_block_bounded_aarch64_linux(
+  out: *mut u16,
+  input: *const u8,
+  cap: usize,
+) -> usize {
+  naked_asm!(
+    include_str!("../asm/rscrypto_mlkem_rej_uniform_aarch64_linux.s"),
+    triple = const 0,
+    bounded = const 1,
+    me = sym rscrypto_mlkem_rej_uniform_block_bounded_aarch64_linux,
   );
-  fn rscrypto_mlkem_basemul_accumulate_k3_aarch64_linux(
-    acc: *mut u16,
-    a: *const u16,
-    b: *const u16,
-    gammas_mont: *const i16,
+}
+
+/// # Safety
+/// Each input holds 168 readable bytes. Each output is writable for 112 `u16` values. The
+/// outputs are pairwise disjoint and do not overlap an input. The parser can write slack
+/// lanes beyond each count, and returns the three counts in 16-bit fields.
+#[cfg(target_os = "linux")]
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_mlkem_rej_uniform_triple_block_aarch64_linux(
+  out0: *mut u16,
+  input0: *const u8,
+  out1: *mut u16,
+  input1: *const u8,
+  out2: *mut u16,
+  input2: *const u8,
+) -> u64 {
+  naked_asm!(
+    include_str!("../asm/rscrypto_mlkem_rej_uniform_aarch64_linux.s"),
+    triple = const 1,
+    bounded = const 0,
+    me = sym rscrypto_mlkem_rej_uniform_triple_block_aarch64_linux,
   );
-  fn rscrypto_mlkem_basemul_accumulate_k4_aarch64_linux(
-    acc: *mut u16,
-    a: *const u16,
-    b: *const u16,
-    gammas_mont: *const i16,
+}
+
+/// # Safety
+/// Each input holds 168 readable bytes. `caps` holds three readable capacities, and each
+/// output is writable for its capacity in `u16` values. The outputs are pairwise disjoint
+/// and do not overlap an input. The parser returns the three counts in 16-bit fields.
+#[cfg(target_os = "linux")]
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_mlkem_rej_uniform_triple_block_bounded_aarch64_linux(
+  out0: *mut u16,
+  input0: *const u8,
+  out1: *mut u16,
+  input1: *const u8,
+  out2: *mut u16,
+  input2: *const u8,
+  caps: *const usize,
+) -> u64 {
+  naked_asm!(
+    include_str!("../asm/rscrypto_mlkem_rej_uniform_aarch64_linux.s"),
+    triple = const 1,
+    bounded = const 1,
+    me = sym rscrypto_mlkem_rej_uniform_triple_block_bounded_aarch64_linux,
+  );
+}
+
+/// # Safety
+/// `acc` is a readable and writable 256-coefficient polynomial. `a` and `b` each hold 2
+/// contiguous 256-coefficient polynomials that do not overlap `acc`. `gammas_mont` holds the
+/// 128 Montgomery gammas.
+#[cfg(target_os = "linux")]
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_mlkem_basemul_accumulate_k2_aarch64_linux(
+  acc: *mut u16,
+  a: *const u16,
+  b: *const u16,
+  gammas_mont: *const i16,
+) {
+  naked_asm!(
+    include_str!("../asm/rscrypto_mlkem_basemul_aarch64_linux.s"),
+    k = const 2,
+    me = sym rscrypto_mlkem_basemul_accumulate_k2_aarch64_linux,
+  );
+}
+
+/// # Safety
+/// `acc` is a readable and writable 256-coefficient polynomial. `a` and `b` each hold 3
+/// contiguous 256-coefficient polynomials that do not overlap `acc`. `gammas_mont` holds the
+/// 128 Montgomery gammas.
+#[cfg(target_os = "linux")]
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_mlkem_basemul_accumulate_k3_aarch64_linux(
+  acc: *mut u16,
+  a: *const u16,
+  b: *const u16,
+  gammas_mont: *const i16,
+) {
+  naked_asm!(
+    include_str!("../asm/rscrypto_mlkem_basemul_aarch64_linux.s"),
+    k = const 3,
+    me = sym rscrypto_mlkem_basemul_accumulate_k3_aarch64_linux,
+  );
+}
+
+/// # Safety
+/// `acc` is a readable and writable 256-coefficient polynomial. `a` and `b` each hold 4
+/// contiguous 256-coefficient polynomials that do not overlap `acc`. `gammas_mont` holds the
+/// 128 Montgomery gammas.
+#[cfg(target_os = "linux")]
+#[unsafe(naked)]
+unsafe extern "C" fn rscrypto_mlkem_basemul_accumulate_k4_aarch64_linux(
+  acc: *mut u16,
+  a: *const u16,
+  b: *const u16,
+  gammas_mont: *const i16,
+) {
+  naked_asm!(
+    include_str!("../asm/rscrypto_mlkem_basemul_aarch64_linux.s"),
+    k = const 4,
+    me = sym rscrypto_mlkem_basemul_accumulate_k4_aarch64_linux,
   );
 }
 

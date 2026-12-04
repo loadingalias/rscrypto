@@ -2,13 +2,26 @@
 //!
 //! Linux and Windows call them through `extern "sysv64"`, so one body serves both.
 
-use core::arch::global_asm;
+use core::arch::naked_asm;
 
-/// `1` when the System V body assembles as ELF; `0` drops its ELF-only `.type`, `.size`, and
-/// section-flag directives from the Windows COFF object.
+/// `1` when the System V body assembles as ELF, which puts its constants in a mergeable
+/// section; `0` puts them in the Windows COFF `.rdata` section.
 const ELF: u8 = cfg!(not(target_os = "windows")) as u8;
 
-global_asm!(include_str!("asm/rscrypto_aes_gcm_x86_64_sysv.s"), elf = const ELF);
+/// Expands to the body of kernel `$me`: the shared macro file, one kernel macro call, and the
+/// purges that remove the shared macros from the assembler stream before the next body.
+/// `$me` gives the body's labels and constants a stem that is unique to each crate instance.
+macro_rules! kernel_body {
+  ($me:ident, $call:literal) => {
+    naked_asm!(
+      include_str!("asm/rscrypto_aes_gcm_x86_64_sysv.s"),
+      $call,
+      include_str!("asm/rscrypto_aes_gcm_x86_64_sysv_purge.s"),
+      elf = const ELF,
+      me = sym $me,
+    )
+  };
+}
 
 #[repr(C)]
 #[cfg(feature = "aes-gcm")]
@@ -68,130 +81,116 @@ impl AesGcmX86State {
   }
 }
 
-#[cfg(feature = "aes-gcm")]
-unsafe extern "sysv64" {
-  pub(super) fn rscrypto_aes128_gcm_seal_16x_vaes512_x86_64_sysv(
-    round_keys: *const u8,
-    initial_counter: *const u8,
-    data: *mut u8,
-    len: usize,
-    h_powers_rev_32: *const u128,
-    state: *mut AesGcmX86State,
-  );
-
-  pub(super) fn rscrypto_aes128_gcm_open_16x_vaes512_x86_64_sysv(
-    round_keys: *const u8,
-    initial_counter: *const u8,
-    data: *mut u8,
-    len: usize,
-    h_powers_rev_32: *const u128,
-    state: *mut AesGcmX86State,
-  );
-
-  pub(super) fn rscrypto_aes128_gcm_seal_64x_vaes512_x86_64_sysv(
-    round_keys: *const u8,
-    initial_counter: *const u8,
-    data: *mut u8,
-    len: usize,
-    h_powers_rev_64: *const u128,
-    state: *mut AesGcmX86State,
-  );
-
-  pub(super) fn rscrypto_aes128_gcm_open_64x_vaes512_x86_64_sysv(
-    round_keys: *const u8,
-    initial_counter: *const u8,
-    data: *mut u8,
-    len: usize,
-    h_powers_rev_64: *const u128,
-    state: *mut AesGcmX86State,
-  );
-
-  pub(super) fn rscrypto_aes128_gcm_seal_128x_vaes512_x86_64_sysv(
-    round_keys: *const u8,
-    initial_counter: *const u8,
-    data: *mut u8,
-    len: usize,
-    h_powers_rev_128: *const u128,
-    state: *mut AesGcmX86State,
-  );
-
-  pub(super) fn rscrypto_aes128_gcm_open_128x_vaes512_x86_64_sysv(
-    round_keys: *const u8,
-    initial_counter: *const u8,
-    data: *mut u8,
-    len: usize,
-    h_powers_rev_128: *const u128,
-    state: *mut AesGcmX86State,
-  );
-
-  pub(super) fn rscrypto_aes256_gcm_seal_16x_vaes512_x86_64_sysv(
-    round_keys: *const u8,
-    initial_counter: *const u8,
-    data: *mut u8,
-    len: usize,
-    h_powers_rev_32: *const u128,
-    state: *mut AesGcmX86State,
-  );
-
-  pub(super) fn rscrypto_aes256_gcm_open_16x_vaes512_x86_64_sysv(
-    round_keys: *const u8,
-    initial_counter: *const u8,
-    data: *mut u8,
-    len: usize,
-    h_powers_rev_32: *const u128,
-    state: *mut AesGcmX86State,
-  );
-
-  pub(super) fn rscrypto_aes256_gcm_seal_64x_vaes512_x86_64_sysv(
-    round_keys: *const u8,
-    initial_counter: *const u8,
-    data: *mut u8,
-    len: usize,
-    h_powers_rev_64: *const u128,
-    state: *mut AesGcmX86State,
-  );
-
-  pub(super) fn rscrypto_aes256_gcm_open_64x_vaes512_x86_64_sysv(
-    round_keys: *const u8,
-    initial_counter: *const u8,
-    data: *mut u8,
-    len: usize,
-    h_powers_rev_64: *const u128,
-    state: *mut AesGcmX86State,
-  );
-
-  pub(super) fn rscrypto_aes256_gcm_seal_128x_vaes512_x86_64_sysv(
-    round_keys: *const u8,
-    initial_counter: *const u8,
-    data: *mut u8,
-    len: usize,
-    h_powers_rev_128: *const u128,
-    state: *mut AesGcmX86State,
-  );
-
-  pub(super) fn rscrypto_aes256_gcm_open_128x_vaes512_x86_64_sysv(
-    round_keys: *const u8,
-    initial_counter: *const u8,
-    data: *mut u8,
-    len: usize,
-    h_powers_rev_128: *const u128,
-    state: *mut AesGcmX86State,
-  );
+/// Defines one AES-GCM seal or open kernel over whole 256-byte batches.
+macro_rules! gcm_kernel {
+  ($name:ident, $h_powers:ident, $call:literal) => {
+    /// # Safety
+    /// The CPU must support AVX-512F/VL/BW/DQ, VAES, and VPCLMULQDQ. `round_keys` holds the key
+    /// size's AES-NI schedule and `initial_counter` 16 readable bytes. The H-power argument holds
+    /// as many reversed GHASH powers as its name states. `data` is writable for `len` bytes.
+    /// `state` is a valid exclusive state whose input cursor reads `len` bytes that are equal to
+    /// or disjoint from `data`. The message's block counters fit in 32 bits.
+    #[cfg(feature = "aes-gcm")]
+    #[unsafe(naked)]
+    pub(super) unsafe extern "sysv64" fn $name(
+      round_keys: *const u8,
+      initial_counter: *const u8,
+      data: *mut u8,
+      len: usize,
+      $h_powers: *const u128,
+      state: *mut AesGcmX86State,
+    ) {
+      kernel_body!($name, $call)
+    }
+  };
 }
 
-#[cfg(feature = "aes-gcm-siv")]
-unsafe extern "sysv64" {
-  pub(super) fn rscrypto_aes128_gcmsiv_ctr_16x_vaes512_x86_64_sysv(
-    round_keys: *const u8,
-    initial_counter: *const u8,
-    data: *mut u8,
-    len: usize,
-  ) -> usize;
-
-  pub(super) fn rscrypto_aes256_gcmsiv_ctr_16x_vaes512_x86_64_sysv(
-    round_keys: *const u8,
-    initial_counter: *const u8,
-    data: *mut u8,
-    len: usize,
-  ) -> usize;
+/// Defines one AES-GCM-SIV CTR kernel over whole 256-byte batches.
+macro_rules! gcmsiv_kernel {
+  ($name:ident, $call:literal) => {
+    /// # Safety
+    /// The CPU must support AVX-512F and VAES. `round_keys` holds the key size's AES-NI schedule
+    /// and `initial_counter` 16 readable bytes. `data` is readable and writable for `len` bytes.
+    /// The kernel XORs the keystream into each whole 256-byte batch and returns the bytes that
+    /// it processed.
+    #[cfg(feature = "aes-gcm-siv")]
+    #[unsafe(naked)]
+    pub(super) unsafe extern "sysv64" fn $name(
+      round_keys: *const u8,
+      initial_counter: *const u8,
+      data: *mut u8,
+      len: usize,
+    ) -> usize {
+      kernel_body!($name, $call)
+    }
+  };
 }
+
+gcm_kernel!(
+  rscrypto_aes128_gcm_seal_16x_vaes512_x86_64_sysv,
+  h_powers_rev_32,
+  "AES_GCM_16X_FUNC {me}, 0, 0"
+);
+gcm_kernel!(
+  rscrypto_aes128_gcm_open_16x_vaes512_x86_64_sysv,
+  h_powers_rev_32,
+  "AES_GCM_16X_FUNC {me}, 0, 1"
+);
+gcm_kernel!(
+  rscrypto_aes128_gcm_seal_64x_vaes512_x86_64_sysv,
+  h_powers_rev_64,
+  "AES_GCM_64X_FUNC {me}, 0, 0"
+);
+gcm_kernel!(
+  rscrypto_aes128_gcm_open_64x_vaes512_x86_64_sysv,
+  h_powers_rev_64,
+  "AES_GCM_64X_FUNC {me}, 0, 1"
+);
+gcm_kernel!(
+  rscrypto_aes128_gcm_seal_128x_vaes512_x86_64_sysv,
+  h_powers_rev_128,
+  "AES_GCM_128X_FUNC {me}, 0, 0"
+);
+gcm_kernel!(
+  rscrypto_aes128_gcm_open_128x_vaes512_x86_64_sysv,
+  h_powers_rev_128,
+  "AES_GCM_128X_FUNC {me}, 0, 1"
+);
+gcm_kernel!(
+  rscrypto_aes256_gcm_seal_16x_vaes512_x86_64_sysv,
+  h_powers_rev_32,
+  "AES_GCM_16X_FUNC {me}, 1, 0"
+);
+gcm_kernel!(
+  rscrypto_aes256_gcm_open_16x_vaes512_x86_64_sysv,
+  h_powers_rev_32,
+  "AES_GCM_16X_FUNC {me}, 1, 1"
+);
+gcm_kernel!(
+  rscrypto_aes256_gcm_seal_64x_vaes512_x86_64_sysv,
+  h_powers_rev_64,
+  "AES_GCM_64X_FUNC {me}, 1, 0"
+);
+gcm_kernel!(
+  rscrypto_aes256_gcm_open_64x_vaes512_x86_64_sysv,
+  h_powers_rev_64,
+  "AES_GCM_64X_FUNC {me}, 1, 1"
+);
+gcm_kernel!(
+  rscrypto_aes256_gcm_seal_128x_vaes512_x86_64_sysv,
+  h_powers_rev_128,
+  "AES_GCM_128X_FUNC {me}, 1, 0"
+);
+gcm_kernel!(
+  rscrypto_aes256_gcm_open_128x_vaes512_x86_64_sysv,
+  h_powers_rev_128,
+  "AES_GCM_128X_FUNC {me}, 1, 1"
+);
+gcmsiv_kernel!(
+  rscrypto_aes128_gcmsiv_ctr_16x_vaes512_x86_64_sysv,
+  "AES_GCMSIV_CTR_16X_FUNC {me}, 0"
+);
+gcmsiv_kernel!(
+  rscrypto_aes256_gcmsiv_ctr_16x_vaes512_x86_64_sysv,
+  "AES_GCMSIV_CTR_16X_FUNC {me}, 1"
+);

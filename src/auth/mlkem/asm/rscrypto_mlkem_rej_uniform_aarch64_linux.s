@@ -40,10 +40,16 @@
 // The input is the public matrix-A XOF stream. Rejection branches and write
 // positions therefore depend only on public bytes, never secret key, noise,
 // message, or shared-secret material.
+//
+// Each entry is the body of a Rust naked function, which names, aligns, and places
+// it. The triple and bounded operands select the entry. Each body carries its own
+// copy of the compaction table. Each named label ends in the function's own symbol,
+// so two rscrypto instances in one assembler stream, as fat LTO makes, define
+// different labels. Bodies share that stream, so each body purges its macros.
 
-.section .rodata
+.pushsection .rodata
 .balign 16
-.Lrscrypto_mlkem_rej_uniform_compact_table:
+.Lrscrypto_mlkem_rej_uniform_compact_table_{me}:
         .set .Lmask, 0
         .rept 256
         .set .Lpos, 0
@@ -61,13 +67,11 @@
         .endr
         .set .Lmask, .Lmask + 1
         .endr
-
-.text
-.balign 4
+.popsection
 
 .macro SAMPLE_NTT_SETUP_CONSTANTS
-        adrp    x3, .Lrscrypto_mlkem_rej_uniform_compact_table
-        add     x3, x3, :lo12:.Lrscrypto_mlkem_rej_uniform_compact_table
+        adrp    x3, .Lrscrypto_mlkem_rej_uniform_compact_table_{me}
+        add     x3, x3, :lo12:.Lrscrypto_mlkem_rej_uniform_compact_table_{me}
         mov     x8, #1
         movk    x8, #2, lsl #16
         movk    x8, #4, lsl #32
@@ -223,52 +227,39 @@
         mov     \count_reg, x9
 .endm
 
-.globl rscrypto_mlkem_rej_uniform_block_aarch64_linux
-.type rscrypto_mlkem_rej_uniform_block_aarch64_linux, %function
-.hidden rscrypto_mlkem_rej_uniform_block_aarch64_linux
-rscrypto_mlkem_rej_uniform_block_aarch64_linux:
+.if {triple} == 0 && {bounded} == 0
         mov     x13, x1
         mov     x9, #0
         SAMPLE_NTT_SETUP_CONSTANTS
 
         mov     w14, #3
-.Lsample_ntt_block_loop:
+.Lsample_ntt_block_loop_{me}:
         SAMPLE_NTT_DECODE_COMPACT_32 x13
         subs    w14, w14, #1
-        b.ne    .Lsample_ntt_block_loop
+        b.ne    .Lsample_ntt_block_loop_{me}
 
         SAMPLE_NTT_DECODE_COMPACT_16 x13
 
         mov     x0, x9
         ret
-.size rscrypto_mlkem_rej_uniform_block_aarch64_linux, .-rscrypto_mlkem_rej_uniform_block_aarch64_linux
-
-.globl rscrypto_mlkem_rej_uniform_block_bounded_aarch64_linux
-.type rscrypto_mlkem_rej_uniform_block_bounded_aarch64_linux, %function
-.hidden rscrypto_mlkem_rej_uniform_block_bounded_aarch64_linux
-rscrypto_mlkem_rej_uniform_block_bounded_aarch64_linux:
+.elseif {triple} == 0
         mov     x9, #0
-        cbz     x2, .Lsample_ntt_bounded_done
+        cbz     x2, .Lsample_ntt_bounded_done_{me}
         mov     x13, x1
         SAMPLE_NTT_SETUP_CONSTANTS
 
         mov     w14, #3
-.Lsample_ntt_bounded_block_loop:
-        SAMPLE_NTT_DECODE_COMPACT_32_BOUNDED x13, .Lsample_ntt_bounded_done
+.Lsample_ntt_bounded_block_loop_{me}:
+        SAMPLE_NTT_DECODE_COMPACT_32_BOUNDED x13, .Lsample_ntt_bounded_done_{me}
         subs    w14, w14, #1
-        b.ne    .Lsample_ntt_bounded_block_loop
+        b.ne    .Lsample_ntt_bounded_block_loop_{me}
 
-        SAMPLE_NTT_DECODE_COMPACT_16_BOUNDED x13, .Lsample_ntt_bounded_done
+        SAMPLE_NTT_DECODE_COMPACT_16_BOUNDED x13, .Lsample_ntt_bounded_done_{me}
 
-.Lsample_ntt_bounded_done:
+.Lsample_ntt_bounded_done_{me}:
         mov     x0, x9
         ret
-.size rscrypto_mlkem_rej_uniform_block_bounded_aarch64_linux, .-rscrypto_mlkem_rej_uniform_block_bounded_aarch64_linux
-
-.globl rscrypto_mlkem_rej_uniform_triple_block_aarch64_linux
-.type rscrypto_mlkem_rej_uniform_triple_block_aarch64_linux, %function
-.hidden rscrypto_mlkem_rej_uniform_triple_block_aarch64_linux
-rscrypto_mlkem_rej_uniform_triple_block_aarch64_linux:
+.elseif {bounded} == 0
         mov     x16, x0
         mov     x17, x1
         mov     x10, x2
@@ -277,9 +268,9 @@ rscrypto_mlkem_rej_uniform_triple_block_aarch64_linux:
         mov     x7, x5
         SAMPLE_NTT_SETUP_CONSTANTS
 
-        SAMPLE_NTT_PARSE_BLOCK_FULL x16, x17, x1, .Lsample_ntt_triple_block_lane0_loop
-        SAMPLE_NTT_PARSE_BLOCK_FULL x10, x11, x2, .Lsample_ntt_triple_block_lane1_loop
-        SAMPLE_NTT_PARSE_BLOCK_FULL x6, x7, x4, .Lsample_ntt_triple_block_lane2_loop
+        SAMPLE_NTT_PARSE_BLOCK_FULL x16, x17, x1, .Lsample_ntt_triple_block_lane0_loop_{me}
+        SAMPLE_NTT_PARSE_BLOCK_FULL x10, x11, x2, .Lsample_ntt_triple_block_lane1_loop_{me}
+        SAMPLE_NTT_PARSE_BLOCK_FULL x6, x7, x4, .Lsample_ntt_triple_block_lane2_loop_{me}
 
         and     x1, x1, #0xffff
         and     x2, x2, #0xffff
@@ -287,12 +278,7 @@ rscrypto_mlkem_rej_uniform_triple_block_aarch64_linux:
         orr     x0, x1, x2, lsl #16
         orr     x0, x0, x4, lsl #32
         ret
-.size rscrypto_mlkem_rej_uniform_triple_block_aarch64_linux, .-rscrypto_mlkem_rej_uniform_triple_block_aarch64_linux
-
-.globl rscrypto_mlkem_rej_uniform_triple_block_bounded_aarch64_linux
-.type rscrypto_mlkem_rej_uniform_triple_block_bounded_aarch64_linux, %function
-.hidden rscrypto_mlkem_rej_uniform_triple_block_bounded_aarch64_linux
-rscrypto_mlkem_rej_uniform_triple_block_bounded_aarch64_linux:
+.else
         mov     x16, x0
         mov     x17, x1
         mov     x11, x2
@@ -300,11 +286,11 @@ rscrypto_mlkem_rej_uniform_triple_block_bounded_aarch64_linux:
         SAMPLE_NTT_SETUP_CONSTANTS
 
         ldr     x2, [x6]
-        SAMPLE_NTT_PARSE_BLOCK_BOUNDED x16, x17, x2, x7, .Lsample_ntt_triple_bounded_lane0_loop, .Lsample_ntt_triple_bounded_lane0_done
+        SAMPLE_NTT_PARSE_BLOCK_BOUNDED x16, x17, x2, x7, .Lsample_ntt_triple_bounded_lane0_loop_{me}, .Lsample_ntt_triple_bounded_lane0_done_{me}
         ldr     x2, [x6, #8]
-        SAMPLE_NTT_PARSE_BLOCK_BOUNDED x11, x1, x2, x16, .Lsample_ntt_triple_bounded_lane1_loop, .Lsample_ntt_triple_bounded_lane1_done
+        SAMPLE_NTT_PARSE_BLOCK_BOUNDED x11, x1, x2, x16, .Lsample_ntt_triple_bounded_lane1_loop_{me}, .Lsample_ntt_triple_bounded_lane1_done_{me}
         ldr     x2, [x6, #16]
-        SAMPLE_NTT_PARSE_BLOCK_BOUNDED x4, x5, x2, x17, .Lsample_ntt_triple_bounded_lane2_loop, .Lsample_ntt_triple_bounded_lane2_done
+        SAMPLE_NTT_PARSE_BLOCK_BOUNDED x4, x5, x2, x17, .Lsample_ntt_triple_bounded_lane2_loop_{me}, .Lsample_ntt_triple_bounded_lane2_done_{me}
 
         and     x7, x7, #0xffff
         and     x16, x16, #0xffff
@@ -312,4 +298,16 @@ rscrypto_mlkem_rej_uniform_triple_block_bounded_aarch64_linux:
         orr     x0, x7, x16, lsl #16
         orr     x0, x0, x17, lsl #32
         ret
-.size rscrypto_mlkem_rej_uniform_triple_block_bounded_aarch64_linux, .-rscrypto_mlkem_rej_uniform_triple_block_bounded_aarch64_linux
+.endif
+
+.purgem SAMPLE_NTT_SETUP_CONSTANTS
+.purgem SAMPLE_NTT_COMPACT_STORE
+.purgem SAMPLE_NTT_DECODE_COMPACT_32
+.purgem SAMPLE_NTT_DECODE_COMPACT_16
+.purgem SAMPLE_NTT_SCALAR_STORE_LANE
+.purgem SAMPLE_NTT_SCALAR_STORE
+.purgem SAMPLE_NTT_COMPACT_STORE_BOUNDED
+.purgem SAMPLE_NTT_DECODE_COMPACT_32_BOUNDED
+.purgem SAMPLE_NTT_DECODE_COMPACT_16_BOUNDED
+.purgem SAMPLE_NTT_PARSE_BLOCK_FULL
+.purgem SAMPLE_NTT_PARSE_BLOCK_BOUNDED

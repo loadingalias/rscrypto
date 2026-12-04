@@ -5,9 +5,20 @@
 //! of the 24-word pair allocation. The kernels load at most 256 raw bytes,
 //! 128 middle bytes, and 256 low/high bytes; these ARM targets are little-endian.
 
-use core::arch::global_asm;
+use core::arch::naked_asm;
 
-global_asm!(include_str!("asm/rscrypto_aes_gcm_aarch64_apple_darwin.s"));
+/// Expands to one kernel body: the shared macro file, one kernel macro call, and the purges
+/// that remove the shared macros from the assembler stream before the next body.
+macro_rules! kernel_body {
+  ($call:literal) => {
+    naked_asm!(
+      include_str!("asm/rscrypto_aes_gcm_aarch64_apple_darwin.s"),
+      $call,
+      include_str!("asm/rscrypto_aes_gcm_aarch64_apple_darwin_purge.s"),
+      options(raw),
+    )
+  };
+}
 
 #[repr(C)]
 pub(super) struct AesGcmAarch64State {
@@ -62,92 +73,58 @@ impl Drop for AesGcmAarch64State {
   }
 }
 
-unsafe extern "C" {
-  #[cfg_attr(target_os = "linux", link_name = "_rscrypto_aes128_gcm_seal_8x_aarch64")]
-  pub(super) fn rscrypto_aes128_gcm_seal_8x_aarch64(
-    round_keys: *const u8,
-    iv_prefix: *const u8,
-    data: *mut u8,
-    len: usize,
-    h_powers_rev_8: *const u128,
-    state: *mut AesGcmAarch64State,
-  );
-
-  #[cfg_attr(target_os = "linux", link_name = "_rscrypto_aes128_gcm_open_8x_aarch64")]
-  pub(super) fn rscrypto_aes128_gcm_open_8x_aarch64(
-    round_keys: *const u8,
-    iv_prefix: *const u8,
-    data: *mut u8,
-    len: usize,
-    h_powers_rev_8: *const u128,
-    state: *mut AesGcmAarch64State,
-  );
-
-  #[cfg_attr(target_os = "linux", link_name = "_rscrypto_aes128_gcm_seal_16x_eor3_aarch64")]
-  pub(super) fn rscrypto_aes128_gcm_seal_16x_eor3_aarch64(
-    round_keys: *const u8,
-    iv_prefix: *const u8,
-    data: *mut u8,
-    len: usize,
-    h_powers_rev_16: *const u128,
-    h_powers_rev_16_mid: *const u64,
-    h_powers_rev_16_pair: *const u128,
-    state: *mut AesGcmAarch64State,
-  );
-
-  #[cfg_attr(target_os = "linux", link_name = "_rscrypto_aes128_gcm_open_16x_eor3_aarch64")]
-  pub(super) fn rscrypto_aes128_gcm_open_16x_eor3_aarch64(
-    round_keys: *const u8,
-    iv_prefix: *const u8,
-    data: *mut u8,
-    len: usize,
-    h_powers_rev_16: *const u128,
-    h_powers_rev_16_mid: *const u64,
-    h_powers_rev_16_pair: *const u128,
-    state: *mut AesGcmAarch64State,
-  );
-
-  #[cfg_attr(target_os = "linux", link_name = "_rscrypto_aes256_gcm_seal_8x_aarch64")]
-  pub(super) fn rscrypto_aes256_gcm_seal_8x_aarch64(
-    round_keys: *const u8,
-    iv_prefix: *const u8,
-    data: *mut u8,
-    len: usize,
-    h_powers_rev_8: *const u128,
-    state: *mut AesGcmAarch64State,
-  );
-
-  #[cfg_attr(target_os = "linux", link_name = "_rscrypto_aes256_gcm_open_8x_aarch64")]
-  pub(super) fn rscrypto_aes256_gcm_open_8x_aarch64(
-    round_keys: *const u8,
-    iv_prefix: *const u8,
-    data: *mut u8,
-    len: usize,
-    h_powers_rev_8: *const u128,
-    state: *mut AesGcmAarch64State,
-  );
-
-  #[cfg_attr(target_os = "linux", link_name = "_rscrypto_aes256_gcm_seal_16x_eor3_aarch64")]
-  pub(super) fn rscrypto_aes256_gcm_seal_16x_eor3_aarch64(
-    round_keys: *const u8,
-    iv_prefix: *const u8,
-    data: *mut u8,
-    len: usize,
-    h_powers_rev_16: *const u128,
-    h_powers_rev_16_mid: *const u64,
-    h_powers_rev_16_pair: *const u128,
-    state: *mut AesGcmAarch64State,
-  );
-
-  #[cfg_attr(target_os = "linux", link_name = "_rscrypto_aes256_gcm_open_16x_eor3_aarch64")]
-  pub(super) fn rscrypto_aes256_gcm_open_16x_eor3_aarch64(
-    round_keys: *const u8,
-    iv_prefix: *const u8,
-    data: *mut u8,
-    len: usize,
-    h_powers_rev_16: *const u128,
-    h_powers_rev_16_mid: *const u64,
-    h_powers_rev_16_pair: *const u128,
-    state: *mut AesGcmAarch64State,
-  );
+/// Defines one eight-block AES-GCM seal or open kernel over whole 128-byte batches.
+macro_rules! gcm8_kernel {
+  ($name:ident, $call:literal) => {
+    /// # Safety
+    /// The CPU must support AES and PMULL. `round_keys` holds the key size's AES-CE schedule,
+    /// `iv_prefix` 12 readable bytes, and `h_powers_rev_8` eight reversed GHASH powers. `data` is
+    /// writable for `len` bytes. `state` is a valid exclusive state whose input cursor reads
+    /// `len` bytes that are equal to or disjoint from `data`.
+    #[unsafe(naked)]
+    pub(super) unsafe extern "C" fn $name(
+      round_keys: *const u8,
+      iv_prefix: *const u8,
+      data: *mut u8,
+      len: usize,
+      h_powers_rev_8: *const u128,
+      state: *mut AesGcmAarch64State,
+    ) {
+      kernel_body!($call)
+    }
+  };
 }
+
+/// Defines one 16-block AES-GCM seal or open kernel over whole 128-byte batches.
+macro_rules! gcm16_kernel {
+  ($name:ident, $call:literal) => {
+    /// # Safety
+    /// The CPU must support AES, PMULL, and SHA3 (EOR3). `round_keys` holds the key size's AES-CE
+    /// schedule and `iv_prefix` 12 readable bytes. The three H-power pointers hold the tables
+    /// that the module documentation sizes. `data` is writable for `len` bytes. `state` is a
+    /// valid exclusive state whose input cursor reads `len` bytes that are equal to or disjoint
+    /// from `data`.
+    #[unsafe(naked)]
+    pub(super) unsafe extern "C" fn $name(
+      round_keys: *const u8,
+      iv_prefix: *const u8,
+      data: *mut u8,
+      len: usize,
+      h_powers_rev_16: *const u128,
+      h_powers_rev_16_mid: *const u64,
+      h_powers_rev_16_pair: *const u128,
+      state: *mut AesGcmAarch64State,
+    ) {
+      kernel_body!($call)
+    }
+  };
+}
+
+gcm8_kernel!(rscrypto_aes128_gcm_seal_8x_aarch64, "DEFINE_SEAL 10");
+gcm8_kernel!(rscrypto_aes128_gcm_open_8x_aarch64, "DEFINE_OPEN 10");
+gcm8_kernel!(rscrypto_aes256_gcm_seal_8x_aarch64, "DEFINE_SEAL 14");
+gcm8_kernel!(rscrypto_aes256_gcm_open_8x_aarch64, "DEFINE_OPEN 14");
+gcm16_kernel!(rscrypto_aes128_gcm_seal_16x_eor3_aarch64, "DEFINE_SEAL16_EOR3 10");
+gcm16_kernel!(rscrypto_aes128_gcm_open_16x_eor3_aarch64, "DEFINE_OPEN16_EOR3 10");
+gcm16_kernel!(rscrypto_aes256_gcm_seal_16x_eor3_aarch64, "DEFINE_SEAL16_EOR3 14");
+gcm16_kernel!(rscrypto_aes256_gcm_open_16x_eor3_aarch64, "DEFINE_OPEN16_EOR3 14");

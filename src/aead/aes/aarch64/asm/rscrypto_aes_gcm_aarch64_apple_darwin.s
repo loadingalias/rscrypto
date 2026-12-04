@@ -4,9 +4,15 @@
 // rscrypto-owned AArch64 AES-GCM fused CTR/GHASH kernels.
 // Provenance: introduced in rscrypto local history by commit 11ebc4a for the
 // AES-GCM assembly backend and retargeted by commit 59b2b37 for Linux symbols.
+//
+// Each kernel is the body of a Rust naked function, which names, aligns, and places it.
+// The body is this file, one DEFINE_* call, and the purges in
+// rscrypto_aes_gcm_aarch64_apple_darwin_purge.s. Bodies share one assembler stream, so
+// the purges remove these macros. The extensions below only add instructions to that
+// stream, so they cannot break a later body.
 
-    .arch armv8.4-a+crypto+sha3
-    .text
+    .arch_extension aes
+    .arch_extension sha3
 
     .macro LOAD_COUNTER_BASE
         ldr d25, [x1]
@@ -898,10 +904,7 @@
 7:
     .endm
 
-    .macro DEFINE_SEAL name, rounds
-        .globl _\name
-        .p2align 4
-_\name:
+    .macro DEFINE_SEAL rounds
         sub sp, sp, #64
         stp d8, d9, [sp]
         stp d10, d11, [sp, #16]
@@ -958,10 +961,7 @@ _\name:
         ret
     .endm
 
-    .macro DEFINE_OPEN name, rounds
-        .globl _\name
-        .p2align 4
-_\name:
+    .macro DEFINE_OPEN rounds
         sub sp, sp, #64
         stp d8, d9, [sp]
         stp d10, d11, [sp, #16]
@@ -1006,10 +1006,7 @@ _\name:
         ret
     .endm
 
-    .macro DEFINE_SEAL16_EOR3 name, rounds
-        .globl _\name
-        .p2align 4
-_\name:
+    .macro DEFINE_SEAL16_EOR3 rounds
         sub sp, sp, #64
         stp d8, d9, [sp]
         stp d10, d11, [sp, #16]
@@ -1105,10 +1102,7 @@ _\name:
         ret
     .endm
 
-    .macro DEFINE_OPEN16_EOR3 name, rounds
-        .globl _\name
-        .p2align 4
-_\name:
+    .macro DEFINE_OPEN16_EOR3 rounds
         sub sp, sp, #64
         stp d8, d9, [sp]
         stp d10, d11, [sp, #16]
@@ -1187,12 +1181,3 @@ _\name:
         add sp, sp, #64
         ret
     .endm
-
-    DEFINE_SEAL rscrypto_aes128_gcm_seal_8x_aarch64, 10
-    DEFINE_OPEN rscrypto_aes128_gcm_open_8x_aarch64, 10
-    DEFINE_SEAL rscrypto_aes256_gcm_seal_8x_aarch64, 14
-    DEFINE_OPEN rscrypto_aes256_gcm_open_8x_aarch64, 14
-    DEFINE_SEAL16_EOR3 rscrypto_aes128_gcm_seal_16x_eor3_aarch64, 10
-    DEFINE_OPEN16_EOR3 rscrypto_aes128_gcm_open_16x_eor3_aarch64, 10
-    DEFINE_SEAL16_EOR3 rscrypto_aes256_gcm_seal_16x_eor3_aarch64, 14
-    DEFINE_OPEN16_EOR3 rscrypto_aes256_gcm_open_16x_eor3_aarch64, 14

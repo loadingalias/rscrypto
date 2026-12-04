@@ -12,9 +12,12 @@
 // The K=2/K=3/K=4 entries take x1/x2 as contiguous PolyVec bases with 512-byte
 // polynomial strides and fuse the whole dot product into one accumulator pass.
 // All branches and memory addresses depend only on public ML-KEM dimensions.
-
-.text
-.balign 4
+//
+// Each entry is the body of a Rust naked function, which names, aligns, and places
+// it. The k operand selects the entry by the K of the dot product. Each named label
+// ends in the function's own symbol, so two rscrypto instances in one assembler
+// stream, as fat LTO makes, define different labels. Bodies share that stream, so
+// each body purges its macros.
 
 .macro SIGNED_TO_MOD_Q value
         sshr    v20.8h, \value\().8h, #15
@@ -102,10 +105,7 @@
         st2     {{ v23.8h, v24.8h }}, [x0], #32
 .endm
 
-.globl rscrypto_mlkem_basemul_accumulate_k2_aarch64_linux
-.type rscrypto_mlkem_basemul_accumulate_k2_aarch64_linux, %function
-.hidden rscrypto_mlkem_basemul_accumulate_k2_aarch64_linux
-rscrypto_mlkem_basemul_accumulate_k2_aarch64_linux:
+.if {k} == 2
         mov     w8, #3329
         dup     v30.8h, w8
         mov     w8, #62209
@@ -119,12 +119,7 @@ rscrypto_mlkem_basemul_accumulate_k2_aarch64_linux:
         subs    w9, w9, #1
         b.ne    1b
         ret
-.size rscrypto_mlkem_basemul_accumulate_k2_aarch64_linux, .-rscrypto_mlkem_basemul_accumulate_k2_aarch64_linux
-
-.globl rscrypto_mlkem_basemul_accumulate_k3_aarch64_linux
-.type rscrypto_mlkem_basemul_accumulate_k3_aarch64_linux, %function
-.hidden rscrypto_mlkem_basemul_accumulate_k3_aarch64_linux
-rscrypto_mlkem_basemul_accumulate_k3_aarch64_linux:
+.elseif {k} == 3
         mov     x8, #0
         mov     x9, x1
         add     x10, x1, #512
@@ -137,7 +132,7 @@ rscrypto_mlkem_basemul_accumulate_k3_aarch64_linux:
         dup     v0.4h, w16
         mov     w16, #3329
         dup     v1.8h, w16
-.Lbasemul_k3_loop:
+.Lbasemul_k3_loop_{me}:
         ldr     q2, [x15], #16
         add     x16, x9, x8
         add     x17, x11, x8
@@ -337,14 +332,9 @@ rscrypto_mlkem_basemul_accumulate_k3_aarch64_linux:
         st2     {{ v16.8h, v17.8h }}, [x16]
         add     x8, x8, #32
         cmp     x8, #512
-        b.ne    .Lbasemul_k3_loop
+        b.ne    .Lbasemul_k3_loop_{me}
         ret
-.size rscrypto_mlkem_basemul_accumulate_k3_aarch64_linux, .-rscrypto_mlkem_basemul_accumulate_k3_aarch64_linux
-
-.globl rscrypto_mlkem_basemul_accumulate_k4_aarch64_linux
-.type rscrypto_mlkem_basemul_accumulate_k4_aarch64_linux, %function
-.hidden rscrypto_mlkem_basemul_accumulate_k4_aarch64_linux
-rscrypto_mlkem_basemul_accumulate_k4_aarch64_linux:
+.elseif {k} == 4
         mov     x8, #0
         mov     x9, x1
         add     x10, x1, #512
@@ -359,7 +349,7 @@ rscrypto_mlkem_basemul_accumulate_k4_aarch64_linux:
         add     x15, x1, #1536
         add     x16, x2, #1024
         add     x17, x2, #1536
-.Lbasemul_k4_loop:
+.Lbasemul_k4_loop_{me}:
         ldr     q2, [x13], #16
         add     x18, x9, x8
         add     x1, x11, x8
@@ -623,6 +613,11 @@ rscrypto_mlkem_basemul_accumulate_k4_aarch64_linux:
         st2     {{ v16.8h, v17.8h }}, [x18]
         add     x8, x8, #32
         cmp     x8, #512
-        b.ne    .Lbasemul_k4_loop
+        b.ne    .Lbasemul_k4_loop_{me}
         ret
-.size rscrypto_mlkem_basemul_accumulate_k4_aarch64_linux, .-rscrypto_mlkem_basemul_accumulate_k4_aarch64_linux
+.endif
+
+.purgem SIGNED_TO_MOD_Q
+.purgem ADD_MOD_Q
+.purgem BASEMUL_PRODUCT_16
+.purgem BASEMUL_ACCUMULATE_K2_16
