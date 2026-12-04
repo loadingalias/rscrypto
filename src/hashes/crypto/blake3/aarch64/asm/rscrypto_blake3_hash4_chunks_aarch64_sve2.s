@@ -5,6 +5,7 @@
 // Input and output are disjoint. Each SVE2 instruction acts independently on 32-bit words.
 // Only the low four words of each vector contribute to an output, at every supported vector length.
 // The routine is the body of a Rust naked function, which names, aligns, and places its entry.
+// Each macro name ends with the symbol of that function, so two rscrypto instances do not collide.
 .cfi_startproc
     sub sp, sp, #96
 .cfi_def_cfa_offset 96
@@ -46,17 +47,17 @@
     mov w8, #16
     orr w9, w3, #1
     orr w10, w3, #2
-    ld1r {v0.4s}, [x1], #4
-    ld1r {v1.4s}, [x1], #4
-    ld1r {v2.4s}, [x1], #4
-    ld1r {v3.4s}, [x1], #4
-    ld1r {v4.4s}, [x1], #4
-    ld1r {v5.4s}, [x1], #4
-    ld1r {v6.4s}, [x1], #4
-    ld1r {v7.4s}, [x1], #4
+    ld1r {{v0.4s}}, [x1], #4
+    ld1r {{v1.4s}}, [x1], #4
+    ld1r {{v2.4s}}, [x1], #4
+    ld1r {{v3.4s}}, [x1], #4
+    ld1r {{v4.4s}}, [x1], #4
+    ld1r {{v5.4s}}, [x1], #4
+    ld1r {{v6.4s}}, [x1], #4
+    ld1r {{v7.4s}}, [x1], #4
 .arch_extension sve2
 // Transpose four adjacent words from each of the four chunks.
-.macro b3load a,b,c,d
+.macro b3load_{me} a,b,c,d
         ldr q8, [x0], #16
         ldr q9, [x5], #16
         ldr q10, [x6], #16
@@ -70,7 +71,7 @@
         zip2 v\c\().2d, v12.2d, v14.2d
         zip2 v\d\().2d, v13.2d, v15.2d
 .endm
-.macro b3g a,b,c,d,m,n
+.macro b3g_{me} a,b,c,d,m,n
         add v\a\().4s, v\a\().4s, v\m\().4s
         add v\a\().4s, v\a\().4s, v\b\().4s
         xar z\d\().s, z\d\().s, z\a\().s, #16
@@ -84,22 +85,22 @@
 .endm
 
 // Each round has four column G operations followed by four diagonal G operations.
-.macro b3round m0,m1,m2,m3,m4,m5,m6,m7,m8,m9,m10,m11,m12,m13,m14,m15
-        b3g 0,4,8,12,\m0,\m1
-        b3g 1,5,9,13,\m2,\m3
-        b3g 2,6,10,14,\m4,\m5
-        b3g 3,7,11,15,\m6,\m7
-        b3g 0,5,10,15,\m8,\m9
-        b3g 1,6,11,12,\m10,\m11
-        b3g 2,7,8,13,\m12,\m13
-        b3g 3,4,9,14,\m14,\m15
+.macro b3round_{me} m0,m1,m2,m3,m4,m5,m6,m7,m8,m9,m10,m11,m12,m13,m14,m15
+        b3g_{me} 0,4,8,12,\m0,\m1
+        b3g_{me} 1,5,9,13,\m2,\m3
+        b3g_{me} 2,6,10,14,\m4,\m5
+        b3g_{me} 3,7,11,15,\m6,\m7
+        b3g_{me} 0,5,10,15,\m8,\m9
+        b3g_{me} 1,6,11,12,\m10,\m11
+        b3g_{me} 2,7,8,13,\m12,\m13
+        b3g_{me} 3,4,9,14,\m14,\m15
 .endm
 
 1:
-    b3load 16,17,18,19
-    b3load 20,21,22,23
-    b3load 24,25,26,27
-    b3load 28,29,30,31
+    b3load_{me} 16,17,18,19
+    b3load_{me} 20,21,22,23
+    b3load_{me} 24,25,26,27
+    b3load_{me} 28,29,30,31
     dup v8.4s, w13
     dup v9.4s, w14
     dup v10.4s, w15
@@ -112,13 +113,13 @@
     mov w9, w3
 
 // Message word i lives in register 16 + i for all seven rounds.
-    b3round 16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
-    b3round 18,22,19,26,23,16,20,29,17,27,28,21,25,30,31,24
-    b3round 19,20,26,28,29,18,23,30,22,21,25,16,27,31,24,17
-    b3round 26,23,28,25,30,19,29,31,20,16,27,18,21,24,17,22
-    b3round 28,29,25,27,31,26,30,24,23,18,21,19,16,17,22,20
-    b3round 25,30,27,21,24,28,31,17,29,19,16,26,18,22,20,23
-    b3round 27,31,21,16,17,25,24,22,30,26,18,28,19,20,23,29
+    b3round_{me} 16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+    b3round_{me} 18,22,19,26,23,16,20,29,17,27,28,21,25,30,31,24
+    b3round_{me} 19,20,26,28,29,18,23,30,22,21,25,16,27,31,24,17
+    b3round_{me} 26,23,28,25,30,19,29,31,20,16,27,18,21,24,17,22
+    b3round_{me} 28,29,25,27,31,26,30,24,23,18,21,19,16,17,22,20
+    b3round_{me} 25,30,27,21,24,28,31,17,29,19,16,26,18,22,20,23
+    b3round_{me} 27,31,21,16,17,25,24,22,30,26,18,28,19,20,23,29
     eor v0.16b, v0.16b, v8.16b
     eor v1.16b, v1.16b, v9.16b
     eor v2.16b, v2.16b, v10.16b
@@ -129,14 +130,14 @@
     eor v7.16b, v7.16b, v15.16b
     subs w8, w8, #1
     b.ne 1b
-    st4 {v0.s, v1.s, v2.s, v3.s}[0], [x4], #16
-    st4 {v4.s, v5.s, v6.s, v7.s}[0], [x4], #16
-    st4 {v0.s, v1.s, v2.s, v3.s}[1], [x4], #16
-    st4 {v4.s, v5.s, v6.s, v7.s}[1], [x4], #16
-    st4 {v0.s, v1.s, v2.s, v3.s}[2], [x4], #16
-    st4 {v4.s, v5.s, v6.s, v7.s}[2], [x4], #16
-    st4 {v0.s, v1.s, v2.s, v3.s}[3], [x4], #16
-    st4 {v4.s, v5.s, v6.s, v7.s}[3], [x4], #16
+    st4 {{v0.s, v1.s, v2.s, v3.s}}[0], [x4], #16
+    st4 {{v4.s, v5.s, v6.s, v7.s}}[0], [x4], #16
+    st4 {{v0.s, v1.s, v2.s, v3.s}}[1], [x4], #16
+    st4 {{v4.s, v5.s, v6.s, v7.s}}[1], [x4], #16
+    st4 {{v0.s, v1.s, v2.s, v3.s}}[2], [x4], #16
+    st4 {{v4.s, v5.s, v6.s, v7.s}}[2], [x4], #16
+    st4 {{v0.s, v1.s, v2.s, v3.s}}[3], [x4], #16
+    st4 {{v4.s, v5.s, v6.s, v7.s}}[3], [x4], #16
     ldp d8, d9, [sp]
     ldp d10, d11, [sp, #16]
     ldp d12, d13, [sp, #32]
@@ -157,6 +158,6 @@
 .p2align 4
 8:
 .word 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a
-.purgem b3round
-.purgem b3g
-.purgem b3load
+.purgem b3round_{me}
+.purgem b3g_{me}
+.purgem b3load_{me}

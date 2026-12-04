@@ -17,16 +17,19 @@ pub(crate) const ASM_ALIGN_U32_OUT: usize = 4;
 pub(crate) const ASM_ALIGN_LAST_BLOCK_OUT: usize = 8;
 
 /// Places a one-chunk body between the shared compression macros and their removal.
+///
+/// Each macro name ends with `me`, the symbol of the function, so the names are unique for each
+/// crate instance in one assembler stream.
 macro_rules! hash1_chunk_body {
-  ($body:literal) => {
+  ($me:ident, $body:literal) => {
     naked_asm!(
       include_str!("asm/rscrypto_blake3_hash1_chunk_aarch64_macros.s"),
       include_str!($body),
-      ".purgem COMPRESS_7ROUNDS",
-      ".purgem LOAD_MSG",
-      ".purgem LOAD_IV",
-      ".purgem G",
-      options(raw)
+      ".purgem COMPRESS_7ROUNDS_{me}",
+      ".purgem LOAD_MSG_{me}",
+      ".purgem LOAD_IV_{me}",
+      ".purgem G_{me}",
+      me = sym $me,
     )
   };
 }
@@ -45,7 +48,10 @@ pub(super) unsafe extern "C" fn rscrypto_blake3_hash1_chunk_root_aarch64_unix_li
   flags: u32,
   out: *mut u8,
 ) {
-  hash1_chunk_body!("asm/rscrypto_blake3_hash1_chunk_root_aarch64_unix_linux.s")
+  hash1_chunk_body!(
+    rscrypto_blake3_hash1_chunk_root_aarch64_unix_linux,
+    "asm/rscrypto_blake3_hash1_chunk_root_aarch64_unix_linux.s"
+  )
 }
 
 /// Hashes one full chunk and writes its 32-byte chaining value.
@@ -63,7 +69,10 @@ pub(super) unsafe extern "C" fn rscrypto_blake3_hash1_chunk_cv_aarch64_unix_linu
   flags: u32,
   out: *mut u8,
 ) {
-  hash1_chunk_body!("asm/rscrypto_blake3_hash1_chunk_cv_aarch64_unix_linux.s")
+  hash1_chunk_body!(
+    rscrypto_blake3_hash1_chunk_cv_aarch64_unix_linux,
+    "asm/rscrypto_blake3_hash1_chunk_cv_aarch64_unix_linux.s"
+  )
 }
 
 /// Compresses the first 15 blocks of one full chunk, then writes the chaining value and the last
@@ -84,7 +93,10 @@ pub(super) unsafe extern "C" fn rscrypto_blake3_hash1_chunk_state_aarch64_unix_l
   out_cv: *mut u32,
   out_last_block: *mut u8,
 ) {
-  hash1_chunk_body!("asm/rscrypto_blake3_hash1_chunk_state_aarch64_unix_linux.s")
+  hash1_chunk_body!(
+    rscrypto_blake3_hash1_chunk_state_aarch64_unix_linux,
+    "asm/rscrypto_blake3_hash1_chunk_state_aarch64_unix_linux.s"
+  )
 }
 
 /// Compresses `num_blocks` full blocks into a chunk chaining value and advances
@@ -105,7 +117,10 @@ pub(super) unsafe extern "C" fn rscrypto_blake3_chunk_compress_blocks_aarch64_un
   blocks_compressed: *mut u8,
   num_blocks: usize,
 ) {
-  hash1_chunk_body!("asm/rscrypto_blake3_chunk_compress_blocks_aarch64.s")
+  hash1_chunk_body!(
+    rscrypto_blake3_chunk_compress_blocks_aarch64_unix_linux,
+    "asm/rscrypto_blake3_chunk_compress_blocks_aarch64.s"
+  )
 }
 
 /// Hashes one full chunk as the root and writes the 32-byte root hash.
@@ -122,7 +137,10 @@ pub(super) unsafe extern "C" fn rscrypto_blake3_hash1_chunk_root_aarch64_apple_d
   flags: u32,
   out: *mut u8,
 ) {
-  hash1_chunk_body!("asm/rscrypto_blake3_hash1_chunk_root_aarch64_apple_darwin.s")
+  hash1_chunk_body!(
+    rscrypto_blake3_hash1_chunk_root_aarch64_apple_darwin,
+    "asm/rscrypto_blake3_hash1_chunk_root_aarch64_apple_darwin.s"
+  )
 }
 
 /// Hashes one full chunk and writes its 32-byte chaining value.
@@ -140,7 +158,10 @@ pub(super) unsafe extern "C" fn rscrypto_blake3_hash1_chunk_cv_aarch64_apple_dar
   flags: u32,
   out: *mut u8,
 ) {
-  hash1_chunk_body!("asm/rscrypto_blake3_hash1_chunk_cv_aarch64_apple_darwin.s")
+  hash1_chunk_body!(
+    rscrypto_blake3_hash1_chunk_cv_aarch64_apple_darwin,
+    "asm/rscrypto_blake3_hash1_chunk_cv_aarch64_apple_darwin.s"
+  )
 }
 
 /// Compresses the first 15 blocks of one full chunk, then writes the chaining value and the last
@@ -161,7 +182,10 @@ pub(super) unsafe extern "C" fn rscrypto_blake3_hash1_chunk_state_aarch64_apple_
   out_cv: *mut u32,
   out_last_block: *mut u8,
 ) {
-  hash1_chunk_body!("asm/rscrypto_blake3_hash1_chunk_state_aarch64_apple_darwin.s")
+  hash1_chunk_body!(
+    rscrypto_blake3_hash1_chunk_state_aarch64_apple_darwin,
+    "asm/rscrypto_blake3_hash1_chunk_state_aarch64_apple_darwin.s"
+  )
 }
 
 /// Compresses `num_blocks` full blocks into a chunk chaining value and advances
@@ -182,7 +206,10 @@ pub(super) unsafe extern "C" fn rscrypto_blake3_chunk_compress_blocks_aarch64_ap
   blocks_compressed: *mut u8,
   num_blocks: usize,
 ) {
-  hash1_chunk_body!("asm/rscrypto_blake3_chunk_compress_blocks_aarch64.s")
+  hash1_chunk_body!(
+    rscrypto_blake3_chunk_compress_blocks_aarch64_apple_darwin,
+    "asm/rscrypto_blake3_chunk_compress_blocks_aarch64.s"
+  )
 }
 
 /// Hashes four contiguous full chunks with SVE2 and writes four 32-byte chaining values.
@@ -203,6 +230,6 @@ pub(super) unsafe extern "C" fn rscrypto_blake3_hash4_chunks_aarch64_sve2(
 ) {
   naked_asm!(
     include_str!("asm/rscrypto_blake3_hash4_chunks_aarch64_sve2.s"),
-    options(raw)
+    me = sym rscrypto_blake3_hash4_chunks_aarch64_sve2,
   )
 }

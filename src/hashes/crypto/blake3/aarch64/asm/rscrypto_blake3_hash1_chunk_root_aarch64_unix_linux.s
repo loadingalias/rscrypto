@@ -33,36 +33,36 @@
     ldr w7, [x20, #28]
 
     // Block 0 (CHUNK_START)
-    LOAD_MSG
-    LOAD_IV
+    LOAD_MSG_{me}
+    LOAD_IV_{me}
     mov w12, wzr
     mov w13, wzr
     mov w14, #64
     ldr w15, [sp, #0]
     orr w15, w15, #1
-    COMPRESS_7ROUNDS
+    COMPRESS_7ROUNDS_{me}
 
     // Blocks 1..14
     .rept 14
-        LOAD_MSG
-        LOAD_IV
+        LOAD_MSG_{me}
+        LOAD_IV_{me}
         mov w12, wzr
         mov w13, wzr
         mov w14, #64
         ldr w15, [sp, #0]
-        COMPRESS_7ROUNDS
+        COMPRESS_7ROUNDS_{me}
     .endr
 
     // Block 15 (CHUNK_END | ROOT)
-    LOAD_MSG
-    LOAD_IV
+    LOAD_MSG_{me}
+    LOAD_IV_{me}
     mov w12, wzr
     mov w13, wzr
     mov w14, #64
     ldr w15, [sp, #0]
     orr w15, w15, #2
     orr w15, w15, #8
-    COMPRESS_7ROUNDS
+    COMPRESS_7ROUNDS_{me}
 
     // Store 32 output bytes (8 little-endian u32 words).
     str w0, [x17, #0]

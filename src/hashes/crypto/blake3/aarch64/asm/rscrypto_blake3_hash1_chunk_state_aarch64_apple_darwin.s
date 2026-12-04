@@ -36,24 +36,24 @@
 
     // Blocks 0..14 (no CHUNK_END)
     // Block 0 (CHUNK_START)
-    LOAD_MSG
-    LOAD_IV
+    LOAD_MSG_{me}
+    LOAD_IV_{me}
     ldr w12, [sp, #16]
     ldr w13, [sp, #20]
     mov w14, #64
     ldr w15, [sp, #0]
     orr w15, w15, #1
-    COMPRESS_7ROUNDS
+    COMPRESS_7ROUNDS_{me}
 
     // Blocks 1..14
     .rept 14
-        LOAD_MSG
-        LOAD_IV
+        LOAD_MSG_{me}
+        LOAD_IV_{me}
         ldr w12, [sp, #16]
         ldr w13, [sp, #20]
         mov w14, #64
         ldr w15, [sp, #0]
-        COMPRESS_7ROUNDS
+        COMPRESS_7ROUNDS_{me}
     .endr
 
     // Store the chaining value *before* the final chunk block.

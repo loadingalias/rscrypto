@@ -65,8 +65,8 @@
     ldrb w17, [x29]
 
 1:
-    LOAD_MSG
-    LOAD_IV
+    LOAD_MSG_{me}
+    LOAD_IV_{me}
 
     // Reload row3 for each compression (compression mutates w12..w15).
     ldr w12, [sp, #8]
@@ -78,7 +78,7 @@
     cbnz w17, 2f
     orr w15, w15, #1
 2:
-    COMPRESS_7ROUNDS
+    COMPRESS_7ROUNDS_{me}
 
     // blocks_compressed++
     add w17, w17, #1
