@@ -1,4 +1,4 @@
-crate::aead::rv64_aes_wrappers!("zkne": aes64es(rs1, rs2), aes64esm(rs1, rs2));
+crate::aead::rv64_aes_wrappers!("zkne": aes64es(rs1, rs2), aes64esm(rs1, rs2), aes64ks2(rs1, rs2));
 #[cfg(feature = "aes-gcm")]
 crate::aead::rv64_aes_wrappers!("zknd": aes64ds(rs1, rs2), aes64dsm(rs1, rs2), aes64im(rs1));
 
@@ -20,23 +20,85 @@ impl RvScalarRoundKeys {
   }
 }
 
-/// Convert portable round keys (60 × big-endian u32) to scalar-Zkne format.
-pub(super) fn from_portable(rk: &[u32; 60]) -> RvScalarRoundKeys {
-  let mut keys = [(0u64, 0u64); 15];
-  for (key, words) in keys.iter_mut().zip(rk.as_chunks::<4>().0) {
-    *key = round_key_halves(words);
+/// SubWord of the last word of `rs1`, with RotWord and round constant `RNUM` when `RNUM` is below
+/// 10, in both words of the result (`aes64ks1i`).
+///
+/// Zkne and Zknd both define `aes64ks1i` and `aes64ks2`, so the encryption and decryption schedules
+/// share them.
+#[inline(always)]
+fn aes64ks1i<const RNUM: u32>(rs1: u64) -> u64 {
+  let out: u64;
+  // SAFETY: only the key schedules of this module call the wrapper, after dispatch establishes Zkne or
+  // Zknd. The instruction reads and writes registers, and it touches no memory, stack, or flags.
+  unsafe {
+    core::arch::asm!(
+      ".option push",
+      ".option arch, +zkne",
+      "aes64ks1i {out}, {rs1}, {rnum}",
+      ".option pop",
+      out = lateout(reg) out,
+      rs1 = in(reg) rs1,
+      rnum = const RNUM,
+      options(pure, nomem, nostack, preserves_flags),
+    );
   }
-  RvScalarRoundKeys { rk: keys }
+  out
 }
 
-/// Split one round key of the portable schedule into the registers that [`load_halves`] describes.
-///
-/// Word `w` holds round-key bytes `4w..4w + 4`, most significant first (FIPS 197). The halves come
-/// from the words in registers, so no byte copy of the round key exists.
+/// The round key that follows `previous`: `previous ^ t` word by word, with the prefix XOR that the
+/// key schedule of FIPS 197 section 5.2 forms. `t` comes from [`aes64ks1i`].
 #[inline(always)]
-fn round_key_halves(words: &[u32; 4]) -> (u64, u64) {
-  let half = |first: u32, second: u32| u64::from(first.swap_bytes()) | (u64::from(second.swap_bytes()) << 32);
-  (half(words[0], words[1]), half(words[2], words[3]))
+fn next_round_key(t: u64, (lo, hi): (u64, u64)) -> (u64, u64) {
+  let lo = aes64ks2(t, lo);
+  (lo, aes64ks2(lo, hi))
+}
+
+/// Expand an AES-256 key into the scalar schedule (FIPS 197 section 5.2).
+///
+/// Round key `i` follows round key `i - 2`. For even `i`, `t` takes RotWord and round constant
+/// `i / 2 - 1`; for odd `i`, it takes SubWord alone (`aes64ks1i` with 10).
+///
+/// # Safety
+/// Caller must ensure the CPU supports Zkne.
+#[target_feature(enable = "zkne")]
+pub(super) unsafe fn expand_key(key: &[u8; 32]) -> RvScalarRoundKeys {
+  let (first, second) = key.split_at(16);
+  let mut rk = [(0, 0); 15];
+  rk[0] = load_halves(first.try_into().expect("16-byte half"));
+  rk[1] = load_halves(second.try_into().expect("16-byte half"));
+  rk[2] = next_round_key(aes64ks1i::<0>(rk[1].1), rk[0]);
+  rk[3] = next_round_key(aes64ks1i::<10>(rk[2].1), rk[1]);
+  rk[4] = next_round_key(aes64ks1i::<1>(rk[3].1), rk[2]);
+  rk[5] = next_round_key(aes64ks1i::<10>(rk[4].1), rk[3]);
+  rk[6] = next_round_key(aes64ks1i::<2>(rk[5].1), rk[4]);
+  rk[7] = next_round_key(aes64ks1i::<10>(rk[6].1), rk[5]);
+  rk[8] = next_round_key(aes64ks1i::<3>(rk[7].1), rk[6]);
+  rk[9] = next_round_key(aes64ks1i::<10>(rk[8].1), rk[7]);
+  rk[10] = next_round_key(aes64ks1i::<4>(rk[9].1), rk[8]);
+  rk[11] = next_round_key(aes64ks1i::<10>(rk[10].1), rk[9]);
+  rk[12] = next_round_key(aes64ks1i::<5>(rk[11].1), rk[10]);
+  rk[13] = next_round_key(aes64ks1i::<10>(rk[12].1), rk[11]);
+  rk[14] = next_round_key(aes64ks1i::<6>(rk[13].1), rk[12]);
+  RvScalarRoundKeys { rk }
+}
+
+/// Expand an AES-128 key into its 11 round keys: round key `i` takes RotWord and round constant
+/// `i - 1` (FIPS 197 section 5.2). Zkne and Zknd both define the instructions.
+#[inline(always)]
+fn expand_round_keys_128(key: &[u8; 16]) -> [(u64, u64); 11] {
+  let mut rk = [(0, 0); 11];
+  rk[0] = load_halves(key);
+  rk[1] = next_round_key(aes64ks1i::<0>(rk[0].1), rk[0]);
+  rk[2] = next_round_key(aes64ks1i::<1>(rk[1].1), rk[1]);
+  rk[3] = next_round_key(aes64ks1i::<2>(rk[2].1), rk[2]);
+  rk[4] = next_round_key(aes64ks1i::<3>(rk[3].1), rk[3]);
+  rk[5] = next_round_key(aes64ks1i::<4>(rk[4].1), rk[4]);
+  rk[6] = next_round_key(aes64ks1i::<5>(rk[5].1), rk[5]);
+  rk[7] = next_round_key(aes64ks1i::<6>(rk[6].1), rk[6]);
+  rk[8] = next_round_key(aes64ks1i::<7>(rk[7].1), rk[7]);
+  rk[9] = next_round_key(aes64ks1i::<8>(rk[8].1), rk[8]);
+  rk[10] = next_round_key(aes64ks1i::<9>(rk[9].1), rk[9]);
+  rk
 }
 
 /// Split an AES state or round key into the two registers of the RV64 AES instructions.
@@ -175,17 +237,19 @@ impl RvScalar128RoundKeys {
   }
 }
 
-/// Convert portable round keys (44 × big-endian u32) to scalar-Zkne format.
-pub(super) fn from_portable_128(rk: &[u32; 44]) -> RvScalar128RoundKeys {
-  let mut keys = [(0u64, 0u64); 11];
-  for (key, words) in keys.iter_mut().zip(rk.as_chunks::<4>().0) {
-    *key = round_key_halves(words);
+/// Expand an AES-128 key into the scalar encryption schedule.
+///
+/// # Safety
+/// Caller must ensure the CPU supports Zkne.
+#[target_feature(enable = "zkne")]
+pub(super) unsafe fn expand_key_128(key: &[u8; 16]) -> RvScalar128RoundKeys {
+  RvScalar128RoundKeys {
+    rk: expand_round_keys_128(key),
   }
-  RvScalar128RoundKeys { rk: keys }
 }
 
-/// Convert the portable AES-128 schedule into the equivalent inverse cipher schedule
-/// (FIPS 197 section 5.3.5) for Zknd.
+/// Expand an AES-128 key into the equivalent inverse cipher schedule (FIPS 197 section 5.3.5)
+/// for Zknd.
 ///
 /// The schedule is the encryption schedule reversed, with `aes64im` (InvMixColumns) applied to the
 /// nine middle round keys, because `aes64dsm` applies InvMixColumns before the key is added.
@@ -194,24 +258,21 @@ pub(super) fn from_portable_128(rk: &[u32; 44]) -> RvScalar128RoundKeys {
 /// Caller must ensure the CPU supports Zknd.
 #[cfg(feature = "aes-gcm")]
 #[target_feature(enable = "zknd")]
-pub(super) unsafe fn decrypt_keys_from_portable_128(rk: &[u32; 44]) -> RvScalar128RoundKeys {
-  let mut keys = [(0u64, 0u64); 11];
-  for (round, (key, words)) in keys.iter_mut().zip(rk.as_chunks::<4>().0.iter().rev()).enumerate() {
-    let (lo, hi) = round_key_halves(words);
-    *key = if round == 0 || round == 10 {
-      (lo, hi)
-    } else {
-      (aes64im(lo), aes64im(hi))
-    };
+pub(super) unsafe fn expand_decrypt_key_128(key: &[u8; 16]) -> RvScalar128RoundKeys {
+  let mut rk = expand_round_keys_128(key);
+  rk.reverse();
+  for (lo, hi) in &mut rk[1..10] {
+    *lo = aes64im(*lo);
+    *hi = aes64im(*hi);
   }
-  RvScalar128RoundKeys { rk: keys }
+  RvScalar128RoundKeys { rk }
 }
 
 /// Decrypt a single 16-byte block using AES-128 with scalar RV64 AES.
 ///
 /// # Safety
 /// Caller must ensure the CPU supports Zknd, and `keys` must come from
-/// [`decrypt_keys_from_portable_128`].
+/// [`expand_decrypt_key_128`].
 #[cfg(feature = "aes-gcm")]
 #[target_feature(enable = "zknd")]
 pub(super) unsafe fn decrypt_block_128(keys: &RvScalar128RoundKeys, block: &mut [u8; 16]) {
@@ -286,19 +347,4 @@ pub(super) unsafe fn encrypt_4blocks_128(keys: &RvScalar128RoundKeys, blocks: &m
   state = round4(state, aes64esm, rk[8]);
   state = round4(state, aes64esm, rk[9]);
   store4(blocks, round4(state, aes64es, rk[10]));
-}
-
-#[cfg(test)]
-mod tests {
-  /// The Sail model reads state byte `i` of a register from bits `8i + 7..8i` (`getbyte` in sail-riscv
-  /// `model/extensions/K/types_kext.sail`), so round-key bytes 0..8 are the low register, least
-  /// significant first. The words are the FIPS 197 schedule words of round-key bytes 0x00..0x0f.
-  #[test]
-  fn round_key_halves_place_byte_i_in_bits_8i_upward() {
-    let words = [0x0001_0203, 0x0405_0607, 0x0809_0a0b, 0x0c0d_0e0f];
-    assert_eq!(
-      super::round_key_halves(&words),
-      (0x0706_0504_0302_0100, 0x0f0e_0d0c_0b0a_0908)
-    );
-  }
 }

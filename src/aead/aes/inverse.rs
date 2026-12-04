@@ -125,20 +125,15 @@ pub(crate) fn aes128_expand_decrypt_key(key: &[u8; KEY_SIZE_128]) -> Aes128DecKe
   #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
   {
     if crate::platform::caps().has(crate::platform::caps::riscv::ZVKNED) {
-      let mut portable_rk = super::aes128_expand_key_portable(key);
-      let rv_keys = rv_aes::from_portable_128(&portable_rk);
-      crate::traits::ct::zeroize_words(&mut portable_rk);
       return Aes128DecKey {
-        inner: Dec128Inner::VectorCrypto(rv_keys),
+        // SAFETY: Zvkned availability verified via the capability check above.
+        inner: Dec128Inner::VectorCrypto(unsafe { rv_aes::expand_key_128(key) }),
       };
     }
     if crate::platform::caps().has(crate::platform::caps::riscv::ZKND) {
-      let mut portable_rk = super::aes128_expand_key_portable(key);
-      // SAFETY: Zknd availability verified via the capability check above.
-      let rv_keys = unsafe { rv_scalar_aes::decrypt_keys_from_portable_128(&portable_rk) };
-      crate::traits::ct::zeroize_words(&mut portable_rk);
       return Aes128DecKey {
-        inner: Dec128Inner::ScalarCrypto(rv_keys),
+        // SAFETY: Zknd availability verified via the capability check above.
+        inner: Dec128Inner::ScalarCrypto(unsafe { rv_scalar_aes::expand_decrypt_key_128(key) }),
       };
     }
   }
@@ -278,12 +273,7 @@ mod tests {
       name: "zvkned",
       available: || crate::platform::caps().has(crate::platform::caps::riscv::ZVKNED),
       // SAFETY: the test calls this only when `available` reports Zvkned.
-      decrypt: |key, block| unsafe {
-        rv_aes::decrypt_block_128(
-          &rv_aes::from_portable_128(&super::super::aes128_expand_key_portable(key)),
-          block,
-        )
-      },
+      decrypt: |key, block| unsafe { rv_aes::decrypt_block_128(&rv_aes::expand_key_128(key), block) },
     });
     #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
     backends.push(Backend {
@@ -291,8 +281,7 @@ mod tests {
       available: || crate::platform::caps().has(crate::platform::caps::riscv::ZKND),
       // SAFETY: the test calls this only when `available` reports Zknd.
       decrypt: |key, block| unsafe {
-        let keys = rv_scalar_aes::decrypt_keys_from_portable_128(&super::super::aes128_expand_key_portable(key));
-        rv_scalar_aes::decrypt_block_128(&keys, block)
+        rv_scalar_aes::decrypt_block_128(&rv_scalar_aes::expand_decrypt_key_128(key), block)
       },
     });
     backends

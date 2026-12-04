@@ -5,11 +5,10 @@
 //! source uses fixed operation schedules and no secret-indexed table lookups;
 //! generated-code timing claims remain bound to `ct.toml` release evidence.
 //!
-//! On x86_64 with AES-NI, aarch64 with AES-CE, or RISC-V with scalar/vector
-//! crypto AES, the hardware path is selected at key-expansion time. The
-//! portable S-box uses algebraic inversion in GF(2^8) via the Fermat power
-//! chain (x^254) and fixed-schedule field arithmetic, avoiding lookup tables
-//! that could leak through cache timing.
+//! The hardware path (AES-NI, AES-CE, CPACF, POWER8 crypto, or RISC-V scalar or
+//! vector AES) is selected at key-expansion time, and each hardware backend
+//! expands the key with its own instructions. Every other target runs the
+//! table-free bitsliced fixslice cipher.
 
 /// AES block size in bytes.
 pub(crate) const BLOCK_SIZE: usize = 16;
@@ -21,32 +20,20 @@ pub(crate) const KEY_SIZE: usize = 32;
 pub(crate) const KEY_SIZE_128: usize = 16;
 
 /// Number of rounds for AES-256.
-#[cfg(all(
-  any(target_arch = "powerpc64", target_arch = "riscv64"),
-  not(feature = "portable-only")
-))]
+#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
 const ROUNDS: usize = 14;
 
 /// Number of rounds for AES-128.
-#[cfg(all(
-  any(target_arch = "powerpc64", target_arch = "riscv64"),
-  not(feature = "portable-only")
-))]
-pub(crate) const ROUNDS_128: usize = 10;
+#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+const ROUNDS_128: usize = 10;
 
 /// Number of 32-bit words in the AES-256 expanded key schedule.
-#[cfg(all(
-  any(target_arch = "powerpc64", target_arch = "riscv64"),
-  not(feature = "portable-only")
-))]
+#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
 const EXPANDED_KEY_WORDS: usize = 4 * (ROUNDS + 1); // 60
 
 /// Number of 32-bit words in the AES-128 expanded key schedule.
-#[cfg(all(
-  any(target_arch = "powerpc64", target_arch = "riscv64"),
-  not(feature = "portable-only")
-))]
-pub(crate) const EXPANDED_KEY_WORDS_128: usize = 4 * (ROUNDS_128 + 1); // 44
+#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+const EXPANDED_KEY_WORDS_128: usize = 4 * (ROUNDS_128 + 1); // 44
 
 // x86_64 AES-NI backend
 
@@ -1374,22 +1361,18 @@ impl AesKey for Aes128EncKey {
   #[cfg(all(target_arch = "riscv64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
   #[inline]
   fn expand_riscv_vector(key: &Self::Bytes) -> Self {
-    let mut portable_rk = aes128_expand_key_portable(key);
-    let rv_keys = rv_aes::from_portable_128(&portable_rk);
-    zeroize_expanded_key_words_128(&mut portable_rk);
     Self {
-      inner: Key128Inner::VectorCrypto(rv_keys),
+      // SAFETY: GCM-SIV dispatch selects this expansion only after it confirms Zvkned.
+      inner: Key128Inner::VectorCrypto(unsafe { rv_aes::expand_key_128(key) }),
     }
   }
 
   #[cfg(all(target_arch = "riscv64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
   #[inline]
   fn expand_riscv_scalar(key: &Self::Bytes) -> Self {
-    let mut portable_rk = aes128_expand_key_portable(key);
-    let rv_keys = rv_scalar_aes::from_portable_128(&portable_rk);
-    zeroize_expanded_key_words_128(&mut portable_rk);
     Self {
-      inner: Key128Inner::ScalarCrypto(rv_keys),
+      // SAFETY: GCM-SIV dispatch selects this expansion only after it confirms Zkne.
+      inner: Key128Inner::ScalarCrypto(unsafe { rv_scalar_aes::expand_key_128(key) }),
     }
   }
 
@@ -1539,22 +1522,18 @@ impl AesKey for Aes256EncKey {
   #[cfg(all(target_arch = "riscv64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
   #[inline]
   fn expand_riscv_vector(key: &Self::Bytes) -> Self {
-    let mut portable_rk = aes256_expand_key_portable(key);
-    let rv_keys = rv_aes::from_portable(&portable_rk);
-    zeroize_expanded_key_words(&mut portable_rk);
     Self {
-      inner: KeyInner::VectorCrypto(rv_keys),
+      // SAFETY: GCM-SIV dispatch selects this expansion only after it confirms Zvkned.
+      inner: KeyInner::VectorCrypto(unsafe { rv_aes::expand_key(key) }),
     }
   }
 
   #[cfg(all(target_arch = "riscv64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
   #[inline]
   fn expand_riscv_scalar(key: &Self::Bytes) -> Self {
-    let mut portable_rk = aes256_expand_key_portable(key);
-    let rv_keys = rv_scalar_aes::from_portable(&portable_rk);
-    zeroize_expanded_key_words(&mut portable_rk);
     Self {
-      inner: KeyInner::ScalarCrypto(rv_keys),
+      // SAFETY: GCM-SIV dispatch selects this expansion only after it confirms Zkne.
+      inner: KeyInner::ScalarCrypto(unsafe { rv_scalar_aes::expand_key(key) }),
     }
   }
 
@@ -1669,118 +1648,16 @@ impl AesKey for Aes256EncKey {
   }
 }
 
-// Fixed-schedule GF(2^8) arithmetic for the AES S-box.
-
-/// Multiply two elements in GF(2^8) mod the AES irreducible polynomial
-/// p(x) = x^8 + x^4 + x^3 + x + 1 (0x11b).
-///
-/// The Rust source has a fixed operation count and no secret-dependent branches.
-#[inline(always)]
-#[cfg(any(test, all(target_arch = "riscv64", not(feature = "portable-only"))))]
-const fn gf256_mul(a: u8, b: u8) -> u8 {
-  // Schoolbook carryless multiply into a u16, then reduce.
-  let a = a as u16;
-  let b = b as u16;
-
-  // Accumulate partial products with a fixed unrolled schedule.
-  let mut prod: u16 = 0;
-  prod ^= a.wrapping_mul(b & 1);
-  prod ^= (a << 1).wrapping_mul((b >> 1) & 1);
-  prod ^= (a << 2).wrapping_mul((b >> 2) & 1);
-  prod ^= (a << 3).wrapping_mul((b >> 3) & 1);
-  prod ^= (a << 4).wrapping_mul((b >> 4) & 1);
-  prod ^= (a << 5).wrapping_mul((b >> 5) & 1);
-  prod ^= (a << 6).wrapping_mul((b >> 6) & 1);
-  prod ^= (a << 7).wrapping_mul((b >> 7) & 1);
-
-  // Reduce modulo x^8 + x^4 + x^3 + x + 1 (0x11b).
-  // Process bits 14 down to 8.
-  prod ^= (prod >> 14).wrapping_mul(0x11b << 6);
-  prod ^= (prod >> 13).wrapping_mul(0x11b << 5);
-  prod ^= (prod >> 12).wrapping_mul(0x11b << 4);
-  prod ^= (prod >> 11).wrapping_mul(0x11b << 3);
-  prod ^= (prod >> 10).wrapping_mul(0x11b << 2);
-  prod ^= (prod >> 9).wrapping_mul(0x11b << 1);
-  prod ^= (prod >> 8).wrapping_mul(0x11b);
-
-  prod.to_le_bytes()[0]
-}
-
-/// Square in GF(2^8). Equivalent to `gf256_mul(x, x)` but slightly cheaper.
-#[inline(always)]
-#[cfg(any(test, all(target_arch = "riscv64", not(feature = "portable-only"))))]
-const fn gf256_sq(x: u8) -> u8 {
-  gf256_mul(x, x)
-}
-
-/// Compute x^(-1) in GF(2^8) via the Fermat power chain: x^254.
-///
-/// Returns 0 for input 0 (matching the AES S-box convention).
-/// The Rust source always executes the same operations regardless of input.
-#[inline(always)]
-#[cfg(any(test, all(target_arch = "riscv64", not(feature = "portable-only"))))]
-const fn gf256_inv(x: u8) -> u8 {
-  // Addition chain for 254 = 2+4+8+16+32+64+128:
-  //   x^2, x^3, x^6, x^12, x^14, x^15, x^30, x^60, x^62, x^63,
-  //   x^126, x^252, x^254
-  let x2 = gf256_sq(x); // x^2
-  let x3 = gf256_mul(x2, x); // x^3
-  let x6 = gf256_sq(x3); // x^6
-  let x12 = gf256_sq(x6); // x^12
-  let x14 = gf256_mul(x12, x2); // x^14
-  let x15 = gf256_mul(x14, x); // x^15
-  let x30 = gf256_sq(x15); // x^30
-  let x60 = gf256_sq(x30); // x^60
-  let x62 = gf256_mul(x60, x2); // x^62
-  let x63 = gf256_mul(x62, x); // x^63
-  let x126 = gf256_sq(x63); // x^126
-  let x252 = gf256_sq(x126); // x^252
-  gf256_mul(x252, x2) // x^254
-}
-
-/// AES forward S-box: S(x) = affine(x^{-1}).
-///
-/// Computes the inverse in GF(2^8), then applies the AES affine transform.
-/// The Rust source has no table lookups and a fixed operation schedule.
-#[inline(always)]
-#[cfg(any(test, all(target_arch = "riscv64", not(feature = "portable-only"))))]
-const fn sbox(x: u8) -> u8 {
-  let inv = gf256_inv(x);
-
-  // Affine transform over GF(2):
-  // s_i = b_i XOR b_{(i+4) mod 8} XOR b_{(i+5) mod 8}
-  //       XOR b_{(i+6) mod 8} XOR b_{(i+7) mod 8} XOR c_i
-  // where c = 0x63
-  let r = inv ^ inv.rotate_left(1) ^ inv.rotate_left(2) ^ inv.rotate_left(3) ^ inv.rotate_left(4);
-  r ^ 0x63
-}
-
-/// Apply SubBytes to a 32-bit word (four S-box applications).
-#[inline(always)]
-#[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-const fn sub_word(w: u32) -> u32 {
-  let [b0, b1, b2, b3] = w.to_be_bytes();
-  u32::from_be_bytes([sbox(b0), sbox(b1), sbox(b2), sbox(b3)])
-}
-
 /// Rotate a 32-bit word left by 8 bits.
 #[inline(always)]
-#[cfg(all(
-  any(target_arch = "powerpc64", target_arch = "riscv64"),
-  not(feature = "portable-only")
-))]
+#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
 const fn rot_word(w: u32) -> u32 {
   w.rotate_left(8)
 }
 
-// AES round constants
-
 /// AES key schedule round constants (rcon).
 /// Only the high byte is nonzero: rcon[i] = (rc[i], 0, 0, 0).
-#[cfg(all(
-  any(target_arch = "powerpc64", target_arch = "riscv64"),
-  not(feature = "portable-only")
-))]
+#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
 const RCON: [u32; 10] = [
   0x0100_0000,
   0x0200_0000,
@@ -1793,96 +1670,6 @@ const RCON: [u32; 10] = [
   0x1b00_0000,
   0x3600_0000,
 ];
-
-// Key expansion
-
-/// Portable AES-256 key expansion into 60 big-endian u32 words.
-#[inline]
-#[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-fn aes256_expand_key_portable(key: &[u8; KEY_SIZE]) -> [u32; EXPANDED_KEY_WORDS] {
-  let mut rk = [0u32; EXPANDED_KEY_WORDS];
-
-  // Load the initial key as 8 big-endian words.
-  let mut i = 0usize;
-  while i < 8 {
-    let base = i.strict_mul(4);
-    rk[i] = u32::from_be_bytes([
-      key[base],
-      key[base.strict_add(1)],
-      key[base.strict_add(2)],
-      key[base.strict_add(3)],
-    ]);
-    i = i.strict_add(1);
-  }
-
-  // Expand.
-  i = 8;
-  while i < EXPANDED_KEY_WORDS {
-    let mut temp = rk[i.strict_sub(1)];
-    if i.strict_rem(8) == 0 {
-      temp = sub_word(rot_word(temp)) ^ RCON[i.strict_div(8).strict_sub(1)];
-    } else if i.strict_rem(8) == 4 {
-      temp = sub_word(temp);
-    }
-    rk[i] = rk[i.strict_sub(8)] ^ temp;
-    i = i.strict_add(1);
-  }
-
-  rk
-}
-
-#[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-#[inline]
-fn zeroize_expanded_key_words(rk: &mut [u32; EXPANDED_KEY_WORDS]) {
-  // SAFETY: [u32; 60] is layout-compatible with [u8; 240].
-  crate::traits::ct::zeroize(unsafe {
-    core::slice::from_raw_parts_mut(rk.as_mut_ptr().cast::<u8>(), EXPANDED_KEY_WORDS.strict_mul(4))
-  });
-}
-
-#[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-#[inline]
-fn zeroize_expanded_key_words_128(rk: &mut [u32; EXPANDED_KEY_WORDS_128]) {
-  // SAFETY: [u32; 44] is layout-compatible with [u8; 176].
-  crate::traits::ct::zeroize(unsafe {
-    core::slice::from_raw_parts_mut(rk.as_mut_ptr().cast::<u8>(), EXPANDED_KEY_WORDS_128.strict_mul(4))
-  });
-}
-
-/// Portable AES-128 key expansion into 44 big-endian u32 words.
-#[inline]
-#[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-pub(crate) fn aes128_expand_key_portable(key: &[u8; KEY_SIZE_128]) -> [u32; EXPANDED_KEY_WORDS_128] {
-  let mut rk = [0u32; EXPANDED_KEY_WORDS_128];
-
-  // Load the initial key as 4 big-endian words.
-  let mut i = 0usize;
-  while i < 4 {
-    let base = i.strict_mul(4);
-    rk[i] = u32::from_be_bytes([
-      key[base],
-      key[base.strict_add(1)],
-      key[base.strict_add(2)],
-      key[base.strict_add(3)],
-    ]);
-    i = i.strict_add(1);
-  }
-
-  // Expand. AES-128 schedule has period 4: only the i % 4 == 0 case
-  // applies SubWord(RotWord(temp)) ^ RCON, in contrast to AES-256's
-  // dual SubWord at i % 8 == 0 || i % 8 == 4.
-  i = 4;
-  while i < EXPANDED_KEY_WORDS_128 {
-    let mut temp = rk[i.strict_sub(1)];
-    if i.strict_rem(4) == 0 {
-      temp = sub_word(rot_word(temp)) ^ RCON[i.strict_div(4).strict_sub(1)];
-    }
-    rk[i] = rk[i.strict_sub(4)] ^ temp;
-    i = i.strict_add(1);
-  }
-
-  rk
-}
 
 #[inline]
 fn fixslice64_key_inner(key: &[u8; KEY_SIZE]) -> KeyInner {
@@ -1937,19 +1724,15 @@ pub(crate) fn aes256_expand_key(key: &[u8; KEY_SIZE]) -> Aes256EncKey {
   #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
   {
     if crate::platform::caps().has(crate::platform::caps::riscv::ZVKNED) {
-      let mut portable_rk = aes256_expand_key_portable(key);
-      let rv_keys = rv_aes::from_portable(&portable_rk);
-      zeroize_expanded_key_words(&mut portable_rk);
       return Aes256EncKey {
-        inner: KeyInner::VectorCrypto(rv_keys),
+        // SAFETY: Zvkned availability verified via the capability check above.
+        inner: KeyInner::VectorCrypto(unsafe { rv_aes::expand_key(key) }),
       };
     }
     if crate::platform::caps().has(crate::platform::caps::riscv::ZKNE) {
-      let mut portable_rk = aes256_expand_key_portable(key);
-      let rv_keys = rv_scalar_aes::from_portable(&portable_rk);
-      zeroize_expanded_key_words(&mut portable_rk);
       return Aes256EncKey {
-        inner: KeyInner::ScalarCrypto(rv_keys),
+        // SAFETY: Zkne availability verified via the capability check above.
+        inner: KeyInner::ScalarCrypto(unsafe { rv_scalar_aes::expand_key(key) }),
       };
     }
   }
@@ -2011,19 +1794,15 @@ pub(crate) fn aes128_expand_key(key: &[u8; KEY_SIZE_128]) -> Aes128EncKey {
   #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
   {
     if crate::platform::caps().has(crate::platform::caps::riscv::ZVKNED) {
-      let mut portable_rk = aes128_expand_key_portable(key);
-      let rv_keys = rv_aes::from_portable_128(&portable_rk);
-      zeroize_expanded_key_words_128(&mut portable_rk);
       return Aes128EncKey {
-        inner: Key128Inner::VectorCrypto(rv_keys),
+        // SAFETY: Zvkned availability verified via the capability check above.
+        inner: Key128Inner::VectorCrypto(unsafe { rv_aes::expand_key_128(key) }),
       };
     }
     if crate::platform::caps().has(crate::platform::caps::riscv::ZKNE) {
-      let mut portable_rk = aes128_expand_key_portable(key);
-      let rv_keys = rv_scalar_aes::from_portable_128(&portable_rk);
-      zeroize_expanded_key_words_128(&mut portable_rk);
       return Aes128EncKey {
-        inner: Key128Inner::ScalarCrypto(rv_keys),
+        // SAFETY: Zkne availability verified via the capability check above.
+        inner: Key128Inner::ScalarCrypto(unsafe { rv_scalar_aes::expand_key_128(key) }),
       };
     }
   }
@@ -5391,39 +5170,6 @@ pub(crate) unsafe fn aes256_ctr32_encrypt_be_gather_aarch64_ghash<'output>(
 mod tests {
   use super::*;
 
-  /// Verify the S-box against the canonical AES S-box table.
-  #[test]
-  fn sbox_matches_canonical() {
-    #[rustfmt::skip]
-    const CANONICAL: [u8; 256] = [
-      0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
-      0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
-      0xb7,0xfd,0x93,0x26,0x36,0x3f,0xf7,0xcc,0x34,0xa5,0xe5,0xf1,0x71,0xd8,0x31,0x15,
-      0x04,0xc7,0x23,0xc3,0x18,0x96,0x05,0x9a,0x07,0x12,0x80,0xe2,0xeb,0x27,0xb2,0x75,
-      0x09,0x83,0x2c,0x1a,0x1b,0x6e,0x5a,0xa0,0x52,0x3b,0xd6,0xb3,0x29,0xe3,0x2f,0x84,
-      0x53,0xd1,0x00,0xed,0x20,0xfc,0xb1,0x5b,0x6a,0xcb,0xbe,0x39,0x4a,0x4c,0x58,0xcf,
-      0xd0,0xef,0xaa,0xfb,0x43,0x4d,0x33,0x85,0x45,0xf9,0x02,0x7f,0x50,0x3c,0x9f,0xa8,
-      0x51,0xa3,0x40,0x8f,0x92,0x9d,0x38,0xf5,0xbc,0xb6,0xda,0x21,0x10,0xff,0xf3,0xd2,
-      0xcd,0x0c,0x13,0xec,0x5f,0x97,0x44,0x17,0xc4,0xa7,0x7e,0x3d,0x64,0x5d,0x19,0x73,
-      0x60,0x81,0x4f,0xdc,0x22,0x2a,0x90,0x88,0x46,0xee,0xb8,0x14,0xde,0x5e,0x0b,0xdb,
-      0xe0,0x32,0x3a,0x0a,0x49,0x06,0x24,0x5c,0xc2,0xd3,0xac,0x62,0x91,0x95,0xe4,0x79,
-      0xe7,0xc8,0x37,0x6d,0x8d,0xd5,0x4e,0xa9,0x6c,0x56,0xf4,0xea,0x65,0x7a,0xae,0x08,
-      0xba,0x78,0x25,0x2e,0x1c,0xa6,0xb4,0xc6,0xe8,0xdd,0x74,0x1f,0x4b,0xbd,0x8b,0x8a,
-      0x70,0x3e,0xb5,0x66,0x48,0x03,0xf6,0x0e,0x61,0x35,0x57,0xb9,0x86,0xc1,0x1d,0x9e,
-      0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf,
-      0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16,
-    ];
-
-    for (input, &expected) in (0u8..=u8::MAX).zip(&CANONICAL) {
-      assert_eq!(
-        sbox(input),
-        expected,
-        "S-box mismatch at input {input:#04x}: got {:#04x}, expected {expected:#04x}",
-        sbox(input),
-      );
-    }
-  }
-
   /// NIST FIPS 197 Appendix C.1: AES-128 encryption test vector.
   ///
   /// Key:  000102030405060708090a0b0c0d0e0f
@@ -5497,27 +5243,6 @@ mod tests {
     let mut block = plaintext;
     aes256_encrypt_block(&ek, &mut block);
     assert_eq!(block, expected);
-  }
-
-  /// GF(2^8) multiplication spot checks.
-  #[test]
-  fn gf256_mul_spot_checks() {
-    // 0 * anything = 0
-    assert_eq!(gf256_mul(0x00, 0x53), 0x00);
-    // 1 * x = x
-    assert_eq!(gf256_mul(0x01, 0x53), 0x53);
-    // 0x57 * 0x83 = 0xc1 (from FIPS 197 §4.2.1)
-    assert_eq!(gf256_mul(0x57, 0x83), 0xc1);
-  }
-
-  /// Exhaustive GF(2^8) inverse: x * x^{-1} = 1 for all nonzero x.
-  #[test]
-  fn gf256_inv_exhaustive() {
-    assert_eq!(gf256_inv(0), 0, "inv(0) must be 0 by AES convention");
-    for x in 1u8..=u8::MAX {
-      let inv = gf256_inv(x);
-      assert_eq!(gf256_mul(x, inv), 1, "x={x:#04x}, inv={inv:#04x}: x * inv != 1");
-    }
   }
 
   #[cfg(all(target_arch = "aarch64", feature = "aes-gcm-siv"))]

@@ -18,21 +18,76 @@ impl RvRoundKeys {
   }
 }
 
-/// Convert portable round keys (60 × big-endian u32) to Zvkned byte format.
-pub(super) fn from_portable(rk: &[u32; 60]) -> RvRoundKeys {
-  let mut keys = [[0u8; 16]; 15];
-  let mut i = 0usize;
-  while i < 15 {
-    let base = i.strict_mul(4);
-    // Zvkned uses element-group byte order matching the AES state:
-    // 4 × u32 in little-endian element order within each 128-bit group.
-    keys[i][0..4].copy_from_slice(&rk[base].to_be_bytes());
-    keys[i][4..8].copy_from_slice(&rk[base.strict_add(1)].to_be_bytes());
-    keys[i][8..12].copy_from_slice(&rk[base.strict_add(2)].to_be_bytes());
-    keys[i][12..16].copy_from_slice(&rk[base.strict_add(3)].to_be_bytes());
-    i = i.strict_add(1);
+/// Expand an AES-256 key into the Zvkned schedule (FIPS 197 section 5.2).
+///
+/// `vaeskf2.vi vd, vs2, i` reads round key `i - 2` from `vd` and round key `i - 1` from `vs2`, and
+/// writes round key `i` to `vd` (RISC-V vector crypto 1.0, Zvkned). Each element group holds a
+/// round key in AES byte order, as the round instructions read it.
+///
+/// # Safety
+/// Caller must ensure Zvkned vector crypto extension is available.
+#[target_feature(enable = "v", enable = "zvkned")]
+pub(super) unsafe fn expand_key(key: &[u8; 32]) -> RvRoundKeys {
+  let mut keys = RvRoundKeys { rk: [[0; 16]; 15] };
+  // SAFETY: target_feature gate guarantees Zvkned availability. The byte loads read the 32 key
+  // bytes, which need no alignment, and the 15 stores fill the 240-byte schedule in order.
+  unsafe {
+    asm!(
+      "vsetivli zero, 16, e8, m1, ta, ma",
+      "vle8.v v1, ({key})",
+      "vle8.v v2, ({key_hi})",
+      "vsetivli zero, 4, e32, m1, ta, ma",
+      "vse32.v v1, ({rk})",
+      "addi {rk}, {rk}, 16",
+      "vse32.v v2, ({rk})",
+      "addi {rk}, {rk}, 16",
+      "vaeskf2.vi v1, v2, 2",
+      "vse32.v v1, ({rk})",
+      "addi {rk}, {rk}, 16",
+      "vaeskf2.vi v2, v1, 3",
+      "vse32.v v2, ({rk})",
+      "addi {rk}, {rk}, 16",
+      "vaeskf2.vi v1, v2, 4",
+      "vse32.v v1, ({rk})",
+      "addi {rk}, {rk}, 16",
+      "vaeskf2.vi v2, v1, 5",
+      "vse32.v v2, ({rk})",
+      "addi {rk}, {rk}, 16",
+      "vaeskf2.vi v1, v2, 6",
+      "vse32.v v1, ({rk})",
+      "addi {rk}, {rk}, 16",
+      "vaeskf2.vi v2, v1, 7",
+      "vse32.v v2, ({rk})",
+      "addi {rk}, {rk}, 16",
+      "vaeskf2.vi v1, v2, 8",
+      "vse32.v v1, ({rk})",
+      "addi {rk}, {rk}, 16",
+      "vaeskf2.vi v2, v1, 9",
+      "vse32.v v2, ({rk})",
+      "addi {rk}, {rk}, 16",
+      "vaeskf2.vi v1, v2, 10",
+      "vse32.v v1, ({rk})",
+      "addi {rk}, {rk}, 16",
+      "vaeskf2.vi v2, v1, 11",
+      "vse32.v v2, ({rk})",
+      "addi {rk}, {rk}, 16",
+      "vaeskf2.vi v1, v2, 12",
+      "vse32.v v1, ({rk})",
+      "addi {rk}, {rk}, 16",
+      "vaeskf2.vi v2, v1, 13",
+      "vse32.v v2, ({rk})",
+      "addi {rk}, {rk}, 16",
+      "vaeskf2.vi v1, v2, 14",
+      "vse32.v v1, ({rk})",
+      key = in(reg) key.as_ptr(),
+      key_hi = in(reg) key[16..].as_ptr(),
+      rk = inout(reg) keys.rk.as_mut_ptr() => _,
+      out("v1") _,
+      out("v2") _,
+      options(nostack),
+    );
   }
-  RvRoundKeys { rk: keys }
+  keys
 }
 
 /// Encrypt a single 16-byte block using AES-256 with Zvkned.
@@ -265,19 +320,62 @@ impl Rv128RoundKeys {
   }
 }
 
-/// Convert portable round keys (44 × big-endian u32) to Zvkned byte format.
-pub(super) fn from_portable_128(rk: &[u32; 44]) -> Rv128RoundKeys {
-  let mut keys = [[0u8; 16]; 11];
-  let mut i = 0usize;
-  while i < 11 {
-    let base = i.strict_mul(4);
-    keys[i][0..4].copy_from_slice(&rk[base].to_be_bytes());
-    keys[i][4..8].copy_from_slice(&rk[base.strict_add(1)].to_be_bytes());
-    keys[i][8..12].copy_from_slice(&rk[base.strict_add(2)].to_be_bytes());
-    keys[i][12..16].copy_from_slice(&rk[base.strict_add(3)].to_be_bytes());
-    i = i.strict_add(1);
+/// Expand an AES-128 key into the Zvkned schedule (FIPS 197 section 5.2).
+///
+/// `vaeskf1.vi vd, vs2, i` reads round key `i - 1` from `vs2` and writes round key `i` to `vd`
+/// (RISC-V vector crypto 1.0, Zvkned).
+///
+/// # Safety
+/// Caller must ensure Zvkned vector crypto extension is available.
+#[target_feature(enable = "v", enable = "zvkned")]
+pub(super) unsafe fn expand_key_128(key: &[u8; 16]) -> Rv128RoundKeys {
+  let mut keys = Rv128RoundKeys { rk: [[0; 16]; 11] };
+  // SAFETY: target_feature gate guarantees Zvkned availability. The byte load reads the 16 key
+  // bytes, which need no alignment, and the 11 stores fill the 176-byte schedule in order.
+  unsafe {
+    asm!(
+      "vsetivli zero, 16, e8, m1, ta, ma",
+      "vle8.v v1, ({key})",
+      "vsetivli zero, 4, e32, m1, ta, ma",
+      "vse32.v v1, ({rk})",
+      "addi {rk}, {rk}, 16",
+      "vaeskf1.vi v2, v1, 1",
+      "vse32.v v2, ({rk})",
+      "addi {rk}, {rk}, 16",
+      "vaeskf1.vi v1, v2, 2",
+      "vse32.v v1, ({rk})",
+      "addi {rk}, {rk}, 16",
+      "vaeskf1.vi v2, v1, 3",
+      "vse32.v v2, ({rk})",
+      "addi {rk}, {rk}, 16",
+      "vaeskf1.vi v1, v2, 4",
+      "vse32.v v1, ({rk})",
+      "addi {rk}, {rk}, 16",
+      "vaeskf1.vi v2, v1, 5",
+      "vse32.v v2, ({rk})",
+      "addi {rk}, {rk}, 16",
+      "vaeskf1.vi v1, v2, 6",
+      "vse32.v v1, ({rk})",
+      "addi {rk}, {rk}, 16",
+      "vaeskf1.vi v2, v1, 7",
+      "vse32.v v2, ({rk})",
+      "addi {rk}, {rk}, 16",
+      "vaeskf1.vi v1, v2, 8",
+      "vse32.v v1, ({rk})",
+      "addi {rk}, {rk}, 16",
+      "vaeskf1.vi v2, v1, 9",
+      "vse32.v v2, ({rk})",
+      "addi {rk}, {rk}, 16",
+      "vaeskf1.vi v1, v2, 10",
+      "vse32.v v1, ({rk})",
+      key = in(reg) key.as_ptr(),
+      rk = inout(reg) keys.rk.as_mut_ptr() => _,
+      out("v1") _,
+      out("v2") _,
+      options(nostack),
+    );
   }
-  Rv128RoundKeys { rk: keys }
+  keys
 }
 
 /// Encrypt a single 16-byte block using AES-128 with Zvkned.
