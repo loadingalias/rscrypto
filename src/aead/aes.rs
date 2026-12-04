@@ -547,7 +547,7 @@ enum KeyInner {
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
   X86AesNi(ni::Ni256RoundKeys),
   #[cfg(target_arch = "aarch64")]
-  Aarch64Aes(ce::CeRoundKeys),
+  Aarch64Aes(ce::Ce256RoundKeys),
   #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
   S390xMsa(km::KmKey),
   #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
@@ -1442,21 +1442,21 @@ impl AesKey for Aes128EncKey {
   #[inline(always)]
   unsafe fn aarch64_encrypt_block(keys: &Self::Aarch64Keys, block: &mut [u8; BLOCK_SIZE]) {
     // SAFETY: the caller establishes AES-CE and NEON.
-    unsafe { ce::encrypt_block_128_core(keys, block) }
+    unsafe { ce::encrypt_block_core(keys, block) }
   }
 
   #[cfg(all(target_arch = "aarch64", feature = "aes-gcm-siv"))]
   #[inline(always)]
   unsafe fn aarch64_ctr32_le_xor_4blocks(keys: &Self::Aarch64Keys, iv_suffix: &[u8; 12], ctr: u32, data: &mut [u8]) {
     // SAFETY: the caller establishes AES-CE and the 64-byte length.
-    unsafe { ce::encrypt_ctr32_le_xor_4blocks_128_core(keys, iv_suffix, ctr, data) }
+    unsafe { ce::encrypt_ctr32_le_xor_4blocks_core(keys, iv_suffix, ctr, data) }
   }
 
   #[cfg(all(target_arch = "aarch64", feature = "aes-gcm-siv"))]
   #[inline(always)]
   unsafe fn aarch64_ctr32_le_xor_8blocks(keys: &Self::Aarch64Keys, iv_suffix: &[u8; 12], ctr: u32, data: &mut [u8]) {
     // SAFETY: the caller establishes AES-CE and the 128-byte length.
-    unsafe { ce::encrypt_ctr32_le_xor_8blocks_128_core(keys, iv_suffix, ctr, data) }
+    unsafe { ce::encrypt_ctr32_le_xor_8blocks_core(keys, iv_suffix, ctr, data) }
   }
 
   #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
@@ -1580,7 +1580,7 @@ impl AesKey for Aes256EncKey {
   }
 
   #[cfg(all(target_arch = "aarch64", feature = "aes-gcm-siv"))]
-  type Aarch64Keys = ce::CeRoundKeys;
+  type Aarch64Keys = ce::Ce256RoundKeys;
 
   #[cfg(all(target_arch = "aarch64", feature = "aes-gcm-siv"))]
   #[inline(always)]
@@ -1823,7 +1823,7 @@ pub(crate) fn aes128_expand_key(key: &[u8; KEY_SIZE_128]) -> Aes128EncKey {
 ))]
 #[target_feature(enable = "aes,neon")]
 #[inline]
-unsafe fn aarch64_encrypt_blocks_inline(keys: &ce::CeRoundKeys, blocks: &mut [[u8; BLOCK_SIZE]]) {
+unsafe fn aarch64_encrypt_blocks_inline(keys: &ce::Ce256RoundKeys, blocks: &mut [[u8; BLOCK_SIZE]]) {
   if blocks.len() == 6 {
     // SAFETY: exact six-block AES-256 batch because:
     // 1. The caller guarantees AES-CE availability for this target-feature scope.
@@ -1888,7 +1888,7 @@ unsafe fn aarch64_encrypt_blocks_128_inline(keys: &ce::Ce128RoundKeys, blocks: &
     // SAFETY: AES-CE batch encryption because:
     // 1. This function's caller must guarantee AES-CE availability.
     // 2. `batch` is a valid mutable reference to four initialized AES blocks.
-    unsafe { ce::encrypt_4blocks_128_core(keys, batch) };
+    unsafe { ce::encrypt_4blocks_core(keys, batch) };
     offset = offset.strict_add(4);
   }
 
@@ -1896,7 +1896,7 @@ unsafe fn aarch64_encrypt_blocks_128_inline(keys: &ce::Ce128RoundKeys, blocks: &
     // SAFETY: AES-CE block encryption because:
     // 1. This function's caller must guarantee AES-CE availability.
     // 2. `blocks[offset]` is a valid mutable `[u8; 16]` inside the caller-owned slice.
-    unsafe { ce::encrypt_block_128_core(keys, &mut blocks[offset]) };
+    unsafe { ce::encrypt_block_core(keys, &mut blocks[offset]) };
     offset = offset.strict_add(1);
   }
 }
@@ -2806,7 +2806,7 @@ pub(crate) fn aes128_encrypt_block(ek: &Aes128EncKey, block: &mut [u8; BLOCK_SIZ
     #[cfg(target_arch = "aarch64")]
     Key128Inner::Aarch64Aes(ce_rk) => {
       // SAFETY: Aarch64Aes variant is only constructed after runtime detection confirms AES-CE.
-      unsafe { ce::encrypt_block_128(ce_rk, block) }
+      unsafe { ce::encrypt_block(ce_rk, block) }
     }
     #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
     Key128Inner::S390xMsa(km_key) => {
@@ -2876,7 +2876,7 @@ pub(crate) fn aes128_encrypt_block_prefix_5(ek: &Aes128EncKey, block: &[u8; BLOC
   #[cfg(target_arch = "aarch64")]
   if let Key128Inner::Aarch64Aes(ce_rk) = &ek.inner {
     // SAFETY: this variant is constructed only after runtime detection confirms AES-CE.
-    return unsafe { ce::encrypt_block_prefix_5_128(ce_rk, block) };
+    return unsafe { ce::encrypt_block_prefix_5(ce_rk, block) };
   }
 
   let mut output = *block;
@@ -4259,7 +4259,7 @@ fn aes128_ctr32_encrypt_be_worker(ek: &Aes128EncKey, initial_counter: &[u8; BLOC
       // 1. `Aarch64Aes` keys are only constructed after runtime detection confirms AES-CE.
       // 2. The loop condition guarantees the helper receives at least 128 writable bytes.
       // 3. The counter prefix is copied from the caller-provided GCM counter block.
-      let _ = unsafe { ce::encrypt_ctr32_be_xor_8blocks_128_core(ce_rk, &iv_prefix, ctr, &mut data[offset..end]) };
+      let _ = unsafe { ce::encrypt_ctr32_be_xor_8blocks_core(ce_rk, &iv_prefix, ctr, &mut data[offset..end]) };
       ctr = ctr.wrapping_add(8);
       offset = end;
     }
@@ -4270,7 +4270,7 @@ fn aes128_ctr32_encrypt_be_worker(ek: &Aes128EncKey, initial_counter: &[u8; BLOC
       // 1. `Aarch64Aes` keys are only constructed after runtime detection confirms AES-CE.
       // 2. The loop condition guarantees the helper receives at least 64 writable bytes.
       // 3. The counter prefix is copied from the caller-provided GCM counter block.
-      let _ = unsafe { ce::encrypt_ctr32_be_xor_4blocks_128_core(ce_rk, &iv_prefix, ctr, &mut data[offset..end]) };
+      let _ = unsafe { ce::encrypt_ctr32_be_xor_4blocks_core(ce_rk, &iv_prefix, ctr, &mut data[offset..end]) };
       ctr = ctr.wrapping_add(4);
       offset = end;
     }
@@ -4458,14 +4458,14 @@ pub(crate) unsafe fn aes128_ctr32_encrypt_be_aarch64_ghash(
         offset = end;
       }
     } else if offset.strict_add(128) <= data.len() {
-      let state = ce::encrypt_ctr32_be_xor_ghash_128b_chunks_128_core(ce_rk, &iv_prefix, ctr, data, acc, tables);
+      let state = ce::encrypt_ctr32_be_xor_ghash_128b_chunks_core(ce_rk, &iv_prefix, ctr, data, acc, tables);
       ctr = state.0;
       offset = state.1;
     }
 
     while offset.strict_add(64) <= data.len() {
       let end = offset.strict_add(64);
-      ce::encrypt_gcm_four_128(ce_rk, &iv_prefix, ctr, &mut data[offset..end], tables, acc);
+      ce::encrypt_gcm_four(ce_rk, &iv_prefix, ctr, &mut data[offset..end], tables, acc);
       ctr = ctr.wrapping_add(4);
       offset = end;
     }
@@ -4480,7 +4480,7 @@ pub(crate) unsafe fn aes128_ctr32_encrypt_be_aarch64_ghash(
       let keystream = keystream_storage.as_mut_array();
 
       *keystream = counter_block;
-      ce::encrypt_gcm_tail_block_128(ce_rk, keystream);
+      ce::encrypt_gcm_tail_block(ce_rk, keystream);
 
       let remaining = data.len().strict_sub(offset);
       if remaining >= BLOCK_SIZE {
@@ -4553,13 +4553,13 @@ pub(crate) unsafe fn aes128_ctr32_decrypt_be_aarch64_ghash(
       initial_counter[14],
       initial_counter[15],
     ]);
-    let state = ce::decrypt_ctr32_be_xor_ghash_128b_chunks_128_core(ce_rk, &iv_prefix, ctr, data, acc, tables);
+    let state = ce::decrypt_ctr32_be_xor_ghash_128b_chunks_core(ce_rk, &iv_prefix, ctr, data, acc, tables);
     ctr = state.0;
     let mut offset = state.1;
 
     while offset.strict_add(64) <= data.len() {
       let end = offset.strict_add(64);
-      ce::decrypt_gcm_four_128(ce_rk, &iv_prefix, ctr, &mut data[offset..end], tables, acc);
+      ce::decrypt_gcm_four(ce_rk, &iv_prefix, ctr, &mut data[offset..end], tables, acc);
       ctr = ctr.wrapping_add(4);
       offset = end;
     }
@@ -4574,7 +4574,7 @@ pub(crate) unsafe fn aes128_ctr32_decrypt_be_aarch64_ghash(
       let keystream = keystream_storage.as_mut_array();
 
       *keystream = counter_block;
-      ce::encrypt_gcm_tail_block_128(ce_rk, keystream);
+      ce::encrypt_gcm_tail_block(ce_rk, keystream);
 
       let remaining = data.len().strict_sub(offset);
       if remaining >= BLOCK_SIZE {
@@ -5127,7 +5127,7 @@ pub(crate) unsafe fn aes128_ctr32_encrypt_be_gather_aarch64_ghash<'output>(
     // key variant is the matching AES-CE schedule. Equally sized Rust borrows
     // prove disjoint valid input and writable output; the helper returns only
     // its initialized ciphertext prefix.
-    unsafe { ce::encrypt_ctr32_be_gather_ghash_128_core(rk, prefix, counter, plaintext, out, acc, tables) }
+    unsafe { ce::encrypt_ctr32_be_gather_ghash_core(rk, prefix, counter, plaintext, out, acc, tables) }
   } else {
     // SAFETY: a zero-length initialized prefix needs no writes and retains the
     // exclusive output's provenance. The gather driver handles the remainder.
