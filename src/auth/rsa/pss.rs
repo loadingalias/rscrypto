@@ -465,6 +465,7 @@ impl RsaPublicKey {
 fn encode_pss<D>(message: &[u8], salt: &[u8], em_bits: usize, out: &mut [u8]) -> Result<(), RsaPrivateOpError>
 where
   D: Digest,
+  D::Output: AsMut<[u8]>,
 {
   let h_len = D::OUTPUT_SIZE;
   let db_len = out
@@ -487,6 +488,7 @@ fn encode_pss_with_mask<D>(
 ) -> Result<(), RsaPrivateOpError>
 where
   D: Digest,
+  D::Output: AsMut<[u8]>,
 {
   let h_len = D::OUTPUT_SIZE;
   let em_len = out.len();
@@ -549,6 +551,7 @@ pub(super) fn verify_pss_encoded_with_scratch<D>(
 ) -> Result<(), VerificationError>
 where
   D: Digest,
+  D::Output: AsMut<[u8]>,
 {
   let h_len = D::OUTPUT_SIZE;
   let em_len = encoded.len();

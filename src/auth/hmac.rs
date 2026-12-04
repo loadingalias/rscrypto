@@ -318,25 +318,23 @@ impl HmacSha256 {
       }
     }
 
-    let (inner_init, inner_init_prefix, outer_init_prefix) = hmac_prefix_state(&mut key_block, |ipad, opad| {
-      let mut inner_init = new_hash();
-      inner_init.update(ipad);
+    // The owner is built inside the closure and its inner state is reset from the stored prefix, so no
+    // prefix state leaves this frame by value. The two digest states clear themselves on drop.
+    hmac_prefix_state(&mut key_block, |ipad, opad| {
+      let mut inner = new_hash();
+      inner.update(ipad);
 
-      let mut outer_init = new_hash();
-      outer_init.update(opad);
+      let mut outer = new_hash();
+      outer.update(opad);
 
-      let inner_init_prefix = inner_init.aligned_prefix();
-      let outer_init_prefix = outer_init.aligned_prefix();
-      outer_init.zeroize_secret_state();
-
-      (inner_init, inner_init_prefix, outer_init_prefix)
-    });
-
-    Self {
-      inner: inner_init,
-      inner_init: inner_init_prefix,
-      outer_init: outer_init_prefix,
-    }
+      let mut owner = Self {
+        inner: new_hash(),
+        inner_init: inner.aligned_prefix(),
+        outer_init: outer.aligned_prefix(),
+      };
+      owner.inner.reset_to_aligned_prefix(&owner.inner_init);
+      owner
+    })
   }
 }
 
@@ -579,25 +577,23 @@ impl HmacSha384 {
       }
     }
 
-    let (inner_init, inner_init_prefix, outer_init_prefix) = hmac_prefix_state(&mut key_block, |ipad, opad| {
-      let mut inner_init = new_hash();
-      inner_init.update(ipad);
+    // The owner is built inside the closure and its inner state is reset from the stored prefix, so no
+    // prefix state leaves this frame by value. The two digest states clear themselves on drop.
+    hmac_prefix_state(&mut key_block, |ipad, opad| {
+      let mut inner = new_hash();
+      inner.update(ipad);
 
-      let mut outer_init = new_hash();
-      outer_init.update(opad);
+      let mut outer = new_hash();
+      outer.update(opad);
 
-      let inner_init_prefix = inner_init.aligned_prefix();
-      let outer_init_prefix = outer_init.aligned_prefix();
-      outer_init.zeroize_secret_state();
-
-      (inner_init, inner_init_prefix, outer_init_prefix)
-    });
-
-    Self {
-      inner: inner_init,
-      inner_init: inner_init_prefix,
-      outer_init: outer_init_prefix,
-    }
+      let mut owner = Self {
+        inner: new_hash(),
+        inner_init: inner.aligned_prefix(),
+        outer_init: outer.aligned_prefix(),
+      };
+      owner.inner.reset_to_aligned_prefix(&owner.inner_init);
+      owner
+    })
   }
 }
 
@@ -840,25 +836,23 @@ impl HmacSha512 {
       }
     }
 
-    let (inner_init, inner_init_prefix, outer_init_prefix) = hmac_prefix_state(&mut key_block, |ipad, opad| {
-      let mut inner_init = new_hash();
-      inner_init.update(ipad);
+    // The owner is built inside the closure and its inner state is reset from the stored prefix, so no
+    // prefix state leaves this frame by value. The two digest states clear themselves on drop.
+    hmac_prefix_state(&mut key_block, |ipad, opad| {
+      let mut inner = new_hash();
+      inner.update(ipad);
 
-      let mut outer_init = new_hash();
-      outer_init.update(opad);
+      let mut outer = new_hash();
+      outer.update(opad);
 
-      let inner_init_prefix = inner_init.aligned_prefix();
-      let outer_init_prefix = outer_init.aligned_prefix();
-      outer_init.zeroize_secret_state();
-
-      (inner_init, inner_init_prefix, outer_init_prefix)
-    });
-
-    Self {
-      inner: inner_init,
-      inner_init: inner_init_prefix,
-      outer_init: outer_init_prefix,
-    }
+      let mut owner = Self {
+        inner: new_hash(),
+        inner_init: inner.aligned_prefix(),
+        outer_init: outer.aligned_prefix(),
+      };
+      owner.inner.reset_to_aligned_prefix(&owner.inner_init);
+      owner
+    })
   }
 }
 

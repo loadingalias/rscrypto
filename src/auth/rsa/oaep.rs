@@ -423,6 +423,7 @@ fn encode_oaep_with_masks<D>(
 ) -> Result<(), RsaEncryptionError>
 where
   D: Digest,
+  D::Output: AsMut<[u8]>,
 {
   let h_len = D::OUTPUT_SIZE;
   if seed.len() != h_len || out.len() < h_len.strict_mul(2).strict_add(2) {
@@ -467,6 +468,7 @@ where
 fn decode_oaep<D>(label: &[u8], encoded: &mut [u8], out: &mut [u8]) -> Result<usize, RsaPrivateOpError>
 where
   D: Digest,
+  D::Output: AsMut<[u8]>,
 {
   let h_len = D::OUTPUT_SIZE;
   let db_mask_len = encoded
@@ -491,6 +493,7 @@ fn decode_oaep_with_masks<D>(
 ) -> Result<usize, RsaPrivateOpError>
 where
   D: Digest,
+  D::Output: AsMut<[u8]>,
 {
   let h_len = D::OUTPUT_SIZE;
   if encoded.len() < h_len.strict_mul(2).strict_add(2) {

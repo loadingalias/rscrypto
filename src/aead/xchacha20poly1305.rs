@@ -123,14 +123,15 @@ impl XChaCha20Poly1305 {
     <Self as Aead>::decrypt(self, nonce, aad, ciphertext_and_tag, out)
   }
 
-  fn derive_subkey_and_nonce(&self, nonce: &Nonce192) -> ([u8; KEY_SIZE], [u8; chacha20::NONCE_SIZE]) {
+  /// Write the HChaCha20 subkey into `subkey`, which the caller clears, and return the IETF nonce.
+  fn derive_subkey_and_nonce(&self, nonce: &Nonce192, subkey: &mut [u8; KEY_SIZE]) -> [u8; chacha20::NONCE_SIZE] {
     let mut h_nonce = [0u8; chacha20::HCHACHA_NONCE_SIZE];
     h_nonce.copy_from_slice(&nonce.as_bytes()[..chacha20::HCHACHA_NONCE_SIZE]);
 
-    let subkey = chacha20::hchacha20(self.key.as_bytes(), &h_nonce);
+    chacha20::hchacha20(self.key.as_bytes(), &h_nonce, subkey);
     let mut ietf_nonce = [0u8; chacha20::NONCE_SIZE];
     ietf_nonce[4..].copy_from_slice(&nonce.as_bytes()[chacha20::HCHACHA_NONCE_SIZE..]);
-    (subkey, ietf_nonce)
+    ietf_nonce
   }
 }
 
@@ -170,20 +171,17 @@ impl Aead for XChaCha20Poly1305 {
   ) -> Result<Self::Tag, SealError> {
     super::seal_bounded_length_as_u64(buffer.len(), MAX_PLAINTEXT_LEN)?;
 
-    let (mut subkey, ietf_nonce) = self.derive_subkey_and_nonce(nonce);
-    chacha20::xor_keystream(&subkey, 1, &ietf_nonce, buffer).map_err(|_| SealError::too_large())?;
-
-    let mut poly_key = chacha20::poly1305_key_gen(&subkey, &ietf_nonce);
-    let tag = XChaCha20Poly1305Tag::from_bytes(poly1305::authenticate_aead(
-      AeadPrimitive::XChaCha20Poly1305,
-      aad,
-      buffer,
-      &poly_key,
-    ));
-
-    ct::zeroize(&mut poly_key);
+    let mut subkey = [0u8; KEY_SIZE];
+    let ietf_nonce = self.derive_subkey_and_nonce(nonce, &mut subkey);
+    // Every exit clears the subkey, the error exit included.
+    let sealed = chacha20::xor_keystream(&subkey, 1, &ietf_nonce, buffer).map(|()| {
+      let mut poly_key = chacha20::poly1305_key_gen(&subkey, &ietf_nonce);
+      let tag = poly1305::authenticate_aead(AeadPrimitive::XChaCha20Poly1305, aad, buffer, &poly_key);
+      ct::zeroize(&mut poly_key);
+      XChaCha20Poly1305Tag::from_bytes(tag)
+    });
     ct::zeroize(&mut subkey);
-    Ok(tag)
+    sealed.map_err(|_| SealError::too_large())
   }
 
   fn decrypt_in_place(
@@ -196,7 +194,8 @@ impl Aead for XChaCha20Poly1305 {
     super::open_bounded_length_as_u64(buffer.len(), MAX_PLAINTEXT_LEN)?;
 
     // Derive subkey once and reuse for both tag verification and decryption.
-    let (mut subkey, ietf_nonce) = self.derive_subkey_and_nonce(nonce);
+    let mut subkey = [0u8; KEY_SIZE];
+    let ietf_nonce = self.derive_subkey_and_nonce(nonce, &mut subkey);
     let mut poly_key = chacha20::poly1305_key_gen(&subkey, &ietf_nonce);
     let expected = poly1305::authenticate_aead(AeadPrimitive::XChaCha20Poly1305, aad, buffer, &poly_key);
     ct::zeroize(&mut poly_key);
@@ -207,9 +206,9 @@ impl Aead for XChaCha20Poly1305 {
       return Err(OpenError::verification());
     }
 
-    chacha20::xor_keystream(&subkey, 1, &ietf_nonce, buffer).map_err(|_| OpenError::too_large())?;
+    let opened = chacha20::xor_keystream(&subkey, 1, &ietf_nonce, buffer);
     ct::zeroize(&mut subkey);
-    Ok(())
+    opened.map_err(|_| OpenError::too_large())
   }
 }
 

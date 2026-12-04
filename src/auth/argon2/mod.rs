@@ -535,11 +535,13 @@ fn h_prime(input_parts: &[&[u8]], out: &mut [u8]) {
   out[..32].copy_from_slice(&v_prev[..32]);
 
   // V_i = Blake2b(V_{i-1}, 64) for i = 2..=r
+  let mut v_next = [0u8; 64];
   for i in 1..r {
-    let v_next = Blake2b512::digest(&v_prev);
+    Blake2b512::digest_secret_into(&v_prev, &mut v_next);
     out[i.strict_mul(32)..i.strict_mul(32).strict_add(32)].copy_from_slice(&v_next[..32]);
     v_prev = v_next;
   }
+  ct::zeroize(&mut v_next);
 
   // V_{r+1} = Blake2b(V_r, out_len − 32·r)
   let tail_off = r.strict_mul(32);

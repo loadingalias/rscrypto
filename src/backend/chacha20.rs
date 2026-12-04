@@ -505,14 +505,12 @@ unsafe fn xor_keystream_u32x4_impl(
   }
 }
 
-/// HChaCha20 subkey derivation for XChaCha20.
-#[must_use]
+/// HChaCha20 subkey derivation for XChaCha20: writes the subkey into `out`, which the caller clears.
 #[cfg(feature = "xchacha20poly1305")]
-pub(crate) fn hchacha20(key: &[u8; KEY_SIZE], nonce: &[u8; HCHACHA_NONCE_SIZE]) -> [u8; KEY_SIZE] {
+pub(crate) fn hchacha20(key: &[u8; KEY_SIZE], nonce: &[u8; HCHACHA_NONCE_SIZE], out: &mut [u8; KEY_SIZE]) {
   let mut state = init_hchacha_state(key, nonce);
   rounds(&mut state);
 
-  let mut out = [0u8; KEY_SIZE];
   let (chunks, remainder) = out.as_chunks_mut::<4>();
   debug_assert!(remainder.is_empty());
   for (chunk, word) in chunks.iter_mut().zip([
@@ -520,7 +518,8 @@ pub(crate) fn hchacha20(key: &[u8; KEY_SIZE], nonce: &[u8; HCHACHA_NONCE_SIZE]) 
   ]) {
     chunk.copy_from_slice(&word.to_le_bytes());
   }
-  out
+  // The state holds the key and the subkey.
+  crate::traits::ct::zeroize_words(&mut state);
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -640,7 +639,9 @@ mod tests {
       0xd5, 0x8a, 0x74, 0xa8, 0x53, 0xc1, 0x2e, 0xc4, 0x13, 0x26, 0xd3, 0xec, 0xdc,
     ];
 
-    assert_eq!(hchacha20(&key, &nonce), expected);
+    let mut subkey = [0u8; 32];
+    hchacha20(&key, &nonce, &mut subkey);
+    assert_eq!(subkey, expected);
   }
 
   #[test]

@@ -75,10 +75,14 @@ impl<K: AesKey> Gcm<K> {
 
     // Precompute H powers for 4/8-block wide GHASH.
     // GHASH loads H as BE, then applies mulX_POLYVAL to get the POLYVAL-domain key.
-    let h_polyval = ghash::h_to_polyval(&h);
+    let mut h_polyval = ghash::h_to_polyval(&h);
     ct::zeroize(&mut h);
     // One chain of powers feeds every window table; each table is a reversed prefix.
-    let powers = cfg_select! {
+    #[cfg_attr(
+      all(target_arch = "x86_64", target_feature = "sse2"),
+      expect(unused_mut, reason = "the x86 table owns the chain")
+    )]
+    let mut powers = cfg_select! {
       all(target_arch = "x86_64", target_feature = "sse2") => polyval::X86GcmPowers::new(h_polyval),
       all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")) => {
         polyval::precompute_powers_chained::<16>(h_polyval)
@@ -99,6 +103,10 @@ impl<K: AesKey> Gcm<K> {
     let h_powers_rev_16 = core::array::from_fn(|i| powers[15usize.strict_sub(i)]);
     #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
     let h_powers_rev_16_pair = polyval::precompute_powers_16_pair(&h_powers_rev_16);
+    // The window tables now hold the powers; clear the chain and H.
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
+    ct::zeroize_words(&mut powers);
+    ct::zeroize_words(core::slice::from_mut(&mut h_polyval));
     let backend = select_backend(primitive, crate::platform::arch(), crate::platform::caps());
 
     Self {

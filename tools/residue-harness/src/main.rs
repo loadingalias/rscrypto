@@ -1486,6 +1486,59 @@ mod blake3_keyed {
   }
 }
 
+/// An HMAC key no longer than any block. The HMAC and PBKDF2 owners store its
+/// two prefix states, which `hkdf_*::prefix` derives with sha2.
+static HMAC_KEY: [u8; 32] = stream_bytes(0x4D4A_C002);
+
+mod hmac_key_schedule {
+  use rscrypto::Mac as _;
+
+  use super::*;
+
+  pub(super) fn hmac_sha256() {
+    let mac = rscrypto::HmacSha256::new(black_box(&HMAC_KEY));
+    black_box(&mac);
+  }
+
+  pub(super) fn hmac_sha384() {
+    let mac = rscrypto::HmacSha384::new(black_box(&HMAC_KEY));
+    black_box(&mac);
+  }
+
+  pub(super) fn hmac_sha512() {
+    let mac = rscrypto::HmacSha512::new(black_box(&HMAC_KEY));
+    black_box(&mac);
+  }
+
+  pub(super) fn pbkdf2_sha256() {
+    let pbkdf2 = rscrypto::Pbkdf2Sha256::new(black_box(&HMAC_KEY));
+    black_box(&pbkdf2);
+  }
+
+  pub(super) fn pbkdf2_sha512() {
+    let pbkdf2 = rscrypto::Pbkdf2Sha512::new(black_box(&HMAC_KEY));
+    black_box(&pbkdf2);
+  }
+
+  pub(super) fn sha256_needles() {
+    needle("key", &HMAC_KEY);
+    needle("inner_init", &hkdf_sha256::prefix(&HMAC_KEY, 0x36));
+    needle("outer_init", &hkdf_sha256::prefix(&HMAC_KEY, 0x5c));
+  }
+
+  pub(super) fn sha384_needles() {
+    needle("key", &HMAC_KEY);
+    needle("inner_init", &hkdf_sha384::prefix(&HMAC_KEY, 0x36));
+    needle("outer_init", &hkdf_sha384::prefix(&HMAC_KEY, 0x5c));
+  }
+
+  pub(super) fn sha512_needles() {
+    needle("key", &HMAC_KEY);
+    needle("inner_init", &hkdf_sha512::prefix(&HMAC_KEY, 0x36));
+    needle("outer_init", &hkdf_sha512::prefix(&HMAC_KEY, 0x5c));
+  }
+}
+
 /// HMAC keys longer than the block (64 bytes for SHA-256, 128 for SHA-512),
 /// which HMAC hashes into its key block first.
 static HMAC_LONG_KEY: [u8; 200] = stream_bytes(0x4D4A_C001);
@@ -2245,6 +2298,36 @@ const SCENARIOS: &[Scenario] = &[
     "none",
     blake3_keyed::derive_key,
     blake3_keyed::derive_key_needles
+  ),
+  scenario!(
+    "hmac-sha256-new",
+    "none",
+    hmac_key_schedule::hmac_sha256,
+    hmac_key_schedule::sha256_needles
+  ),
+  scenario!(
+    "hmac-sha384-new",
+    "none",
+    hmac_key_schedule::hmac_sha384,
+    hmac_key_schedule::sha384_needles
+  ),
+  scenario!(
+    "hmac-sha512-new",
+    "none",
+    hmac_key_schedule::hmac_sha512,
+    hmac_key_schedule::sha512_needles
+  ),
+  scenario!(
+    "pbkdf2-sha256-new",
+    "none",
+    hmac_key_schedule::pbkdf2_sha256,
+    hmac_key_schedule::sha256_needles
+  ),
+  scenario!(
+    "pbkdf2-sha512-new",
+    "none",
+    hmac_key_schedule::pbkdf2_sha512,
+    hmac_key_schedule::sha512_needles
   ),
   scenario!(
     "hmac-sha256-long-key",

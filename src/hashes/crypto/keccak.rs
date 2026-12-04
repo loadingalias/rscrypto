@@ -1175,19 +1175,6 @@ impl<const RATE: usize, P: Permuter, const ZEROIZE: bool> KeccakCoreImpl<RATE, P
     }
   }
 
-  #[inline(always)]
-  fn finalize_state(&self, ds: u8) -> [u64; 25] {
-    let permuter = self.permuter;
-    let mut state = self.state;
-    let buf_len = self.buf_len;
-
-    debug_assert!(buf_len < RATE, "buf_len={} should be < RATE={}", buf_len, RATE);
-
-    pad_absorbed_state::<RATE>(&mut state, buf_len, ds);
-    permuter.permute(&mut state, 0);
-    state
-  }
-
   pub(crate) fn finalize_into_fixed<const OUT: usize>(&self, ds: u8, out: &mut [u8; OUT]) {
     debug_assert!(OUT <= RATE);
     debug_assert!(
@@ -1219,13 +1206,22 @@ impl<const RATE: usize, P: Permuter, const ZEROIZE: bool> KeccakCoreImpl<RATE, P
   }
 
   pub(crate) fn finalize_xof(&self, ds: u8) -> KeccakXofImpl<RATE, P, ZEROIZE> {
-    let permuter = self.permuter;
-    let state = self.finalize_state(ds);
-    KeccakXofImpl {
-      state,
+    debug_assert!(
+      self.buf_len < RATE,
+      "buf_len={} should be < RATE={}",
+      self.buf_len,
+      RATE
+    );
+    // Pad and permute in the reader that is returned. A padded or permuted copy
+    // in a local would stay in a dead stack slot that nothing clears.
+    let mut reader = KeccakXofImpl {
+      state: self.state,
       pos: 0,
-      permuter,
-    }
+      permuter: self.permuter,
+    };
+    pad_absorbed_state::<RATE>(&mut reader.state, self.buf_len, ds);
+    reader.permuter.permute(&mut reader.state, 0);
+    reader
   }
 }
 

@@ -34,6 +34,7 @@ impl RsaPrivateS62InverseScratch {
 pub(super) fn verify_pss_encoded<D>(message: &[u8], encoded: &[u8], em_bits: usize) -> Result<(), VerificationError>
 where
   D: Digest,
+  D::Output: AsMut<[u8]>,
 {
   let mut db = vec![0u8; encoded.len()];
   let mut db_mask = vec![0u8; encoded.len()];

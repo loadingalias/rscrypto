@@ -409,6 +409,7 @@ fn oneshot_small_into_with_params(
   data: &[u8],
   out: &mut [u8],
   compress: kernels::CompressFn,
+  secret_input: bool,
 ) {
   let kk = u8::try_from(key.len()).expect("validated Blake2b key length fits in u8");
   let mut h = match params {
@@ -421,6 +422,10 @@ fn oneshot_small_into_with_params(
     block[..data.len()].copy_from_slice(data);
     compress(&mut h, &block, data.len() as u128, true);
     write_output(&h, nn, out);
+    if secret_input {
+      ct::zeroize_words_no_fence(&mut h);
+      ct::zeroize(&mut block);
+    }
     return;
   }
 
@@ -454,6 +459,7 @@ fn oneshot_hash_into_inner(
   params: Option<(&[u8; SALT_LEN], &[u8; PERSONAL_LEN])>,
   data: &[u8],
   out: &mut [u8],
+  secret_input: bool,
 ) {
   debug_assert!(out.len() == nn as usize);
   assert!(
@@ -464,7 +470,7 @@ fn oneshot_hash_into_inner(
 
   let compress = dispatch::compress_dispatch();
   if data.len() <= BLOCK_SIZE {
-    oneshot_small_into_with_params(nn, key, params, data, out, compress);
+    oneshot_small_into_with_params(nn, key, params, data, out, compress, secret_input);
     return;
   }
 
@@ -515,7 +521,8 @@ fn oneshot_hash_into_inner(
   compress(&mut h, &buf, t.as_u128(), true);
   write_output(&h, nn, out);
 
-  if kk > 0 {
+  // A key always clears the state; unkeyed public hashing skips it.
+  if kk > 0 || secret_input {
     ct::zeroize_words_no_fence(&mut h);
     ct::zeroize(&mut buf);
   }
@@ -530,12 +537,12 @@ fn oneshot_hash_into_with_params(
   data: &[u8],
   out: &mut [u8],
 ) {
-  oneshot_hash_into_inner(nn, key, Some((salt, personal)), data, out);
+  oneshot_hash_into_inner(nn, key, Some((salt, personal)), data, out, false);
 }
 
 #[inline(always)]
 fn oneshot_hash_into(nn: u8, key: &[u8], data: &[u8], out: &mut [u8]) {
-  oneshot_hash_into_inner(nn, key, None, data, out);
+  oneshot_hash_into_inner(nn, key, None, data, out, false);
 }
 
 #[inline(always)]
@@ -738,6 +745,15 @@ impl_blake2_digest!(Blake2b256, Blake2bKey, 32);
 pub struct Blake2b512(Core);
 
 impl_blake2_digest!(Blake2b512, Blake2bKey, 64);
+
+#[cfg(feature = "argon2")]
+impl Blake2b512 {
+  /// Hash secret `data` in one shot into `out`, and clear the state and block buffer. Public one-shot
+  /// hashing skips that clear.
+  pub(crate) fn digest_secret_into(data: &[u8], out: &mut [u8; 64]) {
+    oneshot_hash_into_inner(64, &[], None, data, out, true);
+  }
+}
 
 impl_std_io_write_for_digest!(Blake2b256);
 impl_std_io_write_for_digest!(Blake2b512);

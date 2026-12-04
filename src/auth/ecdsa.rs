@@ -2519,7 +2519,7 @@ fn hmac_expand_p256(secret: &[u8; 32], digest: &[u8; 32], out: &mut [u8; 64]) {
     mac.update(P256_NONCE_DOMAIN);
     mac.update(&[block_index]);
     mac.update(digest);
-    block.copy_from_slice(mac.finalize().as_bytes());
+    mac.finalize_into(block);
   }
 }
 
@@ -2530,7 +2530,7 @@ fn hmac_expand_p256_public_blind(secret: &[u8; 32], out: &mut [u8; 64]) {
     let mut mac = HmacSha256::new(secret);
     mac.update(P256_PUBKEY_BLIND_DOMAIN);
     mac.update(&[block_index]);
-    block.copy_from_slice(mac.finalize().as_bytes());
+    mac.finalize_into(block);
   }
 }
 
@@ -2542,7 +2542,7 @@ fn hmac_expand_p384(secret: &[u8; 48], digest: &[u8; 48], out: &mut [u8; 96]) {
     mac.update(P384_NONCE_DOMAIN);
     mac.update(&[block_index]);
     mac.update(digest);
-    block.copy_from_slice(mac.finalize().as_bytes());
+    mac.finalize_into(block);
   }
 }
 
@@ -2553,7 +2553,7 @@ fn hmac_expand_p384_public_blind(secret: &[u8; 48], out: &mut [u8; 96]) {
     let mut mac = HmacSha384::new(secret);
     mac.update(P384_PUBKEY_BLIND_DOMAIN);
     mac.update(&[block_index]);
-    block.copy_from_slice(mac.finalize().as_bytes());
+    mac.finalize_into(block);
   }
 }
 

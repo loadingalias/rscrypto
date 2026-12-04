@@ -342,21 +342,24 @@ macro_rules! define_pbkdf2_sha2 {
           key_block[..password.len()].copy_from_slice(password);
         }
 
-        let (inner_init, outer_init) = hmac_prefix_state(&mut key_block, |ipad, opad| {
+        // The owner is built inside the closure from the two prefix states, which are then cleared, so no
+        // prefix state leaves this frame by value.
+        hmac_prefix_state(&mut key_block, |ipad, opad| {
           let mut inner_init = $h0;
           compress.call(&mut inner_init, ipad);
 
           let mut outer_init = $h0;
           compress.call(&mut outer_init, opad);
 
-          (inner_init, outer_init)
-        });
-
-        Self {
-          inner_init,
-          outer_init,
-          compress,
-        }
+          let owner = Self {
+            inner_init,
+            outer_init,
+            compress,
+          };
+          ct::zeroize_words(&mut inner_init);
+          ct::zeroize_words(&mut outer_init);
+          owner
+        })
       }
 
       /// Derive a key into `okm`.
@@ -750,27 +753,30 @@ fn pbkdf2_sha256_new_fast_path(password: &[u8]) -> Option<Pbkdf2Sha256> {
     key_block[..password.len()].copy_from_slice(password);
   }
 
-  let (inner_init, outer_init, compress) = hmac_prefix_state(&mut key_block, |ipad, opad| {
+  // The owner is built inside the closure, and every prefix copy is cleared there. The two digest states
+  // clear themselves on drop.
+  Some(hmac_prefix_state(&mut key_block, |ipad, opad| {
     let mut inner = Sha256::new();
     inner.update(ipad);
-    let inner_prefix = inner.aligned_prefix();
+    let mut inner_prefix = inner.aligned_prefix();
 
     let mut outer = Sha256::new();
     outer.update(opad);
-    let outer_prefix = outer.aligned_prefix();
+    let mut outer_prefix = outer.aligned_prefix();
 
-    let (inner_init, compress) = inner_prefix.pbkdf2_parts();
-    let (outer_init, _) = outer_prefix.pbkdf2_parts();
-    inner.zeroize_secret_state();
-    outer.zeroize_secret_state();
-    (inner_init, outer_init, compress)
-  });
-
-  Some(Pbkdf2Sha256 {
-    inner_init,
-    outer_init,
-    compress,
-  })
+    let (mut inner_init, compress) = inner_prefix.pbkdf2_parts();
+    let (mut outer_init, _) = outer_prefix.pbkdf2_parts();
+    let owner = Pbkdf2Sha256 {
+      inner_init,
+      outer_init,
+      compress,
+    };
+    inner_prefix.zeroize();
+    outer_prefix.zeroize();
+    ct::zeroize_words(&mut inner_init);
+    ct::zeroize_words(&mut outer_init);
+    owner
+  }))
 }
 
 #[inline]
@@ -793,8 +799,15 @@ fn pbkdf2_sha256_hmac_iter1_small(password: &[u8], salt: &[u8], okm: &mut [u8]) 
 
   for (block_index, chunk) in (1u32..=2).zip(okm.chunks_mut(SHA256_OUTPUT_SIZE)) {
     msg[salt.len()..msg_len].copy_from_slice(&block_index.to_be_bytes());
-    let tag = HmacSha256::mac(password, &msg[..msg_len]);
-    chunk.copy_from_slice(&tag.as_bytes()[..chunk.len()]);
+    if let Ok(block) = <&mut [u8; SHA256_OUTPUT_SIZE]>::try_from(&mut *chunk) {
+      HmacSha256::mac_into(password, &msg[..msg_len], block);
+    } else {
+      // A short last chunk keeps only a prefix of the derived block; the rest is cleared.
+      let mut block = [0u8; SHA256_OUTPUT_SIZE];
+      HmacSha256::mac_into(password, &msg[..msg_len], &mut block);
+      chunk.copy_from_slice(&block[..chunk.len()]);
+      ct::zeroize(&mut block);
+    }
   }
 }
 

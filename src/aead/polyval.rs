@@ -1904,10 +1904,12 @@ impl X86GcmPowers {
   /// Precompute the table for the POLYVAL-domain hash key `h`.
   #[inline]
   pub(super) fn new(h: u128) -> Self {
-    let powers = precompute_powers_chained::<X86_GCM_POWERS>(h);
-    Self(core::array::from_fn(|i| {
+    let mut powers = precompute_powers_chained::<X86_GCM_POWERS>(h);
+    let table = Self(core::array::from_fn(|i| {
       powers[X86_GCM_POWERS.strict_sub(1).strict_sub(i)]
-    }))
+    }));
+    crate::traits::ct::zeroize_words(&mut powers);
+    table
   }
 
   /// `[H^K, ..., H]`, the suffix window for `K`-block GHASH.

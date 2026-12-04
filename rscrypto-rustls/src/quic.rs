@@ -151,28 +151,32 @@ enum HeaderKey {
 }
 
 impl HeaderKey {
+  /// The array copy that each key constructor takes by value is cleared after the copy.
   fn from_bytes(algorithm: Algorithm, bytes: &[u8]) -> Self {
     match algorithm {
       #[cfg(feature = "aes-gcm")]
       Algorithm::Aes128 => match <[u8; 16]>::try_from(bytes) {
-        Ok(bytes) => {
+        Ok(mut bytes) => {
           let key = Aes128HeaderProtectionKey::from_bytes(bytes);
+          rscrypto::traits::ct::zeroize(&mut bytes);
           Self::Aes128(Aes128HeaderProtection::new(&key))
         }
         Err(_) => Self::InvalidKeyLength,
       },
       #[cfg(feature = "aes-gcm")]
       Algorithm::Aes256 => match <[u8; 32]>::try_from(bytes) {
-        Ok(bytes) => {
+        Ok(mut bytes) => {
           let key = Aes256HeaderProtectionKey::from_bytes(bytes);
+          rscrypto::traits::ct::zeroize(&mut bytes);
           Self::Aes256(Aes256HeaderProtection::new(&key))
         }
         Err(_) => Self::InvalidKeyLength,
       },
       #[cfg(feature = "chacha20poly1305")]
       Algorithm::ChaCha20 => match <[u8; 32]>::try_from(bytes) {
-        Ok(bytes) => {
+        Ok(mut bytes) => {
           let key = ChaCha20HeaderProtectionKey::from_bytes(bytes);
+          rscrypto::traits::ct::zeroize(&mut bytes);
           Self::ChaCha20(ChaCha20HeaderProtection::new(&key))
         }
         Err(_) => Self::InvalidKeyLength,
