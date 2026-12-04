@@ -29,54 +29,54 @@ Lclamp_{me}:
 // public bytes left in the current span; normal seal uses usize::MAX. A public
 // boundary advances x19 to the next nonempty (pointer,length) descriptor.
 // The slow seam reads only valid input bytes into registers, never into memory.
-.macro RSCRYPTO_READ_BYTES reg, count
+.macro RSCRYPTO_READ_BYTES_{me} reg, count
     movi \reg\().16b, #0
     mov x22, \count
-Lrscrypto_read_loop\@:
-    cbnz x20, Lrscrypto_read_byte\@
+Lrscrypto_read_loop\@_{me}:
+    cbnz x20, Lrscrypto_read_byte\@_{me}
     ldp x1, x20, [x19], #16
-Lrscrypto_read_byte\@:
+Lrscrypto_read_byte\@_{me}:
     ldrb w21, [x1], #1
     ext \reg\().16b, \reg\().16b, \reg\().16b, #1
     mov \reg\().b[15], w21
     sub x20, x20, #1
     subs x22, x22, #1
-    b.ne Lrscrypto_read_loop\@
+    b.ne Lrscrypto_read_loop\@_{me}
 .endm
 
-.macro RSCRYPTO_LOAD64
-Lrscrypto_load64_retry\@:
+.macro RSCRYPTO_LOAD64_{me}
+Lrscrypto_load64_retry\@_{me}:
     subs x20, x20, #64
-    b.hs Lrscrypto_load64_fast\@
+    b.hs Lrscrypto_load64_fast\@_{me}
     add x20, x20, #64
-    cbnz x20, Lrscrypto_load64_seam\@
+    cbnz x20, Lrscrypto_load64_seam\@_{me}
     ldp x1, x20, [x19], #16
-    b Lrscrypto_load64_retry\@
-Lrscrypto_load64_seam\@:
-    RSCRYPTO_READ_BYTES v20, #16
-    RSCRYPTO_READ_BYTES v21, #16
-    RSCRYPTO_READ_BYTES v22, #16
-    RSCRYPTO_READ_BYTES v23, #16
-    b Lrscrypto_load64_done\@
-Lrscrypto_load64_fast\@:
+    b Lrscrypto_load64_retry\@_{me}
+Lrscrypto_load64_seam\@_{me}:
+    RSCRYPTO_READ_BYTES_{me} v20, #16
+    RSCRYPTO_READ_BYTES_{me} v21, #16
+    RSCRYPTO_READ_BYTES_{me} v22, #16
+    RSCRYPTO_READ_BYTES_{me} v23, #16
+    b Lrscrypto_load64_done\@_{me}
+Lrscrypto_load64_fast\@_{me}:
     ld1 {{v20.16b - v23.16b}}, [x1], #64
-Lrscrypto_load64_done\@:
+Lrscrypto_load64_done\@_{me}:
 .endm
 
-.macro RSCRYPTO_LOAD16
-Lrscrypto_load16_retry\@:
+.macro RSCRYPTO_LOAD16_{me}
+Lrscrypto_load16_retry\@_{me}:
     subs x20, x20, #16
-    b.hs Lrscrypto_load16_fast\@
+    b.hs Lrscrypto_load16_fast\@_{me}
     add x20, x20, #16
-    cbnz x20, Lrscrypto_load16_seam\@
+    cbnz x20, Lrscrypto_load16_seam\@_{me}
     ldp x1, x20, [x19], #16
-    b Lrscrypto_load16_retry\@
-Lrscrypto_load16_seam\@:
-    RSCRYPTO_READ_BYTES v20, #16
-    b Lrscrypto_load16_done\@
-Lrscrypto_load16_fast\@:
+    b Lrscrypto_load16_retry\@_{me}
+Lrscrypto_load16_seam\@_{me}:
+    RSCRYPTO_READ_BYTES_{me} v20, #16
+    b Lrscrypto_load16_done\@_{me}
+Lrscrypto_load16_fast\@_{me}:
     ld1 {{v20.16b}}, [x1], #16
-Lrscrypto_load16_done\@:
+Lrscrypto_load16_done\@_{me}:
 .endm
 
 /////////////////////////////////
@@ -416,28 +416,28 @@ Lseal_init_rounds_{me}:
 	cmp	x2, #256
 	b.le	Lseal_tail_{me}
 
-	RSCRYPTO_LOAD64
+	RSCRYPTO_LOAD64_{me}
 	eor	v20.16b, v20.16b, v0.16b
 	eor	v21.16b, v21.16b, v5.16b
 	eor	v22.16b, v22.16b, v10.16b
 	eor	v23.16b, v23.16b, v15.16b
 	st1	{{v20.16b - v23.16b}}, [x0], #64
 
-	RSCRYPTO_LOAD64
+	RSCRYPTO_LOAD64_{me}
 	eor	v20.16b, v20.16b, v1.16b
 	eor	v21.16b, v21.16b, v6.16b
 	eor	v22.16b, v22.16b, v11.16b
 	eor	v23.16b, v23.16b, v16.16b
 	st1	{{v20.16b - v23.16b}}, [x0], #64
 
-	RSCRYPTO_LOAD64
+	RSCRYPTO_LOAD64_{me}
 	eor	v20.16b, v20.16b, v2.16b
 	eor	v21.16b, v21.16b, v7.16b
 	eor	v22.16b, v22.16b, v12.16b
 	eor	v23.16b, v23.16b, v17.16b
 	st1	{{v20.16b - v23.16b}}, [x0], #64
 
-	RSCRYPTO_LOAD64
+	RSCRYPTO_LOAD64_{me}
 	eor	v20.16b, v20.16b, v3.16b
 	eor	v21.16b, v21.16b, v8.16b
 	eor	v22.16b, v22.16b, v13.16b
@@ -794,35 +794,35 @@ Lseal_main_loop_rounds_{me}:
 	cmp	x2, #320
 	b.le	Lseal_tail_{me}
 
-	RSCRYPTO_LOAD64
+	RSCRYPTO_LOAD64_{me}
 	eor	v20.16b, v20.16b, v0.16b
 	eor	v21.16b, v21.16b, v5.16b
 	eor	v22.16b, v22.16b, v10.16b
 	eor	v23.16b, v23.16b, v15.16b
 	st1	{{v20.16b - v23.16b}}, [x0], #64
 
-	RSCRYPTO_LOAD64
+	RSCRYPTO_LOAD64_{me}
 	eor	v20.16b, v20.16b, v1.16b
 	eor	v21.16b, v21.16b, v6.16b
 	eor	v22.16b, v22.16b, v11.16b
 	eor	v23.16b, v23.16b, v16.16b
 	st1	{{v20.16b - v23.16b}}, [x0], #64
 
-	RSCRYPTO_LOAD64
+	RSCRYPTO_LOAD64_{me}
 	eor	v20.16b, v20.16b, v2.16b
 	eor	v21.16b, v21.16b, v7.16b
 	eor	v22.16b, v22.16b, v12.16b
 	eor	v23.16b, v23.16b, v17.16b
 	st1	{{v20.16b - v23.16b}}, [x0], #64
 
-	RSCRYPTO_LOAD64
+	RSCRYPTO_LOAD64_{me}
 	eor	v20.16b, v20.16b, v3.16b
 	eor	v21.16b, v21.16b, v8.16b
 	eor	v22.16b, v22.16b, v13.16b
 	eor	v23.16b, v23.16b, v18.16b
 	st1	{{v20.16b - v23.16b}}, [x0], #64
 
-	RSCRYPTO_LOAD64
+	RSCRYPTO_LOAD64_{me}
 	eor	v20.16b, v20.16b, v4.16b
 	eor	v21.16b, v21.16b, v9.16b
 	eor	v22.16b, v22.16b, v14.16b
@@ -843,7 +843,7 @@ Lseal_tail_{me}:
 	b.lt	Lseal_tail_64_{me}
 
     // Store and authenticate 64B blocks per iteration
-	RSCRYPTO_LOAD64
+	RSCRYPTO_LOAD64_{me}
 
 	eor	v20.16b, v20.16b, v0.16b
 	eor	v21.16b, v21.16b, v5.16b
@@ -1006,7 +1006,7 @@ Lseal_tail_64_{me}:
 	cmp	x2, #16
 	b.lt	Lseal_tail_16_{me}
     // Each iteration encrypt and authenticate a 16B block
-	RSCRYPTO_LOAD16
+	RSCRYPTO_LOAD16_{me}
 	eor	v20.16b, v20.16b, v0.16b
 	mov	x11, v20.d[0]
 	mov	x12, v20.d[1]
@@ -1056,7 +1056,7 @@ Lseal_tail_16_{me}:
 
     cbz x19, Lseal_contiguous_tail_{me}
     mov x6, x2
-    RSCRYPTO_READ_BYTES v20, x2
+    RSCRYPTO_READ_BYTES_{me} v20, x2
     mov x22, #16
     sub x22, x22, x2
 Lseal_gather_tail_align_{me}:
@@ -1484,6 +1484,6 @@ Lseal_128_rounds_{me}:
 	bl	{hash}
 	b	Lseal_tail_{me}
 .cfi_endproc
-.purgem RSCRYPTO_LOAD16
-.purgem RSCRYPTO_LOAD64
-.purgem RSCRYPTO_READ_BYTES
+.purgem RSCRYPTO_LOAD16_{me}
+.purgem RSCRYPTO_LOAD64_{me}
+.purgem RSCRYPTO_READ_BYTES_{me}

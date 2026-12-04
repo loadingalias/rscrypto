@@ -13,18 +13,18 @@
 // Span-cursor regions of the AVX2 open. A normal open leaves the mode slot
 // zero and every macro falls through. In span mode the cursor walks ordered
 // nonempty (pointer, length) descriptors; only public lengths choose paths.
-.set RSCRYPTO_STAGE, 288
-.set RSCRYPTO_PTR, 800
-.set RSCRYPTO_LEFT, 808
-.set RSCRYPTO_DESC, 816
-.set RSCRYPTO_MODE, 824
-.set RSCRYPTO_RLEN, 832
-.set RSCRYPTO_RPTR, 840
-.set RSCRYPTO_RLEFT, 848
-.set RSCRYPTO_RDESC, 856
+.set RSCRYPTO_STAGE_{me}, 288
+.set RSCRYPTO_PTR_{me}, 800
+.set RSCRYPTO_LEFT_{me}, 808
+.set RSCRYPTO_DESC_{me}, 816
+.set RSCRYPTO_MODE_{me}, 824
+.set RSCRYPTO_RLEN_{me}, 832
+.set RSCRYPTO_RPTR_{me}, 840
+.set RSCRYPTO_RLEFT_{me}, 848
+.set RSCRYPTO_RDESC_{me}, 856
 
 // Load the next descriptor into the cursor (\ptr, \left, \desc) slots. Uses %rax and %rcx.
-.macro RSCRYPTO_NEXT_SPAN ptr, left, desc
+.macro RSCRYPTO_NEXT_SPAN_{me} ptr, left, desc
 	movq	\desc(%rbp),%rax
 	movq	(%rax),%rcx
 	movq	%rcx,\ptr(%rbp)
@@ -36,12 +36,12 @@
 
 // Copy %rdx bytes between the cursor (\ptr, \left, \desc) and %rdi (gather) or
 // %rsi (scatter), advancing the cursor. Uses %rax, %rcx, %rsi, %rdi; clobbers flags.
-.macro RSCRYPTO_COPY ptr, left, desc, gather
-Lrscrypto_copy\@:
+.macro RSCRYPTO_COPY_{me} ptr, left, desc, gather
+Lrscrypto_copy\@_{me}:
 	cmpq	$0,\left(%rbp)
-	jne	Lrscrypto_copy_part\@
-	RSCRYPTO_NEXT_SPAN \ptr, \left, \desc
-Lrscrypto_copy_part\@:
+	jne	Lrscrypto_copy_part\@_{me}
+	RSCRYPTO_NEXT_SPAN_{me} \ptr, \left, \desc
+Lrscrypto_copy_part\@_{me}:
 	movq	\left(%rbp),%rcx
 	cmpq	%rdx,%rcx
 	cmovaq	%rdx,%rcx
@@ -55,57 +55,57 @@ Lrscrypto_copy_part\@:
 	subq	%rcx,%rdx
 	rep movsb
 	testq	%rdx,%rdx
-	jnz	Lrscrypto_copy\@
+	jnz	Lrscrypto_copy\@_{me}
 .endm
 
 // Point %rsi and %rdi at the next \len message bytes: the current span when it
 // holds them, else the gathered stage. Uses %rax, %rcx, %rdx; clobbers flags.
-.macro RSCRYPTO_REGION len
-	cmpq	$0,RSCRYPTO_MODE(%rbp)
-	je	Lrscrypto_region_done\@
+.macro RSCRYPTO_REGION_{me} len
+	cmpq	$0,RSCRYPTO_MODE_{me}(%rbp)
+	je	Lrscrypto_region_done\@_{me}
 	movq	\len,%rdx
 	testq	%rdx,%rdx
-	jz	Lrscrypto_region_done\@
-	cmpq	$0,RSCRYPTO_LEFT(%rbp)
-	jne	Lrscrypto_region_have\@
-	RSCRYPTO_NEXT_SPAN RSCRYPTO_PTR, RSCRYPTO_LEFT, RSCRYPTO_DESC
-Lrscrypto_region_have\@:
-	cmpq	%rdx,RSCRYPTO_LEFT(%rbp)
-	jb	Lrscrypto_region_stage\@
-	movq	RSCRYPTO_PTR(%rbp),%rsi
+	jz	Lrscrypto_region_done\@_{me}
+	cmpq	$0,RSCRYPTO_LEFT_{me}(%rbp)
+	jne	Lrscrypto_region_have\@_{me}
+	RSCRYPTO_NEXT_SPAN_{me} RSCRYPTO_PTR_{me}, RSCRYPTO_LEFT_{me}, RSCRYPTO_DESC_{me}
+Lrscrypto_region_have\@_{me}:
+	cmpq	%rdx,RSCRYPTO_LEFT_{me}(%rbp)
+	jb	Lrscrypto_region_stage\@_{me}
+	movq	RSCRYPTO_PTR_{me}(%rbp),%rsi
 	movq	%rsi,%rdi
-	addq	%rdx,RSCRYPTO_PTR(%rbp)
-	subq	%rdx,RSCRYPTO_LEFT(%rbp)
-	jmp	Lrscrypto_region_done\@
-Lrscrypto_region_stage\@:
-	movq	%rdx,RSCRYPTO_RLEN(%rbp)
-	movq	RSCRYPTO_PTR(%rbp),%rax
-	movq	%rax,RSCRYPTO_RPTR(%rbp)
-	movq	RSCRYPTO_LEFT(%rbp),%rax
-	movq	%rax,RSCRYPTO_RLEFT(%rbp)
-	movq	RSCRYPTO_DESC(%rbp),%rax
-	movq	%rax,RSCRYPTO_RDESC(%rbp)
-	leaq	RSCRYPTO_STAGE(%rbp),%rdi
-	RSCRYPTO_COPY RSCRYPTO_PTR, RSCRYPTO_LEFT, RSCRYPTO_DESC, 1
-	leaq	RSCRYPTO_STAGE(%rbp),%rsi
+	addq	%rdx,RSCRYPTO_PTR_{me}(%rbp)
+	subq	%rdx,RSCRYPTO_LEFT_{me}(%rbp)
+	jmp	Lrscrypto_region_done\@_{me}
+Lrscrypto_region_stage\@_{me}:
+	movq	%rdx,RSCRYPTO_RLEN_{me}(%rbp)
+	movq	RSCRYPTO_PTR_{me}(%rbp),%rax
+	movq	%rax,RSCRYPTO_RPTR_{me}(%rbp)
+	movq	RSCRYPTO_LEFT_{me}(%rbp),%rax
+	movq	%rax,RSCRYPTO_RLEFT_{me}(%rbp)
+	movq	RSCRYPTO_DESC_{me}(%rbp),%rax
+	movq	%rax,RSCRYPTO_RDESC_{me}(%rbp)
+	leaq	RSCRYPTO_STAGE_{me}(%rbp),%rdi
+	RSCRYPTO_COPY_{me} RSCRYPTO_PTR_{me}, RSCRYPTO_LEFT_{me}, RSCRYPTO_DESC_{me}, 1
+	leaq	RSCRYPTO_STAGE_{me}(%rbp),%rsi
 	movq	%rsi,%rdi
-Lrscrypto_region_done\@:
+Lrscrypto_region_done\@_{me}:
 .endm
 
 // Scatter a staged region back to its spans and clear the stage. Uses %rax,
 // %rcx, %rdx, %rsi, %rdi; clobbers flags.
-.macro RSCRYPTO_UNREGION
-	movq	RSCRYPTO_RLEN(%rbp),%rdx
+.macro RSCRYPTO_UNREGION_{me}
+	movq	RSCRYPTO_RLEN_{me}(%rbp),%rdx
 	testq	%rdx,%rdx
-	jz	Lrscrypto_unregion_done\@
-	movq	$0,RSCRYPTO_RLEN(%rbp)
-	leaq	RSCRYPTO_STAGE(%rbp),%rsi
-	RSCRYPTO_COPY RSCRYPTO_RPTR, RSCRYPTO_RLEFT, RSCRYPTO_RDESC, 0
-	leaq	RSCRYPTO_STAGE(%rbp),%rdi
+	jz	Lrscrypto_unregion_done\@_{me}
+	movq	$0,RSCRYPTO_RLEN_{me}(%rbp)
+	leaq	RSCRYPTO_STAGE_{me}(%rbp),%rsi
+	RSCRYPTO_COPY_{me} RSCRYPTO_RPTR_{me}, RSCRYPTO_RLEFT_{me}, RSCRYPTO_RDESC_{me}, 0
+	leaq	RSCRYPTO_STAGE_{me}(%rbp),%rdi
 	movl	$512,%ecx
 	xorl	%eax,%eax
 	rep stosb
-Lrscrypto_unregion_done\@:
+Lrscrypto_unregion_done\@_{me}:
 .endm
 // Rust dispatch must gate calls on x86_64 AVX2 and BMI2.
 
@@ -168,10 +168,10 @@ rscrypto_chacha20_poly1305_x86_64_caps_{me}:
 	movq	%r8,0+0+32(%rbp)
 	movq	%rbx,8+0+32(%rbp)
 
-	movq	%rax,RSCRYPTO_MODE(%rbp)
-	movq	%rax,RSCRYPTO_DESC(%rbp)
-	movq	$0,RSCRYPTO_LEFT(%rbp)
-	movq	$0,RSCRYPTO_RLEN(%rbp)
+	movq	%rax,RSCRYPTO_MODE_{me}(%rbp)
+	movq	%rax,RSCRYPTO_DESC_{me}(%rbp)
+	movq	$0,RSCRYPTO_LEFT_{me}(%rbp)
+	movq	$0,RSCRYPTO_RLEN_{me}(%rbp)
 
 	movl	rscrypto_chacha20_poly1305_x86_64_caps_{me}+8(%rip),%eax
 	andl	$288,%eax
@@ -1696,7 +1696,7 @@ rscrypto_chacha20_poly1305_x86_64_caps_{me}:
 
 
 .Lopen_sse_finalize_{me}:
-	RSCRYPTO_UNREGION
+	RSCRYPTO_UNREGION_{me}
 	addq	0+0+32(%rbp),%r10
 	adcq	8+0+32(%rbp),%r11
 	adcq	$1,%r12
@@ -2109,7 +2109,7 @@ rscrypto_chacha20_poly1305_open_avx2_x86_64_{me}:
 	movq	%r8,%r8
 	call	{hash}
 
-	RSCRYPTO_REGION $64
+	RSCRYPTO_REGION_{me} $64
 	xorq	%rcx,%rcx
 .Lopen_avx2_init_hash_{me}:
 	addq	0+0(%rsi,%rcx,1),%r10
@@ -2165,12 +2165,12 @@ rscrypto_chacha20_poly1305_open_avx2_x86_64_{me}:
 	leaq	64(%rsi),%rsi
 	leaq	64(%rdi),%rdi
 	subq	$64,%rbx
-	RSCRYPTO_UNREGION
+	RSCRYPTO_UNREGION_{me}
 .Lopen_avx2_main_loop_{me}:
 
 	cmpq	$512,%rbx
 	jb	.Lopen_avx2_main_loop_done_{me}
-	RSCRYPTO_REGION $512
+	RSCRYPTO_REGION_{me} $512
 	vmovdqa	.Lchacha20_consts_{me}(%rip),%ymm0
 	vmovdqa	0+64(%rbp),%ymm4
 	vmovdqa	0+96(%rbp),%ymm8
@@ -2615,10 +2615,10 @@ rscrypto_chacha20_poly1305_open_avx2_x86_64_{me}:
 	leaq	512(%rsi),%rsi
 	leaq	512(%rdi),%rdi
 	subq	$512,%rbx
-	RSCRYPTO_UNREGION
+	RSCRYPTO_UNREGION_{me}
 	jmp	.Lopen_avx2_main_loop_{me}
 .Lopen_avx2_main_loop_done_{me}:
-	RSCRYPTO_REGION %rbx
+	RSCRYPTO_REGION_{me} %rbx
 	testq	%rbx,%rbx
 	vzeroupper
 	je	.Lopen_sse_finalize_{me}
@@ -4172,7 +4172,7 @@ rscrypto_chacha20_poly1305_open_avx2_x86_64_{me}:
 	jmp	.Lopen_avx2_short_{me}
 .size	rscrypto_chacha20_poly1305_open_avx2_x86_64_{me}, .-rscrypto_chacha20_poly1305_open_avx2_x86_64_{me}
 .cfi_endproc	
-.purgem RSCRYPTO_UNREGION
-.purgem RSCRYPTO_REGION
-.purgem RSCRYPTO_COPY
-.purgem RSCRYPTO_NEXT_SPAN
+.purgem RSCRYPTO_UNREGION_{me}
+.purgem RSCRYPTO_REGION_{me}
+.purgem RSCRYPTO_COPY_{me}
+.purgem RSCRYPTO_NEXT_SPAN_{me}

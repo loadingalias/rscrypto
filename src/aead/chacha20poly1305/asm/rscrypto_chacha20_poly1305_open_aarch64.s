@@ -29,54 +29,54 @@ Lclamp_{me}:
 // public bytes left in the current span; normal seal uses usize::MAX. A public
 // boundary advances x19 to the next nonempty (pointer,length) descriptor.
 // The slow seam reads only valid input bytes into registers, never into memory.
-.macro RSCRYPTO_READ_BYTES reg, count
+.macro RSCRYPTO_READ_BYTES_{me} reg, count
     movi \reg\().16b, #0
     mov x22, \count
-Lrscrypto_read_loop\@:
-    cbnz x20, Lrscrypto_read_byte\@
+Lrscrypto_read_loop\@_{me}:
+    cbnz x20, Lrscrypto_read_byte\@_{me}
     ldp x1, x20, [x19], #16
-Lrscrypto_read_byte\@:
+Lrscrypto_read_byte\@_{me}:
     ldrb w21, [x1], #1
     ext \reg\().16b, \reg\().16b, \reg\().16b, #1
     mov \reg\().b[15], w21
     sub x20, x20, #1
     subs x22, x22, #1
-    b.ne Lrscrypto_read_loop\@
+    b.ne Lrscrypto_read_loop\@_{me}
 .endm
 
-.macro RSCRYPTO_LOAD64
-Lrscrypto_load64_retry\@:
+.macro RSCRYPTO_LOAD64_{me}
+Lrscrypto_load64_retry\@_{me}:
     subs x20, x20, #64
-    b.hs Lrscrypto_load64_fast\@
+    b.hs Lrscrypto_load64_fast\@_{me}
     add x20, x20, #64
-    cbnz x20, Lrscrypto_load64_seam\@
+    cbnz x20, Lrscrypto_load64_seam\@_{me}
     ldp x1, x20, [x19], #16
-    b Lrscrypto_load64_retry\@
-Lrscrypto_load64_seam\@:
-    RSCRYPTO_READ_BYTES v20, #16
-    RSCRYPTO_READ_BYTES v21, #16
-    RSCRYPTO_READ_BYTES v22, #16
-    RSCRYPTO_READ_BYTES v23, #16
-    b Lrscrypto_load64_done\@
-Lrscrypto_load64_fast\@:
+    b Lrscrypto_load64_retry\@_{me}
+Lrscrypto_load64_seam\@_{me}:
+    RSCRYPTO_READ_BYTES_{me} v20, #16
+    RSCRYPTO_READ_BYTES_{me} v21, #16
+    RSCRYPTO_READ_BYTES_{me} v22, #16
+    RSCRYPTO_READ_BYTES_{me} v23, #16
+    b Lrscrypto_load64_done\@_{me}
+Lrscrypto_load64_fast\@_{me}:
     ld1 {{v20.16b - v23.16b}}, [x1], #64
-Lrscrypto_load64_done\@:
+Lrscrypto_load64_done\@_{me}:
 .endm
 
-.macro RSCRYPTO_LOAD16
-Lrscrypto_load16_retry\@:
+.macro RSCRYPTO_LOAD16_{me}
+Lrscrypto_load16_retry\@_{me}:
     subs x20, x20, #16
-    b.hs Lrscrypto_load16_fast\@
+    b.hs Lrscrypto_load16_fast\@_{me}
     add x20, x20, #16
-    cbnz x20, Lrscrypto_load16_seam\@
+    cbnz x20, Lrscrypto_load16_seam\@_{me}
     ldp x1, x20, [x19], #16
-    b Lrscrypto_load16_retry\@
-Lrscrypto_load16_seam\@:
-    RSCRYPTO_READ_BYTES v20, #16
-    b Lrscrypto_load16_done\@
-Lrscrypto_load16_fast\@:
+    b Lrscrypto_load16_retry\@_{me}
+Lrscrypto_load16_seam\@_{me}:
+    RSCRYPTO_READ_BYTES_{me} v20, #16
+    b Lrscrypto_load16_done\@_{me}
+Lrscrypto_load16_fast\@_{me}:
     ld1 {{v20.16b}}, [x1], #16
-Lrscrypto_load16_done\@:
+Lrscrypto_load16_done\@_{me}:
 .endm
 
 // Open cursors over the same ordered spans, each (pointer, bytes left,
@@ -85,10 +85,10 @@ Lrscrypto_load16_done\@:
 // nonempty descriptor. Seams pass bytes between registers and valid span bytes only.
 
 // Append the next cursor byte to x11:x12 at bit x22. Uses x13, x14, x21; clobbers flags.
-.macro RSCRYPTO_COMPOSE_BYTE ptr, left, desc
-    cbnz \left, Lrscrypto_compose_byte\@
+.macro RSCRYPTO_COMPOSE_BYTE_{me} ptr, left, desc
+    cbnz \left, Lrscrypto_compose_byte\@_{me}
     ldp \ptr, \left, [\desc], #16
-Lrscrypto_compose_byte\@:
+Lrscrypto_compose_byte\@_{me}:
     ldrb w21, [\ptr], #1
     sub \left, \left, #1
     lsl x13, x21, x22
@@ -101,81 +101,81 @@ Lrscrypto_compose_byte\@:
 .endm
 
 // Load the next 16 ciphertext bytes to hash into x11:x12.
-.macro RSCRYPTO_HASH16
-Lrscrypto_hash16_retry\@:
+.macro RSCRYPTO_HASH16_{me}
+Lrscrypto_hash16_retry\@_{me}:
     subs x26, x26, #16
-    b.hs Lrscrypto_hash16_fast\@
+    b.hs Lrscrypto_hash16_fast\@_{me}
     add x26, x26, #16
-    cbnz x26, Lrscrypto_hash16_seam_start\@
+    cbnz x26, Lrscrypto_hash16_seam_start\@_{me}
     ldp x3, x26, [x25], #16
-    b Lrscrypto_hash16_retry\@
-Lrscrypto_hash16_seam_start\@:
+    b Lrscrypto_hash16_retry\@_{me}
+Lrscrypto_hash16_seam_start\@_{me}:
     mov x11, #0
     mov x12, #0
     mov x22, #0
-Lrscrypto_hash16_seam\@:
-    RSCRYPTO_COMPOSE_BYTE x3, x26, x25
+Lrscrypto_hash16_seam\@_{me}:
+    RSCRYPTO_COMPOSE_BYTE_{me} x3, x26, x25
     cmp x22, #128
-    b.ne Lrscrypto_hash16_seam\@
-    b Lrscrypto_hash16_done\@
-Lrscrypto_hash16_fast\@:
+    b.ne Lrscrypto_hash16_seam\@_{me}
+    b Lrscrypto_hash16_done\@_{me}
+Lrscrypto_hash16_fast\@_{me}:
     ldp x11, x12, [x3], 16
-Lrscrypto_hash16_done\@:
+Lrscrypto_hash16_done\@_{me}:
 .endm
 
 // Start the hash cursor at the read cursor.
-.macro RSCRYPTO_HASH_AT_READ
+.macro RSCRYPTO_HASH_AT_READ_{me}
     mov x3, x1
     mov x26, x20
     mov x25, x19
 .endm
 
-.macro RSCRYPTO_WRITE_BYTES reg
+.macro RSCRYPTO_WRITE_BYTES_{me} reg
     mov x22, #16
-Lrscrypto_write_loop\@:
-    cbnz x24, Lrscrypto_write_byte\@
+Lrscrypto_write_loop\@_{me}:
+    cbnz x24, Lrscrypto_write_byte\@_{me}
     ldp x0, x24, [x23], #16
-Lrscrypto_write_byte\@:
+Lrscrypto_write_byte\@_{me}:
     st1 {{\reg\().b}}[0], [x0], #1
     ext \reg\().16b, \reg\().16b, \reg\().16b, #1
     sub x24, x24, #1
     subs x22, x22, #1
-    b.ne Lrscrypto_write_loop\@
+    b.ne Lrscrypto_write_loop\@_{me}
 .endm
 
-.macro RSCRYPTO_STORE64
-Lrscrypto_store64_retry\@:
+.macro RSCRYPTO_STORE64_{me}
+Lrscrypto_store64_retry\@_{me}:
     subs x24, x24, #64
-    b.hs Lrscrypto_store64_fast\@
+    b.hs Lrscrypto_store64_fast\@_{me}
     add x24, x24, #64
-    cbnz x24, Lrscrypto_store64_seam\@
+    cbnz x24, Lrscrypto_store64_seam\@_{me}
     ldp x0, x24, [x23], #16
-    b Lrscrypto_store64_retry\@
-Lrscrypto_store64_seam\@:
-    RSCRYPTO_WRITE_BYTES v20
-    RSCRYPTO_WRITE_BYTES v21
-    RSCRYPTO_WRITE_BYTES v22
-    RSCRYPTO_WRITE_BYTES v23
-    b Lrscrypto_store64_done\@
-Lrscrypto_store64_fast\@:
+    b Lrscrypto_store64_retry\@_{me}
+Lrscrypto_store64_seam\@_{me}:
+    RSCRYPTO_WRITE_BYTES_{me} v20
+    RSCRYPTO_WRITE_BYTES_{me} v21
+    RSCRYPTO_WRITE_BYTES_{me} v22
+    RSCRYPTO_WRITE_BYTES_{me} v23
+    b Lrscrypto_store64_done\@_{me}
+Lrscrypto_store64_fast\@_{me}:
     st1 {{v20.16b - v23.16b}}, [x0], #64
-Lrscrypto_store64_done\@:
+Lrscrypto_store64_done\@_{me}:
 .endm
 
-.macro RSCRYPTO_STORE16
-Lrscrypto_store16_retry\@:
+.macro RSCRYPTO_STORE16_{me}
+Lrscrypto_store16_retry\@_{me}:
     subs x24, x24, #16
-    b.hs Lrscrypto_store16_fast\@
+    b.hs Lrscrypto_store16_fast\@_{me}
     add x24, x24, #16
-    cbnz x24, Lrscrypto_store16_seam\@
+    cbnz x24, Lrscrypto_store16_seam\@_{me}
     ldp x0, x24, [x23], #16
-    b Lrscrypto_store16_retry\@
-Lrscrypto_store16_seam\@:
-    RSCRYPTO_WRITE_BYTES v20
-    b Lrscrypto_store16_done\@
-Lrscrypto_store16_fast\@:
+    b Lrscrypto_store16_retry\@_{me}
+Lrscrypto_store16_seam\@_{me}:
+    RSCRYPTO_WRITE_BYTES_{me} v20
+    b Lrscrypto_store16_done\@_{me}
+Lrscrypto_store16_fast\@_{me}:
     st1 {{v20.16b}}, [x0], #16
-Lrscrypto_store16_done\@:
+Lrscrypto_store16_done\@_{me}:
 .endm
 
 /////////////////////////////////
@@ -310,7 +310,7 @@ Lopen_init_rounds_{me}:
 	bl	{hash}
 
 Lopen_ad_done_{me}:
-	RSCRYPTO_HASH_AT_READ
+	RSCRYPTO_HASH_AT_READ_{me}
 
 // Each iteration of the loop hash 320 bytes, and prepare stream for 320 bytes
 Lopen_main_loop_{me}:
@@ -358,7 +358,7 @@ Lopen_main_loop_{me}:
 
 .align	5
 Lopen_main_loop_rounds_{me}:
-	RSCRYPTO_HASH16
+	RSCRYPTO_HASH16_{me}
 	adds	x8, x8, x11
 	adcs	x9, x9, x12
 	adc	x10, x10, x15
@@ -474,7 +474,7 @@ Lopen_main_loop_rounds_short_{me}:
 	ext	v9.16b, v9.16b, v9.16b, #4
 	ext	v14.16b, v14.16b, v14.16b, #8
 	ext	v19.16b, v19.16b, v19.16b, #12
-	RSCRYPTO_HASH16
+	RSCRYPTO_HASH16_{me}
 	adds	x8, x8, x11
 	adcs	x9, x9, x12
 	adc	x10, x10, x15
@@ -671,26 +671,26 @@ Lopen_main_loop_rounds_short_{me}:
 	add	v19.4s, v19.4s, v30.4s
 
     // We can always safely store 192 bytes
-	RSCRYPTO_LOAD64
+	RSCRYPTO_LOAD64_{me}
 	eor	v20.16b, v20.16b, v0.16b
 	eor	v21.16b, v21.16b, v5.16b
 	eor	v22.16b, v22.16b, v10.16b
 	eor	v23.16b, v23.16b, v15.16b
-	RSCRYPTO_STORE64
+	RSCRYPTO_STORE64_{me}
 
-	RSCRYPTO_LOAD64
+	RSCRYPTO_LOAD64_{me}
 	eor	v20.16b, v20.16b, v1.16b
 	eor	v21.16b, v21.16b, v6.16b
 	eor	v22.16b, v22.16b, v11.16b
 	eor	v23.16b, v23.16b, v16.16b
-	RSCRYPTO_STORE64
+	RSCRYPTO_STORE64_{me}
 
-	RSCRYPTO_LOAD64
+	RSCRYPTO_LOAD64_{me}
 	eor	v20.16b, v20.16b, v2.16b
 	eor	v21.16b, v21.16b, v7.16b
 	eor	v22.16b, v22.16b, v12.16b
 	eor	v23.16b, v23.16b, v17.16b
-	RSCRYPTO_STORE64
+	RSCRYPTO_STORE64_{me}
 
 	sub	x2, x2, #192
 
@@ -702,12 +702,12 @@ Lopen_main_loop_rounds_short_{me}:
 	cmp	x2, #64
 	b.lt	Lopen_tail_64_store_{me}
 
-	RSCRYPTO_LOAD64
+	RSCRYPTO_LOAD64_{me}
 	eor	v20.16b, v20.16b, v3.16b
 	eor	v21.16b, v21.16b, v8.16b
 	eor	v22.16b, v22.16b, v13.16b
 	eor	v23.16b, v23.16b, v18.16b
-	RSCRYPTO_STORE64
+	RSCRYPTO_STORE64_{me}
 
 	sub	x2, x2, #64
 
@@ -719,12 +719,12 @@ Lopen_main_loop_rounds_short_{me}:
 	cmp	x2, #64
 	b.lt	Lopen_tail_64_store_{me}
 
-	RSCRYPTO_LOAD64
+	RSCRYPTO_LOAD64_{me}
 	eor	v20.16b, v20.16b, v4.16b
 	eor	v21.16b, v21.16b, v9.16b
 	eor	v22.16b, v22.16b, v14.16b
 	eor	v23.16b, v23.16b, v19.16b
-	RSCRYPTO_STORE64
+	RSCRYPTO_STORE64_{me}
 
 	sub	x2, x2, #64
 	b	Lopen_main_loop_{me}
@@ -774,7 +774,7 @@ Lopen_tail_192_{me}:
 	cbz	x7, Lopen_tail_192_rounds_no_hash_{me}
 
 Lopen_tail_192_rounds_{me}:
-	RSCRYPTO_HASH16
+	RSCRYPTO_HASH16_{me}
 	adds	x8, x8, x11
 	adcs	x9, x9, x12
 	adc	x10, x10, x15
@@ -927,7 +927,7 @@ Lopen_tail_192_rounds_no_hash_{me}:
     // We hashed 160 bytes at most, may still have 32 bytes left
 Lopen_tail_192_hash_{me}:
 	cbz	x4, Lopen_tail_192_hash_done_{me}
-	RSCRYPTO_HASH16
+	RSCRYPTO_HASH16_{me}
 	adds	x8, x8, x11
 	adcs	x9, x9, x12
 	adc	x10, x10, x15
@@ -979,23 +979,23 @@ Lopen_tail_192_hash_done_{me}:
 	add	v16.4s, v16.4s, v23.4s
 	add	v17.4s, v17.4s, v22.4s
 
-	RSCRYPTO_LOAD64
+	RSCRYPTO_LOAD64_{me}
 
 	eor	v20.16b, v20.16b, v1.16b
 	eor	v21.16b, v21.16b, v6.16b
 	eor	v22.16b, v22.16b, v11.16b
 	eor	v23.16b, v23.16b, v16.16b
 
-	RSCRYPTO_STORE64
+	RSCRYPTO_STORE64_{me}
 
-	RSCRYPTO_LOAD64
+	RSCRYPTO_LOAD64_{me}
 
 	eor	v20.16b, v20.16b, v2.16b
 	eor	v21.16b, v21.16b, v7.16b
 	eor	v22.16b, v22.16b, v12.16b
 	eor	v23.16b, v23.16b, v17.16b
 
-	RSCRYPTO_STORE64
+	RSCRYPTO_STORE64_{me}
 
 	sub	x2, x2, #128
 	b	Lopen_tail_64_store_{me}
@@ -1103,7 +1103,7 @@ Lopen_tail_128_rounds_{me}:
 	b.gt	Lopen_tail_128_rounds_{me}
 	cbz	x4, Lopen_tail_128_rounds_done_{me}
 	subs	x4, x4, #1
-	RSCRYPTO_HASH16
+	RSCRYPTO_HASH16_{me}
 	adds	x8, x8, x11
 	adcs	x9, x9, x12
 	adc	x10, x10, x15
@@ -1147,14 +1147,14 @@ Lopen_tail_128_rounds_done_{me}:
 	add	v15.4s, v15.4s, v22.4s
 	add	v16.4s, v16.4s, v23.4s
 
-	RSCRYPTO_LOAD64
+	RSCRYPTO_LOAD64_{me}
 
 	eor	v20.16b, v20.16b, v1.16b
 	eor	v21.16b, v21.16b, v6.16b
 	eor	v22.16b, v22.16b, v11.16b
 	eor	v23.16b, v23.16b, v16.16b
 
-	RSCRYPTO_STORE64
+	RSCRYPTO_STORE64_{me}
 	sub	x2, x2, #64
 
 	b	Lopen_tail_64_store_{me}
@@ -1215,7 +1215,7 @@ Lopen_tail_64_rounds_{me}:
 	b.gt	Lopen_tail_64_rounds_{me}
 	cbz	x4, Lopen_tail_64_rounds_done_{me}
 	subs	x4, x4, #1
-	RSCRYPTO_HASH16
+	RSCRYPTO_HASH16_{me}
 	adds	x8, x8, x11
 	adcs	x9, x9, x12
 	adc	x10, x10, x15
@@ -1258,9 +1258,9 @@ Lopen_tail_64_store_{me}:
 	cmp	x2, #16
 	b.lt	Lopen_tail_16_{me}
 
-	RSCRYPTO_LOAD16
+	RSCRYPTO_LOAD16_{me}
 	eor	v20.16b, v20.16b, v0.16b
-	RSCRYPTO_STORE16
+	RSCRYPTO_STORE16_{me}
 	mov	v0.16b, v5.16b
 	mov	v5.16b, v10.16b
 	mov	v10.16b, v15.16b
@@ -1277,7 +1277,7 @@ Lopen_tail_16_{me}:
 	mov	x22, #0
 
 Lopen_tail_16_compose_{me}:
-	RSCRYPTO_COMPOSE_BYTE x1, x20, x19
+	RSCRYPTO_COMPOSE_BYTE_{me} x1, x20, x19
 	subs	x2, x2, #1
 	b.gt	Lopen_tail_16_compose_{me}
 
@@ -1581,7 +1581,7 @@ Lopen_128_store_{me}:
 	cmp	x2, #64
 	b.lt	Lopen_128_store_64_{me}
 
-	RSCRYPTO_LOAD64
+	RSCRYPTO_LOAD64_{me}
 
 	mov	x11, v20.d[0]
 	mov	x12, v20.d[1]
@@ -1713,7 +1713,7 @@ Lopen_128_store_{me}:
 	eor	v22.16b, v22.16b, v10.16b
 	eor	v23.16b, v23.16b, v15.16b
 
-	RSCRYPTO_STORE64
+	RSCRYPTO_STORE64_{me}
 
 	sub	x2, x2, #64
 
@@ -1725,11 +1725,11 @@ Lopen_128_store_{me}:
 Lopen_128_store_64_{me}:
 
 	lsr	x4, x2, #4
-	RSCRYPTO_HASH_AT_READ
+	RSCRYPTO_HASH_AT_READ_{me}
 
 Lopen_128_hash_64_{me}:
 	cbz	x4, Lopen_tail_64_store_{me}
-	RSCRYPTO_HASH16
+	RSCRYPTO_HASH16_{me}
 	adds	x8, x8, x11
 	adcs	x9, x9, x12
 	adc	x10, x10, x15
@@ -1762,12 +1762,12 @@ Lopen_128_hash_64_{me}:
 	sub	x4, x4, #1
 	b	Lopen_128_hash_64_{me}
 .cfi_endproc
-.purgem RSCRYPTO_STORE16
-.purgem RSCRYPTO_STORE64
-.purgem RSCRYPTO_WRITE_BYTES
-.purgem RSCRYPTO_HASH_AT_READ
-.purgem RSCRYPTO_HASH16
-.purgem RSCRYPTO_COMPOSE_BYTE
-.purgem RSCRYPTO_LOAD16
-.purgem RSCRYPTO_LOAD64
-.purgem RSCRYPTO_READ_BYTES
+.purgem RSCRYPTO_STORE16_{me}
+.purgem RSCRYPTO_STORE64_{me}
+.purgem RSCRYPTO_WRITE_BYTES_{me}
+.purgem RSCRYPTO_HASH_AT_READ_{me}
+.purgem RSCRYPTO_HASH16_{me}
+.purgem RSCRYPTO_COMPOSE_BYTE_{me}
+.purgem RSCRYPTO_LOAD16_{me}
+.purgem RSCRYPTO_LOAD64_{me}
+.purgem RSCRYPTO_READ_BYTES_{me}
