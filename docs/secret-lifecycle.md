@@ -194,10 +194,11 @@ erasure of every compiler-created copy, register, or spill.
   or 4 KiB after the four-lane PRF.
   `just stack-frames` checks that each linked worker fits inside its scrub on the reviewed targets.
 - By-value key generation, import, and preparation leave moved-from copies in the caller's frame.
-  The `*_in` constructors, including PKCS #8 import, fill a box that the caller allocated, in place.
+  The `*_in` constructors, including PKCS #8 import, allocate a box with the allocator that the
+  caller passes and fill it in place.
   In the measured RV32 and Cortex-M runs, `generate_keypair_in`, `try_from_slice_in`, and
-  `from_pkcs8_der_in` leave no copies. Residue of `prepare_in` and `generate_prepared_keypair_in`
-  is not measured.
+  `from_pkcs8_der_in` leave no copies. Residue of `try_generate_keypair_in`, `prepare_in`,
+  `generate_prepared_keypair_in`, and `Seed::keypair_in` is not measured.
 - The pairwise check of PKCS #8 expanded-key import encapsulates with public coins and
   decapsulates under data-independent timing. It clears both shared secrets before it returns.
   A rejected import clears every owner it built.
@@ -322,8 +323,11 @@ erasure of every compiler-created copy, register, or spill.
   and `just stack-frames` checks that worker.
 - Secret-noise acceptance masks and counts share the wiped bit-plane owners.
 - By-value key constructors leave moved-from copies in the caller's frame.
-  The `*_in` constructors, including PKCS #8 import, fill a box that the caller allocated, in place.
-  In the measured RV32 and Cortex-M runs, the `*_in` constructors leave no copies.
+  The `*_in` constructors, including PKCS #8 import, allocate a box with the allocator that the
+  caller passes and fill it in place.
+  In the measured RV32 and Cortex-M runs, `keypair_from_seed_in` and `from_pkcs8_der_in` leave no
+  copies. Residue of `generate_keypair_in`, `try_generate_keypair_in`, `try_from_slice_in`,
+  `prepare_in`, and `Seed::keypair_in` is not measured.
 - PKCS #8 import borrows the caller's DER and never clears it.
   PKCS #8 export writes into a fixed-size buffer that the caller owns and clears.
   A rejected import clears every owner it built before it returns.
@@ -395,8 +399,8 @@ erasure of every compiler-created copy, register, or spill.
 - Signing and verification leave no SK.seed, SK.prf, or `addrnd` bytes in the measured RV32 and
   Cortex-M runs, in byte or word order; key generation and both imports return the key by value and
   leave moved-from copies.
-- With `alloc`, `generate_keypair_in`, `try_from_slice_in`, and `from_pkcs8_der_in` fill a box that
-  the caller allocated, in place, and return only the pointer.
+- With `alloc`, `generate_keypair_in`, `try_from_slice_in`, and `from_pkcs8_der_in` allocate a box
+  with the allocator that the caller passes, fill it in place, and return only the pointer.
   In the measured native runs of SLH-DSA-SHA2-128s on macOS AArch64 and Linux x86-64 and AArch64,
   they leave no SK.seed, SK.prf, or WOTS+ chain value on the stack. A rejected PKCS #8 import gives
   the same result. After the box drops or the import fails, the caller's allocation holds no
@@ -735,8 +739,9 @@ Results on `nightly-2026-09-25` and QEMU 11.1.2:
 - By-value ML-KEM import leaves all of `dk_pke` except one 16-byte window, and all of `z`.
 - By-value ML-DSA key generation leaves `K` and the encoded `s1`, `s2`, and `t0`:
   one whole copy on RV32, and two on Cortex-M3.
-- The `*_in` paths leave none of these bytes on the stack or in the freed allocation,
-  for every parameter set, both boards, and both backends.
+- ML-KEM `generate_keypair_in` and `try_from_slice_in`, and ML-DSA `keypair_from_seed_in`, leave
+  none of these bytes on the stack or in the freed allocation, for every parameter set, both
+  boards, and both backends.
 
 On 2026-10-09 the same harness measured ML-DSA PKCS #8 import from a static input buffer,
 on `nightly-2026-09-30` and QEMU 11.1.2, before the change was committed:

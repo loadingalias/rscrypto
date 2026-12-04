@@ -82,7 +82,7 @@ Enable it by name.
 
 | Feature         | Effect |
 | --------------- | ------ |
-| `alloc`         | Enables APIs that own heap memory, including `SecretVec` and `SecretString`. |
+| `alloc`         | Enables APIs that own heap memory, including `SecretVec`, `SecretString`, and the allocator-backed `*_in` constructors of ML-KEM and ML-DSA keys. |
 | `std`           | Enables runtime CPU detection and standard-library integration. Enables `alloc`. |
 | `os-entropy`    | Enables `entropy::fill` and the fallible helpers that get randomness from the operating system, such as keys, nonces, salts, seeds, hedged signatures, ML-KEM and X-Wing encapsulation, and RSA blinding. Adds no dependency. Linux and Android need glibc 2.25, musl 1.1.20, or Android API 28. Apple, Windows 10, and WASI preview 1 targets are supported. Another target fails to compile; use the `*_with` constructors there. |
 | `parallel`      | Enables Rayon-based BLAKE3 and Argon2 work. Enables `std`, `blake3`, and `argon2`. |

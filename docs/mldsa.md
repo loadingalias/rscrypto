@@ -243,8 +243,9 @@ With the `alloc` feature, these functions take an `Allocator` and return `Box<Se
   so moving the box moves only a pointer.
 - The box clears the key on drop.
   A failed call clears it before it returns.
-- In the same measurement, these constructors leave no copy of the key on the stack
-  or in the freed allocation.
+- In the same measurement, `keypair_from_seed_in` and `SecretKey::from_pkcs8_der_in` leave no
+  copy of the key on the stack or in the freed allocation. The residue of the other four is not
+  measured.
 - Allocation failure behaves as it does for `Box::new_in`.
 - Pass `Global`, or an allocator that supplies locked or dump-excluded memory.
   `rscrypto` does not supply such an allocator.
