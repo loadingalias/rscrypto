@@ -85,11 +85,13 @@ class Selection(unittest.TestCase):
                  'mldsa_inverse_ntt_portable_dense_fixed_vs_random',
                  'mldsa_montgomery_dense_fixed_vs_random', 'mldsa_product_dense_fixed_vs_random',
                  'mldsa_accumulate_dense_fixed_vs_random', 'mldsa_row_product_dense_fixed_vs_random'}
-        # The zero-input cases of the four kernels POWER dispatches to its vector unit.
+        # The zero-input cases of the four kernels POWER dispatches to its vector unit,
+        # and of the two scalar arithmetic kernels.
         power_zero = {'mldsa_ntt_fixed_vs_random', 'mldsa_inverse_ntt_fixed_vs_random',
                       'mldsa_product_fixed_vs_random', 'mldsa_accumulate_fixed_vs_random',
-                      'mldsa_row_product_fixed_vs_random'}
-        for target, count in (('s390x-unknown-linux-gnu', 27), ('powerpc64le-unknown-linux-gnu', 22),
+                      'mldsa_row_product_fixed_vs_random', 'mldsa_montgomery_fixed_vs_random',
+                      'mldsa_inverse_ntt_portable_fixed_vs_random'}
+        for target, count in (('s390x-unknown-linux-gnu', 27), ('powerpc64le-unknown-linux-gnu', 20),
                               ('riscv64gc-unknown-linux-gnu', 27), ('x86_64-unknown-linux-gnu', 26)):
             selected = set(ci.replay_cases(cases, 'mldsa', target))
             required = {case['name'] for case in required_dudect_cases(manifest, target)

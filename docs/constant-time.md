@@ -2094,13 +2094,18 @@ POWER9 and POWER10 slow the clock within nanoseconds when current causes a volta
 The POWER CI hosts show this effect.
 On some POWER10 hosts, DudeCT probes find vector Montgomery products faster
 when every coefficient repeats one value than when the coefficients are random.
-Random operands with the same distribution cannot be told apart,
-and scalar Montgomery products show no difference.
+Random operands with the same distribution cannot be told apart.
 This is a power effect on those hosts, not a secret-dependent instruction choice.
 The v0.13 `mldsa_probe_*` cases recorded this difference.
 
+Scalar Montgomery products show the effect on some hosts too.
+On `f2e6c205`, `mldsa_montgomery_fixed_vs_random` failed on one POWER10 CI host at |t| = 12.16.
+On `2909bd4e`, it reached |t| = 9.39 on a second host. On six other hosts, |t| was at most 3.6.
+The failing binary runs one scalar instruction path for both classes, and both classes have the same median time.
+A delay of about 0.5 µs occurred in 1.1% of the zero samples and in 4.4% of the random samples.
+
 ML-DSA secret polynomials have small, heavily repeated coefficients.
-On the POWER vector backend, their forward NTT is therefore blinded:
+On POWER, their forward NTT is therefore blinded, on the vector backend and on the scalar path:
 key generation and key preparation transform `s + r`, then subtract `NTT(r)`, where `r` comes from the secret seed `K`.
 The outputs do not change.
 Other targets transform directly.
@@ -2117,13 +2122,20 @@ and accumulation.
   On POWER, `diagnostic_targets` in `ct.toml` marks them as non-gating diagnostics and gives the reason:
   production never gives those kernels zero or small repeated secrets on POWER.
   Products, accumulations, and inverse NTTs take NTT-domain operands.
-  Small secrets reach the vector NTT only blinded, and the required `mldsa_prepare*` cases measure that.
-- The zero scalar Montgomery case is required on every target.
+  Small secrets reach the NTT only blinded, and the required `mldsa_prepare*` cases measure that.
+- The zero scalar Montgomery case is required on every target except POWER.
+  On POWER it is a diagnostic for the same reason: small secrets reach the scalar NTT only blinded,
+  and scalar products and inverse NTTs take NTT-domain operands.
+  The required `mldsa_montgomery_dense_fixed_vs_random` case gates scalar products on every target.
 - The required `mldsa_inverse_ntt_portable_dense_fixed_vs_random` case gates the scalar inverse NTT on every target.
-  The zero scalar inverse NTT case is required on every target except x86-64 Linux and Windows.
-  There it is a diagnostic: on Intel Granite Rapids, the all-zero input runs slower when the kernel and
+  The zero scalar inverse NTT case is required on every target except x86-64 Linux, x86-64 Windows, and POWER.
+  On x86-64 it is a diagnostic: on Intel Granite Rapids, the all-zero input runs slower when the kernel and
   the buffer clear run together, and only in some code layouts of the harness.
   A fixed dense input passes in the same build.
+  On POWER it is a diagnostic for the scalar multiply effect.
+  It reached |t| = 4.26 on the host where the zero scalar Montgomery case failed.
+- The POWER evidence build selects the vector backend.
+  No timing case measures the blinded scalar NTT of a `portable-only` POWER build.
 
 ML-KEM decapsulation follows FIPS 203.
 It decompresses the ciphertext polynomial before its NTT,

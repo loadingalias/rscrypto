@@ -668,48 +668,27 @@ fn make_hints_scalar(r: &mut [u32; N], t: &[u32; N], gamma2: u32) -> usize {
 
 /// Forward-NTT blinding for small secret polynomials on POWER.
 ///
-/// Some POWER10 hosts run vector multiplies measurably faster when their
-/// operands repeat values, and small secret coefficients repeat heavily (see
-/// `docs/constant-time.md`). On that backend `ntt` transforms `s + r` and then
-/// subtracts `NTT(r)`, which equals `NTT(s)` by linearity, so the multiplier only
-/// sees uniform data. `r` is derived from the secret seed `K`, which keeps
-/// deterministic signing and key generation unchanged. Elsewhere `ntt` is the
-/// plain transform and construction does no work.
+/// Some POWER10 hosts run multiplies measurably faster when their operands
+/// repeat values, and small secret coefficients repeat heavily (see
+/// `docs/constant-time.md`). On POWER, `ntt` transforms `s + r` and then
+/// subtracts `NTT(r)`, which equals `NTT(s)` by linearity, so the vector and the
+/// scalar multiplier only see uniform data. `r` is derived from the secret seed
+/// `K`, which keeps deterministic signing and key generation unchanged. Elsewhere
+/// `ntt` is the plain transform and construction does no work.
 pub(super) struct NttBlinding {
-  #[cfg(all(
-    target_arch = "powerpc64",
-    target_endian = "little",
-    target_os = "linux",
-    not(miri),
-    not(feature = "portable-only")
-  ))]
-  masks: Option<(Poly, Poly)>,
+  #[cfg(target_arch = "powerpc64")]
+  masks: (Poly, Poly),
 }
 
 /// SHAKE256 domain for the blinding polynomial; distinct from every FIPS 204 use of `K`.
-#[cfg(all(
-  target_arch = "powerpc64",
-  target_endian = "little",
-  target_os = "linux",
-  not(miri),
-  not(feature = "portable-only")
-))]
+#[cfg(target_arch = "powerpc64")]
 const NTT_BLINDING_DOMAIN: &[u8] = b"rscrypto ML-DSA POWER NTT blinding";
 
 impl NttBlinding {
-  /// Derive the blinding for secret seed `key` when the POWER vector backend is selected.
+  /// Derive the blinding for secret seed `key` on POWER.
   pub(super) fn new(key: &[u8]) -> Self {
     cfg_select! {
-      all(
-        target_arch = "powerpc64",
-        target_endian = "little",
-        target_os = "linux",
-        not(miri),
-        not(feature = "portable-only")
-      ) => {{
-        if !vector4::available() {
-          return Self { masks: None };
-        }
+      target_arch = "powerpc64" => {{
         // Fixed work: 768 SHAKE256 bytes, 23-bit coefficients below 2q, one masked
         // reduction each, and one transform.
         let mut bytes = crate::secret::ZeroizingBytes::<{ 3 * N }>::zeroed();
@@ -722,7 +701,7 @@ impl NttBlinding {
         transformed.copy_from(&mask);
         transformed.ntt();
         Self {
-          masks: Some((mask, transformed)),
+          masks: (mask, transformed),
         }
       }}
       _ => {{
@@ -734,20 +713,15 @@ impl NttBlinding {
 
   /// Forward-transform a canonical secret polynomial.
   pub(super) fn ntt(&self, poly: &mut Poly) {
-    #[cfg(all(
-      target_arch = "powerpc64",
-      target_endian = "little",
-      target_os = "linux",
-      not(miri),
-      not(feature = "portable-only")
-    ))]
-    if let Some((mask, transformed)) = &self.masks {
-      poly.add_assign(mask);
-      poly.ntt();
-      poly.sub_assign(transformed);
-      return;
+    cfg_select! {
+      target_arch = "powerpc64" => {{
+        let (mask, transformed) = &self.masks;
+        poly.add_assign(mask);
+        poly.ntt();
+        poly.sub_assign(transformed);
+      }}
+      _ => poly.ntt(),
     }
-    poly.ntt();
   }
 }
 
@@ -1002,7 +976,7 @@ mod tests {
 
   #[test]
   fn blinded_ntt_matches_plain_ntt() {
-    // On POWER with the vector backend this exercises `s + r` blinding; elsewhere
+    // On POWER this exercises `s + r` blinding on the selected backend; elsewhere
     // it checks that the wrapper is the plain transform.
     for (seed, key) in [[0u8; 32], [0x5a; 32], [0xff; 32]].iter().enumerate() {
       let blinding = super::NttBlinding::new(key);

@@ -6202,8 +6202,8 @@ right_class = "64 scalar inverse NTT executions on a random canonical polynomial
 samples = 20000
 smoke_samples = 512
 notes = "Calls the production scalar fallback even when an accelerated backend is eligible. No whole-operation CT claim."
-diagnostic_targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
-diagnostic_targets_reason = "On Intel Granite Rapids, the all-zero input runs slower only when the kernel and the buffer clear run together, and only in some code layouts: the panic=abort harness fails (t = 18 to 55), and a panic=unwind build of the same kernel instructions passes. A fixed dense input passes in the failing build (t <= 2.2), so mldsa_inverse_ntt_portable_dense_fixed_vs_random gates the production distribution."
+diagnostic_targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "powerpc64le-unknown-linux-gnu"]
+diagnostic_targets_reason = "On Intel Granite Rapids, the all-zero input runs slower only when the kernel and the buffer clear run together, and only in some code layouts: the panic=abort harness fails (t = 18 to 55), and a panic=unwind build of the same kernel instructions passes. A fixed dense input passes in the failing build (t <= 2.2). On some POWER10 hosts, scalar multiplies on zero operands have fewer slow samples than on random operands; mldsa_montgomery_fixed_vs_random failed there (|t| = 12.16) and this case reached |t| = 4.26 with the same sign. Production inverse NTTs take dense NTT-domain operands on every target, so mldsa_inverse_ntt_portable_dense_fixed_vs_random gates the production distribution."
 
 [[dudect_case]]
 name = "mldsa_noise_eta2_fixed_vs_random"
@@ -6276,6 +6276,8 @@ right_class = "64 batches of 128 portable Montgomery products on random canonica
 samples = 20000
 smoke_samples = 512
 notes = "Calls production portable arithmetic without polynomial copies or transform scheduling; isolates arithmetic timing."
+diagnostic_targets = ["powerpc64le-unknown-linux-gnu"]
+diagnostic_targets_reason = "On some POWER10 hosts, scalar multiplies on zero operands have fewer slow samples than on random operands, with equal medians: |t| = 12.16 on one CI host and 9.39 on another, and at most 3.6 on six others. Production products and inverse NTTs take dense NTT-domain operands, and on POWER every forward NTT of a small secret is blinded; mldsa_montgomery_dense_fixed_vs_random gates that distribution."
 
 [[dudect_case]]
 name = "mldsa_rounding44_fixed_vs_random"
