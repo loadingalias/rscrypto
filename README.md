@@ -27,14 +27,14 @@ Minimal `no_std` build with SHA-2 only:
 
 ```toml
 [dependencies]
-rscrypto = { version = "0.13", default-features = false, features = ["sha2"] }
+rscrypto = { version = "0.14", default-features = false, features = ["sha2"] }
 ```
 
 All primitives, with operating-system randomness:
 
 ```toml
 [dependencies]
-rscrypto = { version = "0.13", features = ["full", "os-entropy"] }
+rscrypto = { version = "0.14", features = ["full", "os-entropy"] }
 ```
 
 The default feature is `std`.
@@ -51,7 +51,7 @@ The [feature guide](docs/features.md) explains how to select features.
 
 ```toml
 [dependencies]
-rscrypto = { version = "0.13", features = ["xchacha20poly1305", "os-entropy"] }
+rscrypto = { version = "0.14", features = ["xchacha20poly1305", "os-entropy"] }
 ```
 
 ```rust
@@ -122,7 +122,7 @@ It needs the `websocket-sha1` feature.
 No umbrella feature, including `full`, enables it.
 
 See [docs.rs](https://docs.rs/rscrypto) for exact types and methods.
-The [API compatibility notes](docs/api-compatibility.md) cover checksum dispatch changes since v0.13, output types, collection seeds, and retained method names.
+The [API compatibility notes](docs/api-compatibility.md) cover the migration from v0.13, output types, collection seeds, and retained method names.
 
 ## TLS and QUIC provider
 
@@ -236,5 +236,5 @@ The [user promises](docs/specs/promises.md) state what each release keeps and wh
 
 ## License
 
-Licensed under [Apache-2.0](LICENSE). Three ChaCha20-Poly1305 assembly files adapted from AWS-LC and
+Licensed under [Apache-2.0](LICENSE). Six ChaCha20-Poly1305 assembly files adapted from AWS-LC and
 BoringSSL keep their [ISC](LICENSE-ISC) license, so the package license is `Apache-2.0 AND ISC`.

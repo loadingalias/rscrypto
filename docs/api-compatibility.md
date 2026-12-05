@@ -1,6 +1,6 @@
 # API compatibility choices
 
-This guide covers unreleased migrations and existing caller contracts.
+This guide covers the migration from v0.13 and existing caller contracts.
 
 ## Checksum dispatch changes since v0.13
 
@@ -14,6 +14,25 @@ The CRC reports dropped `SelectionReason`, `reason`, and `effective_force`.
 The library no longer reads `RSCRYPTO_CRC*_FORCE` or `RSCRYPTO_ADLER32_FORCE`.
 To exercise a subset of the host's capabilities, set the mask before detection in a fresh process.
 [Platform selection](platforms.md#backend-selection) · [Checksum reports](../src/checksum/introspect.rs)
+
+## Operating-system entropy since v0.13
+
+Rename the `getrandom` Cargo feature to `os-entropy`. The `rscrypto-rustls` feature has the same new name.
+rscrypto now reads operating-system entropy itself, with no dependency.
+Each helper that returned `getrandom::Error` now returns `EntropyError`. A failed read zeroes the output.
+`entropy::fill` fills a caller buffer from the operating system.
+Linux and Android need glibc 2.25, musl 1.1.20, or Android API 28.
+A target with no operating-system source does not compile with `os-entropy`. Use the `*_with` constructors there.
+[Capability features](features.md#capability-features)
+
+## ChaCha20-Poly1305 random nonces since v0.13
+
+`ChaCha20Poly1305` no longer has the `seal_random*` methods, so these calls fail to compile.
+To keep 12-byte nonces, move a fresh key into `ChaCha20Poly1305SealingKey::new(key)`.
+Keep one sealing key for each sender. Each of its `seal` methods returns a unique nonce with the ciphertext.
+Existing receivers open these messages with `ChaCha20Poly1305`.
+For random nonces, use XChaCha20-Poly1305 on both peers. Its nonce has 24 bytes.
+Generic code that calls `seal_random*` needs the `RandomNonceAead` bound.
 
 ## Hash outputs and collection seeds
 

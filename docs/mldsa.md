@@ -212,6 +212,13 @@ Those rows have not been measured again.
 The later signing, verification, matrix-expansion, and vector-kernel changes
 (`6cd54edd` and `4d76f163`, 2026-10-20 and 2026-10-21) can change every row.
 No row has been measured since them.
+Two later changes are known to move rows:
+
+- Since `ab5552fd` (2026-12-03), secret-key import validation holds s1 and one polynomial each of s2 and t0,
+  not the whole signing state. On POWER, the ML-DSA-87 import frame fell from 28,096 to 13,792 bytes.
+- On POWER, secret-key `prepare` also derives and transforms the NTT blinding masks.
+  Since `40acd5b2` (2026-12-05), `portable-only` builds do this too. The CI stack job bounds it at
+  9,776 to 9,824 bytes on POWER, native and `portable-only` (CI run 47550263317, `.config/stack-budgets.json`).
 
 How these values were measured:
 

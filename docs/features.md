@@ -10,10 +10,10 @@ For `no_std`, disable the default features, then name each primitive you need:
 
 ```toml
 # no_std SHA-2
-rscrypto = { version = "0.13", default-features = false, features = ["sha2"] }
+rscrypto = { version = "0.14", default-features = false, features = ["sha2"] }
 
 # All primitives, with operating-system randomness
-rscrypto = { version = "0.13", features = ["full", "os-entropy"] }
+rscrypto = { version = "0.14", features = ["full", "os-entropy"] }
 ```
 
 Umbrella features are convenient, but they make the build larger:

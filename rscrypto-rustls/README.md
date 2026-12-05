@@ -27,7 +27,7 @@ third-party security audit. See [Limits](#limits).
 
 ```toml
 [dependencies]
-rscrypto-rustls = "0.1"
+rscrypto-rustls = "0.2"
 rustls = "=0.24.0-dev.3"
 ```
 
