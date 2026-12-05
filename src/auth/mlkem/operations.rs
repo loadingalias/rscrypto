@@ -464,21 +464,44 @@ pub(super) fn prepare_encapsulation_key_into<const K: usize, const EK_BYTES: usi
 }
 
 fn prepare_matrix_transpose_into<const K: usize>(rho: &[u8; SEED_BYTES], a_transpose_hat: &mut PolyMatrix<K>) {
-  // Entries pair in row-major order across rows, so each stream shares a two-state
-  // permutation where the platform has one; an odd K leaves one single stream.
+  // Entries group in row-major order across rows. x86-64 samples four streams in one
+  // four-state permutation, as key generation does. Other targets pair streams on their
+  // two-state permutation. The entries that no whole group covers take smaller groups.
   let position = |index: usize| {
     let row = u8::try_from(index.strict_div(K)).expect("ML-KEM matrix row fits in u8");
     let column = u8::try_from(index.strict_rem(K)).expect("ML-KEM matrix column fits in u8");
     (row, column)
   };
-  let (pairs, tail) = a_transpose_hat.as_flattened_mut().as_chunks_mut::<2>();
+  let entries = a_transpose_hat.as_flattened_mut();
+  cfg_select! {
+    all(target_arch = "x86_64", target_feature = "sse2") => {
+      let (quads, rest) = entries.as_chunks_mut::<4>();
+      for (quad, [a0, a1, a2, a3]) in quads.iter_mut().enumerate() {
+        let first = quad.strict_mul(4);
+        let lanes = [first, first.strict_add(1), first.strict_add(2), first.strict_add(3)].map(position);
+        sample_ntt_quad_into(rho, lanes, [a0, a1, a2, a3]);
+      }
+      let rest_start = K.strict_mul(K).strict_sub(rest.len());
+      sample_matrix_entries_in_pairs(rho, rest, |index| position(rest_start.strict_add(index)));
+    }
+    _ => {
+      sample_matrix_entries_in_pairs(rho, entries, position);
+    }
+  }
+}
+
+/// Sample matrix entries two streams at a time; an odd count leaves one single stream.
+/// `position` maps an entry index to its `(row, column)` XOF input.
+fn sample_matrix_entries_in_pairs(rho: &[u8; SEED_BYTES], entries: &mut [Poly], position: impl Fn(usize) -> (u8, u8)) {
+  let (pairs, tail) = entries.as_chunks_mut::<2>();
+  let pair_count = pairs.len();
   for (pair, [first, second]) in pairs.iter_mut().enumerate() {
     let (i0, j0) = position(pair.strict_mul(2));
     let (i1, j1) = position(pair.strict_mul(2).strict_add(1));
     sample_ntt_pair_into(rho, i0, j0, i1, j1, first, second);
   }
   if let [last] = tail {
-    let (i, j) = position(K.strict_mul(K).strict_sub(1));
+    let (i, j) = position(pair_count.strict_mul(2));
     sample_ntt_into(rho, i, j, last);
   }
 }
