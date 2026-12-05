@@ -616,6 +616,10 @@
       "bench": "mldsa",
       "case": "mldsa65/verify/prepared-key/rscrypto"
     },
+    "auth/mlkem768-decapsulate-import": {
+      "bench": "auth",
+      "case": "mlkem768/decapsulate/import-encoded/rscrypto"
+    },
     "auth/rsa2048-sign": {
       "bench": "rsa",
       "case": "rsa-2048-private-signing/sign-pss-sha256/cached-blinding/rscrypto"

@@ -342,6 +342,7 @@ It takes one native Linux architecture and one curated primitive.
 - The ML-DSA presets use ML-DSA-65: `auth/mldsa65-keygen`, `auth/mldsa65-prepared-sign`, and `auth/mldsa65-prepared-verify`.
   Signing is deterministic.
   Signing and verification do not include key preparation.
+- `auth/mlkem768-decapsulate-import` imports and checks ML-KEM-768 decapsulation-key bytes, then decapsulates one ciphertext.
 - The SLH-DSA presets are `auth/slhdsa-sha2-128s-sign`, `auth/slhdsa-shake-128s-sign`, and `auth/slhdsa-sha2-128s-verify`.
 
 The GitHub UI shows the same two inputs as the CLI:
