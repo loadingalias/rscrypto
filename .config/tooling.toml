@@ -6,7 +6,7 @@
 [cargo]
 cargo-audit = "0.23.0"
 cargo-deny = "0.20.2"
-cargo-nextest = "0.9.151"
+cargo-nextest = "0.9.152"
 cargo-mutants = "27.1.0"
 cargo-semver-checks = "0.51.0"
 just = "1.59.0"
@@ -185,8 +185,8 @@ url = "https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-x86_64
 sha256 = "409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e"
 
 [x86_64-linux.assets.cargo-nextest]
-url = "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.151/cargo-nextest-0.9.151-x86_64-unknown-linux-gnu.tar.gz"
-sha256 = "1d4ce302b820c41f4b89c5fb9bce45f0f0c94882c1cf08fc360caf08be6e7df4"
+url = "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-x86_64-unknown-linux-gnu.tar.gz"
+sha256 = "d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a"
 
 [x86_64-linux.assets.wasmtime]
 url = "https://github.com/bytecodealliance/wasmtime/releases/download/v50.0.2/wasmtime-v50.0.2-x86_64-linux.tar.xz"
