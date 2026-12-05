@@ -199,32 +199,32 @@ or constant time as a whole crate.
 
 ## Performance
 
-The [benchmark overview](benchmark_results/OVERVIEW.md) measures the v0.13 release source on eight CI lanes and an Apple M1 Pro.
-On the CI lanes, [Bench run 44681056190](https://github.com/loadingalias/rscrypto/actions/runs/44681056190) measured every primitive,
-and later runs measured again each row that a later change can move.
+The [benchmark overview](benchmark_results/OVERVIEW.md) measures the v0.14 release source on eight CI lanes.
+[Bench run 47548118733](https://github.com/loadingalias/rscrypto/actions/runs/47548118733) and
+[Bench run 47548120975](https://github.com/loadingalias/rscrypto/actions/runs/47548120975) (RISC-V) measured every primitive.
 The results cover checksums, hashes, MACs, KDFs, password hashing, AEADs, signatures, key exchange,
-ML-KEM, X-Wing, HPKE, ML-DSA, SLH-DSA, and RSA.
+ML-KEM, X-Wing, HPKE, ML-DSA, SLH-DSA, RSA, and the TLS and QUIC provider.
 
 Each point divides the fastest external median time by the `rscrypto` median for [equivalent work](docs/benchmarking.md#comparison-rules).
 Above 1.00x favors `rscrypto`; the fixed tie band is 0.95x through 1.05x.
 The table counts the headline points, which hold each primitive's primary operations.
+Over the eight lanes, `rscrypto` is faster at 65.2% of these points, ties at 25.2%, and is slower at 9.7%.
 
 | Platform              | Points | Faster | Tie | Slower | Median | Geomean |
 | --------------------- | -----: | -----: | --: | -----: | -----: | ------: |
-| Intel Linux (`c8i`)   |   1032 |    675 | 251 |    106 |  1.10x |   1.37x |
-| AMD Linux (`c8a`)     |   1032 |    676 | 290 |     66 |  1.13x |   1.39x |
-| Intel Windows (`c8i`) |   1032 |    728 | 204 |    100 |  1.19x |   1.46x |
-| AMD Windows (`c8a`)   |   1032 |    774 | 190 |     68 |  1.15x |   1.48x |
-| ARM64 Linux (`c9g`)   |   1032 |    650 | 300 |     82 |  1.10x |   1.35x |
-| POWER10 Linux         |   1032 |    530 | 404 |     98 |  1.05x |   1.48x |
-| IBM Z Linux           |   1029 |    792 | 130 |    107 |  2.13x |   2.84x |
-| RISC-V Linux          |   1032 |    584 | 292 |    156 |  1.07x |   1.14x |
-| macOS (Apple M1 Pro)  |   1032 |    486 | 354 |    192 |  1.04x |   1.27x |
+| Intel Linux (`c8i`)   |   1032 |    670 | 262 |    100 |  1.10x |   1.37x |
+| AMD Linux (`c8a`)     |   1032 |    678 | 288 |     66 |  1.12x |   1.38x |
+| Intel Windows (`c8i`) |   1032 |    730 | 201 |    101 |  1.19x |   1.46x |
+| AMD Windows (`c8a`)   |   1032 |    765 | 166 |    101 |  1.15x |   1.47x |
+| ARM64 Linux (`c9g`)   |   1032 |    626 | 312 |     94 |  1.10x |   1.35x |
+| POWER10 Linux         |   1032 |    522 | 397 |    113 |  1.05x |   1.46x |
+| IBM Z Linux           |   1029 |    791 | 168 |     70 |  2.11x |   2.89x |
+| RISC-V Linux          |   1032 |    595 | 284 |    153 |  1.08x |   1.15x |
 
-Each point comes from one run with 20 samples, 100 ms warm-up, and 400 ms measurement, using `nightly-2026-10-24`,
+Each point comes from one run with 10 samples, 50 ms warm-up, and 200 ms measurement, using `nightly-2026-10-24`,
 on a host with no load or thermal checks. These classifications describe point estimates, not statistical significance.
-The overview gives the results by family and lists what the record leaves out:
-the TLS/QUIC provider targets need OpenSSL, which CI does not provision.
+The overview gives the results by family, the losses, and what the record leaves out:
+the Apple M1 Pro lane and the OpenSSL peers.
 
 ## Project
 
