@@ -1333,7 +1333,9 @@ fn montgomery_square_portable(value: Uint) -> Uint {
 /// is `-limb mod 2^64`, which clears the reduced limb.
 #[inline(always)]
 fn quotient_times_modulus(limb: u64) -> [u64; LIMBS + 1] {
-  let quotient = limb.wrapping_add(limb << 32);
+  // SECURITY: Keep the shifted limb opaque. LLVM otherwise folds the shift and add into a
+  // multiply by 2^32 + 1, and IBM Z then multiplies the secret limb in hardware.
+  let quotient = limb.wrapping_add(ct::opaque(limb << 32));
   let shifted_low = quotient << 32;
   let shifted_high = quotient >> 32;
   // A = q * (2^32 - 1) is nonnegative, so its high limb cannot underflow.
