@@ -60,7 +60,9 @@ impl core::fmt::Debug for StatelessResetKey {
 ///
 /// A token is `ciphertext || tag || nonce`. [`Self::seal`] draws the 16-byte
 /// nonce from the caller's source. Sealing and opening work in the caller's
-/// buffer and make no heap allocation. HKDF-SHA256 expands this key with a fixed
+/// buffer. Each one allocates only what constructing its one-use AES-256-GCM
+/// key allocates: nothing with AES hardware, and the fallback key schedule
+/// without it, as in a `portable-only` build. HKDF-SHA256 expands this key with a fixed
 /// label and the nonce into a one-use AES-256-GCM key, which encrypts with a
 /// zero AEAD nonce. An AEAD key therefore never encrypts twice unless the
 /// source repeats a nonce.

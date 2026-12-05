@@ -1,14 +1,17 @@
-//! An address-token seal and open make no heap allocation.
+//! An address-token seal and open allocate only their one-use AEAD keys.
 //!
 //! A QUIC endpoint issues and checks Retry and NEW_TOKEN tokens in its own
 //! fixed buffers and charges every allocation to a budget. A counting
-//! allocator, active on the test thread only, is the oracle.
+//! allocator, active on the test thread only, is the oracle. Constructing an
+//! AES-256-GCM key allocates nothing with AES hardware and boxes the fallback
+//! schedule without it, so the test measures one public construction first.
 #![cfg(all(feature = "aes-gcm", feature = "hkdf"))]
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::Cell;
 use std::alloc::System;
 
+use rscrypto::{Aes256Gcm, Aes256GcmKey};
 use rscrypto_rustls::quic::AddressTokenKey;
 use rustls::crypto::{GetRandomFailed, SecureRandom};
 
@@ -70,17 +73,36 @@ impl SecureRandom for Fixed {
   }
 }
 
+/// Count the heap allocations of `operation` on this thread.
+fn allocations(operation: impl FnOnce()) -> usize {
+  ALLOCATIONS.with(|count| count.set(Some(0)));
+  operation();
+  ALLOCATIONS
+    .with(|count| count.replace(None))
+    .expect("an active measurement")
+}
+
 #[test]
-fn address_token_seal_and_open_do_not_allocate() {
+fn address_token_seal_and_open_allocate_only_their_aead_keys() {
   const AAD: &[u8] = b"retry 192.0.2.7:50000";
   let key = AddressTokenKey::generate(&Fixed(0x42)).expect("token key");
   let mut token = [0x5a; 64 + AddressTokenKey::OVERHEAD];
 
-  ALLOCATIONS.with(|count| count.set(Some(0)));
-  let sealed = key.seal(&Fixed(0x13), &mut token, AAD);
-  let opened = sealed.and_then(|()| key.open(&mut token, AAD).map(|plaintext| plaintext.len()));
-  let allocations = ALLOCATIONS.with(|count| count.replace(None));
+  // The first construction also caches the CPU capabilities.
+  let aead_key = Aes256GcmKey::generate(|out| out.fill(0x24));
+  drop(Aes256Gcm::new(&aead_key));
+  let per_key = allocations(|| drop(Aes256Gcm::new(&aead_key)));
 
-  assert_eq!(opened.expect("seal and open"), 64);
-  assert_eq!(allocations, Some(0), "an address-token seal and open allocate nothing");
+  let mut opened = None;
+  let token_allocations = allocations(|| {
+    let sealed = key.seal(&Fixed(0x13), &mut token, AAD);
+    opened = Some(sealed.and_then(|()| key.open(&mut token, AAD).map(|plaintext| plaintext.len())));
+  });
+
+  assert_eq!(opened.expect("measured").expect("seal and open"), 64);
+  assert_eq!(
+    token_allocations,
+    per_key.strict_mul(2),
+    "an address-token seal and open allocate only their AES-256-GCM keys"
+  );
 }
