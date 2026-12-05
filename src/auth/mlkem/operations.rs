@@ -1081,12 +1081,8 @@ fn pke_encrypt_prepared_768(
 ) {
   let mut y_hat = [[0u16; N]; 3];
   let mut e1 = [[0u16; N]; 3];
-  let [y0, y1, y2] = &mut y_hat;
-  let [e10, e11, e12] = &mut e1;
-  sample_noise_quad::<128>(r, [0, 1, 2, 3], [y0, y1, y2, e10]);
-  sample_noise_pair::<ETA2_RANDOM_BYTES>(r, 4, e11, 5, e12);
   let mut e2 = [0u16; N];
-  sample_noise::<ETA2_RANDOM_BYTES>(r, 6, &mut e2);
+  sample_encryption_noise::<3, 128>(r, &mut y_hat, &mut e1, &mut e2);
 
   ntt(&mut y_hat[0]);
   ntt(&mut y_hat[1]);
@@ -1124,12 +1120,8 @@ fn pke_encrypt_prepared_1024(
 ) {
   let mut y_hat = [[0u16; N]; 4];
   let mut e1 = [[0u16; N]; 4];
-  let [y0, y1, y2, y3] = &mut y_hat;
-  sample_noise_quad::<128>(r, [0, 1, 2, 3], [y0, y1, y2, y3]);
-  let [e10, e11, e12, e13] = &mut e1;
-  sample_noise_quad::<ETA2_RANDOM_BYTES>(r, [4, 5, 6, 7], [e10, e11, e12, e13]);
   let mut e2 = [0u16; N];
-  sample_noise::<ETA2_RANDOM_BYTES>(r, 8, &mut e2);
+  sample_encryption_noise::<4, 128>(r, &mut y_hat, &mut e1, &mut e2);
 
   ntt(&mut y_hat[0]);
   ntt(&mut y_hat[1]);
@@ -1170,12 +1162,8 @@ fn pke_encrypt_prepared_512_compare(
 ) -> u8 {
   let mut y_hat = [[0u16; N]; 2];
   let mut e1 = [[0u16; N]; 2];
-  let [y0, y1] = &mut y_hat;
-  sample_noise_pair::<192>(r, 0, y0, 1, y1);
-  let [e10, e11] = &mut e1;
-  sample_noise_pair::<ETA2_RANDOM_BYTES>(r, 2, e10, 3, e11);
   let mut e2 = [0u16; N];
-  sample_noise::<ETA2_RANDOM_BYTES>(r, 4, &mut e2);
+  sample_encryption_noise::<2, 192>(r, &mut y_hat, &mut e1, &mut e2);
 
   ntt(&mut y_hat[0]);
   ntt(&mut y_hat[1]);
@@ -1212,12 +1200,8 @@ fn pke_encrypt_prepared_768_compare(
 ) -> u8 {
   let mut y_hat = [[0u16; N]; 3];
   let mut e1 = [[0u16; N]; 3];
-  let [y0, y1, y2] = &mut y_hat;
-  let [e10, e11, e12] = &mut e1;
-  sample_noise_quad::<128>(r, [0, 1, 2, 3], [y0, y1, y2, e10]);
-  sample_noise_pair::<ETA2_RANDOM_BYTES>(r, 4, e11, 5, e12);
   let mut e2 = [0u16; N];
-  sample_noise::<ETA2_RANDOM_BYTES>(r, 6, &mut e2);
+  sample_encryption_noise::<3, 128>(r, &mut y_hat, &mut e1, &mut e2);
 
   ntt(&mut y_hat[0]);
   ntt(&mut y_hat[1]);
@@ -1257,12 +1241,8 @@ fn pke_encrypt_prepared_1024_compare(
 ) -> u8 {
   let mut y_hat = [[0u16; N]; 4];
   let mut e1 = [[0u16; N]; 4];
-  let [y0, y1, y2, y3] = &mut y_hat;
-  sample_noise_quad::<128>(r, [0, 1, 2, 3], [y0, y1, y2, y3]);
-  let [e10, e11, e12, e13] = &mut e1;
-  sample_noise_quad::<ETA2_RANDOM_BYTES>(r, [4, 5, 6, 7], [e10, e11, e12, e13]);
   let mut e2 = [0u16; N];
-  sample_noise::<ETA2_RANDOM_BYTES>(r, 8, &mut e2);
+  sample_encryption_noise::<4, 128>(r, &mut y_hat, &mut e1, &mut e2);
 
   ntt(&mut y_hat[0]);
   ntt(&mut y_hat[1]);
@@ -1314,27 +1294,7 @@ fn pke_encrypt_prepared<
   let mut y_hat = [[0u16; N]; K];
   let mut e1 = [[0u16; N]; K];
   let mut e2 = [0u16; N];
-  if K == 2 {
-    let (y0, y_tail) = y_hat.split_at_mut(1);
-    let (y1, _) = y_tail.split_at_mut(1);
-    sample_noise_pair::<ETA1_RANDOM_BYTES>(r, 0, &mut y0[0], 1, &mut y1[0]);
-
-    let (e10, e1_tail) = e1.split_at_mut(1);
-    let (e11, _) = e1_tail.split_at_mut(1);
-    sample_noise_pair::<ETA2_RANDOM_BYTES>(r, 2, &mut e10[0], 3, &mut e11[0]);
-    sample_noise::<ETA2_RANDOM_BYTES>(r, 4, &mut e2);
-  } else {
-    let mut nonce = 0u8;
-    for poly in &mut y_hat {
-      sample_noise::<ETA1_RANDOM_BYTES>(r, nonce, poly);
-      nonce = nonce.wrapping_add(1);
-    }
-    for poly in &mut e1 {
-      sample_noise::<ETA2_RANDOM_BYTES>(r, nonce, poly);
-      nonce = nonce.wrapping_add(1);
-    }
-    sample_noise::<ETA2_RANDOM_BYTES>(r, nonce, &mut e2);
-  }
+  sample_encryption_noise::<K, ETA1_RANDOM_BYTES>(r, &mut y_hat, &mut e1, &mut e2);
 
   for poly in &mut y_hat {
     ntt(poly);
@@ -3623,6 +3583,41 @@ fn sample_ntt_block(buf: &[u8; SHAKE128_RATE_BYTES], out: &mut Poly, filled: &mu
     offset = offset.strict_add(3);
   }
   *filled = n;
+}
+
+/// Sample the noise of FIPS 203 K-PKE.Encrypt (Algorithm 14, steps 9 to 17): `y` with eta1 and
+/// nonces 0 to K - 1, `e1` with eta2 and nonces K to 2K - 1, and `e2` with eta2 and nonce 2K.
+///
+/// Streams of one width share a multi-state SHAKE256 call. ML-KEM-768 draws `e1[0]` in the batch
+/// of `y`, because its eta1 equals eta2.
+#[inline(always)]
+fn sample_encryption_noise<const K: usize, const ETA1_RANDOM_BYTES: usize>(
+  r: &[u8; SEED_BYTES],
+  y: &mut PolyVec<K>,
+  e1: &mut PolyVec<K>,
+  e2: &mut Poly,
+) {
+  const { assert!(K >= 2 && K <= 4, "ML-KEM has K = 2, 3, or 4") };
+  match (y.as_mut_slice(), e1.as_mut_slice()) {
+    ([y0, y1], [e10, e11]) => {
+      sample_noise_pair::<ETA1_RANDOM_BYTES>(r, 0, y0, 1, y1);
+      sample_noise_pair::<ETA2_RANDOM_BYTES>(r, 2, e10, 3, e11);
+      sample_noise::<ETA2_RANDOM_BYTES>(r, 4, e2);
+    }
+    ([y0, y1, y2], [e10, e11, e12]) => {
+      assert_eq!(ETA1_RANDOM_BYTES, ETA2_RANDOM_BYTES, "ML-KEM-768 has eta1 = eta2");
+      sample_noise_quad::<ETA2_RANDOM_BYTES>(r, [0, 1, 2, 3], [y0, y1, y2, e10]);
+      sample_noise_pair::<ETA2_RANDOM_BYTES>(r, 4, e11, 5, e12);
+      sample_noise::<ETA2_RANDOM_BYTES>(r, 6, e2);
+    }
+    ([y0, y1, y2, y3], [e10, e11, e12, e13]) => {
+      sample_noise_quad::<ETA1_RANDOM_BYTES>(r, [0, 1, 2, 3], [y0, y1, y2, y3]);
+      sample_noise_quad::<ETA2_RANDOM_BYTES>(r, [4, 5, 6, 7], [e10, e11, e12, e13]);
+      sample_noise::<ETA2_RANDOM_BYTES>(r, 8, e2);
+    }
+    // The const assertion above admits no other K.
+    _ => {}
+  }
 }
 
 fn sample_noise<const RANDOM_BYTES: usize>(seed: &[u8; SEED_BYTES], nonce: u8, out: &mut Poly) {
