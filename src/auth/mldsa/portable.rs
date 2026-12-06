@@ -499,9 +499,19 @@ pub(super) fn sign<const K: usize, const L: usize>(
     if !state.decode(secret, p) {
       return Err(MlDsaError::InvalidSecretKey);
     }
+    if MATRIX_ONCE {
+      let mut matrix = Matrix::<K, L>::zero();
+      matrix.expand_into(&secret[..32])?;
+      return sign_with_state(secret, mu, random, p, signature, &state, Some(&matrix));
+    }
     sign_with_state(secret, mu, random, p, signature, &state, None)
   })
 }
+
+/// Compact signing expands the public matrix once per signature, not once per rejection attempt,
+/// except on bare metal. There the `K·L` KiB matrix would not fit the measured stack bounds, so each
+/// attempt expands its rows again. Both paths produce the same signature.
+const MATRIX_ONCE: bool = cfg!(not(any(target_os = "none", target_os = "uefi")));
 
 // Kept out of line with both row products: when LLVM inlined this loop into
 // the generic prepared-key callers, prepared signing became measurably slower.

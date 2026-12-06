@@ -6968,6 +6968,129 @@ fn byte_encode_12(input: &Poly, out: &mut [u8]) {
 }
 
 fn byte_decode_12(input: &[u8], out: &mut Poly) {
+  let input: &[u8; POLY_BYTES] = input.try_into().expect("ByteDecode12 reads one 384-byte polynomial");
+  cfg_select! {
+    all(target_arch = "aarch64", not(miri), not(feature = "portable-only")) => {{
+      // SAFETY: aarch64 NEON ByteDecode12 dispatch because:
+      // 1. This branch only compiles on aarch64 with the portable-only escape hatch disabled.
+      // 2. NEON/Advanced SIMD is baseline for supported aarch64 rscrypto targets.
+      // 3. The fixed-size input and output match the kernel contract.
+      unsafe { byte_decode_12_neon(input, out) }
+    }}
+    all(
+      target_arch = "x86_64",
+      target_feature = "sse2",
+      not(miri),
+      not(feature = "portable-only")
+    ) => {{
+      if crate::platform::caps().has(crate::platform::caps::x86::AVX2) {
+        // SAFETY: Runtime capability detection confirmed AVX2 before entering the target-feature
+        // function. The fixed-size input and output match the kernel contract.
+        return unsafe { byte_decode_12_avx2(input, out) };
+      }
+      byte_decode_12_portable(input, out)
+    }}
+    _ => byte_decode_12_portable(input, out),
+  }
+}
+
+/// ByteDecode₁₂ of FIPS 203 sixteen coefficients at a time, reduced modulo q.
+///
+/// Every lane runs the same instructions, so neither the work nor an address depends on the
+/// bytes. That keeps the decoding of secret keys constant-time.
+///
+/// # Safety
+/// Calling outside an AVX2-enabled function requires AVX2 support.
+#[cfg(all(
+  target_arch = "x86_64",
+  target_feature = "sse2",
+  not(miri),
+  not(feature = "portable-only")
+))]
+#[target_feature(enable = "avx2")]
+fn byte_decode_12_avx2(input: &[u8; POLY_BYTES], out: &mut Poly) {
+  use core::arch::x86_64::{
+    _mm_loadu_si128, _mm256_and_si256, _mm256_blend_epi16, _mm256_min_epu16, _mm256_set_m128i, _mm256_set1_epi16,
+    _mm256_setr_epi8, _mm256_shuffle_epi8, _mm256_srli_epi16, _mm256_storeu_si256, _mm256_sub_epi16,
+  };
+
+  // Each 128-bit half holds sixteen bytes: bytes 0..16 of a 24-byte group, then bytes 8..24.
+  // Each 16-bit lane takes the two bytes that hold its coefficient: bytes 3i, 3i+1 for even
+  // coefficients and 3i+1, 3i+2 for odd ones.
+  let gather = _mm256_setr_epi8(
+    0, 1, 1, 2, 3, 4, 4, 5, 6, 7, 7, 8, 9, 10, 10, 11, 4, 5, 5, 6, 7, 8, 8, 9, 10, 11, 11, 12, 13, 14, 14, 15,
+  );
+  let low_bits = _mm256_set1_epi16(0x0fff);
+  let q = _mm256_set1_epi16(Q_I16);
+  let (groups, _) = input.as_chunks::<24>();
+  let (outputs, _) = out.as_chunks_mut::<16>();
+  for (group, output) in groups.iter().zip(outputs) {
+    let (first, _) = group.split_first_chunk::<16>().expect("a group has 24 bytes");
+    let (_, second) = group.split_last_chunk::<16>().expect("a group has 24 bytes");
+    // SAFETY: Each load reads exactly the sixteen initialized bytes of its array.
+    let halves = unsafe {
+      _mm256_set_m128i(
+        _mm_loadu_si128(second.as_ptr().cast()),
+        _mm_loadu_si128(first.as_ptr().cast()),
+      )
+    };
+    let pairs = _mm256_shuffle_epi8(halves, gather);
+    // Even lanes keep their low twelve bits; odd lanes drop their low four.
+    let values = _mm256_blend_epi16::<0b1010_1010>(_mm256_and_si256(pairs, low_bits), _mm256_srli_epi16::<4>(pairs));
+    // Each value is below 4096 < 2q. On unsigned lanes, min(v, v - q) subtracts q exactly
+    // when v >= q, because v - q wraps above v otherwise.
+    let reduced = _mm256_min_epu16(values, _mm256_sub_epi16(values, q));
+    // SAFETY: The store writes exactly the sixteen uniquely borrowed lanes of `output`.
+    unsafe { _mm256_storeu_si256(output.as_mut_ptr().cast(), reduced) };
+  }
+}
+
+/// ByteDecode₁₂ of FIPS 203 thirty-two coefficients at a time, reduced modulo q.
+///
+/// Every lane runs the same instructions, so neither the work nor an address depends on the
+/// bytes. That keeps the decoding of secret keys constant-time.
+///
+/// # Safety
+/// Calling outside a NEON-enabled function requires NEON support.
+#[cfg(all(target_arch = "aarch64", not(miri), not(feature = "portable-only")))]
+#[target_feature(enable = "neon")]
+fn byte_decode_12_neon(input: &[u8; POLY_BYTES], out: &mut Poly) {
+  use core::arch::aarch64::{
+    uint16x8_t, uint16x8x2_t, vandq_u16, vdupq_n_u16, vget_low_u8, vld3q_u8, vminq_u16, vmovl_high_u8, vmovl_u8,
+    vorrq_u16, vshlq_n_u16, vshrq_n_u16, vst2q_u16, vsubq_u16,
+  };
+
+  let q = vdupq_n_u16(Q);
+  let low_nibble = vdupq_n_u16(0x0f);
+  // Each value is below 4096 < 2q. On unsigned lanes, min(v, v - q) subtracts q exactly when
+  // v >= q, because v - q wraps above v otherwise.
+  let reduce = |value: uint16x8_t| vminq_u16(value, vsubq_u16(value, q));
+  let (groups, _) = input.as_chunks::<48>();
+  let (outputs, _) = out.as_chunks_mut::<32>();
+  for (group, output) in groups.iter().zip(outputs) {
+    // SAFETY: The de-interleaving load reads exactly the 48 initialized bytes of `group`. Its
+    // planes hold the first, second, and third byte of sixteen three-byte pairs.
+    let bytes = unsafe { vld3q_u8(group.as_ptr()) };
+    let (halves, _) = output.as_chunks_mut::<16>();
+    for (half, [b0, b1, b2]) in halves.iter_mut().zip([
+      [
+        vmovl_u8(vget_low_u8(bytes.0)),
+        vmovl_u8(vget_low_u8(bytes.1)),
+        vmovl_u8(vget_low_u8(bytes.2)),
+      ],
+      [vmovl_high_u8(bytes.0), vmovl_high_u8(bytes.1), vmovl_high_u8(bytes.2)],
+    ]) {
+      let even = reduce(vorrq_u16(b0, vshlq_n_u16::<8>(vandq_u16(b1, low_nibble))));
+      let odd = reduce(vorrq_u16(vshrq_n_u16::<4>(b1), vshlq_n_u16::<4>(b2)));
+      // SAFETY: The interleaving store writes exactly the sixteen uniquely borrowed lanes of `half`.
+      unsafe { vst2q_u16(half.as_mut_ptr(), uint16x8x2_t(even, odd)) };
+    }
+  }
+}
+
+/// The scalar authority for [`byte_decode_12`].
+#[cfg(any(miri, feature = "portable-only", not(target_arch = "aarch64")))]
+fn byte_decode_12_portable(input: &[u8; POLY_BYTES], out: &mut Poly) {
   for i in 0usize..128 {
     let j = i.strict_mul(2);
     let k = i.strict_mul(3);
@@ -6994,6 +7117,7 @@ fn sub_mod(a: u16, b: u16) -> u16 {
 }
 
 #[inline]
+#[cfg(any(miri, feature = "portable-only", not(target_arch = "aarch64")))]
 fn sub_if_ge_q(value: u16) -> u16 {
   let reduced = u32::from(value).wrapping_sub(Q_U32);
   low_u16(add_q_if_borrowed(reduced))
@@ -9176,6 +9300,39 @@ mod tests {
       check::<2>(seed);
       check::<3>(seed);
       check::<4>(seed);
+    }
+  }
+
+  #[test]
+  fn byte_decode_12_reduces_every_twelve_bit_value_in_every_lane() {
+    // FIPS 203 ByteDecode12 maps each 12-bit value v to v mod q. Sixteen polynomials hold all
+    // 4096 values; the rotation by `offset` moves every value through every coefficient position,
+    // so each vector lane and each half of a byte pair sees values on both sides of q.
+    for offset in [0usize, 1, 2, 3, 17, 255] {
+      for polynomial in 0usize..16 {
+        let value = |coefficient: usize| {
+          u16::try_from((polynomial.strict_mul(N).strict_add(coefficient).strict_add(offset)) % 4096)
+            .expect("12-bit value")
+        };
+        let mut encoded = [0u8; POLY_BYTES];
+        for (pair, bytes) in encoded.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+          let (even, odd) = (value(pair.strict_mul(2)), value(pair.strict_mul(2).strict_add(1)));
+          *bytes = [
+            low_byte(even),
+            low_byte((even >> 8) | ((odd & 0x0f) << 4)),
+            low_byte(odd >> 4),
+          ];
+        }
+        let mut decoded = [0u16; N];
+        byte_decode::<12>(&encoded, &mut decoded);
+        for (coefficient, decoded) in decoded.iter().enumerate() {
+          assert_eq!(
+            *decoded,
+            value(coefficient) % Q,
+            "offset {offset}, polynomial {polynomial}, coefficient {coefficient}"
+          );
+        }
+      }
     }
   }
 

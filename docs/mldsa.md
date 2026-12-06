@@ -165,7 +165,9 @@ They do not copy messages into an intermediate buffer of message size.
 Pure signing absorbs the borrowed message.
 Prehash callers can hash incrementally before signing.
 
-The compact path expands matrix rows when it needs them.
+Compact signing expands the whole matrix once per signature, on the stack, not once per rejection attempt.
+On bare metal (`target_os = "none"` or `"uefi"`) it expands matrix rows for each attempt instead,
+which keeps the smaller stack bounds below. Compact verification expands matrix rows when it needs them.
 For repeated work, `prepare(&mut storage)` fills storage that the caller owns with the complete matrix
 and the transformed key.
 It does not change signature bytes or validation.
@@ -333,7 +335,7 @@ All paths use the same canonical coefficients and generated roots.
 | Build                                                          | Backend |
 | -------------------------------------------------------------- | ------- |
 | macOS and Linux AArch64, compile-time NEON, no `portable-only` | Original NEON transforms, products, accumulation, fused row product, matrix rejection sampling, norm checks, rounding, hint computation and application, and SampleInBall scans. |
-| Linux and Windows x86-64, no `portable-only`                   | Original AVX-512F transforms, products, and fused row product when available, with AVX2 fallbacks. AVX2 also handles accumulation, norm checks, rounding, hint computation, and SampleInBall scans, after cached CPU and OS capability detection. |
+| Linux and Windows x86-64, no `portable-only`                   | Original AVX-512F transforms, products, and fused row product when available, with AVX2 fallbacks. AVX2 also handles accumulation, matrix rejection sampling, norm checks, rounding, hint computation, and SampleInBall scans, after cached CPU and OS capability detection. |
 | Linux IBM Z and little-endian POWER, no `portable-only`        | Original z/Vector or POWER8 vector transforms, products, and accumulation, after cached CPU and OS capability detection. |
 | RISC-V32 and RISC-V64, compile-time M, no `portable-only`      | Original scalar Montgomery assembly within the common scalar transform schedule. No vector extension is needed. |
 | All other configurations                                       | Portable arithmetic. |
@@ -351,8 +353,11 @@ All paths use the same canonical coefficients and generated roots.
   paired/scalar fallbacks remain available. Prepared operations keep the same key-owner sizes.
 - On every target, signing derives its mask polynomials, and key generation its secret noise
   polynomials, two SHAKE256 streams at a time. For an odd L, the last polynomial uses one stream.
-- Key generation, expanded-key import, and signing with an unprepared key expand matrix rows in pairs,
-  with the grouping of verification above.
+- Key generation, expanded-key import, and bare-metal signing with an unprepared key expand matrix rows
+  in pairs, with the grouping of verification above. Signing with an unprepared key on other targets
+  expands the whole matrix once, with the grouping of preparation.
+- The secret-noise sampler compacts the four bit planes of each 64-candidate block with one
+  fixed-shift network: the acceptance mask, count, and word selections are built once per block.
 - `portable-only` stops runtime capability selection.
   A build that enables SHA-3 instructions at compile time can still use them in shared SHAKE.
   Benchmark claims must therefore record the compiler target features as well as the Cargo features.

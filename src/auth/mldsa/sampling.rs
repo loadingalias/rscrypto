@@ -65,34 +65,6 @@ fn mask_u64(choice: u32) -> u64 {
 }
 
 #[inline]
-fn select_u64(left: u64, right: u64, choice: u32) -> u64 {
-  let mask = mask_u64(choice);
-  (left & !mask) | (right & mask)
-}
-
-#[inline]
-fn fixed_shl(mut value: u64, shift: u32) -> u64 {
-  let mut bit = 0u32;
-  while bit < 6 {
-    let distance = 1 << bit;
-    value = select_u64(value, value << distance, (shift >> bit) & 1);
-    bit = bit.strict_add(1);
-  }
-  value
-}
-
-#[inline]
-fn fixed_shr(mut value: u64, shift: u32) -> u64 {
-  let mut bit = 0u32;
-  while bit < 6 {
-    let distance = 1 << bit;
-    value = select_u64(value, value >> distance, (shift >> bit) & 1);
-    bit = bit.strict_add(1);
-  }
-  value
-}
-
-#[inline]
 fn popcount_u64(mut value: u64) -> u32 {
   // These word-parallel additions and subtraction are intentionally modular.
   value = value.wrapping_sub((value >> 1) & 0x5555_5555_5555_5555);
@@ -102,28 +74,6 @@ fn popcount_u64(mut value: u64) -> u32 {
   value = value.wrapping_add(value >> 16);
   value = value.wrapping_add(value >> 32);
   u32::try_from(value & 0x7f).expect("a 64-bit population count fits u32")
-}
-
-#[inline]
-fn compress_bits(mut value: u64, mut mask: u64) -> u64 {
-  // Hacker's Delight compress-right network: fixed shifts and register masks,
-  // equivalent to extracting the bits selected by `mask` in original order.
-  value &= mask;
-  let mut movable = !mask << 1;
-  for bit in 0..6 {
-    let mut prefix = movable ^ (movable << 1);
-    prefix ^= prefix << 2;
-    prefix ^= prefix << 4;
-    prefix ^= prefix << 8;
-    prefix ^= prefix << 16;
-    prefix ^= prefix << 32;
-    let selected = prefix & mask;
-    mask = (mask ^ selected) | (selected >> (1 << bit));
-    let moved = value & selected;
-    value = (value ^ moved) | (moved >> (1 << bit));
-    movable &= !prefix;
-  }
-  value
 }
 
 #[inline]
@@ -142,35 +92,67 @@ fn write_u64_word<const BYTES: usize>(bytes: &mut [u8; BYTES], word: usize, valu
   bytes[offset..offset.strict_add(8)].copy_from_slice(&value.to_le_bytes());
 }
 
-// Keep compression and positioning in one call so the caller passes owners
-// and a public plane index, rather than retaining scalar bookkeeping across
-// calls. Changes to this boundary require linked spill and cleanup review.
+// Keep compression and positioning in one call so the caller passes only owners, rather than
+// retaining scalar bookkeeping across calls. Changes to this boundary require linked spill and
+// cleanup review.
+//
+// The four planes of a block share its acceptance mask and the running count. So the compress
+// network, the shift selections, and the word selections are built once and applied to all four.
 #[inline(never)]
-fn append_noise_plane(planes: &mut [u8; NOISE_STATE_BYTES], plane: usize, input: &[u8; NOISE_INPUT_BYTES]) {
+fn append_noise_planes(planes: &mut [u8; NOISE_STATE_BYTES], input: &[u8; NOISE_INPUT_BYTES]) {
   let acceptance = read_u64_word(input, 4);
-  let packed = compress_bits(read_u64_word(input, plane), acceptance);
+  let mut packed: [u64; 4] = core::array::from_fn(|plane| read_u64_word(input, plane) & acceptance);
+  // Hacker's Delight compress-right network: fixed shifts and register masks move the bits that
+  // `acceptance` selects to the bottom of each word, in their original order.
+  let mut mask = acceptance;
+  let mut movable = !mask << 1;
+  for bit in 0..6 {
+    let mut prefix = movable ^ (movable << 1);
+    prefix ^= prefix << 2;
+    prefix ^= prefix << 4;
+    prefix ^= prefix << 8;
+    prefix ^= prefix << 16;
+    prefix ^= prefix << 32;
+    let selected = prefix & mask;
+    mask = (mask ^ selected) | (selected >> (1 << bit));
+    for value in &mut packed {
+      let moved = *value & selected;
+      *value = (*value ^ moved) | (moved >> (1 << bit));
+    }
+    movable &= !prefix;
+  }
+  // Place the packed bits at the running count: `low` in word `count / 64`, and the bits that
+  // cross into the next word in `high`. Each shift is six fixed steps under register masks.
   let accepted = u32::from_le_bytes(planes[NOISE_PLANE_BYTES..].try_into().expect("four count bytes"));
   let word_index = accepted >> 6;
   let bit_index = accepted & 63;
-  let low = fixed_shl(packed, bit_index);
   let high_shift = bit_index.wrapping_neg() & 63;
-  let high = fixed_shr(packed, high_shift) & mask_u64(nonzero_bit(bit_index));
-  for word in 0..4 {
-    let word = u32::try_from(word).expect("noise output word index fits u32");
+  let mut low = packed;
+  let mut high = packed;
+  for bit in 0..6 {
+    let distance = 1 << bit;
+    let left = mask_u64((bit_index >> bit) & 1);
+    let right = mask_u64((high_shift >> bit) & 1);
+    for (low, high) in low.iter_mut().zip(&mut high) {
+      *low = (*low & !left) | ((*low << distance) & left);
+      *high = (*high & !right) | ((*high >> distance) & right);
+    }
+  }
+  let crosses = mask_u64(nonzero_bit(bit_index));
+  for word in 0..4u32 {
     let low_mask = mask_u64(equal_bit(word_index, word));
-    let high_mask = mask_u64(equal_bit(word_index.strict_add(1), word));
-    let output_word = plane
-      .strict_mul(4)
-      .strict_add(usize::try_from(word).expect("word index fits usize"));
-    let output = read_u64_word(planes, output_word);
-    write_u64_word(planes, output_word, output | (low & low_mask) | (high & high_mask));
+    let high_mask = mask_u64(equal_bit(word_index.strict_add(1), word)) & crosses;
+    for (plane, (low, high)) in low.iter().zip(&high).enumerate() {
+      let output_word = plane
+        .strict_mul(4)
+        .strict_add(usize::try_from(word).expect("word index fits usize"));
+      let output = read_u64_word(planes, output_word);
+      write_u64_word(planes, output_word, output | (low & low_mask) | (high & high_mask));
+    }
   }
-  // Every plane uses the same starting count; advance only after the last.
-  // There are only 962 candidates. Modular addition avoids an overflow-check
-  // branch on the secret-derived count, even in debug builds.
-  if plane == 3 {
-    planes[NOISE_PLANE_BYTES..].copy_from_slice(&accepted.wrapping_add(popcount_u64(acceptance)).to_le_bytes());
-  }
+  // There are only 962 candidates. Modular addition avoids an overflow-check branch on the
+  // secret-derived count, even in debug builds.
+  planes[NOISE_PLANE_BYTES..].copy_from_slice(&accepted.wrapping_add(popcount_u64(acceptance)).to_le_bytes());
 }
 
 pub(super) fn xof<const RATE: usize>(parts: &[&[u8]]) -> KeccakXof<RATE> {
@@ -219,6 +201,18 @@ fn uniform(bytes: &[u8], out: &mut [u32; N], count: usize) -> usize {
     ) => {{
       // SAFETY: This branch requires compile-time NEON on macOS/Linux AArch64.
       unsafe { super::poly::aarch64::uniform(bytes, out, count) }
+    }}
+    all(
+      target_arch = "x86_64",
+      any(target_os = "linux", target_os = "windows"),
+      not(miri),
+      not(feature = "portable-only")
+    ) => {{
+      if crate::platform::caps().has(crate::platform::caps::x86::AVX2) {
+        // SAFETY: Cached capability detection establishes CPU and OS AVX2 support.
+        return unsafe { super::poly::x86_64::uniform(bytes, out, count) };
+      }
+      uniform_portable(bytes, out, count)
     }}
     _ => uniform_portable(bytes, out, count),
   }
@@ -429,9 +423,7 @@ fn noise_from_bytes(bytes: &[u8; NOISE_BYTES], eta: u32, out: &mut Poly) -> Resu
   let blocks = blocks.iter().map(|block| (block, u64::MAX));
   for (block, valid) in blocks.chain(core::iter::once((last.as_array(), LAST_VALID))) {
     noise_input_planes(block, valid, eta, input_planes.as_mut_array());
-    for plane in 0usize..4 {
-      append_noise_plane(output_planes.as_mut_array(), plane, input_planes.as_array());
-    }
+    append_noise_planes(output_planes.as_mut_array(), input_planes.as_array());
   }
 
   // Sixteen coefficients at a time: output word `group / 4` of each plane holds their bits.

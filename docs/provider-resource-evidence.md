@@ -203,13 +203,19 @@ decapsulation; in-place AEAD record seal and open; and composite ML-DSA
 signing and verification. Largest owned bound of three groups, native /
 portable, with the number of roots that have one:
 
+Since 2026-12-06, compact ML-DSA signing on hosted targets expands the public matrix once per
+signature. The deterministic signing roots and the composite deterministic and hedged signing
+roots grow by about 16, 30, and 56 KiB for ML-DSA-44, 65, and 87, so they set the signing and
+composite maxima below. Those values come from the local frame review of that change; the CI
+stack job measures their whole-call bounds.
+
 | Linux target | ML-DSA signing (9 roots) | ML-KEM (12 roots) | AEAD records (6 roots) |
 | --- | ---: | ---: | ---: |
-| x86-64 GNU | 9 / 9, 59,112 / 58,552 B | 12 / 12, 33,976 / 33,880 B | 6 / 6, 3,736 / 3,352 B |
-| AArch64 GNU | 9 / 9, 59,392 / 58,720 B | 12 / 12, 38,256 / 36,688 B | 6 / 6, 3,472 / 3,472 B |
-| POWER64LE GNU | 9 / 9, 59,360 / 59,280 B | 12 / 12, 34,416 / 34,416 B | 6 / 6, 4,496 / 3,632 B |
-| IBM Z GNU | 9 / 9, 59,080 / 59,080 B | 12 / 12, 33,960 / 31,456 B | 6 / 6, 3,888 / 3,776 B |
-| RISC-V 64 GNU | 9 / 9, 58,752 / 58,752 B | 12 / 12, 31,728 / 31,728 B | 6 / 6, 3,232 / 3,280 B |
+| x86-64 GNU | 9 / 9, 115,720 / 115,720 B | 12 / 12, 33,976 / 33,880 B | 6 / 6, 3,736 / 3,352 B |
+| AArch64 GNU | 9 / 9, 117,104 / 116,480 B | 12 / 12, 38,256 / 36,688 B | 6 / 6, 3,472 / 3,472 B |
+| POWER64LE GNU | 9 / 9, 116,496 / 116,448 B | 12 / 12, 34,416 / 34,416 B | 6 / 6, 4,496 / 3,632 B |
+| IBM Z GNU | 9 / 9, 116,120 / 116,128 B | 12 / 12, 33,960 / 31,456 B | 6 / 6, 3,888 / 3,776 B |
+| RISC-V 64 GNU | 9 / 9, 115,984 / 115,984 B | 12 / 12, 31,728 / 31,728 B | 6 / 6, 3,232 / 3,280 B |
 
 AEAD records call their kernels directly. The `polyval` multiplication, the
 Poly1305 block function, and the ChaCha20 keystream each test the cached
@@ -260,7 +266,7 @@ a table step or a store, no branch enters that span, and every entry for every
 checked index lands on an instruction of the same function. That function's
 frame record and calls already cover every destination; each resolved table is
 listed among the assumptions. Portable IBM Z signing and verification reach no
-declared edge, so they also have static whole-call bounds, up to 59,080 B for
+declared edge, so they also have static whole-call bounds, up to 116,128 B for
 ML-DSA-87 deterministic signing. Every ML-KEM root now has an owned bound: the tool
 follows a GOT-loaded import through full-width copies into caller-saved
 registers, which calls and implicit register writers end.
@@ -279,11 +285,11 @@ where the libc allowances add 192 B (native) and 64 B (portable):
 
 | Linux target | Ed25519 composite (4 roots) | P-256 composite (4 roots) |
 | --- | ---: | ---: |
-| x86-64 GNU | 53,048 / 52,280 B | 52,984 / 52,216 B |
-| AArch64 GNU | 53,456 / 52,784 B | 53,264 / 52,592 B |
-| POWER64LE GNU | 53,088 / 53,024 B | 53,056 / 52,992 B |
-| IBM Z GNU | 52,808 / 52,808 B | 52,752 / 52,752 B |
-| RISC-V 64 GNU | 52,560 / 52,432 B | 52,480 / 52,352 B |
+| x86-64 GNU | 83,000 / 83,000 B | 83,016 / 83,016 B |
+| AArch64 GNU | 89,472 / 87,088 B | 89,520 / 87,136 B |
+| POWER64LE GNU | 83,776 / 83,728 B | 83,824 / 83,776 B |
+| IBM Z GNU | 86,864 / 86,872 B | 86,832 / 86,840 B |
+| RISC-V 64 GNU | 83,296 / 83,200 B | 83,328 / 83,232 B |
 
 These results come from the tree that reads the capability cache once on both
 paths (2026-11-04). An inlined `platform::caps()` check no longer copies the

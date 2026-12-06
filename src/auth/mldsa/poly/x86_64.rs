@@ -9,7 +9,7 @@
 use core::arch::x86_64::*;
 
 use super::{FIRST_FACTOR, INV_N, LAST_FACTOR, N, NEG_Q_INVERSE, Poly, Q, R2, ROOTS};
-use crate::auth::mldsa::sampling::{CHALLENGE_BYTES, CHALLENGE_WINDOWS};
+use crate::auth::mldsa::sampling::{CHALLENGE_BYTES, CHALLENGE_WINDOWS, uniform_portable};
 
 pub(super) mod avx512;
 
@@ -469,6 +469,52 @@ pub(super) unsafe fn accumulate_product(out: &mut [u32; N], a: &[u32; N], b: &[u
       _mm256_storeu_si256(out.as_mut_ptr().cast(), sum);
     }
   }
+}
+
+/// [`uniform_portable`] eight candidates at a time: a group whose eight candidates are all below
+/// q is converted and stored in one step. A group with a rejection, and the tail, take the scalar
+/// path. Candidates come from the public rho seed, so the branches depend on public data only.
+///
+/// # Safety
+/// The caller must establish AVX2.
+#[target_feature(enable = "avx2")]
+pub(in crate::auth::mldsa) unsafe fn uniform(bytes: &[u8], out: &mut [u32; N], mut count: usize) -> usize {
+  // Each 128-bit half holds sixteen bytes: bytes 0..16 of the group, then bytes 8..24. The shuffle
+  // gathers four little-endian three-byte candidates into the 32-bit lanes of each half.
+  let gather = _mm256_setr_epi8(
+    0, 1, 2, -1, 3, 4, 5, -1, 6, 7, 8, -1, 9, 10, 11, -1, 4, 5, 6, -1, 7, 8, 9, -1, 10, 11, 12, -1, 13, 14, 15, -1,
+  );
+  let low_bits = _mm256_set1_epi32(0x7f_ffff);
+  let largest = _mm256_set1_epi32(Q.strict_sub(1).cast_signed());
+  let r2 = _mm256_set1_epi32(R2.cast_signed());
+  let (groups, tail) = bytes.as_chunks::<24>();
+  for (index, group) in groups.iter().enumerate() {
+    if count > N.strict_sub(8) {
+      return uniform_portable(&bytes[index.strict_mul(24)..], out, count);
+    }
+    let (first, _) = group.split_first_chunk::<16>().expect("a group has 24 bytes");
+    let (_, second) = group.split_last_chunk::<16>().expect("a group has 24 bytes");
+    // SAFETY: Each load reads exactly the sixteen initialized bytes of its array.
+    let halves = unsafe {
+      _mm256_set_m128i(
+        _mm_loadu_si128(second.as_ptr().cast()),
+        _mm_loadu_si128(first.as_ptr().cast()),
+      )
+    };
+    // Candidates are below 2^23, so the signed comparison implements the unsigned bound.
+    let candidates = _mm256_and_si256(_mm256_shuffle_epi8(halves, gather), low_bits);
+    let rejected = _mm256_cmpgt_epi32(candidates, largest);
+    if _mm256_testz_si256(rejected, rejected) != 0 {
+      let slots: &mut [u32; 8] = (&mut out[count..count.strict_add(8)]).try_into().expect("eight slots");
+      // SAFETY: The store writes exactly the eight uniquely borrowed lanes of `slots`. Accepted
+      // candidates and R2 are below q, as `multiply` requires.
+      unsafe { _mm256_storeu_si256(slots.as_mut_ptr().cast(), multiply(candidates, r2)) };
+      count = count.strict_add(8);
+    } else {
+      count = uniform_portable(group, out, count);
+    }
+  }
+  uniform_portable(tail, out, count)
 }
 
 /// Fixed-work search for the first eligible challenge byte.
