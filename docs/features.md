@@ -103,7 +103,8 @@ For random nonces, use `xchacha20poly1305` with `os-entropy`. Both peers must su
 Generic code that calls `seal_random*` needs the `RandomNonceAead` bound.
 
 The `aes-gcm` and `chacha20poly1305` leaves implement `AeadGather`. It encrypts ordered plaintext
-slices into one ciphertext without staging plaintext or allocating.
+slices into one ciphertext without allocating. AES-GCM on POWER copies the slices into the output
+range and encrypts them there in place; other backends stage no plaintext.
 Protocols that derive unique nonces use `aead::expert::AeadWithNonce`. Its append helper
 requires `alloc` and writes ciphertext directly into a vector's spare capacity.
 `AeadGather::decrypt_in_place_segments` decrypts one ciphertext in place across ordered segments,

@@ -1228,8 +1228,11 @@ pub(super) fn mont_mac(acc: u64, a: u64, b: u64, carry: u64) -> (u64, u64) {
 /// limb in the same pass.
 pub(super) fn mont_mul_cios_portable(out: &mut [u64], a: &[u64], b: &[u64], modulus: &RsaPublicModulus, t: &mut [u64]) {
   #[cfg(any(target_arch = "powerpc64", target_arch = "s390x", target_arch = "riscv64"))]
-  if modulus.limbs.len() == 16 {
-    return mont_mul_cios_portable_at_width::<16>(out, a, b, modulus, t);
+  match modulus.limbs.len() {
+    16 => return mont_mul_cios_portable_at_width::<16>(out, a, b, modulus, t),
+    24 => return mont_mul_cios_portable_at_width::<24>(out, a, b, modulus, t),
+    32 => return mont_mul_cios_portable_at_width::<32>(out, a, b, modulus, t),
+    _ => {}
   }
   mont_mul_cios_portable_at_width::<0>(out, a, b, modulus, t);
 }
@@ -1291,8 +1294,11 @@ fn mont_square_portable_in_place(value: &mut [u64], modulus: &RsaPublicModulus, 
 /// diagonal squares.
 fn square_wide_portable(out: &mut [u64], value: &[u64]) {
   #[cfg(any(target_arch = "powerpc64", target_arch = "s390x", target_arch = "riscv64"))]
-  if value.len() == 16 {
-    return square_wide_portable_at_width::<16>(out, value);
+  match value.len() {
+    16 => return square_wide_portable_at_width::<16>(out, value),
+    24 => return square_wide_portable_at_width::<24>(out, value),
+    32 => return square_wide_portable_at_width::<32>(out, value),
+    _ => {}
   }
   square_wide_portable_at_width::<0>(out, value);
 }
@@ -1344,8 +1350,11 @@ fn square_wide_portable_at_width<const WIDTH: usize>(out: &mut [u64], value: &[u
 /// next row instead of propagating through the upper limbs.
 fn mont_reduce_wide_portable(out: &mut [u64], wide: &mut [u64], modulus: &RsaPublicModulus) {
   #[cfg(any(target_arch = "powerpc64", target_arch = "s390x", target_arch = "riscv64"))]
-  if modulus.limbs.len() == 16 {
-    return mont_reduce_wide_portable_at_width::<16>(out, wide, modulus);
+  match modulus.limbs.len() {
+    16 => return mont_reduce_wide_portable_at_width::<16>(out, wide, modulus),
+    24 => return mont_reduce_wide_portable_at_width::<24>(out, wide, modulus),
+    32 => return mont_reduce_wide_portable_at_width::<32>(out, wide, modulus),
+    _ => {}
   }
   mont_reduce_wide_portable_at_width::<0>(out, wide, modulus);
 }

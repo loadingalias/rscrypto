@@ -3192,6 +3192,33 @@ cfg_select! {
       None
     }
   }
+  all(target_arch = "s390x", not(feature = "portable-only"), not(miri)) => {
+    /// The fixed-base product by IBM Z PCC, as ECDH computes it, when the CPU offers the function.
+    /// ECDSA nonces and secret keys are nonzero and below the order, as PCC requires.
+    fn scalar_mul_basepoint_affine_backend<const L: usize>(
+      curve: &Curve<L>,
+      scalar: &SecretScalar<L>,
+    ) -> Option<Affine<L>> {
+      let width = L.strict_mul(8);
+      let mut bytes = ZeroizingBytes::<48>::zeroed();
+      scalar.value().write_be(&mut bytes.as_mut_array()[..width]);
+      let mut coordinates = ZeroizingBytes::<96>::zeroed();
+      let point = &mut coordinates.as_mut_array()[..width.strict_mul(2)];
+      let multiplied = match L {
+        4 => super::pcc_s390x::multiply_generator::<32>(bytes.as_array().first_chunk()?, point),
+        6 => super::pcc_s390x::multiply_generator::<48>(bytes.as_array(), point),
+        _ => false,
+      };
+      if !multiplied {
+        return None;
+      }
+      let (x, y) = point.split_at(width);
+      Some(Affine {
+        x: FieldElement::from_uint(Uint::from_be_slice(x).ok()?, curve.field_modulus),
+        y: FieldElement::from_uint(Uint::from_be_slice(y).ok()?, curve.field_modulus),
+      })
+    }
+  }
   _ => {
     fn scalar_mul_basepoint_affine_backend<const L: usize>(
       _curve: &Curve<L>,

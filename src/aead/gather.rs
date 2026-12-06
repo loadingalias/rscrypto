@@ -650,6 +650,31 @@ impl Drop for Output<'_> {
   }
 }
 
+/// Copy the gathered `plaintext` into `out` for a kernel that seals in place. The output guard
+/// clears every slot if the input does not fill the output exactly.
+#[cfg(all(target_arch = "powerpc64", feature = "aes-gcm", not(feature = "portable-only")))]
+pub(super) fn copy<'input, 'output>(
+  plaintext: impl IntoIterator<Item = &'input [u8]>,
+  out: &'output mut [MaybeUninit<u8>],
+) -> Result<&'output mut [u8], SealError> {
+  let mut output = Output {
+    storage: out,
+    written: 0,
+    complete: false,
+  };
+  for chunk in plaintext {
+    if chunk.len() > output.storage.len().strict_sub(output.written) {
+      return Err(SealError::buffer());
+    }
+    let end = output.written.strict_add(chunk.len());
+    for (out, &byte) in output.storage[output.written..end].iter_mut().zip(chunk) {
+      out.write(byte);
+    }
+    output.written = end;
+  }
+  output.finish()
+}
+
 /// Consume one mask batch across all input spans.
 #[cfg(all(target_arch = "aarch64", target_endian = "little", feature = "aes-gcm"))]
 #[inline(always)]

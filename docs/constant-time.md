@@ -1757,6 +1757,12 @@ The complete linked-binary closure found that branch; DudeCT did not, because it
 These changes keep signature behavior the same.
 They do not establish a timing claim for a release or a downstream build by themselves.
 
+On IBM Z, signing and public-key derivation compute the fixed-base product with the PCC function that
+ECDH uses, when the machine reports it (owner decision, 2026-12-06). The nonce and the secret key are
+nonzero and below the order, as PCC requires. The order arithmetic around it keeps the blinded
+fixed-work multiplier. Machines without the function keep the blinded software comb. The claim needs a
+native IBM Z Constant-Time run of the signing and public-key cases at this change.
+
 ### Ed25519 signing on RISC-V
 
 Ed25519 signing and public point decoding share the Curve25519 squaring and inversion code.
@@ -1781,7 +1787,8 @@ native DudeCT.
 - IBM Z uses the plain 64-bit by 64-bit `MLGR` product, for which IBM publishes no timing
   guarantee. With it, P-384 ECDH agreement failed native DudeCT (fixed against random scalar,
   t = -19.3 at the 80,000-sample confirmation, Constant-Time 39717348652 at `9c8dfffd`), so IBM Z
-  ECDSA and the ECDH software fallback keep the fixed-work multiplier. RSA private operations keep `MLGR`.
+  ECDSA order arithmetic, the ECDSA fixed-base fallback, and the ECDH software fallback keep the
+  fixed-work multiplier. RSA private operations keep `MLGR`.
 - 64-bit RISC-V sets the top bit of both operands, multiplies, and subtracts the correction terms.
   This defends against multipliers that finish early on leading zeros.
   The open RTL of the RISC-V runner's C910 core shows a fixed-latency multiplier.

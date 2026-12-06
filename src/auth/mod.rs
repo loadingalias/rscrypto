@@ -154,15 +154,20 @@ pub mod composite_mldsa;
   )
 ))]
 pub(crate) mod curve25519_edwards;
+#[cfg(any(feature = "ecdsa-p256", feature = "ecdsa-p384"))]
+pub mod ecdsa;
 #[cfg(all(
   target_arch = "s390x",
-  any(feature = "p256-ecdh", feature = "p384-ecdh"),
+  any(
+    feature = "p256-ecdh",
+    feature = "p384-ecdh",
+    feature = "ecdsa-p256",
+    feature = "ecdsa-p384"
+  ),
   not(feature = "portable-only"),
   not(miri)
 ))]
-mod ecdh_s390x;
-#[cfg(any(feature = "ecdsa-p256", feature = "ecdsa-p384"))]
-pub mod ecdsa;
+mod pcc_s390x;
 #[cfg(any(
   test,
   feature = "ecdsa-p256",

@@ -930,6 +930,19 @@ where
         |rest, out| self.seal_gather_general(nonce, aad, rest, out),
       );
     }
+    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+    if self.backend == AeadBackend::Power8Crypto {
+      // The fused POWER kernels seal in place: gather the plaintext into its output range, then
+      // seal the range there instead of generating the keystream and hashing in separate passes.
+      let buffer = super::gather::copy(plaintext, out)?;
+      return match self.seal(nonce, aad, buffer) {
+        Ok(tag) => Ok((tag, buffer)),
+        Err(error) => {
+          ct::zeroize(buffer);
+          Err(error)
+        }
+      };
+    }
     self.seal_gather_general(nonce, aad, plaintext, out)
   }
 
