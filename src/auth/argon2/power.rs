@@ -19,10 +19,10 @@
 //!
 //! # BlaMka multiply
 //!
-//! `2 · lsb(a) · lsb(b)` is expressed lane-wise through masked `u64x2`
-//! multiplication. The explicit `& 0xffffffff` mask proves the algorithmic
-//! 32-bit operand bound without promising a particular VSX instruction
-//! sequence.
+//! POWER8 has no doubleword vector multiply. `vmulouw` multiplies the odd
+//! word of each doubleword, which is its low half in either byte order,
+//! into that doubleword's 64-bit product. So one instruction gives
+//! `lsb(a) · lsb(b)` for both lanes, and the lanes stay in vector registers.
 //!
 //! # Rotations
 //!
@@ -43,9 +43,10 @@ type Pair = [u64x2; 2];
 /// # Safety
 ///
 /// - `target_arch = "powerpc64"` enforced at compile time (module gate).
-/// - Caller must have VSX available — enforced via `#[target_feature(enable = "vsx")]`.
+/// - The current CPU must support VSX and the POWER8 vector instructions.
+///   Dispatch requires both capabilities.
 /// - The three `[u64; BLOCK_WORDS]` buffers are fixed-size arrays.
-#[target_feature(enable = "vsx")]
+#[target_feature(enable = "vsx,power8-vector")]
 pub(super) unsafe fn compress_vsx(
   dst: &mut [u64; BLOCK_WORDS],
   x: &[u64; BLOCK_WORDS],
@@ -143,7 +144,12 @@ fn store_pair(buf: &mut [u64; BLOCK_WORDS], idx: usize, v: u64x2) {
 
 // ─── 4-way P-round ─────────────────────────────────────────────────────────
 
-#[inline(always)]
+/// One BlaMka round: the column step, then the diagonal step.
+///
+/// # Safety
+/// Calling outside a VSX and POWER8 vector function requires both features.
+#[inline]
+#[target_feature(enable = "vsx,power8-vector")]
 fn p_round(a: &mut Pair, b: &mut Pair, c: &mut Pair, d: &mut Pair) {
   // Column step.
   gb(a, b, c, d);
@@ -194,7 +200,12 @@ fn pair_b1_a0(a: u64x2, b: u64x2) -> u64x2 {
 
 // ─── 4-way BlaMka G ────────────────────────────────────────────────────────
 
-#[inline(always)]
+/// The BlaMka G function on four columns at once.
+///
+/// # Safety
+/// Calling outside a VSX and POWER8 vector function requires both features.
+#[inline]
+#[target_feature(enable = "vsx,power8-vector")]
 fn gb(a: &mut Pair, b: &mut Pair, c: &mut Pair, d: &mut Pair) {
   // Step 1: a = a + b + 2·lsb(a)·lsb(b)
   let p0 = bla_mul(a[0], b[0]);
@@ -245,22 +256,31 @@ fn bla_add(a: u64x2, b: u64x2, product: u64x2) -> u64x2 {
   simd_wrapping_add(simd_wrapping_add(a, b), product)
 }
 
-/// `2 · lsb(a) · lsb(b)` lane-wise via masked `u64x2 *`. The product
-/// of two u32 values fits in u64, so the mask makes the multiply
-/// exact without spilling through wider types.
-#[inline(always)]
+/// `2 · lsb(a) · lsb(b)` lane-wise: `vmulouw` gives each doubleword's
+/// low-half product, and a doubleword add doubles it.
+///
+/// # Safety
+/// Calling outside a VSX and POWER8 vector function requires both features.
+#[inline]
+#[target_feature(enable = "vsx,power8-vector")]
 fn bla_mul(a: u64x2, b: u64x2) -> u64x2 {
-  let mask = u64x2::splat(0xffff_ffff);
-  let product = simd_wrapping_mul(a & mask, b & mask);
-  core::ops::Shl::shl(product, u64x2::splat(1))
+  let product: u64x2;
+  // SAFETY: `vmulouw` reads two vector registers and writes one. It touches no memory, stack,
+  // or condition register. The function's target features include the POWER8 vector
+  // instructions.
+  unsafe {
+    core::arch::asm!(
+      "vmulouw {product}, {a}, {b}",
+      a = in(vreg) a,
+      b = in(vreg) b,
+      product = lateout(vreg) product,
+      options(nomem, nostack, pure, preserves_flags),
+    );
+  }
+  simd_wrapping_add(product, product)
 }
 
 #[inline(always)]
 fn simd_wrapping_add(a: u64x2, b: u64x2) -> u64x2 {
   core::ops::Add::add(a, b)
-}
-
-#[inline(always)]
-fn simd_wrapping_mul(a: u64x2, b: u64x2) -> u64x2 {
-  core::ops::Mul::mul(a, b)
 }

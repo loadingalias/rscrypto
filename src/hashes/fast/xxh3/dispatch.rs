@@ -211,7 +211,7 @@ pub(crate) fn hash128(data: &[u8]) -> u128 {
     return super::xxh3_128_7to128(data, 0, &super::DEFAULT_SECRET);
   }
   if len <= super::MID_SIZE_MAX {
-    return super::xxh3_128_129to240(data, 0, &super::DEFAULT_SECRET);
+    return super::xxh3_128_129to240_default(data);
   }
   hash128_long_default(data)
 }

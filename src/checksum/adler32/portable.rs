@@ -41,6 +41,10 @@ pub(super) const SHORT: usize = STEP;
 /// [`update`] for an input shorter than [`SHORT`], without the loop over runs.
 #[inline(always)]
 pub(super) fn update_short(adler: u32, data: &[u8]) -> u32 {
+  // The state is always reduced, so empty data needs no reduction.
+  if data.is_empty() {
+    return adler;
+  }
   let (a, b) = add_short((adler & 0xffff, adler >> 16), data);
   ((b % MOD) << 16) | (a % MOD)
 }

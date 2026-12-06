@@ -6,14 +6,10 @@
 //!
 //! # BlaMka multiply
 //!
-//! `2 · lsb(a) · lsb(b)` lane-wise. The base z13 vector facility has
-//! no native `u64 × u64 → u64` instruction (only word-width
-//! multiply-even/odd at 32×32→64). Rather than encode the cross-lane
-//! VPMULUDQ-style pattern, the multiply step extracts each lane to
-//! scalar and reuses the host's 64-bit `mlgr`/`msgr` integer multiply
-//! — the dependency chain is short and the resulting code stays
-//! readable. If a future z16+ kernel needs the SIMD multiply, replace
-//! `bla_mul` only.
+//! `2 · lsb(a) · lsb(b)` lane-wise. The z13 word multiply `vmlof` takes
+//! the odd word of each doubleword. On big-endian IBM Z that word is the
+//! low half, so one `vmlof` gives both 32×32→64 products, and the lanes
+//! stay in vector registers.
 //!
 //! # Endianness
 //!
@@ -192,21 +188,27 @@ unsafe fn vstore_pair(p: *mut u64, v: i64x2) {
   unsafe { core::ptr::write_unaligned(p.cast(), v) }
 }
 
-/// `2 · lsb(a) · lsb(b)` lane-wise — scalar fallback (z13 has no native
-/// u64×u64→u64 vector multiply; the masked u32 product fits in u64 so
-/// the math is exact).
-#[inline(always)]
-fn bla_mul(a: i64x2, b: i64x2) -> i64x2 {
-  let aa = a.to_array();
-  let bb = b.to_array();
-  const MASK: u64 = 0xffff_ffff;
-  let r0 = (aa[0].cast_unsigned() & MASK)
-    .wrapping_mul(bb[0].cast_unsigned() & MASK)
-    .wrapping_shl(1);
-  let r1 = (aa[1].cast_unsigned() & MASK)
-    .wrapping_mul(bb[1].cast_unsigned() & MASK)
-    .wrapping_shl(1);
-  i64x2::from_array([r0.cast_signed(), r1.cast_signed()])
+/// `2 · lsb(a) · lsb(b)` lane-wise. `vmlof` multiplies the odd word of each
+/// doubleword, which is its low half, into that doubleword's 64-bit product,
+/// and `vag` doubles the product.
+///
+/// # Safety
+///
+/// The current CPU must support the z13+ vector facility.
+#[target_feature(enable = "vector")]
+unsafe fn bla_mul(a: i64x2, b: i64x2) -> i64x2 {
+  let product: i64x2;
+  // SAFETY: z13+ vector facility via target_feature.
+  unsafe {
+    core::arch::asm!(
+      "vmlof {out}, {a}, {b}",
+      out = lateout(vreg) product,
+      a = in(vreg) a,
+      b = in(vreg) b,
+      options(nomem, nostack, pure)
+    );
+    vag(product, product)
+  }
 }
 
 // ─── 4-way P-round ─────────────────────────────────────────────────────────

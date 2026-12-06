@@ -41,7 +41,8 @@ pub enum KernelId {
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
   X86Avx512,
 
-  /// powerpc64 VSX (4-way parallel BlaMka over `core::simd::u64x2`).
+  /// powerpc64 VSX with POWER8 vector instructions (4-way parallel BlaMka
+  /// over `core::simd::u64x2`).
   #[cfg(target_arch = "powerpc64")]
   PowerVsx,
 
@@ -137,7 +138,8 @@ pub const fn required_caps(kernel: KernelId) -> Caps {
     // VPRORQ used by the 4-way column pass. Both are required.
     KernelId::X86Avx512 => crate::platform::caps::x86::AVX512F.union(crate::platform::caps::x86::AVX512VL),
     #[cfg(target_arch = "powerpc64")]
-    KernelId::PowerVsx => crate::platform::caps::power::VSX,
+    // `vmulouw` and the doubleword adds and rotations are POWER8 vector instructions.
+    KernelId::PowerVsx => crate::platform::caps::power::VSX.union(crate::platform::caps::power::POWER8_VECTOR),
     #[cfg(target_arch = "s390x")]
     KernelId::S390xVector => crate::platform::caps::s390x::VECTOR,
     #[cfg(target_arch = "riscv64")]
@@ -327,7 +329,10 @@ mod tests {
   #[test]
   fn power_vsx_kernel_name_and_caps() {
     assert_eq!(KernelId::PowerVsx.as_str(), "power-vsx");
-    assert_eq!(required_caps(KernelId::PowerVsx), crate::platform::caps::power::VSX);
+    assert_eq!(
+      required_caps(KernelId::PowerVsx),
+      crate::platform::caps::power::VSX.union(crate::platform::caps::power::POWER8_VECTOR)
+    );
   }
 
   #[cfg(target_arch = "s390x")]

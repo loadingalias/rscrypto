@@ -882,6 +882,17 @@ pub(crate) fn xxh3_128_64(input: &[u8], seed: u64, secret: &[u8]) -> u128 {
 
 #[inline(never)]
 fn xxh3_128_129to240(input: &[u8], seed: u64, secret: &[u8]) -> u128 {
+  xxh3_128_129to240_with(input, seed, secret)
+}
+
+/// [`xxh3_128_129to240`] with the default seed and secret, whose constants fold into the rounds.
+#[inline(never)]
+fn xxh3_128_129to240_default(input: &[u8]) -> u128 {
+  xxh3_128_129to240_with(input, 0, &DEFAULT_SECRET)
+}
+
+#[inline(always)]
+fn xxh3_128_129to240_with(input: &[u8], seed: u64, secret: &[u8]) -> u128 {
   const START_OFFSET: usize = 3;
   const LAST_OFFSET: usize = 17;
   let nb_rounds = input.len() / 32;
