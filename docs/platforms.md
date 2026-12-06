@@ -78,6 +78,8 @@ A restored virtual-machine snapshot or another copied memory image is not detect
   Other CPUs use the portable fallback.
 - **Adler-32** has a portable Rust kernel on every target: zlib's scalar loop, which reduces both
   sums once per 5,552 bytes.
+  - Inputs shorter than 16 bytes run the portable kernel inline on every target, without a kernel
+    call.
   - AArch64 selects a NEON kernel when cached runtime detection reports NEON, and a NEON kernel
     with the dot-product extension (`UDOT`) when it reports `FEAT_DotProd`.
   - x86-64 selects, by cached runtime detection, the first kernel that the CPU supports among
@@ -175,7 +177,7 @@ The compatibility lane checks every other feature for each target on the MSRV co
 
 | Target | Features with a nightly backend | Unstable features |
 | --- | --- | --- |
-| `powerpc64le-unknown-linux-gnu` | `adler32`, `aegis256`, `aes-gcm`, `aes-gcm-siv`, `aes-siv`, `argon2`, `blake3`, `chacha20-rng`, `chacha20poly1305`, `crc16`, `crc24`, `crc32`, `crc64`, `ml-dsa`, `poly1305`, `xchacha20poly1305`, `xxh3` | `portable_simd`, `powerpc_target_feature` |
+| `powerpc64le-unknown-linux-gnu` | `adler32`, `aegis256`, `aes-gcm`, `aes-gcm-siv`, `aes-siv`, `argon2`, `blake3`, `chacha20-rng`, `chacha20poly1305`, `crc16`, `crc24`, `crc32`, `crc64`, `ml-dsa`, `ml-kem`, `poly1305`, `xchacha20poly1305`, `xxh3` | `portable_simd`, `powerpc_target_feature` |
 | `s390x-unknown-linux-gnu` | `adler32`, `aegis256`, `aes-gcm`, `aes-gcm-siv`, `argon2`, `blake3`, `chacha20-rng`, `chacha20poly1305`, `crc16`, `crc24`, `crc32`, `crc64`, `ml-dsa`, `ml-kem`, `poly1305`, `xchacha20poly1305`, `xxh3` | `portable_simd`, `stdarch_s390x` |
 | `riscv64gc-unknown-linux-gnu` | `adler32`, `aegis256`, `aes-gcm`, `aes-gcm-siv`, `aes-siv`, `blake2b`, `blake2s`, `blake3`, `chacha20-rng`, `chacha20poly1305`, `crc16`, `crc24`, `crc32`, `crc64`, `poly1305`, `xchacha20poly1305` | `portable_simd`, `riscv_target_feature` |
 

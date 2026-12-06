@@ -80,7 +80,7 @@ pub(crate) unsafe fn diag_s390x_ntt_input_digest(mut poly: Poly) -> u16 {
   // 3. This diagnostic root intentionally bypasses runtime dispatch so CT artifact generation scans
   //    the low-level s390x kernel itself.
   unsafe {
-    s390x::ntt_vector(&mut poly);
+    vector4::ntt_vector(&mut poly);
   }
   let digest = diag_fold_poly(&poly);
   zeroize_poly(&mut poly);
@@ -109,7 +109,7 @@ pub(crate) unsafe fn diag_s390x_inverse_ntt_montgomery_product_input_digest(mut 
   // 4. This diagnostic root intentionally bypasses runtime dispatch so CT artifact generation scans
   //    the low-level s390x kernel itself.
   unsafe {
-    s390x::inverse_ntt_vector(&mut poly, INV_NTT_PRODUCT_SCALE_MONT);
+    vector4::inverse_ntt_vector(&mut poly, INV_NTT_PRODUCT_SCALE_MONT);
   }
   let digest = diag_fold_poly(&poly);
   zeroize_poly(&mut poly);
@@ -184,7 +184,7 @@ pub(crate) unsafe fn diag_s390x_to_montgomery_product_domain_input_digest(mut po
   // 3. This diagnostic root intentionally bypasses runtime dispatch so CT artifact generation scans
   //    the low-level s390x product-domain conversion kernel itself.
   unsafe {
-    s390x::to_montgomery_product_domain_vector(&mut poly);
+    vector4::to_montgomery_product_domain_vector(&mut poly);
   }
   let digest = diag_fold_poly(&poly);
   zeroize_poly(&mut poly);
@@ -206,7 +206,7 @@ pub(crate) unsafe fn diag_s390x_from_montgomery_product_domain_input_digest(mut 
   // 4. This diagnostic root intentionally bypasses runtime dispatch so CT artifact generation scans
   //    the low-level s390x product-domain exit kernel itself.
   unsafe {
-    s390x::from_montgomery_product_domain_vector(&mut poly);
+    vector4::from_montgomery_product_domain_vector(&mut poly);
   }
   let digest = diag_fold_poly(&poly);
   zeroize_poly(&mut poly);
@@ -228,7 +228,7 @@ pub(crate) unsafe fn diag_s390x_multiply_ntts_add_assign_input_digest(a: Poly, b
   // 4. This diagnostic root intentionally bypasses runtime dispatch so CT artifact generation scans
   //    the low-level s390x kernel itself.
   unsafe {
-    s390x::multiply_ntts_add_assign_vector(&mut acc, &a, &b);
+    vector4::multiply_ntts_add_assign_vector(&mut acc, &a, &b);
   }
   let digest = diag_fold_poly(&acc);
   zeroize_poly(&mut acc);
@@ -254,7 +254,7 @@ pub(crate) unsafe fn diag_s390x_multiply_ntts_accumulate_k3_input_digest(
   // 4. This diagnostic root intentionally bypasses runtime dispatch so CT artifact generation scans
   //    the low-level s390x kernel itself.
   unsafe {
-    s390x::multiply_ntts_accumulate_k3_vector(&mut acc, [&a[0], &a[1], &a[2]], [&b[0], &b[1], &b[2]]);
+    vector4::multiply_ntts_accumulate_k3_vector(&mut acc, [&a[0], &a[1], &a[2]], [&b[0], &b[1], &b[2]]);
   }
   let digest = diag_fold_poly(&acc);
   zeroize_polyvec(&mut a);
@@ -282,7 +282,7 @@ pub(crate) unsafe fn diag_s390x_multiply_ntts_accumulate_k4_input_digest(
   // 4. This diagnostic root intentionally bypasses runtime dispatch so CT artifact generation scans
   //    the low-level s390x kernel itself.
   unsafe {
-    s390x::multiply_ntts_accumulate_k4_vector(&mut acc, [&a[0], &a[1], &a[2], &a[3]], [&b[0], &b[1], &b[2], &b[3]]);
+    vector4::multiply_ntts_accumulate_k4_vector(&mut acc, [&a[0], &a[1], &a[2], &a[3]], [&b[0], &b[1], &b[2], &b[3]]);
   }
   let digest = diag_fold_poly(&acc);
   zeroize_polyvec(&mut a);
@@ -334,17 +334,17 @@ pub(crate) unsafe fn diag_s390x_compress_decompress_values_digest(values: [u16; 
   // 2. `values` is exactly the four-coefficient shape required by the vector helpers.
   // 3. This diagnostic root intentionally bypasses runtime dispatch so CT artifact generation scans
   //    the low-level s390x compression kernels themselves.
-  let compressed = unsafe { s390x::compress_values_4::<10>(values) };
+  let compressed = unsafe { vector4::compress_values_4::<10>(values) };
   // SAFETY: Same z/Vector facility and fixed four-coefficient shape as above.
-  let decompressed = unsafe { s390x::decompress_values_4::<10>(compressed) };
+  let decompressed = unsafe { vector4::decompress_values_4::<10>(compressed) };
   // SAFETY: Same z/Vector facility and fixed four-coefficient shape as above.
-  let compressed_11 = unsafe { s390x::compress_values_4::<11>(values) };
+  let compressed_11 = unsafe { vector4::compress_values_4::<11>(values) };
   // SAFETY: Same z/Vector facility and fixed four-coefficient shape as above.
-  let decompressed_11 = unsafe { s390x::decompress_values_4::<11>(compressed_11) };
+  let decompressed_11 = unsafe { vector4::decompress_values_4::<11>(compressed_11) };
   // SAFETY: Same z/Vector facility and fixed four-coefficient shape as above.
-  let compressed_5 = unsafe { s390x::compress_values_4::<5>(values) };
+  let compressed_5 = unsafe { vector4::compress_values_4::<5>(values) };
   // SAFETY: Same z/Vector facility and fixed four-coefficient shape as above.
-  let decompressed_5 = unsafe { s390x::decompress_values_4::<5>(compressed_5) };
+  let decompressed_5 = unsafe { vector4::decompress_values_4::<5>(compressed_5) };
 
   let mut digest = 0u16;
   for value in compressed {

@@ -273,7 +273,7 @@ INSTRUCTION_ADDRESS = re.compile(r"^\s*([0-9a-fA-F]+):")
 BRANCH_TARGET_SYMBOL = re.compile(r"\s<(.+?)(?:\+0x([0-9a-fA-F]+))?>\s*$")
 BRANCH_TARGET_ADDRESS = re.compile(r"\b0x([0-9a-fA-F]+)\s*$")
 MLKEM_ARITHMETIC_SYMBOL_FRAGMENTS = (
-  "rscrypto::auth::mlkem::operations::s390x::",
+  "rscrypto::auth::mlkem::operations::vector4::",
   "rscrypto::auth::mlkem::operations::base_case",
   "rscrypto::auth::mlkem::operations::barrett",
   "rscrypto::auth::mlkem::operations::compress",

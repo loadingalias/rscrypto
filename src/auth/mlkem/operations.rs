@@ -5,8 +5,12 @@
   not(feature = "portable-only")
 ))]
 mod aarch64;
-#[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
-mod s390x;
+#[cfg(all(
+  any(target_arch = "s390x", all(target_arch = "powerpc64", target_endian = "little")),
+  not(miri),
+  not(feature = "portable-only")
+))]
+mod vector4;
 #[cfg(all(
   target_arch = "x86_64",
   target_feature = "sse2",
@@ -2031,12 +2035,6 @@ fn multiply_ntts_accumulate_cached<const K: usize>(
   }
 }
 
-#[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
-#[inline]
-fn use_s390x_vector_arithmetic() -> bool {
-  crate::platform::caps().has(crate::platform::caps::s390x::VECTOR)
-}
-
 #[cfg(all(
   target_arch = "x86_64",
   target_feature = "sse2",
@@ -3792,18 +3790,21 @@ fn ntt(poly: &mut Poly) {
   ntt_scalar(poly);
 }
 
-#[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
+#[cfg(all(
+  any(target_arch = "s390x", all(target_arch = "powerpc64", target_endian = "little")),
+  not(miri),
+  not(feature = "portable-only")
+))]
 fn ntt(poly: &mut Poly) {
-  if use_s390x_vector_arithmetic() {
-    // SAFETY: s390x z/Vector NTT dispatch because:
-    // 1. Runtime capability detection confirmed the z/Vector facility before entering the
+  if vector4::available() {
+    // SAFETY: IBM Z or POWER vector NTT dispatch because:
+    // 1. Runtime capability detection confirmed the vector facility before entering the
     //    target-feature function.
     // 2. `poly` is a fixed 256-coefficient polynomial matching the kernel contract.
     // 3. The kernel's memory access schedule depends only on public ML-KEM dimensions.
-    // 4. Secret-fed coefficient products use fixed-work shift/add multiplication rather than native
-    //    scalar or vector multiply.
+    // 4. The lane arithmetic stays in vector registers.
     unsafe {
-      return s390x::ntt_vector(poly);
+      return vector4::ntt_vector(poly);
     }
   }
 
@@ -3816,6 +3817,7 @@ fn ntt(poly: &mut Poly) {
   not(any(
     target_arch = "aarch64",
     target_arch = "s390x",
+    all(target_arch = "powerpc64", target_endian = "little"),
     all(target_arch = "x86_64", target_feature = "sse2")
   ))
 ))]
@@ -3909,20 +3911,23 @@ fn inverse_ntt_scaled(poly: &mut Poly, final_scale_mont: i16) {
   inverse_ntt_scalar_with_scale(poly, final_scale_mont);
 }
 
-#[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
+#[cfg(all(
+  any(target_arch = "s390x", all(target_arch = "powerpc64", target_endian = "little")),
+  not(miri),
+  not(feature = "portable-only")
+))]
 fn inverse_ntt_scaled(poly: &mut Poly, final_scale_mont: i16) {
-  if use_s390x_vector_arithmetic() {
-    // SAFETY: s390x z/Vector inverse-NTT dispatch because:
-    // 1. Runtime capability detection confirmed the z/Vector facility before entering the
+  if vector4::available() {
+    // SAFETY: IBM Z or POWER vector inverse-NTT dispatch because:
+    // 1. Runtime capability detection confirmed the vector facility before entering the
     //    target-feature function.
     // 2. `poly` is a fixed 256-coefficient polynomial matching the kernel contract.
     // 3. `final_scale_mont` is one of the public ML-KEM Montgomery scale constants selected by the
     //    caller.
     // 4. The kernel's memory access schedule depends only on public ML-KEM dimensions.
-    // 5. Secret-fed coefficient products use fixed-work shift/add multiplication rather than native
-    //    scalar or vector multiply.
+    // 5. The lane arithmetic stays in vector registers.
     unsafe {
-      return s390x::inverse_ntt_vector(poly, final_scale_mont);
+      return vector4::inverse_ntt_vector(poly, final_scale_mont);
     }
   }
 
@@ -3935,6 +3940,7 @@ fn inverse_ntt_scaled(poly: &mut Poly, final_scale_mont: i16) {
   not(any(
     target_arch = "aarch64",
     target_arch = "s390x",
+    all(target_arch = "powerpc64", target_endian = "little"),
     all(target_arch = "x86_64", target_feature = "sse2")
   ))
 ))]
@@ -4072,6 +4078,7 @@ fn multiply_ntts_add_assign_chunk(
   not(any(
     target_arch = "aarch64",
     target_arch = "s390x",
+    all(target_arch = "powerpc64", target_endian = "little"),
     all(target_arch = "x86_64", target_feature = "sse2")
   ))
 ))]
@@ -4085,7 +4092,11 @@ fn multiply_ntts_add_assign_chunk(
   multiply_ntts_add_assign_chunk_scalar(acc, a, b, coeff_offset);
 }
 
-#[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
+#[cfg(all(
+  any(target_arch = "s390x", all(target_arch = "powerpc64", target_endian = "little")),
+  not(miri),
+  not(feature = "portable-only")
+))]
 #[inline(always)]
 fn multiply_ntts_add_assign_chunk(
   acc: &mut Poly,
@@ -4093,17 +4104,17 @@ fn multiply_ntts_add_assign_chunk(
   b: &Poly,
   coeff_offset: usize,
 ) {
-  if use_s390x_vector_arithmetic() {
-    // SAFETY: s390x z/Vector chunk multiply-accumulate dispatch because:
-    // 1. Runtime capability detection confirmed the z/Vector facility before entering the
+  if vector4::available() {
+    // SAFETY: IBM Z or POWER vector chunk multiply-accumulate dispatch because:
+    // 1. Runtime capability detection confirmed the vector facility before entering the
     //    target-feature function.
     // 2. `a` is exactly one 16-coefficient SampleNTT chunk, and `coeff_offset` is emitted only at fixed
     //    chunk boundaries inside 256-coefficient polynomials.
     // 3. The borrow checker guarantees `acc` is not aliased by read-only `a` or `b`.
-    // 4. The kernel's memory access schedule depends only on public ML-KEM dimensions and uses
-    //    fixed-work shift/add multiplication rather than native scalar multiply.
+    // 4. The kernel's memory access schedule depends only on public ML-KEM dimensions, and its
+    //    lane arithmetic stays in vector registers.
     unsafe {
-      return s390x::multiply_ntts_add_assign_chunk_vector(acc, a, b, coeff_offset);
+      return vector4::multiply_ntts_add_assign_chunk_vector(acc, a, b, coeff_offset);
     }
   }
 
@@ -4218,6 +4229,7 @@ fn multiply_ntts_add_assign(acc: &mut Poly, a: &Poly, b: &Poly) {
   not(any(
     target_arch = "aarch64",
     target_arch = "s390x",
+    all(target_arch = "powerpc64", target_endian = "little"),
     all(target_arch = "x86_64", target_feature = "sse2")
   ))
 ))]
@@ -4225,18 +4237,22 @@ fn multiply_ntts_add_assign(acc: &mut Poly, a: &Poly, b: &Poly) {
   multiply_ntts_add_assign_scalar(acc, a, b);
 }
 
-#[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
+#[cfg(all(
+  any(target_arch = "s390x", all(target_arch = "powerpc64", target_endian = "little")),
+  not(miri),
+  not(feature = "portable-only")
+))]
 fn multiply_ntts_add_assign(acc: &mut Poly, a: &Poly, b: &Poly) {
-  if use_s390x_vector_arithmetic() {
-    // SAFETY: s390x z/Vector multiply-accumulate dispatch because:
-    // 1. Runtime capability detection confirmed the z/Vector facility before entering the
+  if vector4::available() {
+    // SAFETY: IBM Z or POWER vector multiply-accumulate dispatch because:
+    // 1. Runtime capability detection confirmed the vector facility before entering the
     //    target-feature function.
     // 2. `acc`, `a`, and `b` are fixed 256-coefficient arrays matching the kernel contract.
     // 3. The borrow checker guarantees `acc` is not aliased by read-only inputs.
-    // 4. The kernel's memory access schedule depends only on public ML-KEM dimensions and uses
-    //    fixed-work shift/add multiplication rather than native scalar multiply.
+    // 4. The kernel's memory access schedule depends only on public ML-KEM dimensions, and its
+    //    lane arithmetic stays in vector registers.
     unsafe {
-      return s390x::multiply_ntts_add_assign_vector(acc, a, b);
+      return vector4::multiply_ntts_add_assign_vector(acc, a, b);
     }
   }
 
@@ -4325,36 +4341,40 @@ fn multiply_ntts_accumulate<const K: usize>(acc: &mut Poly, a: &PolyVec<K>, b: &
     }
   }
 
-  #[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
+  #[cfg(all(
+    any(target_arch = "s390x", all(target_arch = "powerpc64", target_endian = "little")),
+    not(miri),
+    not(feature = "portable-only")
+  ))]
   {
-    if use_s390x_vector_arithmetic() {
+    if vector4::available() {
       if K == 3 {
-        // SAFETY: s390x z/Vector k=3 dot-product dispatch because:
-        // 1. Runtime capability detection confirmed the z/Vector facility before entering the
+        // SAFETY: IBM Z or POWER vector k=3 dot-product dispatch because:
+        // 1. Runtime capability detection confirmed the vector facility before entering the
         //    target-feature function.
         // 2. `K == 3` proves the fixed references below are in bounds for both polynomial vectors.
         // 3. `acc` and every input polynomial are fixed 256-coefficient arrays matching the kernel
         //    contract.
         // 4. The borrow checker guarantees `acc` is not aliased by `a` or `b`; inputs are read-only.
-        // 5. The kernel's memory access schedule depends only on public ML-KEM dimensions and uses
-        //    fixed-work shift/add multiplication rather than native scalar multiply.
+        // 5. The kernel's memory access schedule depends only on public ML-KEM dimensions, and its
+        //    lane arithmetic stays in vector registers.
         unsafe {
-          return s390x::multiply_ntts_accumulate_k3_vector(acc, [&a[0], &a[1], &a[2]], [&b[0], &b[1], &b[2]]);
+          return vector4::multiply_ntts_accumulate_k3_vector(acc, [&a[0], &a[1], &a[2]], [&b[0], &b[1], &b[2]]);
         }
       }
 
       if K == 4 {
-        // SAFETY: s390x z/Vector k=4 dot-product dispatch because:
-        // 1. Runtime capability detection confirmed the z/Vector facility before entering the
+        // SAFETY: IBM Z or POWER vector k=4 dot-product dispatch because:
+        // 1. Runtime capability detection confirmed the vector facility before entering the
         //    target-feature function.
         // 2. `K == 4` proves the fixed references below are in bounds for both polynomial vectors.
         // 3. `acc` and every input polynomial are fixed 256-coefficient arrays matching the kernel
         //    contract.
         // 4. The borrow checker guarantees `acc` is not aliased by `a` or `b`; inputs are read-only.
-        // 5. The kernel's memory access schedule depends only on public ML-KEM dimensions and uses
-        //    fixed-work shift/add multiplication rather than native scalar multiply.
+        // 5. The kernel's memory access schedule depends only on public ML-KEM dimensions, and its
+        //    lane arithmetic stays in vector registers.
         unsafe {
-          return s390x::multiply_ntts_accumulate_k4_vector(
+          return vector4::multiply_ntts_accumulate_k4_vector(
             acc,
             [&a[0], &a[1], &a[2], &a[3]],
             [&b[0], &b[1], &b[2], &b[3]],
@@ -5991,12 +6011,16 @@ fn base_case_multiply(a0: u16, a1: u16, b0: u16, b1: u16, gamma_mont: i16) -> (u
 
 #[cfg(not(all(target_arch = "aarch64", not(miri), not(feature = "portable-only"))))]
 fn poly_to_montgomery_product_domain(poly: &mut Poly) {
-  #[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
-  if use_s390x_vector_arithmetic() {
-    // SAFETY: runtime dispatch verified the s390x z/Vector facility, and `poly` is a full
+  #[cfg(all(
+    any(target_arch = "s390x", all(target_arch = "powerpc64", target_endian = "little")),
+    not(miri),
+    not(feature = "portable-only")
+  ))]
+  if vector4::available() {
+    // SAFETY: runtime dispatch verified the IBM Z or POWER vector facility, and `poly` is a full
     // fixed-size ML-KEM polynomial.
     unsafe {
-      s390x::to_montgomery_product_domain_vector(poly);
+      vector4::to_montgomery_product_domain_vector(poly);
     }
     return;
   }
@@ -6026,12 +6050,16 @@ fn poly_from_montgomery_product_domain(poly: &mut Poly) {
       }
     }}
     _ => {
-      #[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
-      if use_s390x_vector_arithmetic() {
-        // SAFETY: runtime dispatch verified the s390x z/Vector facility, and `poly` is a full
+      #[cfg(all(
+        any(target_arch = "s390x", all(target_arch = "powerpc64", target_endian = "little")),
+        not(miri),
+        not(feature = "portable-only")
+      ))]
+      if vector4::available() {
+        // SAFETY: runtime dispatch verified the IBM Z or POWER vector facility, and `poly` is a full
         // fixed-size ML-KEM polynomial.
         unsafe {
-          s390x::from_montgomery_product_domain_vector(poly);
+          vector4::from_montgomery_product_domain_vector(poly);
         }
         return;
       }
@@ -6093,11 +6121,11 @@ fn compress_values_4<const D: usize>(values: [u16; 4]) -> [u16; 4] {
 
   #[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
   {
-    if use_s390x_vector_arithmetic() {
+    if vector4::available() {
       // SAFETY: runtime capability detection confirmed z/Vector before entering the target-feature
       // helper. Inputs are four coefficients and the helper has no secret-dependent control flow.
       unsafe {
-        return s390x::compress_values_4::<D>(values);
+        return vector4::compress_values_4::<D>(values);
       }
     }
   }
@@ -6178,11 +6206,11 @@ fn decompress_value<const D: usize>(value: u16) -> u16 {
 fn decompress_values_4<const D: usize>(values: [u16; 4]) -> [u16; 4] {
   #[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
   {
-    if use_s390x_vector_arithmetic() {
+    if vector4::available() {
       // SAFETY: runtime capability detection confirmed z/Vector before entering the target-feature
       // helper. Inputs are four decoded coefficients and the helper uses fixed-work multiplication.
       unsafe {
-        return s390x::decompress_values_4::<D>(values);
+        return vector4::decompress_values_4::<D>(values);
       }
     }
   }

@@ -171,6 +171,7 @@ assert!(
       feature = "crc32",
       feature = "crc64",
       feature = "ml-dsa",
+      feature = "ml-kem",
       feature = "poly1305",
       feature = "xchacha20poly1305",
       feature = "xxh3"
