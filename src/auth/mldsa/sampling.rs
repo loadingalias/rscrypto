@@ -356,64 +356,108 @@ pub(super) fn matrix_triple(
   Err(MlDsaError::RejectionLimit)
 }
 
-pub(super) fn noise(seed: &[u8], nonce: u16, eta: u32, out: &mut Poly) -> Result<(), MlDsaError> {
+pub(super) fn noise(seed: &[u8; 64], nonce: u16, eta: u32, out: &mut Poly) -> Result<(), MlDsaError> {
   let mut bytes = ZeroizingBytes::<NOISE_BYTES>::zeroed();
   hash(&[seed, &nonce.to_le_bytes()], bytes.as_mut_array());
   noise_from_bytes(bytes.as_array(), eta, out)
 }
 
-fn noise_from_bytes(bytes: &[u8; NOISE_BYTES], eta: u32, out: &mut Poly) -> Result<(), MlDsaError> {
-  let limit = if eta == 2 { 15 } else { 9 };
-  let mut output_planes = ZeroizingBytes::<NOISE_STATE_BYTES>::zeroed();
-  for block in 0usize..16 {
-    let mut input_planes = ZeroizingBytes::<NOISE_INPUT_BYTES>::zeroed();
-    for lane in 0usize..64 {
-      let index = block.strict_mul(64).strict_add(lane);
-      let (nibble, accept) = if index < NOISE_CANDIDATES {
-        let byte = bytes[index / 2];
-        let nibble = if index & 1 == 0 { byte & 15 } else { byte >> 4 };
-        (nibble, less_than_bit(u32::from(nibble), limit))
-      } else {
-        (0, 0)
-      };
-      let acceptance = read_u64_word(input_planes.as_array(), 4) | (u64::from(accept) << lane);
-      write_u64_word(input_planes.as_mut_array(), 4, acceptance);
-      for bit in 0..4 {
-        let plane = read_u64_word(input_planes.as_array(), bit);
-        write_u64_word(
-          input_planes.as_mut_array(),
-          bit,
-          plane | (u64::from((nibble >> bit) & 1) << lane),
-        );
-      }
+/// [`noise`] for two nonces, with both SHAKE256 streams permuted together where supported.
+pub(super) fn noise_pair(
+  seed: &[u8; 64],
+  nonces: [u16; 2],
+  eta: u32,
+  [first, second]: [&mut Poly; 2],
+) -> Result<(), MlDsaError> {
+  let mut bytes_first = ZeroizingBytes::<NOISE_BYTES>::zeroed();
+  let mut bytes_second = ZeroizingBytes::<NOISE_BYTES>::zeroed();
+  secret::shake256_seeded64_pair(seed, nonces, [bytes_first.as_mut_array(), bytes_second.as_mut_array()]);
+  noise_from_bytes(bytes_first.as_array(), eta, first)?;
+  noise_from_bytes(bytes_second.as_array(), eta, second)
+}
+
+/// Bit `bit` of each nibble of `word`: nibble `i` gives bit `i` of the result.
+#[inline]
+fn nibble_plane(word: u64, bit: u32) -> u64 {
+  let mut plane = (word >> bit) & 0x1111_1111_1111_1111;
+  plane = (plane | (plane >> 3)) & 0x0303_0303_0303_0303;
+  plane = (plane | (plane >> 6)) & 0x000f_000f_000f_000f;
+  plane = (plane | (plane >> 12)) & 0x0000_00ff_0000_00ff;
+  (plane | (plane >> 24)) & 0xffff
+}
+
+/// The inverse of [`nibble_plane`] for bit zero: bit `i` of the low 16 bits of `plane` goes to bit `4 * i`.
+#[inline]
+fn spread_plane(plane: u64) -> u64 {
+  let mut spread = plane & 0xffff;
+  spread = (spread | (spread << 24)) & 0x0000_00ff_0000_00ff;
+  spread = (spread | (spread << 12)) & 0x000f_000f_000f_000f;
+  spread = (spread | (spread << 6)) & 0x0303_0303_0303_0303;
+  (spread | (spread << 3)) & 0x1111_1111_1111_1111
+}
+
+/// Write the four bit planes of the 64 candidates of `block`, and the plane of the accepted
+/// candidates among `valid`, into `input`. Candidate `i` is nibble `i` of the little-endian block.
+fn noise_input_planes(block: &[u8; 32], valid: u64, eta: u32, input: &mut [u8; NOISE_INPUT_BYTES]) {
+  let (words, _) = block.as_chunks::<8>();
+  for bit in 0..4 {
+    let mut plane = 0u64;
+    for (index, word) in (0u32..).zip(words) {
+      plane |= nibble_plane(u64::from_le_bytes(*word), bit) << index.strict_mul(16);
     }
+    write_u64_word(input, usize::try_from(bit).expect("plane index fits usize"), plane);
+  }
+  let [b0, b1, b2, b3] = core::array::from_fn(|bit| read_u64_word(input, bit));
+  // FIPS 204 CoeffFromHalfByte rejects nibble 15 for eta = 2, and nibbles 9 to 15 for eta = 4.
+  let rejected = if eta == 2 {
+    b0 & b1 & b2 & b3
+  } else {
+    b3 & (b0 | b1 | b2)
+  };
+  write_u64_word(input, 4, !rejected & valid);
+}
+
+fn noise_from_bytes(bytes: &[u8; NOISE_BYTES], eta: u32, out: &mut Poly) -> Result<(), MlDsaError> {
+  // Each 32-byte block holds 64 candidates. The last block is partial, and its zero padding
+  // decodes to admissible nibbles, so only its first candidates are valid.
+  const LAST_VALID: u64 = (1u64 << NOISE_CANDIDATES.strict_rem(64)).wrapping_sub(1);
+  let mut output_planes = ZeroizingBytes::<NOISE_STATE_BYTES>::zeroed();
+  let mut input_planes = ZeroizingBytes::<NOISE_INPUT_BYTES>::zeroed();
+  let (blocks, tail) = bytes.as_chunks::<32>();
+  let mut last = ZeroizingBytes::<32>::zeroed();
+  last.as_mut_array()[..tail.len()].copy_from_slice(tail);
+  let blocks = blocks.iter().map(|block| (block, u64::MAX));
+  for (block, valid) in blocks.chain(core::iter::once((last.as_array(), LAST_VALID))) {
+    noise_input_planes(block, valid, eta, input_planes.as_mut_array());
     for plane in 0usize..4 {
       append_noise_plane(output_planes.as_mut_array(), plane, input_planes.as_array());
     }
   }
 
-  for (index, output) in out.0.iter_mut().enumerate() {
-    let word = index / 64;
-    let bit = index & 63;
-    let mut n = 0u32;
+  // Sixteen coefficients at a time: output word `group / 4` of each plane holds their bits.
+  for (group, outputs) in out.0.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+    let shift = group.strict_rem(4).strict_mul(16);
+    let mut nibbles = 0u64;
     for plane in 0usize..4 {
-      let output_word = plane.strict_mul(4).strict_add(word);
-      n |= u32::try_from((read_u64_word(output_planes.as_array(), output_word) >> bit) & 1).expect("one bit fits u32")
-        << plane;
+      let output_word = plane.strict_mul(4).strict_add(group / 4);
+      nibbles |= spread_plane(read_u64_word(output_planes.as_array(), output_word) >> shift) << plane;
     }
-    // For eta=2, reduce the accepted range 0..15 modulo five. For every n
-    // below 16, floor(n / 5) == (13 * n) >> 6. The multiply-shift contains no
-    // comparison that LLVM could lower to a branch on this secret value.
-    // eta is a public parameter-set constant.
-    let value = if eta == 2 {
-      n.wrapping_sub(5u32.wrapping_mul(n.wrapping_mul(13) >> 6))
-    } else {
-      n
-    };
-    // `value` is in 0..=2*eta, so eta+q-value is in [q-eta, q+eta] within
-    // [0, 2q). The shared reduction keeps its correction behind the register
-    // barrier; wrapping arithmetic keeps overflow checks off this value.
-    *output = super::poly::reduce(eta.wrapping_add(Q).wrapping_sub(value));
+    for (index, output) in (0u32..).zip(outputs) {
+      let n = u32::try_from((nibbles >> index.strict_mul(4)) & 15).expect("a nibble fits u32");
+      // For eta=2, reduce the accepted range 0..15 modulo five. For every n
+      // below 16, floor(n / 5) == (13 * n) >> 6. The multiply-shift contains no
+      // comparison that LLVM could lower to a branch on this secret value.
+      // eta is a public parameter-set constant.
+      let value = if eta == 2 {
+        n.wrapping_sub(5u32.wrapping_mul(n.wrapping_mul(13) >> 6))
+      } else {
+        n
+      };
+      // `value` is in 0..=2*eta, so eta+q-value is in [q-eta, q+eta] within
+      // [0, 2q). The shared reduction keeps its correction behind the register
+      // barrier; wrapping arithmetic keeps overflow checks off this value.
+      *output = super::poly::reduce(eta.wrapping_add(Q).wrapping_sub(value));
+    }
   }
 
   let accepted = u32::from_le_bytes(

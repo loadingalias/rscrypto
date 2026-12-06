@@ -84,8 +84,8 @@ pub(crate) fn shake256_seeded_quad<const N: usize>(seed: &[u8; 32], nonces: [u8;
   scrub_dead_stack::<QUAD_STACK_SCRUB_WORDS>();
 }
 
-/// SHAKE256(`seed` || `nonce`) for two 16-bit nonces, the ML-DSA ExpandMask stream, permuted
-/// together where supported. The lane-parallel squeeze needs equal output lengths.
+/// SHAKE256(`seed` || `nonce`) for two 16-bit nonces, the ML-DSA ExpandMask and ExpandS streams,
+/// permuted together where supported. The lane-parallel squeeze needs equal output lengths.
 #[cfg(feature = "ml-dsa")]
 pub(crate) fn shake256_seeded64_pair(seed: &[u8; 64], nonces: [u16; 2], outputs: [&mut [u8]; 2]) {
   let permuter = PlatformPermuter::default();

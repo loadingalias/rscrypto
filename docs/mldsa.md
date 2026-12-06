@@ -349,8 +349,10 @@ All paths use the same canonical coefficients and generated roots.
   retain paired expansion, with scalar permutations when the shared SHAKE backend requires them.
   Other targets and `portable-only` expand one stream at a time. The existing SHAKE dispatch and
   paired/scalar fallbacks remain available. Prepared operations keep the same key-owner sizes.
-- On every target, signing derives its mask polynomials two SHAKE256 streams at a time.
-  For an odd L, the last polynomial uses one stream.
+- On every target, signing derives its mask polynomials, and key generation its secret noise
+  polynomials, two SHAKE256 streams at a time. For an odd L, the last polynomial uses one stream.
+- Key generation, expanded-key import, and signing with an unprepared key expand matrix rows in pairs,
+  with the grouping of verification above.
 - `portable-only` stops runtime capability selection.
   A build that enables SHA-3 instructions at compile time can still use them in shared SHAKE.
   Benchmark claims must therefore record the compiler target features as well as the Cargo features.

@@ -59,14 +59,19 @@ impl<const K: usize, const L: usize> Matrix<K, L> {
       }
       return Ok(());
     }
-    // Pair entries in row-major order, across row boundaries, so every stream shares a
-    // two-state permutation; K·L is even for every parameter set.
+    // Group entries in row-major order, across row boundaries, so every stream shares a
+    // four-state permutation where one exists, and a two-state one otherwise; K·L is even
+    // for every parameter set.
     const { assert!((K * L).is_multiple_of(2)) };
-    let (pairs, _) = self.0.as_flattened_mut().as_chunks_mut::<2>();
-    for (pair, [a, b]) in pairs.iter_mut().enumerate() {
-      let first = pair.strict_mul(2);
-      let second = first.strict_add(1);
-      sampling::matrix_pair(rho, [position::<L>(first), position::<L>(second)], a, b)?;
+    let entries = self.0.as_flattened_mut();
+    let quad_len = if quad_matrix() { entries.len() & !3 } else { 0 };
+    let (quads, pairs) = entries.split_at_mut(quad_len);
+    for (first, quad) in (0usize..).step_by(4).zip(quads.as_chunks_mut::<4>().0) {
+      let positions = core::array::from_fn(|offset| position::<L>(first.strict_add(offset)));
+      sampling::matrix_quad(rho, positions, quad.each_mut())?;
+    }
+    for (first, [a, b]) in (quad_len..).step_by(2).zip(pairs.as_chunks_mut::<2>().0) {
+      sampling::matrix_pair(rho, [position::<L>(first), position::<L>(first.strict_add(1))], a, b)?;
     }
     Ok(())
   }
@@ -293,10 +298,18 @@ pub(super) fn keygen<const K: usize, const L: usize>(
     let noise_bytes = p.eta_bits.strict_mul(32);
     let s2_start = 128usize.strict_add(L.strict_mul(noise_bytes));
     let t0_start = s2_start.strict_add(K.strict_mul(noise_bytes));
+    let noise_seed: &[u8; 64] = bytes[32..96].try_into().expect("64-byte noise seed");
     let blinding = NttBlinding::new(&bytes[96..]);
+    // Consecutive nonces share one two-state SHAKE256 schedule, as in signing.
     let mut s1 = vector::<L>();
+    let (pairs, last) = s1.as_chunks_mut::<2>();
+    for (first, [a, b]) in (0usize..).step_by(2).zip(pairs) {
+      sampling::noise_pair(noise_seed, [nonce(first), nonce(first.strict_add(1))], p.eta, [a, b])?;
+    }
+    if let [last] = last {
+      sampling::noise(noise_seed, nonce(L.strict_sub(1)), p.eta, last)?;
+    }
     for (i, poly) in s1.iter_mut().enumerate() {
-      sampling::noise(&bytes[32..96], nonce(i), p.eta, poly)?;
       let start = 128usize.strict_add(i.strict_mul(noise_bytes));
       encoding::pack(
         poly,
@@ -306,29 +319,41 @@ pub(super) fn keygen<const K: usize, const L: usize>(
       );
       blinding.ntt(poly);
     }
-    let mut row = Poly::zero();
-    let mut s2 = Poly::zero();
+    // Rows are taken in pairs, so both rows' entries of each column share the matrix streams
+    // that verification uses; K is even for every parameter set.
+    const { assert!(K.is_multiple_of(2)) };
+    let mut rows = [Poly::zero(), Poly::zero()];
+    let mut s2 = [Poly::zero(), Poly::zero()];
     let mut high = Poly::zero();
     let mut low = Poly::zero();
-    for i in 0..K {
-      sampling::noise(&bytes[32..96], nonce(L.strict_add(i)), p.eta, &mut s2)?;
-      let start = s2_start.strict_add(i.strict_mul(noise_bytes));
-      encoding::pack(
-        &s2,
-        p.eta_bits,
-        Some(p.eta),
-        &mut secret[start..start.strict_add(noise_bytes)],
-      );
-      matrix_row_ntt(rho, i, &s1, &mut row)?;
-      row.inverse_ntt();
-      row.add_assign(&s2);
-      for ((&coefficient, high), low) in row.0.iter().zip(&mut high.0).zip(&mut low.0) {
-        (*high, *low) = power2_round(coefficient);
+    for first in (0..K).step_by(2) {
+      let first_nonce = L.strict_add(first);
+      sampling::noise_pair(
+        noise_seed,
+        [nonce(first_nonce), nonce(first_nonce.strict_add(1))],
+        p.eta,
+        s2.each_mut(),
+      )?;
+      let [row_a, row_b] = &mut rows;
+      matrix_rows_ntt(rho, first, &s1, [row_a, row_b])?;
+      for (i, (row, s2)) in (first..).zip(rows.iter_mut().zip(&s2)) {
+        let start = s2_start.strict_add(i.strict_mul(noise_bytes));
+        encoding::pack(
+          s2,
+          p.eta_bits,
+          Some(p.eta),
+          &mut secret[start..start.strict_add(noise_bytes)],
+        );
+        row.inverse_ntt();
+        row.add_assign(s2);
+        for ((&coefficient, high), low) in row.0.iter().zip(&mut high.0).zip(&mut low.0) {
+          (*high, *low) = power2_round(coefficient);
+        }
+        let pk_start = 32usize.strict_add(i.strict_mul(320));
+        encoding::pack(&high, 10, None, &mut public[pk_start..pk_start.strict_add(320)]);
+        let sk_start = t0_start.strict_add(i.strict_mul(416));
+        encoding::pack(&low, 13, Some(4096), &mut secret[sk_start..sk_start.strict_add(416)]);
       }
-      let pk_start = 32usize.strict_add(i.strict_mul(320));
-      encoding::pack(&high, 10, None, &mut public[pk_start..pk_start.strict_add(320)]);
-      let sk_start = t0_start.strict_add(i.strict_mul(416));
-      encoding::pack(&low, 13, Some(4096), &mut secret[sk_start..sk_start.strict_add(416)]);
     }
     sampling::hash(&[public], &mut secret[64..128]);
     Ok(())
@@ -423,25 +448,30 @@ pub(super) fn validate_secret<const K: usize, const L: usize>(
     }
     public[..32].copy_from_slice(&secret[..32]);
     let mut difference = 0u32;
-    let mut row = Poly::zero();
+    // Rows are taken in pairs, as in key generation; K is even for every parameter set.
+    const { assert!(K.is_multiple_of(2)) };
+    let mut rows = [Poly::zero(), Poly::zero()];
     let mut low = Poly::zero();
     let mut high = Poly::zero();
-    let rows = s2_bytes.chunks_exact(size).zip(t0_bytes.as_chunks::<416>().0);
-    for (i, (s2_row, t0_row)) in rows.enumerate() {
+    let row_inputs = s2_bytes.chunks_exact(size).zip(t0_bytes.as_chunks::<416>().0);
+    for first in (0..K).step_by(2) {
+      let [row_a, row_b] = &mut rows;
       // Matrix expansion fails only by exhausting its FIPS 204 sampling bound.
-      matrix_row_ntt(&secret[..32], i, &s1, &mut row).map_err(|_| MlDsaKeyError::RejectionLimit)?;
-      row.inverse_ntt();
-      // The first pass accepted this polynomial; decoding it again keeps one s2 polynomial here.
-      difference |= u32::from(!encoding::decode_noise(s2_row, p, &mut s2));
-      row.add_assign(&s2);
-      encoding::unpack(t0_row, 13, 4096, &mut low);
-      for ((&x, &expected_low), high) in row.0.iter().zip(&low.0).zip(&mut high.0) {
-        let (h, l) = power2_round(x);
-        *high = h;
-        difference |= l ^ expected_low;
+      matrix_rows_ntt(&secret[..32], first, &s1, [row_a, row_b]).map_err(|_| MlDsaKeyError::RejectionLimit)?;
+      for ((i, row), (s2_row, t0_row)) in (first..).zip(&mut rows).zip(row_inputs.clone().skip(first)) {
+        row.inverse_ntt();
+        // The first pass accepted this polynomial; decoding it again keeps one s2 polynomial here.
+        difference |= u32::from(!encoding::decode_noise(s2_row, p, &mut s2));
+        row.add_assign(&s2);
+        encoding::unpack(t0_row, 13, 4096, &mut low);
+        for ((&x, &expected_low), high) in row.0.iter().zip(&low.0).zip(&mut high.0) {
+          let (h, l) = power2_round(x);
+          *high = h;
+          difference |= l ^ expected_low;
+        }
+        let start = 32usize.strict_add(i.strict_mul(320));
+        encoding::pack(&high, 10, None, &mut public[start..start.strict_add(320)]);
       }
-      let start = 32usize.strict_add(i.strict_mul(320));
-      encoding::pack(&high, 10, None, &mut public[start..start.strict_add(320)]);
     }
     let mut tr = [0u8; 64];
     sampling::hash(&[public], &mut tr);
@@ -530,12 +560,17 @@ pub(super) fn sign_with_state<const K: usize, const L: usize>(
       }
       let mut hash = crate::hashes::crypto::keccak::KeccakCore::<136>::default();
       hash.update(mu);
-      for (i, row) in w.iter_mut().enumerate() {
+      // An encoded key expands rows in pairs, as verification does; K is even for every parameter set.
+      const { assert!(K.is_multiple_of(2)) };
+      for (first, [row_a, row_b]) in (0usize..).step_by(2).zip(w.as_chunks_mut::<2>().0) {
         if let Some(matrix) = matrix {
-          matrix.row_ntt(i, &z, row);
+          matrix.row_ntt(first, &z, row_a);
+          matrix.row_ntt(first.strict_add(1), &z, row_b);
         } else {
-          matrix_row_ntt(&secret[..32], i, &z, row)?;
+          matrix_rows_ntt(&secret[..32], first, &z, [row_a, row_b])?;
         }
+      }
+      for row in &mut w {
         row.inverse_ntt();
         row.high_bits_into(p.gamma2, &mut high);
         encoding::pack(&high, p.w1_bits, None, &mut packed_high.as_mut_array()[..w1_len]);

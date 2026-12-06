@@ -520,7 +520,8 @@ outside this claim. Keyed and derive-key readers do not enter this path.
   and clears the local states before it squeezes. It also drops both readers locally.
 - The secret-noise sampler keeps its acceptance mask with the input bit planes,
   and its accepted count with the output bit planes.
-  It clears the input owner after each fixed block.
+  Each fixed block overwrites every word of the input owner, which is cleared after the last block.
+  A zeroizing owner holds the zero-padded last block.
   It clears the output owner on success and on exhaustion.
 - On macOS and Linux AArch64, the NEON signing challenge sampler builds the unpublished challenge as bytes
   `0`, `1` and `0xff` in a zeroizing owner, then widens it into the challenge polynomial.

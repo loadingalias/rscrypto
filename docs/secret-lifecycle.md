@@ -317,8 +317,8 @@ erasure of every compiler-created copy, register, or spill.
 - Private SHAKE256 finalization and squeezing use a local zeroizing reader.
   The reader is initialized before the absorbed state is copied into it.
   It is dropped before control returns to the sampler or the hashing caller.
-- The paired mask sampler copies its two locally built SHAKE256 states into zeroizing readers
-  and clears the local states.
+- The paired mask and noise samplers share one worker. It copies its two locally built SHAKE256
+  states into zeroizing readers and clears the local states.
   Both helpers run in the scrubbed out-of-line worker described under [ML-KEM](#ml-kem),
   and `just stack-frames` checks that worker.
 - Secret-noise acceptance masks and counts share the wiped bit-plane owners.
