@@ -294,18 +294,29 @@ impl ChaCha20Rng {
   #[inline]
   #[must_use]
   pub fn next_u32(&mut self) -> u32 {
-    let mut bytes = [0; 4];
-    self.fill_bytes(&mut bytes);
-    u32::from_le_bytes(bytes)
+    u32::from_le_bytes(self.next_bytes())
   }
 
   /// Return the next 8 bytes of the stream as a little-endian `u64`.
   #[inline]
   #[must_use]
   pub fn next_u64(&mut self) -> u64 {
-    let mut bytes = [0; 8];
+    u64::from_le_bytes(self.next_bytes())
+  }
+
+  /// Return the next `N` bytes of the stream. When the chunk holds them, this
+  /// reads and clears exactly `N` bytes without the loop of [`Self::fill_bytes`].
+  #[inline]
+  fn next_bytes<const N: usize>(&mut self) -> [u8; N] {
+    if let Some(unread) = self.chunk[self.position..OUTPUT_SIZE].first_chunk_mut::<N>() {
+      let bytes = *unread;
+      ct::zeroize_array(unread);
+      self.position = self.position.strict_add(N);
+      return bytes;
+    }
+    let mut bytes = [0; N];
     self.fill_bytes(&mut bytes);
-    u64::from_le_bytes(bytes)
+    bytes
   }
 
   #[inline(never)]

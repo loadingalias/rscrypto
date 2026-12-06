@@ -505,6 +505,20 @@ pub(crate) fn zeroize_no_fence(buf: &mut [u8]) {
   }
 }
 
+/// Volatile-zero a few bytes one by one, then emit a compiler fence.
+///
+/// For a short array at an unknown alignment, `N` fixed byte stores cost less
+/// than the alignment split of [`zeroize`].
+#[cfg(feature = "chacha20-rng")]
+#[inline(always)]
+pub(crate) fn zeroize_array<const N: usize>(buf: &mut [u8; N]) {
+  for byte in buf {
+    // SAFETY: `byte` is a valid, aligned, exclusively borrowed `u8`.
+    unsafe { core::ptr::write_volatile(byte, 0) };
+  }
+  core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+}
+
 /// Volatile-zero bytes that need not be initialized, then emit a compiler fence.
 ///
 /// Clears storage that a value has moved out of, or an output slot, without reading it.
