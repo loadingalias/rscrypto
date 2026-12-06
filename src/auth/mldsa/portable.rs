@@ -495,16 +495,13 @@ pub(super) fn sign<const K: usize, const L: usize>(
   signature: &mut [u8],
 ) -> Result<(), MlDsaError> {
   crate::traits::ct::with_data_independent_timing(|| {
-    let mut state = SigningState::<K, L>::zero();
-    if !state.decode(secret, p) {
-      return Err(MlDsaError::InvalidSecretKey);
-    }
     if MATRIX_ONCE {
-      let mut matrix = Matrix::<K, L>::zero();
+      // A constant initializer, so no frame returns the matrix by value.
+      let mut matrix = const { Matrix::<K, L>::zero() };
       matrix.expand_into(&secret[..32])?;
-      return sign_with_state(secret, mu, random, p, signature, &state, Some(&matrix));
+      return sign_decoded(secret, mu, random, p, signature, Some(&matrix));
     }
-    sign_with_state(secret, mu, random, p, signature, &state, None)
+    sign_decoded::<K, L>(secret, mu, random, p, signature, None)
   })
 }
 
@@ -512,6 +509,25 @@ pub(super) fn sign<const K: usize, const L: usize>(
 /// except on bare metal. There the `K·L` KiB matrix would not fit the measured stack bounds, so each
 /// attempt expands its rows again. Both paths produce the same signature.
 const MATRIX_ONCE: bool = cfg!(not(any(target_os = "none", target_os = "uefi")));
+
+/// Decode the secret polynomials, then sign.
+// Out of line, so the matrix of the caller and the decoded state occupy separate frames: the
+// ML-DSA-87 matrix alone is 56 KiB, and debug builds cap each frame at 64 KiB.
+#[inline(never)]
+fn sign_decoded<const K: usize, const L: usize>(
+  secret: &[u8],
+  mu: &[u8; 64],
+  random: &[u8; 32],
+  p: Parameters,
+  signature: &mut [u8],
+  matrix: Option<&Matrix<K, L>>,
+) -> Result<(), MlDsaError> {
+  let mut state = SigningState::<K, L>::zero();
+  if !state.decode(secret, p) {
+    return Err(MlDsaError::InvalidSecretKey);
+  }
+  sign_with_state(secret, mu, random, p, signature, &state, matrix)
+}
 
 // Kept out of line with both row products: when LLVM inlined this loop into
 // the generic prepared-key callers, prepared signing became measurably slower.
