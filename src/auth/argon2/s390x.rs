@@ -216,9 +216,11 @@ unsafe fn bla_mul(a: i64x2, b: i64x2) -> i64x2 {
 /// # Safety
 ///
 /// The current CPU must support the z13+ vector facility.
-#[target_feature(enable = "vector")]
+// Inlined into `compress_vector`, which enables the vector facility, so the state stays in
+// vector registers across both passes.
+#[inline(always)]
 unsafe fn p_round(state: &mut VectorState) {
-  // SAFETY: vector facility inherited.
+  // SAFETY: the caller guarantees the vector facility that `gb` requires.
   unsafe {
     gb(state);
 
