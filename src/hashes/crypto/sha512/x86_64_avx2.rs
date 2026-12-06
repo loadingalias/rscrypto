@@ -25,7 +25,7 @@
 #[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
 
-use super::{BLOCK_LEN, K, big_sigma0, big_sigma1, ch, maj};
+use super::{BLOCK_LEN, K, big_sigma0, big_sigma1, ch};
 
 // 256-bit SIMD sigma (dual-block schedule, 2 × u64 per 128-bit lane)
 

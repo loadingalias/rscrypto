@@ -200,10 +200,25 @@ impl Adler32 {
 
   /// Returns the kernel name that the selector would choose for `len`.
   ///
-  /// Every length runs the same kernel.
+  /// Inputs shorter than 16 bytes run the portable kernel inline; longer inputs run the selected
+  /// kernel.
   #[must_use]
-  pub fn kernel_name_for_len(_len: usize) -> &'static str {
-    kernel().name
+  pub fn kernel_name_for_len(len: usize) -> &'static str {
+    if len < portable::SHORT {
+      portable::KERNEL_NAME
+    } else {
+      kernel().name
+    }
+  }
+
+  /// The state after `data`. A short input, including an empty one, skips the kernel call.
+  #[inline]
+  fn add(&self, data: &[u8]) -> u32 {
+    if data.len() < portable::SHORT {
+      portable::update_short(self.state, data)
+    } else {
+      (self.dispatch)(self.state, data)
+    }
   }
 }
 
@@ -230,18 +245,22 @@ impl Checksum for Adler32 {
 
   #[inline]
   fn update(&mut self, data: &[u8]) {
-    // Empty data leaves both sums unchanged, so it skips the kernel call.
-    if !data.is_empty() {
-      self.state = (self.dispatch)(self.state, data);
-    }
+    self.state = self.add(data);
   }
 
   #[inline]
   fn update_vectored(&mut self, bufs: &[&[u8]]) {
     for &buf in bufs {
-      if !buf.is_empty() {
-        self.state = (self.dispatch)(self.state, buf);
-      }
+      self.state = self.add(buf);
+    }
+  }
+
+  #[inline]
+  fn checksum(data: &[u8]) -> u32 {
+    if data.len() < portable::SHORT {
+      portable::update_short(Self::INIT, data)
+    } else {
+      (kernel().update)(Self::INIT, data)
     }
   }
 
@@ -410,7 +429,11 @@ fn automatic_selection_runs_the_kernel_that_the_capabilities_call_for() {
     .iter()
     .find(|&&(needs, _)| host.has(needs))
     .map_or("portable/unroll16", |&(_, name)| name);
-  assert_eq!(Adler32::kernel_name_for_len(0), expected);
+  assert_eq!(Adler32::kernel_name_for_len(portable::SHORT), expected);
+  assert_eq!(
+    Adler32::kernel_name_for_len(portable::SHORT.strict_sub(1)),
+    "portable/unroll16"
+  );
 
   let data: alloc::vec::Vec<u8> = (0..70_000u32)
     .map(|i| (i.wrapping_mul(131) >> 3).to_le_bytes()[0])

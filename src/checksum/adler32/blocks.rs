@@ -85,10 +85,7 @@ pub(super) fn finish(adler: u32, tail: &[u8], steps: impl FnOnce(&[Step], &[Step
     a = a.strict_add(sum);
   }
   // At most 15 more bytes keep `a` below 2^17 and `b` below 2^23.
-  for &byte in bytes {
-    a = a.strict_add(u32::from(byte));
-    b = b.strict_add(a);
-  }
+  let (a, b) = portable::add_short((a, b), bytes);
   ((b % portable::MOD) << 16) | (a % portable::MOD)
 }
 

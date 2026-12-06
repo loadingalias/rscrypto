@@ -262,48 +262,72 @@ fn selected_compress() -> CompressFn {
 const ROUND_CONSTANTS: [u32; 4] = [0x5a82_7999, 0x6ed9_eba1, 0x8f1b_bcdc, 0xca62_c1d6];
 
 /// Compresses one block with the 16-word message schedule of FIPS 180-4 section 6.1.3.
+///
+/// The 80 rounds are written out, and each round renames the working variables instead of
+/// moving them, so every schedule index is a constant and the state stays in registers.
 fn compress_portable(state: &mut [u32; 5], block: &[u8; BLOCK_LEN]) {
-  let mut schedule = [0u32; 16];
-  for (word, bytes) in schedule.iter_mut().zip(block.as_chunks::<4>().0) {
+  let mut w = [0u32; 16];
+  for (word, bytes) in w.iter_mut().zip(block.as_chunks::<4>().0) {
     *word = u32::from_be_bytes(*bytes);
   }
 
   // The functions of FIPS 180-4 section 4.1.1. `d ^ (b & (c ^ d))` equals Ch, and
   // `(b & c) | (d & (b | c))` equals Maj, each with one operation fewer.
-  let mut working = *state;
-  rounds(&mut working, &mut schedule, 0, |b, c, d| d ^ (b & (c ^ d)));
-  rounds(&mut working, &mut schedule, 1, |b, c, d| b ^ c ^ d);
-  rounds(&mut working, &mut schedule, 2, |b, c, d| (b & c) | (d & (b | c)));
-  rounds(&mut working, &mut schedule, 3, |b, c, d| b ^ c ^ d);
+  let ch = |b: u32, c: u32, d: u32| d ^ (b & (c ^ d));
+  let parity = |b: u32, c: u32, d: u32| b ^ c ^ d;
+  let maj = |b: u32, c: u32, d: u32| (b & c) | (d & (b | c));
 
-  for (word, value) in state.iter_mut().zip(working) {
-    *word = word.wrapping_add(value);
+  let [mut a, mut b, mut c, mut d, mut e] = *state;
+  // Round `t`: word `t` of the schedule is at index `t mod 16`. After the round, the next
+  // round's (a, b, c, d, e) are this round's (e, a, b, c, d).
+  macro_rules! round {
+    ($a:ident, $b:ident, $c:ident, $d:ident, $e:ident, $t:expr, $f:ident, $k:expr) => {{
+      const T: usize = $t;
+      const S: usize = T % 16;
+      if T >= 16 {
+        const W13: usize = (S + 13) % 16;
+        const W8: usize = (S + 8) % 16;
+        const W2: usize = (S + 2) % 16;
+        w[S] = (w[W13] ^ w[W8] ^ w[W2] ^ w[S]).rotate_left(1);
+      }
+      $e = $e
+        .wrapping_add($a.rotate_left(5))
+        .wrapping_add($f($b, $c, $d))
+        .wrapping_add($k)
+        .wrapping_add(w[S]);
+      $b = $b.rotate_left(30);
+    }};
   }
-}
+  // Five rounds return the variables to their names.
+  macro_rules! five {
+    ($t:literal, $f:ident, $k:expr) => {
+      round!(a, b, c, d, e, $t, $f, $k);
+      round!(e, a, b, c, d, $t + 1, $f, $k);
+      round!(d, e, a, b, c, $t + 2, $f, $k);
+      round!(c, d, e, a, b, $t + 3, $f, $k);
+      round!(b, c, d, e, a, $t + 4, $f, $k);
+    };
+  }
+  let [k0, k1, k2, k3] = ROUND_CONSTANTS;
+  five!(0, ch, k0);
+  five!(5, ch, k0);
+  five!(10, ch, k0);
+  five!(15, ch, k0);
+  five!(20, parity, k1);
+  five!(25, parity, k1);
+  five!(30, parity, k1);
+  five!(35, parity, k1);
+  five!(40, maj, k2);
+  five!(45, maj, k2);
+  five!(50, maj, k2);
+  five!(55, maj, k2);
+  five!(60, parity, k3);
+  five!(65, parity, k3);
+  five!(70, parity, k3);
+  five!(75, parity, k3);
 
-/// Runs rounds `20 * group` through `20 * group + 19` with the logical function `f`.
-///
-/// `schedule` holds the last 16 message words, so word `t` is at index `t mod 16`.
-#[inline(always)]
-fn rounds(working: &mut [u32; 5], schedule: &mut [u32; 16], group: usize, f: impl Fn(u32, u32, u32) -> u32) {
-  let first = group.strict_mul(20);
-  for t in first..first.strict_add(20) {
-    let s = t & 15;
-    if t >= 16 {
-      schedule[s] = (schedule[s.strict_add(13) & 15]
-        ^ schedule[s.strict_add(8) & 15]
-        ^ schedule[s.strict_add(2) & 15]
-        ^ schedule[s])
-        .rotate_left(1);
-    }
-    let [a, b, c, d, e] = *working;
-    let temp = a
-      .rotate_left(5)
-      .wrapping_add(f(b, c, d))
-      .wrapping_add(e)
-      .wrapping_add(ROUND_CONSTANTS[group])
-      .wrapping_add(schedule[s]);
-    *working = [temp, a, b.rotate_left(30), c, d];
+  for (word, value) in state.iter_mut().zip([a, b, c, d, e]) {
+    *word = word.wrapping_add(value);
   }
 }
 

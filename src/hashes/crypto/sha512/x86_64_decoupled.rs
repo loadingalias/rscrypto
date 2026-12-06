@@ -71,13 +71,19 @@ macro_rules! sha512_decoupled_blocks {
         let mut g = state[6];
         let mut h = state[7];
 
+        // Maj(a, b, c) = b ^ ((a ^ b) & (b ^ c)). This round's `a ^ b` is the next round's
+        // `b ^ c`, so `bc` carries it and each round computes one XOR for Maj instead of two.
+        let mut bc = b ^ c;
+
         macro_rules! round {
           ($wk:expr) => {{
             let t1 = h
               .wrapping_add(big_sigma1(e))
               .wrapping_add(ch(e, f, g))
               .wrapping_add($wk);
-            let t2 = big_sigma0(a).wrapping_add(maj(a, b, c));
+            let ab = a ^ b;
+            let t2 = big_sigma0(a).wrapping_add(b ^ (ab & bc));
+            bc = ab;
             h = g;
             g = f;
             f = e;
@@ -137,6 +143,7 @@ macro_rules! sha512_decoupled_blocks {
         f = state[5];
         g = state[6];
         h = state[7];
+        bc = b ^ c;
 
         for &wk in &t2_buf {
           round!(wk);
@@ -188,6 +195,8 @@ macro_rules! sha512_decoupled_blocks {
         let mut f = state[5];
         let mut g = state[6];
         let mut h = state[7];
+        // Maj by the carried `b ^ c`, as in the dual-block rounds.
+        let mut bc = b ^ c;
 
         macro_rules! round1 {
           ($wk:expr) => {{
@@ -195,7 +204,9 @@ macro_rules! sha512_decoupled_blocks {
               .wrapping_add(big_sigma1(e))
               .wrapping_add(ch(e, f, g))
               .wrapping_add($wk);
-            let t2 = big_sigma0(a).wrapping_add(maj(a, b, c));
+            let ab = a ^ b;
+            let t2 = big_sigma0(a).wrapping_add(b ^ (ab & bc));
+            bc = ab;
             h = g;
             g = f;
             f = e;

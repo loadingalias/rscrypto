@@ -6,8 +6,8 @@ use core::{
 
 use super::{
   ACC_NB, DEFAULT_SECRET, DEFAULT_SECRET_SIZE, INITIAL_ACC, MID_SIZE_MAX, PRIME64_1, PRIME64_2, SECRET_CONSUME_RATE,
-  SECRET_LASTACC_START, SECRET_MERGEACCS_START, STRIPE_LEN, accumulate_512, custom_default_secret, dispatch,
-  kernels::StreamAccumulateFn, merge_accs,
+  SECRET_MERGEACCS_START, STRIPE_LEN, accumulate_512, custom_default_secret, dispatch, kernels::StreamAccumulateFn,
+  last_stripe_secret, merge_accs,
 };
 
 const INTERNAL_BUFFER_SIZE: usize = 256;
@@ -254,8 +254,10 @@ impl Xxh3Hasher {
       );
       acc = accumulate_512(
         acc,
-        &buffer[buffer.len().strict_sub(STRIPE_LEN)..],
-        &secret[DEFAULT_SECRET_SIZE - STRIPE_LEN - SECRET_LASTACC_START..DEFAULT_SECRET_SIZE - SECRET_LASTACC_START],
+        buffer
+          .last_chunk::<STRIPE_LEN>()
+          .expect("the buffer holds a whole stripe"),
+        last_stripe_secret(secret),
       );
     } else {
       debug_assert!(!buffer.is_empty());
@@ -269,11 +271,7 @@ impl Xxh3Hasher {
       let mut last_stripe = [0u8; STRIPE_LEN];
       last_stripe[..catchup].copy_from_slice(old_tail);
       last_stripe[catchup..].copy_from_slice(buffer);
-      acc = accumulate_512(
-        acc,
-        &last_stripe,
-        &secret[DEFAULT_SECRET_SIZE - STRIPE_LEN - SECRET_LASTACC_START..DEFAULT_SECRET_SIZE - SECRET_LASTACC_START],
-      );
+      acc = accumulate_512(acc, &last_stripe, last_stripe_secret(secret));
     }
 
     acc

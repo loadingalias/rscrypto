@@ -381,6 +381,17 @@ pub(crate) fn xxh3_64_64(input: &[u8], seed: u64, secret: &[u8]) -> u64 {
 
 #[inline(never)]
 fn xxh3_64_129to240(input: &[u8], seed: u64, secret: &[u8]) -> u64 {
+  xxh3_64_129to240_with(input, seed, secret)
+}
+
+/// [`xxh3_64_129to240`] with the default seed and secret, whose constants fold into the rounds.
+#[inline(never)]
+fn xxh3_64_129to240_default(input: &[u8]) -> u64 {
+  xxh3_64_129to240_with(input, 0, &DEFAULT_SECRET)
+}
+
+#[inline(always)]
+fn xxh3_64_129to240_with(input: &[u8], seed: u64, secret: &[u8]) -> u64 {
   const START_OFFSET: usize = 3;
   const LAST_OFFSET: usize = 17;
 
@@ -463,9 +474,11 @@ fn scramble_acc(mut acc: [u64; ACC_NB], secret: &[u8], secret_offset: usize) -> 
 }
 
 #[inline(always)]
-fn accumulate_512(mut acc: [u64; ACC_NB], stripe: &[u8], secret_stripe: &[u8]) -> [u64; ACC_NB] {
-  debug_assert_eq!(stripe.len(), STRIPE_LEN);
-  debug_assert_eq!(secret_stripe.len(), STRIPE_LEN);
+fn accumulate_512(
+  mut acc: [u64; ACC_NB],
+  stripe: &[u8; STRIPE_LEN],
+  secret_stripe: &[u8; STRIPE_LEN],
+) -> [u64; ACC_NB] {
   let (data_chunks, _) = stripe.as_chunks::<8>();
   let (secret_chunks, _) = secret_stripe.as_chunks::<8>();
 
@@ -488,31 +501,16 @@ fn accumulate_loop(
   mut acc: [u64; ACC_NB],
   input: &[u8],
   input_offset: usize,
-  secret: &[u8],
+  secret: &[u8; DEFAULT_SECRET_SIZE],
   secret_offset: usize,
   nb_stripes: usize,
 ) -> [u64; ACC_NB] {
-  let mut stripe_offset = input_offset;
-  let mut secret_stripe_offset = secret_offset;
-  let input_len = input.len();
-  let secret_len = secret.len();
-
-  let mut idx = 0usize;
-  while idx < nb_stripes {
-    let stripe_end = stripe_offset.strict_add(STRIPE_LEN);
-    let secret_stripe_end = secret_stripe_offset.strict_add(STRIPE_LEN);
-    debug_assert!(stripe_end <= input_len);
-    debug_assert!(secret_stripe_end <= secret_len);
-    acc = accumulate_512(
-      acc,
-      &input[stripe_offset..stripe_end],
-      &secret[secret_stripe_offset..secret_stripe_end],
-    );
-    stripe_offset = stripe_end;
-    secret_stripe_offset = secret_stripe_offset.strict_add(SECRET_CONSUME_RATE);
-    idx = idx.strict_add(1);
+  let (_, input) = input.split_at(input_offset);
+  let (stripes, _) = input.as_chunks::<STRIPE_LEN>();
+  for (index, stripe) in stripes[..nb_stripes].iter().enumerate() {
+    let offset = secret_offset.strict_add(index.strict_mul(SECRET_CONSUME_RATE));
+    acc = accumulate_512(acc, stripe, secret_stripe(secret, offset));
   }
-
   acc
 }
 
@@ -542,31 +540,52 @@ fn stream_accumulate_portable(
     all(target_arch = "aarch64", target_feature = "neon")
   ))
 ))]
-fn hash_long_internal_loop(input: &[u8], secret: &[u8]) -> [u64; ACC_NB] {
+fn hash_long_internal_loop(input: &[u8], secret: &[u8; DEFAULT_SECRET_SIZE]) -> [u64; ACC_NB] {
+  // Every secret has the default size, so a block has a fixed number of stripes, and each stripe
+  // of a whole block reads its secret at a constant offset with no bounds check.
+  const STRIPES_PER_BLOCK: usize = (DEFAULT_SECRET_SIZE - STRIPE_LEN) / SECRET_CONSUME_RATE;
+  const BLOCK_LEN: usize = STRIPE_LEN * STRIPES_PER_BLOCK;
   let mut acc = INITIAL_ACC;
 
-  let nb_stripes = secret.len().strict_sub(STRIPE_LEN) / SECRET_CONSUME_RATE;
-  let block_len = STRIPE_LEN.strict_mul(nb_stripes);
-  let remaining = input.len().strict_sub(1);
-  let nb_blocks = remaining.strict_div(block_len);
-
-  let mut idx = 0usize;
-  while idx < nb_blocks {
-    let block_offset = idx.strict_mul(block_len);
-    acc = accumulate_loop(acc, input, block_offset, secret, 0, nb_stripes);
-    acc = scramble_acc(acc, secret, secret.len().strict_sub(STRIPE_LEN));
-    idx = idx.strict_add(1);
+  // The last stripe always runs on its own below, so the blocks and stripes stop one byte short.
+  let (body, _) = input.split_at(input.len().strict_sub(1));
+  let (blocks, tail) = body.as_chunks::<BLOCK_LEN>();
+  for block in blocks {
+    for (index, stripe) in block.as_chunks::<STRIPE_LEN>().0.iter().enumerate() {
+      acc = accumulate_512(
+        acc,
+        stripe,
+        secret_stripe(secret, index.strict_mul(SECRET_CONSUME_RATE)),
+      );
+    }
+    acc = scramble_acc(acc, secret, DEFAULT_SECRET_SIZE.strict_sub(STRIPE_LEN));
+  }
+  for (index, stripe) in tail.as_chunks::<STRIPE_LEN>().0.iter().enumerate() {
+    acc = accumulate_512(
+      acc,
+      stripe,
+      secret_stripe(secret, index.strict_mul(SECRET_CONSUME_RATE)),
+    );
   }
 
-  let block_offset = nb_blocks.strict_mul(block_len);
-  let nb_stripes = remaining.strict_sub(block_offset) / STRIPE_LEN;
-  acc = accumulate_loop(acc, input, block_offset, secret, 0, nb_stripes);
+  let last = input
+    .last_chunk::<STRIPE_LEN>()
+    .expect("long XXH3 inputs exceed one stripe");
+  accumulate_512(acc, last, last_stripe_secret(secret))
+}
 
-  let input_start = input.len().strict_sub(STRIPE_LEN);
-  let secret_end = secret.len().strict_sub(SECRET_LASTACC_START);
-  let secret_start = secret_end.strict_sub(STRIPE_LEN);
+/// The 64 secret bytes at `offset`.
+#[inline(always)]
+fn secret_stripe(secret: &[u8; DEFAULT_SECRET_SIZE], offset: usize) -> &[u8; STRIPE_LEN] {
+  secret[offset..]
+    .first_chunk::<STRIPE_LEN>()
+    .expect("stripe offsets leave a whole stripe of the secret")
+}
 
-  accumulate_512(acc, &input[input_start..], &secret[secret_start..secret_end])
+/// The secret bytes of the last stripe of a long input.
+#[inline(always)]
+fn last_stripe_secret(secret: &[u8; DEFAULT_SECRET_SIZE]) -> &[u8; STRIPE_LEN] {
+  secret_stripe(secret, DEFAULT_SECRET_SIZE - STRIPE_LEN - SECRET_LASTACC_START)
 }
 
 #[inline(never)]
@@ -577,7 +596,7 @@ fn hash_long_internal_loop(input: &[u8], secret: &[u8]) -> [u64; ACC_NB] {
     all(target_arch = "aarch64", target_feature = "neon")
   ))
 ))]
-fn xxh3_64_long_impl(input: &[u8], secret: &[u8]) -> u64 {
+fn xxh3_64_long_impl(input: &[u8], secret: &[u8; DEFAULT_SECRET_SIZE]) -> u64 {
   let acc = hash_long_internal_loop(input, secret);
   merge_accs(
     &acc,
@@ -931,7 +950,7 @@ fn xxh3_128_129to240(input: &[u8], seed: u64, secret: &[u8]) -> u128 {
     all(target_arch = "aarch64", target_feature = "neon")
   ))
 ))]
-fn xxh3_128_long_impl(input: &[u8], secret: &[u8]) -> u128 {
+fn xxh3_128_long_impl(input: &[u8], secret: &[u8; DEFAULT_SECRET_SIZE]) -> u128 {
   let acc = hash_long_internal_loop(input, secret);
 
   let lo = merge_accs(

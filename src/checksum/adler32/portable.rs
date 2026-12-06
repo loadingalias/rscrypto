@@ -29,10 +29,47 @@ pub(in crate::checksum) fn update(adler: u32, data: &[u8]) -> u32 {
     for step in steps {
       sums = add(sums, step);
     }
-    let (a, b) = add(sums, tail);
+    let (a, b) = add_short(sums, tail);
     sums = (a % MOD, b % MOD);
   }
   (sums.1 << 16) | sums.0
+}
+
+/// Inputs shorter than this skip the kernel call: [`update_short`] adds them inline.
+pub(super) const SHORT: usize = STEP;
+
+/// [`update`] for an input shorter than [`SHORT`], without the loop over runs.
+#[inline(always)]
+pub(super) fn update_short(adler: u32, data: &[u8]) -> u32 {
+  let (a, b) = add_short((adler & 0xffff, adler >> 16), data);
+  ((b % MOD) << 16) | (a % MOD)
+}
+
+/// Add fewer than [`STEP`] bytes to the sums `(a, b)`, four at a time.
+///
+/// Four bytes `x0..x3` add `x0 + x1 + x2 + x3` to `a`, and `4·a + 4·x0 + 3·x1 + 2·x2 + x3` to `b`,
+/// so `b` waits on `a` once per four bytes instead of once per byte. Each partial sum equals the
+/// sum after a whole number of bytes, so the bound of the caller's run, such as `NMAX_FITS`,
+/// also bounds every addition here.
+#[inline(always)]
+pub(super) fn add_short((mut a, mut b): (u32, u32), bytes: &[u8]) -> (u32, u32) {
+  debug_assert!(bytes.len() < STEP);
+  let (quads, rest) = bytes.as_chunks::<4>();
+  for quad in quads {
+    let [x0, x1, x2, x3] = quad.map(u32::from);
+    let weighted = x0
+      .strict_mul(4)
+      .strict_add(x1.strict_mul(3))
+      .strict_add(x2.strict_mul(2))
+      .strict_add(x3);
+    b = b.strict_add(a.strict_mul(4)).strict_add(weighted);
+    a = a.strict_add(x0.strict_add(x1).strict_add(x2).strict_add(x3));
+  }
+  for &byte in rest {
+    a = a.strict_add(u32::from(byte));
+    b = b.strict_add(a);
+  }
+  (a, b)
 }
 
 /// Add `bytes` to the sums `(a, b)`. The bytes since their last reduction total at most `NMAX`.
