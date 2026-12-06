@@ -27,6 +27,16 @@ pub const SUPPORTED_ALGORITHMS: rustls::crypto::WebPkiSupportedAlgorithms = impl
 ))]
 pub const ALL_ALGORITHMS: &[&dyn rustls::pki_types::SignatureVerificationAlgorithm] = implementation::ALL;
 
+/// ML-DSA-87 alone, for certificate paths and CertificateVerify, as the CNSA 2.0 TLS profile requires.
+#[cfg(all(
+  feature = "os-entropy",
+  feature = "hkdf",
+  feature = "aes-gcm",
+  feature = "ml-kem",
+  feature = "ml-dsa"
+))]
+pub(crate) const CNSA2_ALGORITHMS: rustls::crypto::WebPkiSupportedAlgorithms = implementation::CNSA2;
+
 /// Provisional `SignatureScheme` for `mldsa65_ed25519_sha512`
 /// (draft-ietf-tls-composite-mldsa-00, `id-MLDSA65-Ed25519-SHA512`).
 ///
@@ -1279,6 +1289,23 @@ mod implementation {
     match WebPkiSupportedAlgorithms::new(ALL, MAPPING) {
       Ok(algorithms) => algorithms,
       Err(_) => panic!("enabled signature mappings are nonempty"),
+    }
+  };
+
+  #[cfg(all(
+    feature = "os-entropy",
+    feature = "hkdf",
+    feature = "aes-gcm",
+    feature = "ml-kem",
+    feature = "ml-dsa"
+  ))]
+  pub(super) const CNSA2: WebPkiSupportedAlgorithms = {
+    const ALL: &[&dyn SignatureVerificationAlgorithm] = &[&ML_DSA_87];
+    const MAPPING: &[(SignatureScheme, &[&dyn SignatureVerificationAlgorithm])] =
+      &[(SignatureScheme::ML_DSA_87, &[&ML_DSA_87])];
+    match WebPkiSupportedAlgorithms::new(ALL, MAPPING) {
+      Ok(algorithms) => algorithms,
+      Err(_) => panic!("the ML-DSA-87 mapping is nonempty"),
     }
   };
 

@@ -129,10 +129,13 @@ For caller-supplied randomness, construct `hpke::X25519HkdfSha256Aes128Gcm::new(
 | `default_provider()` | An owned provider for a rustls config builder |
 | `DEFAULT_PROVIDER` | An API that borrows a provider, such as `WebPkiServerVerifier::builder` |
 | `post_quantum_required_provider()` | Connections that must use X25519MLKEM768 |
+| `cnsa2_provider()` | The [CNSA 2.0 TLS 1.3 profile](https://datatracker.ietf.org/doc/draft-becker-cnsa2-tls-profile/07/): ML-KEM-1024, ML-DSA-87, and AES-256-GCM only |
 | `ClientProvider::new(random)` | A TLS 1.3 client over your own `SecureRandom`, with no OS entropy |
 
-The first three use OS entropy and need the `os-entropy` feature. No constructor installs a global
-provider.
+The first four use OS entropy and need the `os-entropy` feature. `cnsa2_provider()` also needs
+`ml-kem` and `ml-dsa`. It loads only ML-DSA-87 keys and fails closed on any peer outside the
+profile. You still install ML-DSA-87 trust anchors and certificates that follow the CNSA certificate
+profile, check revocation, and leave early data disabled. No constructor installs a global provider.
 
 ## Features
 

@@ -75,6 +75,44 @@ mod mldsa;
 #[cfg(feature = "os-entropy")]
 pub static KEY_PROVIDER: &dyn KeyProvider = &Provider::new(crate::random::SECURE_RANDOM);
 
+/// [`KEY_PROVIDER`] restricted to ML-DSA-87 keys, which alone sign CertificateVerify in the
+/// CNSA 2.0 TLS profile. Any other valid key is rejected as unsupported.
+#[cfg(all(
+  feature = "os-entropy",
+  feature = "hkdf",
+  feature = "aes-gcm",
+  feature = "ml-kem",
+  feature = "ml-dsa"
+))]
+pub(crate) static CNSA2_KEY_PROVIDER: &dyn KeyProvider = &MlDsa87Keys;
+
+#[cfg(all(
+  feature = "os-entropy",
+  feature = "hkdf",
+  feature = "aes-gcm",
+  feature = "ml-kem",
+  feature = "ml-dsa"
+))]
+#[derive(Debug)]
+struct MlDsa87Keys;
+
+#[cfg(all(
+  feature = "os-entropy",
+  feature = "hkdf",
+  feature = "aes-gcm",
+  feature = "ml-kem",
+  feature = "ml-dsa"
+))]
+impl KeyProvider for MlDsa87Keys {
+  fn load_private_key(&self, key_der: PrivateKeyDer<'static>) -> Result<Box<dyn SigningKey>, Error> {
+    let key = KEY_PROVIDER.load_private_key(key_der)?;
+    key
+      .choose_scheme(&[rustls::crypto::SignatureScheme::ML_DSA_87])
+      .map(|_| key)
+      .ok_or_else(key_rejected)
+  }
+}
+
 /// Private-key loader with a caller-selected entropy source.
 ///
 /// Loaded keys retain that source for signing. Ed25519 does not request entropy.

@@ -144,6 +144,55 @@ pub fn post_quantum_required_provider() -> rustls::crypto::CryptoProvider {
   provider
 }
 
+/// TLS 1.3 cryptography restricted to the CNSA 2.0 profile for TLS 1.3
+/// (draft-becker-cnsa2-tls-profile-07).
+///
+/// The provider offers and accepts only `TLS_AES_256_GCM_SHA384`, ML-KEM-1024 key establishment,
+/// including for resumption, and ML-DSA-87 signatures, in CertificateVerify and in certificate
+/// paths. It loads only ML-DSA-87 signing keys, and its session tickets use AES-256-GCM. A peer
+/// without these algorithms fails the handshake, and any other key fails to load.
+///
+/// The caller completes the profile: install ML-DSA-87 trust anchors and certificates that follow
+/// the CNSA certificate profile, check revocation status, and leave early data disabled, as rustls
+/// does by default.
+#[cfg(all(
+  feature = "os-entropy",
+  feature = "hkdf",
+  feature = "aes-gcm",
+  feature = "ml-kem",
+  feature = "ml-dsa"
+))]
+#[must_use]
+pub fn cnsa2_provider() -> rustls::crypto::CryptoProvider {
+  rustls::crypto::CryptoProvider {
+    tls12_cipher_suites: alloc::borrow::Cow::Borrowed(&[]),
+    tls13_cipher_suites: alloc::borrow::Cow::Borrowed(CNSA2_CIPHER_SUITES),
+    kx_groups: alloc::borrow::Cow::Borrowed(CNSA2_KX_GROUPS),
+    signature_verification_algorithms: verify::CNSA2_ALGORITHMS,
+    secure_random: random::SECURE_RANDOM,
+    key_provider: sign::CNSA2_KEY_PROVIDER,
+    ticketer_factory: &TicketerFactory,
+  }
+}
+
+#[cfg(all(
+  feature = "os-entropy",
+  feature = "hkdf",
+  feature = "aes-gcm",
+  feature = "ml-kem",
+  feature = "ml-dsa"
+))]
+static CNSA2_CIPHER_SUITES: &[&rustls::Tls13CipherSuite] = &[cipher_suite::TLS13_AES_256_GCM_SHA384];
+
+#[cfg(all(
+  feature = "os-entropy",
+  feature = "hkdf",
+  feature = "aes-gcm",
+  feature = "ml-kem",
+  feature = "ml-dsa"
+))]
+static CNSA2_KX_GROUPS: &[&dyn rustls::crypto::kx::SupportedKxGroup] = &[kx_group::MLKEM1024];
+
 #[cfg(all(
   feature = "os-entropy",
   any(

@@ -203,6 +203,85 @@ fn mldsa87_profiles() {
   profile_matrix(Credential::MlDsa87);
 }
 
+/// The CNSA 2.0 preset completes full and resumed mutually authenticated handshakes with AWS-LC
+/// in both roles, on the profile's suite and group alone.
+#[cfg(all(feature = "os-entropy", feature = "aes-gcm", feature = "ml-kem", feature = "ml-dsa"))]
+#[test]
+fn cnsa2_interoperates_with_aws_lc_in_both_roles() {
+  let peer = || {
+    let mut provider = rustls_aws_lc_rs::DEFAULT_TLS13_PROVIDER;
+    provider.kx_groups = alloc::vec![rustls_aws_lc_rs::kx_group::MLKEM1024].into();
+    provider
+  };
+  for ours_client in [true, false] {
+    let (client, server) = if ours_client {
+      (crate::cnsa2_provider(), peer())
+    } else {
+      (peer(), crate::cnsa2_provider())
+    };
+    let (client, server) = tls::configs(client, server, Credential::MlDsa87, true);
+    let (client, server) = (Arc::new(client), Arc::new(server));
+    for expected in [HandshakeKind::Full, HandshakeKind::Resumed] {
+      let (mut client, mut server) = tls::connections_from_configs(client.clone(), server.clone());
+      tls::drive(&mut client, &mut server).expect("CNSA 2.0 handshake");
+      for connection in [&*client, &*server] {
+        assert_eq!(connection.handshake_kind(), Some(expected));
+        assert_eq!(
+          connection.negotiated_cipher_suite().expect("suite").suite(),
+          CipherSuite::TLS13_AES_256_GCM_SHA384
+        );
+        assert_eq!(
+          connection.negotiated_key_exchange_group().expect("group").name(),
+          NamedGroup::MLKEM1024
+        );
+      }
+      exercise(&mut client, &mut server);
+    }
+  }
+}
+
+/// The CNSA 2.0 preset fails closed on a peer without ML-KEM-1024, on a peer certificate other
+/// than ML-DSA-87, and on any signing key other than ML-DSA-87.
+#[cfg(all(feature = "os-entropy", feature = "aes-gcm", feature = "ml-kem", feature = "ml-dsa"))]
+#[test]
+fn cnsa2_refuses_peers_and_keys_outside_the_profile() {
+  use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+
+  for (client, server) in [
+    (crate::cnsa2_provider(), crate::default_provider()),
+    (crate::default_provider(), crate::cnsa2_provider()),
+  ] {
+    let (client, server) = tls::configs(client, server, Credential::MlDsa87, false);
+    let (mut client, mut server) = tls::connections_from_configs(Arc::new(client), Arc::new(server));
+    assert!(matches!(
+      tls::drive(&mut client, &mut server),
+      Err(Error::PeerIncompatible(_))
+    ));
+  }
+
+  // The server meets the suite and group but holds an ML-DSA-65 certificate.
+  let mut server = crate::default_provider();
+  server.kx_groups = alloc::vec![crate::kx_group::MLKEM1024].into();
+  let (client, server) = tls::configs(crate::cnsa2_provider(), server, Credential::MlDsa65, false);
+  let (mut client, mut server) = tls::connections_from_configs(Arc::new(client), Arc::new(server));
+  assert!(tls::drive(&mut client, &mut server).is_err());
+  assert!(client.connection.is_handshaking());
+
+  let pkcs8 = |credential| PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(tls::credentials(credential).2.to_vec()));
+  let keys = crate::cnsa2_provider().key_provider;
+  for credential in [
+    Credential::MlDsa44,
+    Credential::MlDsa65,
+    #[cfg(feature = "ecdsa-p384")]
+    Credential::P384,
+  ] {
+    assert!(keys.load_private_key(pkcs8(credential)).is_err(), "{credential:?}");
+  }
+  keys
+    .load_private_key(pkcs8(Credential::MlDsa87))
+    .expect("the CNSA 2.0 key provider loads ML-DSA-87 keys");
+}
+
 #[test]
 fn early_data_requires_explicit_enablement_and_obeys_server_rejection() {
   let credential = [
