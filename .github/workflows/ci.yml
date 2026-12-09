@@ -1,7 +1,9 @@
 name: CI
 
 on:
+  # Branches only: a release pushes its commit and two tags, and tag runs repeat the main run.
   push:
+    branches: ['**']
   pull_request:
   workflow_dispatch:
     inputs:

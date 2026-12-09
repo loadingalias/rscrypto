@@ -17,6 +17,9 @@ images:
     arch: x64
     ami: ami-0d3c420a51af81e71
 # Release and every profile used by its called CI/CT workflows require spot: false.
+# On-Demand launches take `family` in list order. Build and test rows put C8a first: it costs
+# 5% more than C7a, and AWS rates it up to 30% faster. Fuzz rows run for a fixed time, so the
+# cheapest type comes first; they also keep native Zen 4 and Graviton3 dispatch in the evidence.
 runners:
   plan:
     family: [c7a.large, c7i.large, c8a.large, c8i.large]
@@ -27,26 +30,26 @@ runners:
   # On-Demand: a spot reclaim (BidEvictedEvent 14:25:39Z) failed this job of
   # Fuzz 39967503881 during its RSA proofs.
   miri:
-    family: [c7a.large, c8a.large]
+    family: [c8a.large, c7a.large]
     cpu: 2
     image: rscrypto-ci-linux-x64
     spot: false
     volume: 150gb:gp3
   package:
-    family: [c7a.xlarge, c7i.xlarge, c8a.xlarge, c8i.xlarge]
+    family: [c8a.xlarge, c7a.xlarge, c8i.xlarge, c7i.xlarge]
     cpu: 4
     image: rscrypto-ci-linux-x64
     spot: false
     volume: 100gb:gp3
   compatibility:
-    family: [c7a.2xlarge, c7i.2xlarge, c8a.2xlarge, c8i.2xlarge]
+    family: [c8a.2xlarge, c7a.2xlarge, c8i.2xlarge, c7i.2xlarge]
     cpu: 8
     image: rscrypto-ci-linux-x64
     spot: false
     volume: 150gb:gp3
   # The stack budget gate links ten fat-LTO review binaries in sequence; more cores add little.
   stack:
-    family: [c7a.2xlarge, c7i.2xlarge, c8a.2xlarge, c8i.2xlarge]
+    family: [c8a.2xlarge, c7a.2xlarge, c8i.2xlarge, c7i.2xlarge]
     cpu: 8
     image: rscrypto-ci-linux-x64
     spot: false
@@ -54,13 +57,13 @@ runners:
   # On-Demand: the RISC-V, POWER and IBM Z rows wait on these ~20-minute builds, and
   # spot reclaims (BidEvictedEvent) cancelled them twice in CI 38298834264.
   ci-cross-build:
-    family: [c7a.4xlarge, c7i.4xlarge, c8a.4xlarge, c8i.4xlarge]
+    family: [c8a.4xlarge, c7a.4xlarge, c8i.4xlarge, c7i.4xlarge]
     cpu: 16
     image: rscrypto-ci-linux-x64
     spot: false
     volume: 150gb:gp3
   ct-cross-build:
-    family: [c7a.2xlarge, c7i.2xlarge, c8a.2xlarge, c8i.2xlarge]
+    family: [c8a.2xlarge, c7a.2xlarge, c8i.2xlarge, c7i.2xlarge]
     cpu: 8
     image: rscrypto-ci-linux-x64
     spot: false
@@ -77,7 +80,7 @@ runners:
   # On-Demand: a spot reclaim (BidEvictedEvent 22:49:45Z) cancelled this native row of
   # CI 38315203643 after its test suites had passed.
   x86_64-linux:
-    family: [c7a.4xlarge, c7i.4xlarge, c8a.4xlarge, c8i.4xlarge]
+    family: [c8a.4xlarge, c7a.4xlarge, c8i.4xlarge, c7i.4xlarge]
     cpu: 16
     image: rscrypto-ci-linux-x64
     spot: false
@@ -96,7 +99,7 @@ runners:
   # On-Demand: a spot reclaim (BidEvictedEvent 19:51:07Z) failed this row of
   # CI 38453428973 during its tests.
   x86_64-win:
-    family: [c7a.2xlarge, c8a.2xlarge]
+    family: [c8a.2xlarge, c7a.2xlarge]
     cpu: 8
     image: rscrypto-ci-windows-x64
     spot: false
