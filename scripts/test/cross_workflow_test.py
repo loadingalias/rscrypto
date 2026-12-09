@@ -334,10 +334,10 @@ class CrossWorkflow(unittest.TestCase):
         self.assertEqual(preparation['with']['path'], 'target/bench/preparation/')
         self.assertEqual(preparation['with']['retention-days'], upload['with']['retention-days'])
 
-    def test_largest_bench_run_fits_aws_quotas_with_one_label_per_job(self):
-        # Standard-family vCPU quotas of the RunsOn AWS account in us-east-1, read 2026-10-16 from
-        # Service Quotas L-34B43A08 (Spot) and L-1216C47A (On-Demand). Update them when AWS changes them.
-        quotas = {'spot': 256, 'on-demand': 366}
+    def test_largest_bench_run_fits_its_vcpu_budget_with_one_label_per_job(self):
+        # The two RunsOn stacks share the Ohio account. Reserve 15 x 16 Spot vCPUs for preparation
+        # and 25 x 8 On-Demand vCPUs for measurement. Other workflows use the remaining capacity.
+        budget = {'spot': 240, 'on-demand': 200}
         runners = read_yaml('.github/runs-on.yml')['runners']
         jobs = read_yaml('.github/workflows/bench.yml')['jobs']
         benches = bench_ci.load_catalog()['benches']
@@ -354,12 +354,12 @@ class CrossWorkflow(unittest.TestCase):
                 self.assertTrue(hosted)
                 # RunsOn starts a host for every queued job, and a shared label lets one job take another's host.
                 self.assertEqual(len(hosted), len(set(hosted)))
-                demand = dict.fromkeys(quotas, 0)
+                demand = dict.fromkeys(budget, 0)
                 for label in hosted:
                     runner = runners[re.fullmatch(r'runs-on=[^/]+/runner=([^/]+)/env=production', label)[1]]
                     demand['on-demand' if runner['spot'] == 'false' else 'spot'] += int(runner['cpu'])
                 for pool, vcpus in demand.items():
-                    self.assertLessEqual(vcpus, quotas[pool], pool)
+                    self.assertLessEqual(vcpus, budget[pool], pool)
 
     def test_every_release_aws_runner_is_explicitly_on_demand(self):
         runners = yaml.safe_load((ROOT / '.github/runs-on.yml').read_text())['runners']

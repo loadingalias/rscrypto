@@ -1206,7 +1206,9 @@ They do not install Rust, build code, or call Cargo Rail.
   `Prepare PLATFORM / FAMILY` and `Measure RUNNER / FAMILY`.
 - RunsOn starts a host for every queued job and ignores `max-parallel`, so the job count bounds the AWS hosts.
   Each RunsOn job has its own runner label, so no job takes a host started for another.
-  `test/cross_workflow_test.py` checks the largest run against the account's vCPU quotas.
+  `test/cross_workflow_test.py` caps the largest plan at 240 Spot vCPUs for preparation and 200 On-Demand
+  vCPUs for measurement. Before a full run, check the applied Standard EC2 quotas in Ohio and allow for
+  other jobs on both RunsOn stacks.
 - The existing benchmark runner owns measurement and evidence.
 - Quick mode keeps every selected row and its output check, records Criterion's quick sampling in the sealed
   settings, and reports coverage without performance rankings. It rejects sample-count and warmup overrides

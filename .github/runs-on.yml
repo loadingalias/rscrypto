@@ -7,15 +7,15 @@ images:
   rscrypto-ci-linux-x64:
     platform: linux
     arch: x64
-    ami: ami-00b15a07b6983ecff
+    ami: ami-0c6c97d35bf1d7a5f
   rscrypto-ci-linux-arm64:
     platform: linux
     arch: arm64
-    ami: ami-0fde116a6470b6bbd
+    ami: ami-0f37e580c3e855baa
   rscrypto-ci-windows-x64:
     platform: windows
     arch: x64
-    ami: ami-03d64564ec4b4e7fa
+    ami: ami-0d3c420a51af81e71
 # Release and every profile used by its called CI/CT workflows require spot: false.
 runners:
   plan:

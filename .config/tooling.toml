@@ -1,17 +1,17 @@
-# Updated by just update on the local macOS workstation.
+# After machine update all, update the matching tool pins and platform SHA-256 digests here.
 # Installers consume these pins; they never select latest releases.
 # Ubuntu system packages come from the guest's archive; a baked image pins them.
 # Rust and its components are owned by rust-toolchain.toml.
 
 [cargo]
 cargo-audit = "0.23.0"
-cargo-deny = "0.20.2"
+cargo-deny = "0.22.3"
 cargo-nextest = "0.9.152"
 cargo-mutants = "27.1.0"
 cargo-semver-checks = "0.51.0"
 just = "1.59.0"
-ripgrep = "15.2.0"
-rumdl = "0.3.3"
+ripgrep = "16.0.0"
+rumdl = "0.3.10"
 lychee = "0.24.2"
 samply = "0.13.1"
 gungraun-runner = "0.20.0"
@@ -19,14 +19,14 @@ cargo-fuzz = "0.13.2"
 
 [versions]
 cargo-rail = "0.32.0"
-cargo-binstall = "1.27.0"
-llvm = "23.1.6"
-cmake = "4.5.0"
-wasmtime = "50.0.2"
+cargo-binstall = "1.29.0"
+llvm = "23.1.7"
+cmake = "4.5.1"
+wasmtime = "51.0.0"
 git = "2.56.1.windows.1"
 jq = "1.8.2"
 powershell = "7.7.0"
-uv = "0.13.9"
+uv = "0.13.13"
 rustup = "1.29.3"
 zig = "0.17.1"
 nasm = "3.02"
@@ -122,24 +122,24 @@ url = "https://static.rust-lang.org/rustup/archive/1.29.3/aarch64-unknown-linux-
 sha256 = "9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282"
 
 [aarch64-linux.assets.uv]
-url = "https://github.com/astral-sh/uv/releases/download/0.13.9/uv-aarch64-unknown-linux-gnu.tar.gz"
-sha256 = "0797542018e541a9288855df555c8077eed06f7a47d206362030480e8ecc9f3d"
+url = "https://github.com/astral-sh/uv/releases/download/0.13.13/uv-aarch64-unknown-linux-gnu.tar.gz"
+sha256 = "0fde2c32458c8679c6abfd391a99a3c313527d777859ac2331aa9882bff0aa9e"
 
 [aarch64-linux.assets.cargo-binstall]
-url = "https://github.com/cargo-bins/cargo-binstall/releases/download/v1.27.0/cargo-binstall-aarch64-unknown-linux-gnu.tgz"
-sha256 = "d4232f4081ddcb3e9d09493296de5483e9530cf254f7be9df5aa9ccaf034d3de"
+url = "https://github.com/cargo-bins/cargo-binstall/releases/download/v1.29.0/cargo-binstall-aarch64-unknown-linux-gnu.tgz"
+sha256 = "3ddd9a4358e57f29c87ff212f42d045c5b26aa3a36b446ec413490e89e4693ae"
 
 [aarch64-linux.assets.cargo-rail]
 url = "https://github.com/loadingalias/cargo-rail/releases/download/v0.32.0/cargo-rail-aarch64-unknown-linux-gnu.zip"
 sha256 = "abc107d859ae72d48d22fec6935e89f921ed9564c86e5c51ec1b99e51d93e8a2"
 
 [aarch64-linux.assets.cmake]
-url = "https://github.com/Kitware/CMake/releases/download/v4.5.0/cmake-4.5.0-linux-aarch64.tar.gz"
-sha256 = "0c8447e7bba9701467b5ac6155d157aa9e309e71af4981f78bd4b9176107f553"
+url = "https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1-linux-aarch64.tar.gz"
+sha256 = "3bec208f11ed96c173032eeaf97937c54dd246acefee22acd7794a6b4e70d536"
 
 [aarch64-linux.assets.llvm]
-url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.6/LLVM-23.1.6-Linux-ARM64.tar.xz"
-sha256 = "e9daa167da28b9e31d30046f05f98e3e7da3647cdbe1c1863e8b223c07ccf291"
+url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/LLVM-23.1.7-Linux-ARM64.tar.xz"
+sha256 = "66cef051e42dd9b131130495079886549a51c6c03766636a7ec3d505c04ff153"
 
 [aarch64-linux.assets.zig]
 url = "https://ziglang.org/download/0.17.1/zig-aarch64-linux-0.17.1.tar.xz"
@@ -157,24 +157,24 @@ url = "https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-unknown-linux-g
 sha256 = "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55"
 
 [x86_64-linux.assets.uv]
-url = "https://github.com/astral-sh/uv/releases/download/0.13.9/uv-x86_64-unknown-linux-gnu.tar.gz"
-sha256 = "a7fbaff2b9a271d85c1bdb540941090fd1ce011797b4abeb48e4dcd39c2471d5"
+url = "https://github.com/astral-sh/uv/releases/download/0.13.13/uv-x86_64-unknown-linux-gnu.tar.gz"
+sha256 = "f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9"
 
 [x86_64-linux.assets.cargo-binstall]
-url = "https://github.com/cargo-bins/cargo-binstall/releases/download/v1.27.0/cargo-binstall-x86_64-unknown-linux-gnu.tgz"
-sha256 = "4121a0e8c7a97997cb0662859b258f34f3c5cca0d55ebc57d935e3cfcabdc413"
+url = "https://github.com/cargo-bins/cargo-binstall/releases/download/v1.29.0/cargo-binstall-x86_64-unknown-linux-gnu.tgz"
+sha256 = "fdda1db5b611ff427c5ce072334ed07f6c804a6cef6eeb0e674c2bd97c69b18a"
 
 [x86_64-linux.assets.cargo-rail]
 url = "https://github.com/loadingalias/cargo-rail/releases/download/v0.32.0/cargo-rail-x86_64-unknown-linux-gnu.zip"
 sha256 = "5fcda1a62d36d51834ad49a5ef2ebc82777fd9d134d3d409f7021ce1a495dee4"
 
 [x86_64-linux.assets.cmake]
-url = "https://github.com/Kitware/CMake/releases/download/v4.5.0/cmake-4.5.0-linux-x86_64.tar.gz"
-sha256 = "81f0d5b0960fb6adc8197030ffc827fba937640d51e73e39e0e9e40d88c66f6f"
+url = "https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1-linux-x86_64.tar.gz"
+sha256 = "83b71181fb62b4fe8f26067a9321448572e7a43bd04ff6c7f54a24c33698f16d"
 
 [x86_64-linux.assets.llvm]
-url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.6/LLVM-23.1.6-Linux-X64.tar.xz"
-sha256 = "bd4d1c434ff69ef06d19e7934c04708da677e5f2eb51f5bcf052ab91818f0094"
+url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/LLVM-23.1.7-Linux-X64.tar.xz"
+sha256 = "18d3b71c62d87d2593e10fb8043b2c7484f3467fd2628c0055ff4629bfe48d78"
 
 [x86_64-linux.assets.zig]
 url = "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz"
@@ -189,8 +189,8 @@ url = "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9
 sha256 = "d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a"
 
 [x86_64-linux.assets.wasmtime]
-url = "https://github.com/bytecodealliance/wasmtime/releases/download/v50.0.2/wasmtime-v50.0.2-x86_64-linux.tar.xz"
-sha256 = "5db0ca8e838ab95a51ba9acdf11f42888bcd0092dda45a86129ae540c4fa952c"
+url = "https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-x86_64-linux.tar.xz"
+sha256 = "a18020674fac4107f329bc9ed720ea9c88e4b30a61e8a527787bcce051123d32"
 
 [aarch64-win]
 os = "Windows 11 Enterprise ARM64"
@@ -203,20 +203,20 @@ url = "https://static.rust-lang.org/rustup/archive/1.29.3/aarch64-pc-windows-msv
 sha256 = "407e0d72f81d26a01f9d032b8317908cbb2917ba22765474b682b41390792ad9"
 
 [aarch64-win.assets.uv]
-url = "https://github.com/astral-sh/uv/releases/download/0.13.9/uv-aarch64-pc-windows-msvc.zip"
-sha256 = "72eed595983a4d7d22d79f21065b0f4479cc7e5c7a89104bb410c8f47559a878"
+url = "https://github.com/astral-sh/uv/releases/download/0.13.13/uv-aarch64-pc-windows-msvc.zip"
+sha256 = "c01879cbb34ff21add63abe9a3ff44ce164eebf630b559b9a0fc3776604a86b9"
 
 [aarch64-win.assets.cargo-binstall]
-url = "https://github.com/cargo-bins/cargo-binstall/releases/download/v1.27.0/cargo-binstall-aarch64-pc-windows-msvc.zip"
-sha256 = "3cdd0c7d17625c59c1eff9ca9db1d34c8582fc2eacf14ee524572f8f1a039b1f"
+url = "https://github.com/cargo-bins/cargo-binstall/releases/download/v1.29.0/cargo-binstall-aarch64-pc-windows-msvc.zip"
+sha256 = "0640cb34f07c066a4cd7583135012e97a3f62051062e226f5d3b619afb93f52c"
 
 [aarch64-win.assets.cmake]
-url = "https://github.com/Kitware/CMake/releases/download/v4.5.0/cmake-4.5.0-windows-arm64.zip"
-sha256 = "7dba95db83ec1e8fa3f221c06454ebc692c8f06d93bf5fdf840113fa28018690"
+url = "https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1-windows-arm64.zip"
+sha256 = "6782f11382941bb85c406eb3bd32a702222d8956535ae9cec5ee77395be2cc78"
 
 [aarch64-win.assets.llvm]
-url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.6/clang%2Bllvm-23.1.6-aarch64-pc-windows-msvc.tar.xz"
-sha256 = "fa5a25df6a1405fdfb9942f4d5cc73bfc3b8b31cfd43ee2fbd43bd2e3168be01"
+url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/clang%2Bllvm-23.1.7-aarch64-pc-windows-msvc.tar.xz"
+sha256 = "68c706884a3f12f1946affcb70f1b35563324a35c0a1c4b8daf1d50f2cb8fd9c"
 
 [aarch64-win.assets.git]
 url = "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/Git-2.56.1-arm64.exe"
@@ -241,24 +241,24 @@ url = "https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-pc-windows-msvc
 sha256 = "38027d51d69a5d05493627a0634dbea52d6cd793c8f072d2373d3f4163eec7db"
 
 [x86_64-win.assets.uv]
-url = "https://github.com/astral-sh/uv/releases/download/0.13.9/uv-x86_64-pc-windows-msvc.zip"
-sha256 = "edd61f7f5728a56cc62455386661860bdfc7bab65872f39b0c25bdcc1d8e1beb"
+url = "https://github.com/astral-sh/uv/releases/download/0.13.13/uv-x86_64-pc-windows-msvc.zip"
+sha256 = "b656d0fee47bfac6d2656743c74131b248aaadcfa7359fa0b0c05b07d8ed576a"
 
 [x86_64-win.assets.cargo-binstall]
-url = "https://github.com/cargo-bins/cargo-binstall/releases/download/v1.27.0/cargo-binstall-x86_64-pc-windows-msvc.zip"
-sha256 = "624ae880d18eb0ee8c7934982e52b2aca23998cb87a01b1e59223083b6ee5dae"
+url = "https://github.com/cargo-bins/cargo-binstall/releases/download/v1.29.0/cargo-binstall-x86_64-pc-windows-msvc.zip"
+sha256 = "31ac80fa69a258bf7b763693af63273f2b5beb8b836427649f75b5d4a6b30a95"
 
 [x86_64-win.assets.cargo-rail]
 url = "https://github.com/loadingalias/cargo-rail/releases/download/v0.32.0/cargo-rail-x86_64-pc-windows-msvc.zip"
 sha256 = "cd4d8570164218d269afc8d21a4fa05283cf9b7c1d74dad8a97e89179b1a62c7"
 
 [x86_64-win.assets.cmake]
-url = "https://github.com/Kitware/CMake/releases/download/v4.5.0/cmake-4.5.0-windows-x86_64.zip"
-sha256 = "301b1728317ccd84e984b02e366a8293735bc5ac618757d3d8f58b578f062411"
+url = "https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1-windows-x86_64.zip"
+sha256 = "bfe6eadb245dc8213e0d3feea316b520cb2aae92f5667ffd76059ba6b05c430c"
 
 [x86_64-win.assets.llvm]
-url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.6/clang%2Bllvm-23.1.6-x86_64-pc-windows-msvc.tar.xz"
-sha256 = "16af05919cf36958dfb4ddaa4fc4d9d4ff577f5daeb76bc112ea49cd8ced82b2"
+url = "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/clang%2Bllvm-23.1.7-x86_64-pc-windows-msvc.tar.xz"
+sha256 = "3e54d03209f260e806a303304766ce1c8451b931f846fbfb94938416c632eac0"
 
 [x86_64-win.assets.git]
 url = "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/Git-2.56.1-64-bit.exe"
@@ -292,12 +292,12 @@ url = "https://static.rust-lang.org/rustup/archive/1.29.3/riscv64gc-unknown-linu
 sha256 = "e4a960952692ac3dfb5fa4f74e593517241b83e43a93fbdcf2213c811748f1ae"
 
 [riscv64-linux.assets.uv]
-url = "https://github.com/astral-sh/uv/releases/download/0.13.9/uv-riscv64gc-unknown-linux-gnu.tar.gz"
-sha256 = "96543eb42d59426db0092f1d860f319abb87c83aaa413a9710108cbd4f68c34b"
+url = "https://github.com/astral-sh/uv/releases/download/0.13.13/uv-riscv64gc-unknown-linux-gnu.tar.gz"
+sha256 = "a1ce7e325d0017bc0a83a170695682d0b3eac7483ffbdb970b0da06271e2f1c2"
 
 [riscv64-linux.assets.cargo-binstall]
-url = "https://github.com/cargo-bins/cargo-binstall/releases/download/v1.27.0/cargo-binstall-riscv64gc-unknown-linux-musl.tgz"
-sha256 = "ebe95b38203ed148ca199f7a6fbddec2ab2b4dc7ffd9d66b1213efc2789326ba"
+url = "https://github.com/cargo-bins/cargo-binstall/releases/download/v1.29.0/cargo-binstall-riscv64gc-unknown-linux-musl.tgz"
+sha256 = "9a5ca755a867b6d727587d5a6aab90dc0a20e0294ce19cc711d2ad0013b02bba"
 
 [s390x-linux]
 rust-host = "s390x-unknown-linux-gnu"
@@ -311,8 +311,8 @@ url = "https://static.rust-lang.org/rustup/archive/1.29.3/s390x-unknown-linux-gn
 sha256 = "df1762614062280a326ac988019ed1f8ceebeafa5fac95164a7201ff10e31d4b"
 
 [s390x-linux.assets.uv]
-url = "https://github.com/astral-sh/uv/releases/download/0.13.9/uv-s390x-unknown-linux-gnu.tar.gz"
-sha256 = "7e15c75fbd907334790d60037e492877ed053dff82cc1c0e2a1de0825d0d3864"
+url = "https://github.com/astral-sh/uv/releases/download/0.13.13/uv-s390x-unknown-linux-gnu.tar.gz"
+sha256 = "3a94361c62ef2b2a6ba6eb72f47aab6589331b8a310fa26ce470053482b33a9e"
 
 [powerpc64le-linux]
 rust-host = "powerpc64le-unknown-linux-gnu"
@@ -326,14 +326,14 @@ url = "https://static.rust-lang.org/rustup/archive/1.29.3/powerpc64le-unknown-li
 sha256 = "d5b321db031525fbee38b736846f07a16df22b354a1964bbb79ff83495dbc0c9"
 
 [powerpc64le-linux.assets.uv]
-url = "https://github.com/astral-sh/uv/releases/download/0.13.9/uv-powerpc64le-unknown-linux-gnu.tar.gz"
-sha256 = "5c074a4a008037787c665081116b5b7bc77161d1b5b47ca936732f84b498b317"
+url = "https://github.com/astral-sh/uv/releases/download/0.13.13/uv-powerpc64le-unknown-linux-gnu.tar.gz"
+sha256 = "dee73aefaac4404812eea61030940cee7ae9a1fe8f2d98fd2bca59832bb64712"
 
 [aarch64-macos]
 
 [aarch64-macos.assets.uv]
-url = "https://github.com/astral-sh/uv/releases/download/0.13.9/uv-aarch64-apple-darwin.tar.gz"
-sha256 = "5aeca67f2283f75235de40d0bd9c0a5bbc5fce23b6d48b3bf9fa1b2db08382ca"
+url = "https://github.com/astral-sh/uv/releases/download/0.13.13/uv-aarch64-apple-darwin.tar.gz"
+sha256 = "9e859ab62a9ad9a37ad8f33bb6982fd1529f1d6cd166355b77eb30fec703a5e5"
 
 [aarch64-macos.assets.zig]
 url = "https://ziglang.org/download/0.17.1/zig-aarch64-macos-0.17.1.tar.xz"
