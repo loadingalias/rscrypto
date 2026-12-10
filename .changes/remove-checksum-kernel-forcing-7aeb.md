@@ -1,5 +1,5 @@
 ---
-"rscrypto" = "minor"
+"rscrypto" = "major"
 ---
 
 CRC and Adler-32 now select their kernels from the process CPU capabilities.

@@ -1,5 +1,5 @@
 ---
-"rscrypto" = "minor"
+"rscrypto" = "major"
 ---
 
 Existing `ChaCha20Poly1305::seal_random*` calls now fail at compile time.
