@@ -5,6 +5,7 @@
     "name": {"type": "string"},
     "computerName": {"type": "string", "maxLength": 15},
     "imageId": {"type": "string"},
+    "cacheIdentityId": {"type": "string"},
     "arch": {"type": "string", "allowedValues": ["x64", "arm64"]},
     "password": {"type": "secureString"},
     "tags": {"type": "object"}
@@ -44,6 +45,7 @@
     {
       "type": "Microsoft.Compute/virtualMachines",
       "apiVersion": "2024-11-01",
+      "identity": {"type": "UserAssigned", "userAssignedIdentities": {"[parameters('cacheIdentityId')]": {}}},
       "name": "[parameters('name')]",
       "location": "[resourceGroup().location]",
       "tags": "[parameters('tags')]",

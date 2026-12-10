@@ -8,6 +8,13 @@ on:
         type: choice
         options: [x64, arm64]
         required: true
+      verify_warm:
+        description: Require verified dependency downloads and Rust compiler hits on this fresh VM
+        type: boolean
+        default: false
+      test_sha:
+        description: Full commit SHA on main to repeat (defaults to this workflow revision)
+        type: string
   schedule:
     - cron: '37 * * * *'
 
@@ -40,6 +47,11 @@ jobs:
           AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           WINDOWS_X64_IMAGE_ID: ${{ vars.AZURE_WINDOWS_X64_IMAGE_ID }}
           WINDOWS_ARM64_IMAGE_ID: ${{ vars.AZURE_WINDOWS_ARM64_IMAGE_ID }}
+          WINDOWS_X64_CACHE_IDENTITY: ${{ vars.AZURE_WINDOWS_X64_CACHE_IDENTITY }}
+          WINDOWS_ARM64_CACHE_IDENTITY: ${{ vars.AZURE_WINDOWS_ARM64_CACHE_IDENTITY }}
+          VERIFY_WARM: ${{ inputs.verify_warm }}
+          WINDOWS_TEST_SHA: ${{ inputs.test_sha }}
+          GH_TOKEN: ${{ github.token }}
           WINDOWS_CLIENT_LICENSE: ${{ vars.AZURE_WINDOWS_ARM64_LICENSE_CONFIRMED }}
           PILOT_ACTION: ${{ github.event_name == 'schedule' && 'reap' || inputs.arch }}
         run: python3 .github/azure/windows_ci.py "$PILOT_ACTION"

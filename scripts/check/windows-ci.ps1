@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][ValidateSet('x86_64-win', 'aarch64-win')][string]$Platform,
-    [switch]$RequireBakedTools
+    [switch]$RequireBakedTools,
+    [switch]$RequireWarmCache
 )
 $ErrorActionPreference = 'Stop'
 if ($Platform -eq 'x86_64-win') { & ./scripts/tooling/windows_download_test.ps1 }
@@ -42,6 +43,14 @@ if ($LASTEXITCODE -ne 0 -or $compiler -notcontains "host: $expected") {
     throw "Expected native $expected rustc. Got $compiler"
 }
 Write-Output "Windows CI: $expected as $([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
+if ($RequireBakedTools) {
+    if (-not $env:DEV_MACHINE_WINDOWS_CACHE) { throw 'The gallery image lacks the Windows CI cache.' }
+    if (Test-Path "target/$expected/release") { throw 'The initial cache measurement needs a fresh build directory.' }
+    & $env:DEV_MACHINE_WINDOWS_CACHE -Phase start -RequireHits:$RequireWarmCache
+    cargo build --locked --release -p rscrypto --lib --features rand_core,serde --target $expected
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    & $env:DEV_MACHINE_WINDOWS_CACHE -Phase probe -RequireHits:$RequireWarmCache
+}
 if ($Platform -eq 'aarch64-win') {
     cargo test --locked --release --manifest-path tools/Cargo.toml -p rscrypto-windows-runtime-tests --target $expected
     exit $LASTEXITCODE

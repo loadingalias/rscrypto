@@ -1,5 +1,6 @@
 """Run the Windows job in a disposable Azure deployment stack, or reap expired stacks."""
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -25,7 +26,7 @@ def az(*args, output=False):
 
 
 def runner_group(region):
-    group = f'rg-dm-runners-{region}'
+    group = f'rg-dm-runners-rscrypto-{region}'
     if not az('group', 'exists', '-n', group, output=True):
         return None
     if az('group', 'show', '-n', group, '--query', 'tags.managedBy', output=True) != 'dev-machines-windows-ci':
@@ -103,21 +104,36 @@ def run(arch):
               f'galleries/DevMachines/images/rscrypto-windows-{arch}/versions/')
     if not re.fullmatch(re.escape(prefix) + r'[0-9]+\.[0-9]+\.[0-9]+', image, re.IGNORECASE):
         raise ValueError(f'Select an exact {arch} version from the dedicated CI gallery')
-    revision = os.environ['GITHUB_SHA']
+    cache_identity = os.environ.get(f'WINDOWS_{arch.upper()}_CACHE_IDENTITY', '')
+    cache_hash = hashlib.sha256(f'{SUBSCRIPTION}/{region}/rscrypto'.encode()).hexdigest()[:16]
+    expected_identity = (f'/subscriptions/{SUBSCRIPTION}/resourceGroups/rg-dm-cache-{region}/providers/'
+                         f'Microsoft.ManagedIdentity/userAssignedIdentities/cache-{cache_hash}-{arch}')
+    if cache_identity.lower() != expected_identity.lower():
+        raise ValueError('Connect the repository cache identity before launching a Windows VM')
+    head = os.environ['GITHUB_SHA']
+    revision = os.environ.get('WINDOWS_TEST_SHA') or head
     name = f"rscrypto-win-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
     if not RUN_NAME.fullmatch(name) or not re.fullmatch('[0-9a-f]{40}', revision):
         raise ValueError('Invalid GitHub run identity')
+    if revision != head:
+        ancestry = subprocess.check_output(['gh', 'api', f'repos/loadingalias/rscrypto/compare/{revision}...{head}',
+                                            '--jq', '.status'], text=True).strip()
+        if ancestry not in {'ahead', 'identical'}:
+            raise ValueError('The requested test revision is not on the dispatched main branch')
     tags = {'managedBy': OWNER, 'run': name, 'expiresAt': str(int(time.time()) + 9000)}
     password = secrets.token_urlsafe(32) + 'aA1!'
     params = {'name': name, 'computerName': 'ci' + hashlib.sha256(name.encode()).hexdigest()[:13],
-              'arch': arch, 'imageId': image, 'password': password, 'tags': tags}
+              'arch': arch, 'imageId': image, 'cacheIdentityId': cache_identity, 'password': password, 'tags': tags}
     url = (f'/subscriptions/{SUBSCRIPTION}/resourceGroups/{group}/providers/Microsoft.Compute/virtualMachines/'
            f'{name}/runCommands/ci?api-version=2024-11-01')
     body = {'location': region, 'properties': {
-        'source': {'script': (HERE / 'windows-job.ps1').read_text()},
+        'source': {'script': (HERE / 'windows-task.ps1').read_text()},
         'parameters': [{'name': 'Revision', 'value': revision},
-                       {'name': 'Platform', 'value': 'aarch64-win' if arch == 'arm64' else 'x86_64-win'}],
-        'runAsUser': 'azureuser', 'runAsPassword': password, 'timeoutInSeconds': 4500, 'asyncExecution': True}}
+                       {'name': 'Platform', 'value': 'aarch64-win' if arch == 'arm64' else 'x86_64-win'},
+                       {'name': 'CacheMode', 'value': 'warm' if os.environ.get('VERIFY_WARM') == 'true' else 'populate'},
+                       {'name': 'JobProgram', 'value': base64.b64encode((HERE / 'windows-job.ps1').read_bytes()).decode('ascii')}],
+        'protectedParameters': [{'name': 'JobPassword', 'value': secrets.token_hex(24) + 'aA1!'}],
+        'timeoutInSeconds': 4500, 'asyncExecution': True}}
     started = time.monotonic()
     print(f'{revision} on {image}', flush=True)
     with tempfile.TemporaryDirectory() as temporary:
