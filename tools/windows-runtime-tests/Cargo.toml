@@ -1,0 +1,35 @@
+[package]
+name = "rscrypto-windows-runtime-tests"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Run the repository's consumer-facing tests with only their production dependencies.
+[dependencies]
+rscrypto = { path = "../.." }
+
+[features]
+default = ["aead", "chacha20-rng", "ecdsa-p256", "ecdsa-p384", "ed25519", "ml-kem", "os-entropy", "rapidhash", "x25519"]
+aead = ["rscrypto/aead", "aegis256", "aes-gcm", "aes-gcm-siv", "ascon-aead", "chacha20poly1305", "xchacha20poly1305"]
+aegis256 = ["rscrypto/aegis256"]
+aes-gcm = ["rscrypto/aes-gcm"]
+aes-gcm-siv = ["rscrypto/aes-gcm-siv"]
+ascon-aead = ["rscrypto/ascon-aead"]
+chacha20-rng = ["rscrypto/chacha20-rng"]
+chacha20poly1305 = ["rscrypto/chacha20poly1305"]
+ecdsa-p256 = ["rscrypto/ecdsa-p256"]
+ecdsa-p384 = ["rscrypto/ecdsa-p384"]
+ed25519 = ["rscrypto/ed25519"]
+ml-kem = ["rscrypto/ml-kem"]
+os-entropy = ["rscrypto/os-entropy"]
+rapidhash = ["rscrypto/rapidhash"]
+x25519 = ["rscrypto/x25519"]
+xchacha20poly1305 = ["rscrypto/xchacha20poly1305"]
+
+[[test]]
+name = "ed25519_rfc8032_vectors"
+path = "../../tests/ed25519_rfc8032_vectors.rs"
+
+[[test]]
+name = "os_entropy_smoke"
+path = "../../tests/os_entropy_smoke.rs"

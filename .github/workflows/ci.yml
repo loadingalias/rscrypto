@@ -138,6 +138,18 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  windows-arm64:
+    name: aarch64-win
+    runs-on: windows-11-arm
+    timeout-minutes: 45
+    steps:
+      - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run native Windows ARM64 runtime tests
+        shell: powershell
+        run: ./scripts/check/windows-ci.ps1 -Platform aarch64-win
+
   native:
     needs: cross-build
     # A failed cross build fails only the leg that downloads its suite.
@@ -173,9 +185,6 @@ jobs:
             timeout: 45
           - platform: x86_64-win
             runner: runs-on=${{ github.run_id }}/runner=x86_64-win/env=production
-            timeout: 75
-          - platform: aarch64-win
-            runner: windows-11-arm
             timeout: 75
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout }}
