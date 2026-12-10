@@ -1,0 +1,79 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "name": {"type": "string"},
+    "computerName": {"type": "string", "maxLength": 15},
+    "imageId": {"type": "string"},
+    "arch": {"type": "string", "allowedValues": ["x64", "arm64"]},
+    "password": {"type": "secureString"},
+    "tags": {"type": "object"}
+  },
+  "variables": {
+    "nic": "[concat(parameters('name'), '-nic')]",
+    "ip": "[concat(parameters('name'), '-ip')]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Network/publicIPAddresses",
+      "apiVersion": "2024-05-01",
+      "name": "[variables('ip')]",
+      "location": "[resourceGroup().location]",
+      "sku": {"name": "Standard"},
+      "tags": "[parameters('tags')]",
+      "properties": {"publicIPAllocationMethod": "Static"}
+    },
+    {
+      "type": "Microsoft.Network/networkInterfaces",
+      "apiVersion": "2024-05-01",
+      "name": "[variables('nic')]",
+      "location": "[resourceGroup().location]",
+      "tags": "[parameters('tags')]",
+      "dependsOn": ["[resourceId('Microsoft.Network/publicIPAddresses',variables('ip'))]"],
+      "properties": {
+        "ipConfigurations": [{
+          "name": "runner",
+          "properties": {
+            "privateIPAllocationMethod": "Dynamic",
+            "subnet": {"id": "[resourceId('Microsoft.Network/virtualNetworks/subnets','ci','runners')]"},
+            "publicIPAddress": {"id": "[resourceId('Microsoft.Network/publicIPAddresses',variables('ip'))]"}
+          }
+        }]
+      }
+    },
+    {
+      "type": "Microsoft.Compute/virtualMachines",
+      "apiVersion": "2024-11-01",
+      "name": "[parameters('name')]",
+      "location": "[resourceGroup().location]",
+      "tags": "[parameters('tags')]",
+      "dependsOn": ["[resourceId('Microsoft.Network/networkInterfaces',variables('nic'))]"],
+      "properties": {
+        "hardwareProfile": {"vmSize": "[if(equals(parameters('arch'),'arm64'),'Standard_D8ps_v6','Standard_D8as_v7')]"},
+        "licenseType": "[if(equals(parameters('arch'),'arm64'),'Windows_Client',json('null'))]",
+        "securityProfile": {
+          "securityType": "TrustedLaunch",
+          "uefiSettings": {"secureBootEnabled": true, "vTpmEnabled": true}
+        },
+        "storageProfile": {
+          "imageReference": {"id": "[parameters('imageId')]"},
+          "osDisk": {
+            "name": "[concat(parameters('name'),'-os')]",
+            "createOption": "FromImage",
+            "deleteOption": "Delete",
+            "managedDisk": {"storageAccountType": "Premium_LRS"}
+          }
+        },
+        "osProfile": {
+          "computerName": "[parameters('computerName')]",
+          "adminUsername": "azureuser",
+          "adminPassword": "[parameters('password')]",
+          "windowsConfiguration": {"provisionVMAgent": true}
+        },
+        "networkProfile": {
+          "networkInterfaces": [{"id": "[resourceId('Microsoft.Network/networkInterfaces',variables('nic'))]"}]
+        }
+      }
+    }
+  ]
+}

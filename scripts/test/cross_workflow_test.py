@@ -394,8 +394,8 @@ class CrossWorkflow(unittest.TestCase):
                     labels.update(row['runner'] for row in rows)
                 else:
                     labels.add(label)
-        native_labels = {'ubuntu-24.04', *(runner for runner, _ in PLATFORMS.values()
-                                         if not runner.startswith('measure-'))}
+        native_labels = {'ubuntu-24.04', 'windows-11-arm', *(runner for runner, _ in PLATFORMS.values()
+                                                           if not runner.startswith('measure-'))}
         profiles = set()
         for label in labels:
             if label in native_labels:

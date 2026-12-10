@@ -203,7 +203,7 @@ The [CI workflow](../.github/workflows/ci.yml) and the [repository recipes](../s
 | Check              | Scope |
 | ------------------ | ----- |
 | `just check`       | Repairs formatting and lints, checks this Mac, and runs the CI tooling checks: script tests, CT tooling tests, and dependency policy. CI checks every other catalog target. |
-| Native CI          | Native and portable suites on Linux x86-64, AArch64, POWER, IBM Z, and RISC-V, and on Windows x86-64. Doctests run on the x86-64, AArch64, and Windows rows. POWER, IBM Z, and RISC-V build on x86-64 and run the transferred artifacts on native hardware, without doctests or the SLH-DSA small-set differentials. RISC-V is skipped on fork pull requests and when no donated runner starts it within 30 minutes; releases wait for it. |
+| Native CI          | Native and portable suites on Linux x86-64, AArch64, POWER, IBM Z, and RISC-V, and on Windows x86-64. Doctests run on Linux x86-64, Linux AArch64, and Windows x86-64. POWER, IBM Z, and RISC-V build on x86-64 and run the transferred artifacts on native hardware, without doctests or the SLH-DSA small-set differentials. RISC-V is skipped on fork pull requests and when no donated runner starts it within 30 minutes; releases wait for it. |
 | `just check-macos` | Full local Apple Silicon qualification: native and portable release suites, doctests, internal evidence regressions, and physical RSA assembly checks. `just qualify-macos` queues it in the background before a push or release. |
 | `just test-musl`   | Native and portable suites, plus doctests, on a matching x86-64 or AArch64 Linux host. |
 | CI compatibility   | Feature, MSRV, bare-metal, and MSRV `portable-only` compilation on POWER, IBM Z, RV64, and RV32. Scalar and SIMD vector execution for `wasm32-unknown-unknown` and `wasm32-wasip1` in Wasmtime. |
@@ -212,7 +212,8 @@ A configured check is not a passing result for the current revision.
 Inspect the matching run artifacts before you qualify a release.
 Bare-metal checks do not run on devices.
 Wasmtime results do not show browser-engine behavior.
-Windows AArch64 runtime CI is deferred. The RISC-V QEMU workflow (`.github/workflows/qemu.yml`) runs the RISC-V
+The Windows AArch64 job runs the RFC 8032 signature vectors and OS entropy tests on Windows 11 Enterprise.
+The RISC-V QEMU workflow (`.github/workflows/qemu.yml`) runs the RISC-V
 suites under QEMU with the vector, bit-manipulation, and crypto extensions on, so the extension kernels
 execute. It proves function, not timing or speed.
 Releases require the passing `rscrypto/macos` status for the commit's tree and compiler.
@@ -230,7 +231,7 @@ See the [benchmark record](../benchmark_results/OVERVIEW.md) and the [constant-t
 
 Retained POWER, IBM Z, and RISC-V evidence covers native unit and backend behavior
 and focused portable-versus-accelerated tests.
-Windows AArch64 has compile-only evidence.
+For Windows AArch64 runtime evidence, check the `aarch64-win` job for the revision.
 Windows x86-64 has native runtime evidence.
 
 `os-entropy` reads the operating system on each catalog target that has one: Linux, Apple, Windows, and `wasm32-wasip1`.

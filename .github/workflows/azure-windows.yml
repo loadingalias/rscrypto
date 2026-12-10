@@ -1,0 +1,45 @@
+name: Azure Windows pilot
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: Windows architecture
+        type: choice
+        options: [x64, arm64]
+        required: true
+  schedule:
+    - cron: '37 * * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.ref == 'refs/heads/main' && vars.AZURE_WINDOWS_CI_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    environment: azure-windows-ci
+    timeout-minutes: 115
+    concurrency:
+      group: azure-windows-${{ inputs.arch || 'cleanup' }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Run selected Windows job or remove expired pilot machines
+        env:
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          WINDOWS_X64_IMAGE_ID: ${{ vars.AZURE_WINDOWS_X64_IMAGE_ID }}
+          WINDOWS_ARM64_IMAGE_ID: ${{ vars.AZURE_WINDOWS_ARM64_IMAGE_ID }}
+          WINDOWS_CLIENT_LICENSE: ${{ vars.AZURE_WINDOWS_ARM64_LICENSE_CONFIRMED }}
+          PILOT_ACTION: ${{ github.event_name == 'schedule' && 'reap' || inputs.arch }}
+        run: python3 .github/azure/windows_ci.py "$PILOT_ACTION"

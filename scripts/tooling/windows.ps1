@@ -21,7 +21,12 @@ if (-not ([Security.Principal.WindowsPrincipal]$identity).IsInRole([Security.Pri
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $repoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $catalogPath = Join-Path $repoRoot '.config/tooling.toml'
-$prefix = Join-Path $env:LOCALAPPDATA 'rscrypto\tooling'
+# Generalized CI images install once for the accounts that will run their jobs.
+$prefix = if ($env:DEV_MACHINE_TOOLING_HOME) {
+    Join-Path $env:DEV_MACHINE_TOOLING_HOME 'rscrypto'
+} else {
+    Join-Path $env:LOCALAPPDATA 'rscrypto\tooling'
+}
 New-Item -ItemType Directory -Force $prefix | Out-Null
 $temporary = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory $temporary | Out-Null
