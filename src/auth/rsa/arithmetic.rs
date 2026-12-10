@@ -1306,9 +1306,7 @@ fn square_wide_portable(out: &mut [u64], value: &[u64]) {
 fn square_wide_portable_at_width<const WIDTH: usize>(out: &mut [u64], value: &[u64]) {
   let n = if WIDTH == 0 { value.len() } else { WIDTH };
   debug_assert_eq!(out.len(), n.strict_mul(2));
-  #[cfg(not(target_arch = "s390x"))]
   let value = &value[..n];
-  #[cfg(not(target_arch = "s390x"))]
   let out = &mut out[..n.strict_mul(2)];
   out.fill(0);
 
