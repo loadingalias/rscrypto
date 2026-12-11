@@ -71,7 +71,7 @@ jobs:
   plan:
     if: inputs.rescore == ''
     name: Plan
-    runs-on: runs-on=${{ github.run_id }}/runner=plan/env=production
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       request: ${{ steps.plan.outputs.request }}
@@ -136,7 +136,7 @@ jobs:
   rescore:
     if: inputs.rescore != ''
     name: Re-score retained measurements
-    runs-on: runs-on=${{ github.run_id }}-rescore/runner=plan/env=production
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
@@ -255,7 +255,7 @@ jobs:
     needs: [plan, bench]
     if: ${{ !cancelled() && needs.bench.result == 'success' }}
     name: Score comparisons
-    runs-on: runs-on=${{ github.run_id }}-score/runner=plan/env=production
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
       DISPATCH_INPUTS: ${{ needs.plan.outputs.request }}

@@ -62,7 +62,7 @@ defaults:
 
 jobs:
   plan:
-    runs-on: runs-on=${{ github.run_id }}/runner=plan/env=production
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       architecture: ${{ steps.plan.outputs.architecture }}

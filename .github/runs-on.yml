@@ -16,17 +16,11 @@ images:
     platform: windows
     arch: x64
     ami: ami-0d3c420a51af81e71
-# Release and every profile used by its called CI/CT workflows require spot: false.
+# The release's CT and Fuzz runs require spot: false. Push CI stays On-Demand, because a reclaim fails its row.
 # On-Demand launches take `family` in list order. Build and test rows put C8a first: it costs
 # 5% more than C7a, and AWS rates it up to 30% faster. Fuzz rows run for a fixed time, so the
 # cheapest type comes first; they also keep native Zen 4 and Graviton3 dispatch in the evidence.
 runners:
-  plan:
-    family: [c7a.large, c7i.large, c8a.large, c8i.large]
-    cpu: 2
-    image: ubuntu24-minimal-x64
-    spot: false
-    volume: 40gb:gp3
   # On-Demand: a spot reclaim (BidEvictedEvent 14:25:39Z) failed this job of
   # Fuzz 39967503881 during its RSA proofs.
   miri:

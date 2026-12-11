@@ -287,8 +287,9 @@ class CrossWorkflow(unittest.TestCase):
         score = jobs['score']
         self.assertEqual(score['needs'], ['plan', 'bench'])
         self.assertEqual(score['env']['DISPATCH_INPUTS'], '${{ needs.plan.outputs.request }}')
-        labels = [job['runs-on'] for job in jobs.values() if isinstance(job.get('runs-on'), str)]
-        self.assertEqual(labels.count(score['runs-on']), 1)
+        # RunsOn starts one host per label, so no two jobs may share one; hosted runners have no such host.
+        labels = [job['runs-on'] for job in jobs.values() if str(job.get('runs-on', '')).startswith('runs-on=')]
+        self.assertEqual(len(labels), len(set(labels)))
         download, = [step for step in score['steps'] if 'download-artifact' in step.get('uses', '')]
         self.assertEqual(download['with']['pattern'], 'bench-*-${{ github.run_id }}-${{ github.run_attempt }}.tar.gz')
         run, = [step['run'] for step in score['steps'] if 'scripts/bench/ci.py score' in step.get('run', '')]
