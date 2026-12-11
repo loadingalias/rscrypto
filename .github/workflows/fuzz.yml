@@ -1,7 +1,7 @@
 name: Fuzz
 
 on:
-  # The daily rotation runs every day on main. A release still needs a manual full smoke run.
+  # The daily rotation runs every day on main. Release calls the full smoke campaign on both architectures.
   schedule:
     - cron: '17 6 * * *'
   workflow_dispatch:
@@ -21,6 +21,14 @@ on:
         type: string
       duration:
         description: Seconds per target; selection must fit a 30-minute live fuzzing budget
+        type: string
+        default: '120'
+  workflow_call:
+    inputs:
+      campaign:
+        type: string
+        default: smoke
+      duration:
         type: string
         default: '120'
 
@@ -129,14 +137,3 @@ jobs:
             fuzz/corpus/
           if-no-files-found: ignore
           retention-days: 30
-
-  # Release reads this job from the successful run's current attempt. Scoped
-  # campaigns remain useful, but cannot replace the full release workload.
-  release-qualification:
-    name: Release qualification
-    needs: fuzz
-    if: inputs.architectures == 'all' && inputs.campaign == 'smoke' && inputs.targets == '' && inputs.duration >= 120
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - run: echo "Full Fuzz and Miri qualification passed for $GITHUB_SHA"

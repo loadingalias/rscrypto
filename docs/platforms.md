@@ -214,7 +214,7 @@ Bare-metal checks do not run on devices.
 Wasmtime results do not show browser-engine behavior.
 The Windows AArch64 job runs the RFC 8032 signature vectors and OS entropy tests on Windows 11 Enterprise.
 It uses the hosted Visual Studio toolset and the repository's pinned native Rust compiler.
-The RISC-V QEMU workflow (`.github/workflows/qemu.yml`) runs the RISC-V
+The `riscv64-qemu` jobs of CI run the RISC-V
 suites under QEMU with the vector, bit-manipulation, and crypto extensions on, so the extension kernels
 execute. It proves function, not timing or speed.
 Releases require the passing `rscrypto/macos` status for the commit's tree and compiler.

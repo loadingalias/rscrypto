@@ -1139,11 +1139,8 @@ No package is published.
 - `--ci-miri` installs the pinned interpreter for an independent focused Miri row,
   including the RSA unsafe-boundary tests.
 - No row cancels another: each architecture and Miri is its own signal.
-- After those rows pass, `Release qualification` passes only for both architectures,
-  a smoke campaign, blank targets, and at least 120 seconds per target.
-  Release preflight requires this job to pass in the current attempt of the latest manual Fuzz run
-  on the exact source commit. A missing, failed, unfinished, or scoped run blocks release;
-  preflight does not fall back to an older success or dispatch Fuzz itself.
+- `release.yml` calls the workflow with its `workflow_call` defaults: both architectures, every target,
+  and a smoke campaign of 120 seconds per target. The release job runs only after every row passes.
 
 **`ct.yml`** runs full CT evidence, only through manual dispatch or a reusable workflow call.
 It does not run on pull requests or pushes.
@@ -1286,31 +1283,26 @@ The campaign records the exact binary, flags, features, and target for each resu
 
 ## Release orchestration
 
-`.github/workflows/release.yml` installs and verifies the `ci-package` tooling profile.
-The preflight then checks prior Mac and manual Fuzz qualification before calling CI and CT.
-The final release job installs and verifies the same profile on its own runner.
-That job runs `cargo rail release` through `cargo-rail-action/release`, which commits, tags, pushes, publishes to crates.io,
-and creates the GitHub Release.
+`.github/workflows/release.yml` starts full CT, with RISC-V, and the full smoke Fuzz campaign at once.
+The push CI of the source commit supplies CI, so the release does not run CI again.
+When CT and Fuzz pass, the release job installs and verifies the `ci-package` tooling profile.
 `scripts/release/release.py preflight` first requires the newest `rscrypto/macos` commit status of the source commit to pass.
 Its description binds the Git tree and a SHA-256 digest of `rustc -vV`,
 excluding only the host line so the Linux release runner can compare the same compiler distribution.
 An older successful status cannot override a newer failure or compiler mismatch.
-The preflight also reads the latest manually dispatched Fuzz run for the exact source commit.
-It requires a successful run and a successful `Release qualification` job in that run's current attempt.
-Only a full smoke campaign on both architectures, with Miri and at least 120 seconds per target,
-can pass that job.
-The default Fuzz inputs satisfy this contract.
-The preflight can read statuses and workflow runs but cannot write them or dispatch Fuzz.
+The preflight then waits up to 90 minutes until each check of another run on the commit finishes.
+It requires a passing `riscv64-linux (tests)` check, because push CI skips RISC-V when no runner starts in 30 minutes.
+The preflight can read statuses and check runs but cannot write them.
 Its refusal tests run through `just test-scripts`.
+The job then runs `cargo rail release` through `cargo-rail-action/release`. It requires each check on the source
+commit to pass, then commits, tags, pushes, publishes to crates.io, and creates the GitHub Release.
 To release:
 
-1. Push the reviewed commits to `main`. Run `just qualify-macos` on the physical Mac, and start Fuzz with its
-   default inputs (`gh workflow run fuzz.yml --ref main`).
-2. When CI, the Mac status, and Fuzz pass on that commit, run `just release-check` (or `just release-check minor`).
-   It needs a clean checkout at the tip of `origin/main` and a crates.io credential. Exit code 1 means that checks
-   on the source commit still run.
-3. Run `just release`. It repeats the check and starts `release.yml`, which runs CI with RISC-V and full CT, then
-   `cargo rail release`. After an interruption, run it again with the same bump; it finishes only the missing steps.
+1. Push the reviewed commits to `main`, and run `just qualify-macos` on the physical Mac.
+2. Run `just release` (or `just release minor`) at once. Its `just release-check` needs a clean checkout at the tip of
+   `origin/main` and a crates.io credential, and accepts checks that still run. Then it starts `release.yml`.
+3. After an interruption, run `just release` again with the same bump; it finishes only the missing steps.
+   To retry only the release job, rerun its failed jobs: CT and Fuzz keep their results.
 
 One-time setup: a GitHub environment `release` restricted to `main`, and a crates.io Trusted Publisher for
 `loadingalias/rscrypto`, workflow `release.yml`, environment `release`.

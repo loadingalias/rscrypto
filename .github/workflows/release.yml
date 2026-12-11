@@ -28,43 +28,9 @@ env:
   CARGO_RAIL_CACHE: "off"
 
 jobs:
-  preflight:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      statuses: read
-      actions: read
-    steps:
-      - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Install and verify the release toolchain
-        run: |
-          scripts/tooling/x86_64-linux.sh --ci-package
-          source "$HOME/.local/share/rscrypto-tooling/environment.sh"
-          printf 'PATH=%s\n' "$PATH" >>"$GITHUB_ENV"
-      - name: Require the source commit's Mac and manual Fuzz qualifications
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: scripts/lib/python.sh scripts/release/release.py preflight
-
+  # The push CI of the source commit supplies CI. CT and Fuzz start at once; the release job waits for both.
   # Releases wait for RISC-V instead of skipping it; its dispatching jobs need actions: write.
-  ci:
-    needs: preflight
-    permissions:
-      contents: read
-      actions: write
-    uses: ./.github/workflows/ci.yml
-    with:
-      require_riscv: true
-    secrets:
-      CARGO_RAIL_R2_READ_ACCESS_KEY_ID: ${{ secrets.CARGO_RAIL_R2_READ_ACCESS_KEY_ID }}
-      CARGO_RAIL_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.CARGO_RAIL_R2_READ_SECRET_ACCESS_KEY }}
-
   ct:
-    needs: preflight
     permissions:
       contents: read
       actions: write
@@ -73,13 +39,16 @@ jobs:
       architectures: all
       require_riscv: true
 
-  # cargo-rail writes the release commit, tags each crate that it releases, pushes them atomically,
-  # publishes to crates.io, and creates the GitHub Release. Its checks gate requires
-  # every check on the source commit to pass; this run's qualification jobs gate it here.
+  fuzz:
+    uses: ./.github/workflows/fuzz.yml
+
+  # The preflight waits for the push CI and requires its RISC-V tests and the Mac qualification. cargo-rail
+  # then requires every check on the source commit to pass, writes the release commit, tags each crate that
+  # it releases, pushes them atomically, publishes to crates.io, and creates the GitHub Release.
   release:
-    needs: [ci, ct]
+    needs: [ct, fuzz]
     runs-on: runs-on=${{ github.run_id }}/runner=package/env=production
-    timeout-minutes: 60
+    timeout-minutes: 120
     environment: release
     permissions:
       contents: write
@@ -98,6 +67,10 @@ jobs:
           scripts/tooling/x86_64-linux.sh --ci-package
           source "$HOME/.local/share/rscrypto-tooling/environment.sh"
           printf 'PATH=%s\n' "$PATH" >>"$GITHUB_ENV"
+      - name: Require the push CI, its RISC-V tests, and the Mac qualification
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/lib/python.sh scripts/release/release.py preflight
       # A dry run also needs the credential: cargo-rail checks it before any effect.
       - name: Authenticate to crates.io
         id: auth

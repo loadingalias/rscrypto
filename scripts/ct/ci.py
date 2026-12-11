@@ -44,11 +44,11 @@ def main():
                 row['target'] = target
                 builds.append({'target': target})
         # RISC-V executes in dispatched runs that the workflow skips when no runner starts them.
-        # The SLH-DSA cases alone take about 334 of the suite's 375 minutes there, and the
-        # dispatching job stops at 360, so the full suite runs as two parallel shards.
+        # Its suite takes about 400 minutes there, and each SLH-DSA-SHA2-128s signing case about
+        # 120, so four parallel shards end in about two hours; more shards cannot end sooner.
         riscv = [row for row in matrix['include'] if row['platform'] == 'riscv64-linux']
         for row in riscv:
-            row['shards'] = [''] if case_name else ['1/2', '2/2']
+            row['shards'] = [''] if case_name else [f'{index}/4' for index in range(1, 5)]
         matrix['include'] = [row for row in matrix['include'] if row['platform'] != 'riscv64-linux']
         with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as output:
             output.write('matrix=' + json.dumps(matrix, separators=(',', ':')) + '\n')

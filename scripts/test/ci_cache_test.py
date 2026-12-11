@@ -17,17 +17,6 @@ def step(steps, name):
 workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
 jobs = workflow["jobs"]
 assert workflow["env"]["CARGO_RAIL_CACHE"] == "off"
-called_secrets = workflow["on"]["workflow_call"]["secrets"]
-assert set(called_secrets) == {
-  "CARGO_RAIL_R2_READ_ACCESS_KEY_ID",
-  "CARGO_RAIL_R2_READ_SECRET_ACCESS_KEY",
-  "CARGO_RAIL_R2_WRITE_ACCESS_KEY_ID",
-  "CARGO_RAIL_R2_WRITE_SECRET_ACCESS_KEY",
-}
-assert called_secrets["CARGO_RAIL_R2_READ_ACCESS_KEY_ID"]["required"] == "true"
-assert called_secrets["CARGO_RAIL_R2_READ_SECRET_ACCESS_KEY"]["required"] == "true"
-assert called_secrets["CARGO_RAIL_R2_WRITE_ACCESS_KEY_ID"]["required"] == "false"
-assert called_secrets["CARGO_RAIL_R2_WRITE_SECRET_ACCESS_KEY"]["required"] == "false"
 native = jobs["native"]
 rows = native["strategy"]["matrix"]["include"]
 assert {row["platform"] for row in rows if row.get("cache") == "true"} == {
@@ -98,12 +87,6 @@ assert set(json.loads(report_step["with"]["expected-jobs"])) == {
   "cross-s390x-unknown-linux-gnu",
   "x86_64-linux",
   "aarch64-linux",
-}
-
-release = yaml.load((ROOT / ".github/workflows/release.yml").read_text(), Loader=yaml.BaseLoader)
-assert set(release["jobs"]["ci"]["secrets"]) == {
-  "CARGO_RAIL_R2_READ_ACCESS_KEY_ID",
-  "CARGO_RAIL_R2_READ_SECRET_ACCESS_KEY",
 }
 
 for name in ("bench.yml", "ct.yml", "fuzz.yml", "profile.yml", "release.yml"):

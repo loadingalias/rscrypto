@@ -29,18 +29,19 @@ class Release(unittest.TestCase):
         self.git('commit', '-qm', 'source')
         self.sha = self.git('rev-parse', 'HEAD')
         self.enterContext(patch.object(release, 'ROOT', self.root))
-        self.enterContext(patch.dict(os.environ, GITHUB_REF='refs/heads/main', GITHUB_SHA=self.sha))
+        self.enterContext(patch.dict(os.environ, GITHUB_REF='refs/heads/main', GITHUB_SHA=self.sha, GITHUB_RUN_ID='7'))
         self.rustc = 'rustc nightly\ncommit-hash: ' + '1' * 40 + '\nhost: x86_64-unknown-linux-gnu'
         self.enterContext(patch.object(release, 'compiler', return_value=self.rustc))
         self.status_path = f'/commits/{self.sha}/statuses?per_page=100&page=1'
         self.mac_status = {'context': 'rscrypto/macos', 'state': 'success',
                            'description': release.macos_description(self.git('rev-parse', 'HEAD^{tree}'), self.rustc)}
-        self.fuzz_path = f'/actions/workflows/fuzz.yml/runs?head_sha={self.sha}&event=workflow_dispatch&per_page=1'
-        self.fuzz_run = {'id': 42, 'run_attempt': 2, 'head_sha': self.sha, 'event': 'workflow_dispatch',
-                         'path': '.github/workflows/fuzz.yml', 'status': 'completed', 'conclusion': 'success',
-                         'html_url': 'https://github.com/example/fixture/actions/runs/42'}
-        self.fuzz_job = {'name': 'Release qualification', 'status': 'completed', 'conclusion': 'success'}
-        self.jobs_path = '/actions/runs/42/attempts/2/jobs?per_page=100&page=1'
+        self.checks_path = f'/commits/{self.sha}/check-runs?per_page=100&page=1'
+        self.riscv = {'name': 'riscv64-linux (tests)', 'status': 'completed', 'conclusion': 'success',
+                      'details_url': 'https://github.com/example/fixture/actions/runs/5/job/1'}
+        # The release job itself is still running; it never waits for its own run.
+        self.own = {'name': 'release', 'status': 'in_progress', 'conclusion': None,
+                    'details_url': 'https://github.com/example/fixture/actions/runs/7/job/2'}
+        self.enterContext(patch.object(release.time, 'sleep'))
 
     def git(self, *args):
         return subprocess.check_output(['git', '-C', str(self.root), *args], text=True).strip()
@@ -69,83 +70,56 @@ class Release(unittest.TestCase):
             release.require_macos(self.sha)
         self.assertEqual(github.call_args.args, (f'/commits/{self.sha}/statuses?per_page=100&page=2',))
 
-    def test_preflight_requires_both_qualifications(self):
-        with patch.object(release, 'github', side_effect=[
-                [self.mac_status], {'workflow_runs': [self.fuzz_run]}, {'jobs': [self.fuzz_job]}]) as github, \
+    def test_preflight_requires_the_mac_and_a_finished_push_ci_with_riscv(self):
+        with patch.object(release, 'github', side_effect=[[self.mac_status], {'check_runs': [self.riscv, self.own]}]) as github, \
              patch('sys.argv', ['release.py', 'preflight']):
             release.main()
-        self.assertEqual(github.call_args_list, [call(self.status_path), call(self.fuzz_path), call(self.jobs_path)])
+        self.assertEqual(github.call_args_list, [call(self.status_path), call(self.checks_path)])
 
-    def test_fuzz_gate_rejects_missing_mismatched_or_unfinished_runs(self):
-        for result in (None, {}, {'workflow_runs': []}):
-            with self.subTest(result=result), patch.object(release, 'github', return_value=result) as github, \
-                 self.assertRaisesRegex(ValueError, 'Missing manual Fuzz'):
-                release.require_fuzz(self.sha)
-            github.assert_called_once_with(self.fuzz_path)
-        changes = [
-            {'head_sha': '0' * 40}, {'event': 'push'}, {'event': 'schedule'},
-            {'path': '.github/workflows/ci.yml'}, {'status': 'in_progress', 'conclusion': None},
-            {'status': 'queued', 'conclusion': None},
-            *({'conclusion': state} for state in ('failure', 'cancelled', 'timed_out', 'skipped')),
-        ]
-        for changed in changes:
-            with self.subTest(changed=changed), patch.object(release, 'github', return_value={
-                    'workflow_runs': [{**self.fuzz_run, **changed}]}) as github, self.assertRaisesRegex(ValueError, 'Fuzz'):
-                release.require_fuzz(self.sha)
-            # No search for an older success or jobs from an earlier attempt.
-            github.assert_called_once_with(self.fuzz_path)
+    def test_release_waits_for_push_ci_and_refuses_it_without_riscv(self):
+        running = {**self.riscv, 'name': 'x86_64-linux', 'status': 'in_progress', 'conclusion': None}
+        with patch.object(release, 'github', side_effect=[{'check_runs': [running, self.riscv]},
+                                                          {'check_runs': [{**running, 'status': 'completed'}, self.riscv]}]) as github:
+            release.wait_for_checks(self.sha)
+        self.assertEqual(github.call_count, 2)
+        # Push CI skips RISC-V when no runner starts it; cancelled, failed, or absent tests block the release.
+        for checks in ([], [{**self.riscv, 'conclusion': state} for state in ('cancelled', 'failure', 'skipped')]):
+            with self.subTest(checks=checks), patch.object(release, 'github', return_value={'check_runs': checks}), \
+                 self.assertRaisesRegex(ValueError, 'RISC-V'):
+                release.wait_for_checks(self.sha)
+        with patch.object(release, 'github', return_value={'check_runs': [running, self.riscv]}), \
+             self.assertRaisesRegex(ValueError, 'still run'):
+            release.wait_for_checks(self.sha, minutes=2)
+        # A large commit must not hide an unfinished check on the next page.
+        with patch.object(release, 'github', side_effect=[{'check_runs': [self.riscv] * 100}, {'check_runs': [running]},
+                                                          {'check_runs': [self.riscv] * 100}, {'check_runs': []}]):
+            release.wait_for_checks(self.sha)
 
-    def test_fuzz_gate_requires_full_workload_success_in_current_attempt(self):
-        results = [None, {'jobs': []}, {'jobs': [{'name': 'fuzz (x86_64-linux)', 'conclusion': 'success'}]},
-                   *({'jobs': [{**self.fuzz_job, 'conclusion': state}]} for state in ('skipped', 'failure', 'cancelled')),
-                   {'jobs': [{**self.fuzz_job, 'status': 'in_progress', 'conclusion': None}]}]
-        for result in results:
-            with self.subTest(result=result), patch.object(release, 'github', side_effect=[
-                    {'workflow_runs': [self.fuzz_run]}, result]) as github, self.assertRaisesRegex(ValueError, 'Fuzz'):
-                release.require_fuzz(self.sha)
-            self.assertEqual(github.call_args_list, [call(self.fuzz_path), call(self.jobs_path)])
-        # A large matrix must not hide the qualifying job on the next page.
-        with patch.object(release, 'github', side_effect=[
-                {'workflow_runs': [self.fuzz_run]}, {'jobs': [{'name': 'unrelated'}] * 100},
-                {'jobs': [self.fuzz_job]}]) as github:
-            release.require_fuzz(self.sha)
-        self.assertEqual(github.call_args.args, ('/actions/runs/42/attempts/2/jobs?per_page=100&page=2',))
-
-    def test_release_workflow_requires_full_manual_fuzz_without_starting_it(self):
+    def test_release_calls_the_full_fuzz_campaign_and_reruns_no_ci(self):
         root = Path(__file__).resolve().parents[2]
         workflow = yaml.load((root / '.github/workflows/fuzz.yml').read_text(), Loader=yaml.BaseLoader)
-        inputs = workflow['on']['workflow_dispatch']['inputs']
+        inputs = workflow['on']['workflow_call']['inputs']
         self.assertEqual(inputs['campaign']['default'], 'smoke')
-        self.assertEqual(inputs['architectures']['default'], 'all')
-        self.assertEqual(inputs['targets'].get('default', ''), '')
         self.assertGreaterEqual(int(inputs['duration']['default']), 120)
+        self.assertNotIn('architectures', inputs)
+        self.assertNotIn('targets', inputs)
         matrix = workflow['jobs']['fuzz']['strategy']['matrix']
         self.assertIn('["x86_64-linux","aarch64-linux"]', matrix['platform'])
         self.assertIn({'platform': 'x86_64-linux', 'task': 'miri'}, matrix['include'])
-        gate = workflow['jobs']['release-qualification']
-        self.assertEqual(gate['name'], 'Release qualification')
-        self.assertEqual(gate['needs'], 'fuzz')
-        self.assertEqual(gate['if'], "inputs.architectures == 'all' && inputs.campaign == 'smoke' && inputs.targets == '' && inputs.duration >= 120")
         self.assertNotIn('continue-on-error', workflow['jobs']['fuzz'])
-        workflow = yaml.load((root / '.github/workflows/release.yml').read_text(), Loader=yaml.BaseLoader)
-        jobs = workflow['jobs']
-        self.assertNotIn('fuzz', jobs)
-        self.assertEqual(jobs['preflight']['permissions']['actions'], 'read')
-        self.assertTrue(any('scripts/release/release.py preflight' in step.get('run', '')
-                            for step in jobs['preflight']['steps']))
-        installer = 'scripts/tooling/x86_64-linux.sh --ci-package'
-        for job in ('preflight', 'release'):
-            steps = jobs[job]['steps']
-            install = next(index for index, step in enumerate(steps) if installer in step.get('run', ''))
-            self.assertIn('source "$HOME/.local/share/rscrypto-tooling/environment.sh"', steps[install]['run'])
-            self.assertIn('>>"$GITHUB_ENV"', steps[install]['run'])
-            gate = next(index for index, step in enumerate(steps)
-                        if 'scripts/release/release.py preflight' in step.get('run', '')
-                        or step.get('id') == 'release')
-            self.assertLess(install, gate)
-        self.assertEqual(jobs['ci']['needs'], 'preflight')
-        self.assertEqual(jobs['ct']['needs'], 'preflight')
-        self.assertEqual(set(jobs['release']['needs']), {'ci', 'ct'})
+        jobs = yaml.load((root / '.github/workflows/release.yml').read_text(), Loader=yaml.BaseLoader)['jobs']
+        self.assertEqual(set(jobs), {'ct', 'fuzz', 'release'})
+        self.assertEqual(jobs['fuzz'], {'uses': './.github/workflows/fuzz.yml'})
+        self.assertEqual(set(jobs['release']['needs']), {'ct', 'fuzz'})
+        steps = jobs['release']['steps']
+        install = next(index for index, step in enumerate(steps)
+                       if 'scripts/tooling/x86_64-linux.sh --ci-package' in step.get('run', ''))
+        self.assertIn('>>"$GITHUB_ENV"', steps[install]['run'])
+        preflight = next(index for index, step in enumerate(steps)
+                         if 'scripts/release/release.py preflight' in step.get('run', ''))
+        publish = next(index for index, step in enumerate(steps) if step.get('id') == 'release')
+        self.assertLess(install, preflight)
+        self.assertLess(preflight, publish)
 
     def test_wrong_ref_sha_and_dirty_checkout_are_rejected(self):
         self.assertEqual(release.candidate(), self.sha)

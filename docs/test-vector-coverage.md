@@ -115,9 +115,8 @@ Manual runs select x86-64, ARM64, or both.
 Each run also includes focused x86-64 Miri checks.
 Each fuzz job first replays the committed corpus and the restored corpus checkpoint
 under AddressSanitizer, then runs a bounded live campaign.
-Release requires a passing manual run on the exact source commit, covering both architectures,
-every target, and at least 120 seconds per target in a smoke campaign.
-It checks that run's `Release qualification` job without starting Fuzz.
+Each release runs it on the exact source commit, covering both architectures,
+every target, and 120 seconds per target in a smoke campaign, and publishes only when it passes.
 Runner profiles can change independently of target selection, concurrency, and sampling budgets.
 The same elapsed time does not mean the same fuzzing throughput.
 

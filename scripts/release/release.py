@@ -1,10 +1,11 @@
 #!/usr/bin/env -S uv run python
-"""Require the release source commit's Mac and manual Fuzz qualifications."""
+"""Require the release source commit's Mac qualification and its finished push CI with RISC-V."""
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -58,32 +59,30 @@ def require_macos(sha):
         page += 1
 
 
-def require_fuzz(sha):
-    result = github(f'/actions/workflows/fuzz.yml/runs?head_sha={sha}&event=workflow_dispatch&per_page=1') or {}
-    runs = result.get('workflow_runs', [])
-    if not runs:
-        raise ValueError('Missing manual Fuzz qualification; dispatch Fuzz on this commit with the default inputs')
-    # Never hide a newer failure, partial campaign, or unfinished rerun behind
-    # an older successful qualification for the same commit.
-    latest = runs[0]
-    if (latest['head_sha'] != sha or latest['event'] != 'workflow_dispatch'
-            or latest['path'] != '.github/workflows/fuzz.yml'):
-        raise ValueError('Fuzz qualification does not match the source commit and manual workflow')
-    if latest['status'] != 'completed' or latest['conclusion'] != 'success':
-        raise ValueError('The latest manual Fuzz run has not completed successfully')
-    page = 1
+def check_runs(sha):
+    checks, page = [], 1
     while True:
-        result = github(f'/actions/runs/{latest["id"]}/attempts/{latest["run_attempt"]}/jobs?per_page=100&page={page}') or {}
-        jobs = result.get('jobs', [])
-        for job in jobs:
-            if job['name'] == 'Release qualification':
-                if job['status'] != 'completed' or job['conclusion'] != 'success':
-                    raise ValueError('The latest manual Fuzz run did not pass the full release workload; use the default inputs')
-                print(f'Manual Fuzz qualification: {latest["html_url"]} (attempt {latest["run_attempt"]})')
-                return
-        if len(jobs) < 100:
-            raise ValueError('Missing full Fuzz release workload; dispatch Fuzz on this commit with the default inputs')
+        batch = (github(f'/commits/{sha}/check-runs?per_page=100&page={page}') or {}).get('check_runs', [])
+        checks += batch
+        if len(batch) < 100:
+            return checks
         page += 1
+
+
+def wait_for_checks(sha, minutes=90):
+    """Wait until each check of another run on the commit finishes; cargo-rail then requires each to pass.
+
+    Push CI skips RISC-V when no runner starts within 30 minutes, so its RISC-V tests must have passed.
+    """
+    own = f'/actions/runs/{os.environ["GITHUB_RUN_ID"]}/'
+    for _ in range(minutes):
+        checks = [check for check in check_runs(sha) if own not in (check.get('details_url') or '')]
+        if all(check['status'] == 'completed' for check in checks):
+            if not any(check['name'] == 'riscv64-linux (tests)' and check['conclusion'] == 'success' for check in checks):
+                raise ValueError('Missing RISC-V tests; rerun the riscv64-linux job of the push CI')
+            return
+        time.sleep(60)
+    raise ValueError('Checks on the source commit still run; rerun this job when they finish')
 
 
 def main():
@@ -92,8 +91,8 @@ def main():
         raise ValueError('usage: release.py preflight')
     sha = candidate()
     require_macos(sha)
-    require_fuzz(sha)
-    print(f'Release source {sha} has its Mac and manual Fuzz qualifications')
+    wait_for_checks(sha)
+    print(f'Release source {sha} has its Mac qualification and a finished push CI with RISC-V')
 
 
 if __name__ == '__main__':

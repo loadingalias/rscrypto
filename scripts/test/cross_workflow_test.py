@@ -384,6 +384,12 @@ class CrossWorkflow(unittest.TestCase):
                     pending.append(job['uses'].removeprefix('./'))
                     continue
                 label = job['runs-on']
+                if path == '.github/workflows/fuzz.yml':
+                    # Miri, and one fuzz profile for each architecture of the release campaign.
+                    self.assertIn("matrix.task == 'miri' && 'miri' || format('fuzz-{0}', matrix.platform)", label)
+                    labels.update(f'runs-on=fuzz/runner={profile}/env=production'
+                                  for profile in ('miri', 'fuzz-x86_64-linux', 'fuzz-aarch64-linux'))
+                    continue
                 if label == '${{ matrix.runner }}':
                     matrix = job['strategy']['matrix']
                     if isinstance(matrix, dict):
@@ -463,12 +469,10 @@ class CrossWorkflow(unittest.TestCase):
                 self.assertEqual(start['env']['QUEUE_MINUTES'], "${{ inputs.require_riscv && '0' || '30' }}")
                 self.assertEqual(stop['if'], 'always()')
                 self.assertIn('scripts/lib/dispatched_run.py cancel', stop['run'])
-                self.assertEqual(workflow['on']['workflow_call']['inputs']['require_riscv']['default'], 'false')
-        release = read_yaml('.github/workflows/release.yml')['jobs']
-        for name in ('ci', 'ct'):
-            with self.subTest(release=name):
-                self.assertEqual(release[name]['with']['require_riscv'], 'true')
-                self.assertEqual(release[name]['permissions'], {'contents': 'read', 'actions': 'write'})
+                self.assertEqual(workflow['on']['workflow_dispatch']['inputs']['require_riscv']['default'], 'false')
+        ct = read_yaml('.github/workflows/release.yml')['jobs']['ct']
+        self.assertEqual(ct['with']['require_riscv'], 'true')
+        self.assertEqual(ct['permissions'], {'contents': 'read', 'actions': 'write'})
 
 
 if __name__ == '__main__':
