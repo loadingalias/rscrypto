@@ -113,10 +113,14 @@ class BudgetTests(unittest.TestCase):
     child = "import time; print('ready', flush=True); time.sleep(30)"
     command = [sys.executable, str(Path(__file__).with_name("bounded.py")), sys.executable, "-c", child]
     with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as process:
-      self.assertEqual(process.stdout.readline().strip(), "ready")
-      process.send_signal(signal.SIGTERM)
-      self.assertEqual(process.wait(timeout=2), 143)
-      self.assertEqual(process.stdout.read(), "")
+      try:
+        self.assertEqual(process.stdout.readline().strip(), "ready")
+        process.send_signal(signal.SIGTERM)
+        self.assertEqual(process.wait(timeout=2), 143)
+        self.assertEqual(process.stdout.read(), "")
+      finally:
+        # A watchdog that ignores SIGTERM must fail this test, not hang it in Popen.__exit__.
+        process.kill()
 
   @unittest.skipUnless(os.name == "posix", "process-group termination proof requires POSIX")
   def test_timeout_kills_grandchild_that_ignores_sigterm(self):
