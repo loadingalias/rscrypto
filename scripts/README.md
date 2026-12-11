@@ -1287,7 +1287,6 @@ The campaign records the exact binary, flags, features, and target for each resu
 ## Release orchestration
 
 `.github/workflows/release.yml` installs and verifies the `ci-package` tooling profile.
-The profile includes the catalog-pinned `cargo-semver-checks` required by the release API gate.
 The preflight then checks prior Mac and manual Fuzz qualification before calling CI and CT.
 The final release job installs and verifies the same profile on its own runner.
 That job runs `cargo rail release` through `cargo-rail-action/release`, which commits, tags, pushes, publishes to crates.io,
@@ -1318,6 +1317,9 @@ One-time setup: a GitHub environment `release` restricted to `main`, and a crate
 Trusted Publishing cannot create a crate. So the owner releases the first version of a new crate with a local
 `cargo rail release` and a personal crates.io token, then adds the crate's Trusted Publisher and adds the crate to the
 `crates` input of `release.yml`.
+A local release packages `rscrypto-rustls` against the `rscrypto` that it published seconds before, so a
+machine-wide Cargo minimum publish age stops it. Resume that one command with
+`CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow`.
 
 `scripts/check/macos.sh` owns `just check-macos`, which replaces hosted macOS checks and tests with local Apple Silicon validation.
 Run `just qualify-macos` before a push or a release when the maintainer asks for it. A release needs its

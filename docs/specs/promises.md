@@ -59,11 +59,10 @@ A promise changes only through this document. A release that misses a promise na
    *Check:* the Bench scorecard and [`benchmark_results/OVERVIEW.md`](../../benchmark_results/OVERVIEW.md)
    ([method](../benchmarking.md)).
 
-10. **No stable API before 1.0.** rscrypto promises no API stability until version 1.0 ships. Until then, each
-    minor release (0.x) can break the public API. A patch release keeps the API of its minor release, as Cargo
-    expects. Each change that a user can see has a release note.
-    *Check:* the `cargo-semver-checks` release gate (`semver_check` in [`rail.toml`](../../.config/rail.toml)) and
-    the `.changes` entries.
+10. **No stable API before 1.0.** rscrypto is a beta until version 1.0 ships. Until then, each minor release
+    (0.x) can break the public API, and a patch release takes no breaking change, as Cargo expects. Each change
+    that a user can see has a release note.
+    *Check:* the `.changes` entries and their release intent. A semver gate starts with 1.0.
 
 ## Outside the promises
 

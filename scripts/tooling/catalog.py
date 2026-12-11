@@ -164,7 +164,7 @@ def validate(data):
                               ('ci-fuzz', {'just', 'cargo-fuzz'}),
                               ('ci-ct', {'just', 'cargo-nextest'}),
                               ('ci-miri', {'just'}),
-                              ('ci-package', {'just', 'cargo-semver-checks'}),
+                              ('ci-package', {'just'}),
                               ('ci-stack', {'just'}),
                               ('ci-bench', {'just'})):
         if set(data[profile]['cargo']) != required:
