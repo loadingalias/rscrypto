@@ -29,7 +29,7 @@ fn check_records<C: AeadDirect>(
   oracle: impl Fn(&[u8]) -> (Vec<u8>, Vec<u8>),
 ) {
   for len in [
-    0usize, 1, 15, 16, 17, 63, 64, 65, 127, 255, 256, 511, 512, 513, 1023, 1024, 1025, 4096, 65_536,
+    0usize, 1, 15, 16, 17, 63, 64, 65, 127, 255, 256, 511, 512, 513, 1023, 1024, 1025, 4096, 4097, 65_536,
   ] {
     let original: Vec<_> = (0..len.strict_add(3))
       .map(|i| u8::try_from(i % 251).expect("byte"))

@@ -149,42 +149,41 @@ impl<const OPEN: bool> poly1305::WithAeadMac for DirectText<'_, '_, '_, OPEN> {
   type Output = XChaCha20Poly1305Tag;
 
   fn run<K: poly1305::AeadKernel>(self, mut mac: poly1305::AeadMac<'_, K>) -> Self::Output {
-    // Eight blocks fill the AVX2 kernel and two four-block NEON groups.
-    const BLOCKS: usize = 8;
+    // A batch fills four sixteen-block AVX-512 passes and stays in L1 from the copy to the MAC.
+    const BLOCKS: usize = 64;
     const BYTES: usize = BLOCKS * chacha20::BLOCK_SIZE;
     let kernel = chacha20::Kernel::current();
     let (input, out, first_counter) = (self.buffers.input, self.buffers.out, 1u32);
     #[cfg(target_arch = "aarch64")]
-    let (input, out, first_counter) = if kernel == chacha20::Kernel::Aarch64Neon && input.len() >= BYTES {
-      let (full_input, tail_input) = input.as_chunks::<BYTES>();
-      let (full_out, tail_out) = out.as_chunks_mut::<BYTES>();
-      // SAFETY: current() selected NEON. Preflight covers every counter of these paired batches.
-      let next = unsafe {
-        chacha20::xor_direct_batches::<OPEN>(self.key, self.nonce, full_input, full_out, |ct| mac.update(ct))
-      };
-      (tail_input, tail_out, next)
-    } else {
-      (input, out, first_counter)
+    let (input, out, first_counter) = {
+      // The fused NEON kernel transforms two four-block groups for each MAC update.
+      const NEON_BYTES: usize = 8 * chacha20::BLOCK_SIZE;
+      if kernel == chacha20::Kernel::Aarch64Neon && input.len() >= NEON_BYTES {
+        let (full_input, tail_input) = input.as_chunks::<NEON_BYTES>();
+        let (full_out, tail_out) = out.as_chunks_mut::<NEON_BYTES>();
+        // SAFETY: current() selected NEON. Preflight covers every counter of these paired batches.
+        let next = unsafe {
+          chacha20::xor_direct_batches::<OPEN>(self.key, self.nonce, full_input, full_out, |ct| mac.update(ct))
+        };
+        (tail_input, tail_out, next)
+      } else {
+        (input, out, first_counter)
+      }
     };
-    if input.is_empty() {
-      return XChaCha20Poly1305Tag::from_bytes(mac.finish());
-    }
-    let mut scratch = ZeroizingBytes::<BYTES>::zeroed();
     for (batch, (input, output)) in input.chunks(BYTES).zip(out.chunks_mut(BYTES)).enumerate() {
       let delta = u32::try_from(batch.strict_mul(BLOCKS)).expect("validated XChaCha20 block counter");
       let counter = first_counter.strict_add(delta);
-      let text = &mut scratch.as_mut_array()[..input.len()];
-      text.fill(0);
+      // Only ciphertext enters Poly1305. Every nonfinal batch contains whole MAC blocks.
+      if OPEN {
+        mac.update(input);
+      }
+      let text = output.write_copy_of_slice(input);
       // SAFETY: current() established CPU support. Public preflight bounds the last block
       // of the complete payload by u32::MAX, including this batch and a partial tail.
       unsafe { kernel.xor_keystream(self.key, counter, self.nonce, text) };
-      for ((&source, byte), dest) in input.iter().zip(text.iter_mut()).zip(output) {
-        let transformed = source ^ *byte;
-        dest.write(transformed);
-        *byte = if OPEN { source } else { transformed };
+      if !OPEN {
+        mac.update(text);
       }
-      // Only ciphertext enters Poly1305. Every nonfinal batch contains whole MAC blocks.
-      mac.update(text);
     }
     XChaCha20Poly1305Tag::from_bytes(mac.finish())
   }

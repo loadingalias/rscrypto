@@ -118,7 +118,8 @@ helpers update it through a mutable borrow. These borrows add no secret owner or
 XChaCha20-Poly1305 clears its derived subkey and one-time Poly1305 key on return or unwind.
 The AArch64 NEON bulk path clears its replicated key words when the batch loop finishes or unwinds.
 Its authentication buffer holds only ciphertext.
-The other stream paths clear their bounded keystream buffer on return or unwind.
+The other stream paths copy each source batch into the destination and transform it there, so they hold no keystream buffer.
+A seal destination holds a batch of plaintext until the in-place transform of that batch returns.
 The open guard clears provisional plaintext on authentication failure or unwind.
 
 `AeadGather` borrows ordered plaintext slices and caller-owned output. It retains no key or
