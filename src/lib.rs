@@ -636,7 +636,7 @@ pub use secret::{SecretString, SecretVec, SecretVecConstructionError};
   feature = "aegis256",
   feature = "ascon-aead"
 ))]
-pub use traits::{Aead, AeadGather, RandomNonceAead};
+pub use traits::{Aead, AeadDirect, AeadGather, RandomNonceAead};
 pub use traits::{Checksum, ChecksumCombine, Kem, Mac, TrySigner, TrySignerInto, VerificationError, Verifier, ct};
 #[cfg(any(
   feature = "sha2",
@@ -699,7 +699,7 @@ pub mod prelude {
     feature = "aegis256",
     feature = "ascon-aead"
   ))]
-  pub use crate::traits::{Aead, AeadGather, RandomNonceAead};
+  pub use crate::traits::{Aead, AeadDirect, AeadGather, RandomNonceAead};
   pub use crate::traits::{
     Checksum, ChecksumCombine, Digest, FastHash, Kem, Mac, TrySigner, TrySignerInto, VerificationError, Verifier, Xof,
   };

@@ -496,6 +496,10 @@ AArch64. Other platforms retain 32 KiB. All guards run before the incoming key d
 Coverage depends on the compiler's actual worker frames, callees and scrub placement.
 Abort exits do not run these guards. No whole-register or all-copy erasure is claimed.
 
+Direct AEGIS-256 and XChaCha20-Poly1305 opening borrows the destination exclusively through tag verification.
+Public length checks precede any write. A verification error clears the complete destination, including spare capacity.
+Only success returns an initialized plaintext slice from spare capacity. The source remains available to its owner.
+
 An entropy fill error clears the entire destination, including partial writes.
 Record encryption reserves the whole record in rustls's output vector before it
 writes ciphertext. Gather encryption reads each plaintext chunk directly, carries partial

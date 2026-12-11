@@ -1,10 +1,14 @@
 //! XChaCha20-Poly1305 public AEAD surface.
 
-use core::fmt;
+use core::{fmt, mem::DropGuard};
 
 use super::{AeadBufferError, Nonce192, OpenError, SealError, poly1305, targets::AeadPrimitive};
-use crate::backend::chacha20;
-use crate::traits::{Aead, ct};
+use crate::traits::{
+  Aead,
+  aead::{DirectBuffers, DirectKernel},
+  ct,
+};
+use crate::{backend::chacha20, secret::ZeroizingBytes};
 
 const KEY_SIZE: usize = chacha20::KEY_SIZE;
 const TAG_SIZE: usize = 16;
@@ -132,6 +136,92 @@ impl XChaCha20Poly1305 {
     let mut ietf_nonce = [0u8; chacha20::NONCE_SIZE];
     ietf_nonce[4..].copy_from_slice(&nonce.as_bytes()[chacha20::HCHACHA_NONCE_SIZE..]);
     ietf_nonce
+  }
+}
+
+struct DirectText<'a, 'input, 'out, const OPEN: bool> {
+  key: &'a [u8; KEY_SIZE],
+  nonce: &'a [u8; chacha20::NONCE_SIZE],
+  buffers: DirectBuffers<'input, 'out>,
+}
+
+impl<const OPEN: bool> poly1305::WithAeadMac for DirectText<'_, '_, '_, OPEN> {
+  type Output = XChaCha20Poly1305Tag;
+
+  fn run<K: poly1305::AeadKernel>(self, mut mac: poly1305::AeadMac<'_, K>) -> Self::Output {
+    // Eight blocks fill the AVX2 kernel and two four-block NEON groups.
+    const BLOCKS: usize = 8;
+    const BYTES: usize = BLOCKS * chacha20::BLOCK_SIZE;
+    let kernel = chacha20::Kernel::current();
+    let (input, out, first_counter) = (self.buffers.input, self.buffers.out, 1u32);
+    #[cfg(target_arch = "aarch64")]
+    let (input, out, first_counter) = if kernel == chacha20::Kernel::Aarch64Neon && input.len() >= BYTES {
+      let (full_input, tail_input) = input.as_chunks::<BYTES>();
+      let (full_out, tail_out) = out.as_chunks_mut::<BYTES>();
+      // SAFETY: current() selected NEON. Preflight covers every counter of these paired batches.
+      let next = unsafe {
+        chacha20::xor_direct_batches::<OPEN>(self.key, self.nonce, full_input, full_out, |ct| mac.update(ct))
+      };
+      (tail_input, tail_out, next)
+    } else {
+      (input, out, first_counter)
+    };
+    if input.is_empty() {
+      return XChaCha20Poly1305Tag::from_bytes(mac.finish());
+    }
+    let mut scratch = ZeroizingBytes::<BYTES>::zeroed();
+    for (batch, (input, output)) in input.chunks(BYTES).zip(out.chunks_mut(BYTES)).enumerate() {
+      let delta = u32::try_from(batch.strict_mul(BLOCKS)).expect("validated XChaCha20 block counter");
+      let counter = first_counter.strict_add(delta);
+      let text = &mut scratch.as_mut_array()[..input.len()];
+      text.fill(0);
+      // SAFETY: current() established CPU support. Public preflight bounds the last block
+      // of the complete payload by u32::MAX, including this batch and a partial tail.
+      unsafe { kernel.xor_keystream(self.key, counter, self.nonce, text) };
+      for ((&source, byte), dest) in input.iter().zip(text.iter_mut()).zip(output) {
+        let transformed = source ^ *byte;
+        dest.write(transformed);
+        *byte = if OPEN { source } else { transformed };
+      }
+      // Only ciphertext enters Poly1305. Every nonfinal batch contains whole MAC blocks.
+      mac.update(text);
+    }
+    XChaCha20Poly1305Tag::from_bytes(mac.finish())
+  }
+}
+
+// SAFETY: equal-length chunks cover both spans. Each iteration initializes one output byte,
+// and no path deinitializes storage.
+unsafe impl DirectKernel for XChaCha20Poly1305 {
+  fn valid_direct_lengths(aad_len: usize, text_len: usize) -> bool {
+    super::try_length_as_u64(aad_len).is_ok() && super::try_bounded_length_as_u64(text_len, MAX_PLAINTEXT_LEN).is_ok()
+  }
+
+  fn direct_tags_equal(computed: &Self::Tag, supplied: &Self::Tag) -> ct::CtDecision {
+    computed.ct_eq(supplied)
+  }
+
+  fn transform_direct<const OPEN: bool>(
+    &self,
+    nonce: &Nonce192,
+    aad: &[u8],
+    buffers: DirectBuffers<'_, '_>,
+  ) -> Self::Tag {
+    let mut subkey = ZeroizingBytes::<KEY_SIZE>::zeroed();
+    let ietf_nonce = self.derive_subkey_and_nonce(nonce, subkey.as_mut_array());
+    let mut poly_key = chacha20::poly1305_key_gen(subkey.as_array(), &ietf_nonce);
+    let poly_key = DropGuard::new(&mut poly_key, |key| ct::zeroize(key));
+    poly1305::with_aead_mac(
+      AeadPrimitive::XChaCha20Poly1305,
+      &poly_key,
+      aad,
+      buffers.input.len(),
+      DirectText::<OPEN> {
+        key: subkey.as_array(),
+        nonce: &ietf_nonce,
+        buffers,
+      },
+    )
   }
 }
 

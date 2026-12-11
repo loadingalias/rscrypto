@@ -309,7 +309,7 @@ bench *args:
 # Check sealed ciphertext roots. Pass --measure to time complete operations.
 [group('benchmarks')]
 bench-storage-record *args:
-    @scripts/lib/python.sh scripts/bench/bounded.py scripts/lib/toolchain.sh --exec cargo bench --locked -p rscrypto --no-default-features --features std,aegis256,blake3 --bench storage_record -- "$@"
+    @scripts/lib/python.sh scripts/bench/bounded.py scripts/lib/toolchain.sh --exec cargo bench --locked -p rscrypto --no-default-features --features std,aegis256,xchacha20poly1305,blake3 --bench storage_record -- "$@"
 
 # Stable instruction/cache-cost benchmarks. Requires gungraun-runner and Valgrind.
 [group('benchmarks')]

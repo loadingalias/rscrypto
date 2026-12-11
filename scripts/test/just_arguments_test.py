@@ -79,7 +79,7 @@ if os.environ.get('ENV_LOG'):
       'stack-debug-frames': ['scripts/stack/painted.py', 'library'],
       'bench': ['scripts/bench/bounded.py', '--bench'],
       'bench-storage-record': ['scripts/bench/bounded.py', 'scripts/lib/toolchain.sh', '--exec', 'cargo', 'bench',
-                               '--locked', '-p', 'rscrypto', '--no-default-features', '--features', 'std,aegis256,blake3',
+                               '--locked', '-p', 'rscrypto', '--no-default-features', '--features', 'std,aegis256,xchacha20poly1305,blake3',
                                '--bench', 'storage_record', '--'],
       'bench-structural': ['scripts/bench/bounded.py', 'scripts/lib/toolchain.sh', '--exec', 'cargo', 'bench',
                            '--locked', '--profile', 'bench', '--features', 'checksums,sha2,blake3',

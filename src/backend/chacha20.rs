@@ -188,6 +188,12 @@ impl Kernel {
     }
   }
 
+  /// Select the kernel authorized for this process or static target.
+  #[inline]
+  pub(crate) fn current() -> Self {
+    Self::select(Arch::current(), current_caps())
+  }
+
   /// XOR this class's keystream from `initial_counter` into `buffer`. A class
   /// this build does not compile runs the portable kernel. Each arm calls its
   /// kernel directly.
@@ -198,7 +204,7 @@ impl Kernel {
   /// [`Kernel::select`] proves, and every 64-byte block of `buffer` must stay
   /// within the u32 block-counter range starting at `initial_counter`.
   #[inline]
-  unsafe fn xor_keystream(
+  pub(crate) unsafe fn xor_keystream(
     self,
     key: &[u8; KEY_SIZE],
     initial_counter: u32,
@@ -242,7 +248,7 @@ impl Kernel {
 unsafe fn xor_keystream_host(key: &[u8; KEY_SIZE], initial_counter: u32, nonce: &[u8; NONCE_SIZE], buffer: &mut [u8]) {
   // SAFETY: `Kernel::select` returns a class only when `current_caps` proves its capabilities; the caller
   // establishes the counter range.
-  unsafe { Kernel::select(Arch::current(), current_caps()).xor_keystream(key, initial_counter, nonce, buffer) }
+  unsafe { Kernel::current().xor_keystream(key, initial_counter, nonce, buffer) }
 }
 
 #[inline]
@@ -555,6 +561,9 @@ pub(crate) use x86_avx512::{
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[path = "chacha20/x86_64_ssse3_x4.rs"]
 mod x86_ssse3_x4;
+
+#[cfg(all(target_arch = "aarch64", feature = "xchacha20poly1305"))]
+pub(crate) use aarch64_neon::xor_direct_batches;
 
 #[cfg(all(target_arch = "aarch64", feature = "chacha20poly1305"))]
 #[inline]

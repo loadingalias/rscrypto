@@ -7,7 +7,14 @@ use std::{
   time::Instant,
 };
 
-use rscrypto::{Aegis256, Aegis256Key, Aegis256Tag, Blake3, Digest, aead::Nonce256, aead::expert::AeadWithNonce};
+use chacha20poly1305::{
+  KeyInit, XChaCha20Poly1305 as XChaChaOracle,
+  aead::{Aead as _, array::Array},
+};
+use rscrypto::{
+  AeadDirect, Aegis256, Aegis256Key, Aegis256Tag, Blake3, Digest, XChaCha20Poly1305, XChaCha20Poly1305Key,
+  aead::{Nonce192, Nonce256, expert::AeadWithNonce},
+};
 
 const KEY: [u8; 32] = [0x31; 32];
 const SAMPLES: usize = 2_001;
@@ -42,14 +49,27 @@ fn hash_prefix(input: Receiver<Vec<u8>>, output: SyncSender<(Blake3, Vec<u8>)>) 
 }
 
 fn samples<T>(measure: bool, name: &str, size: usize, mut op: impl FnMut(usize) -> T) {
+  samples_prepared(measure, name, size, &mut (), |_| {}, |_, sample| op(sample));
+}
+
+fn samples_prepared<S: ?Sized, T>(
+  measure: bool,
+  name: &str,
+  size: usize,
+  state: &mut S,
+  prepare: impl Fn(&mut S),
+  mut op: impl FnMut(&mut S, usize) -> T,
+) {
   if measure {
     for sample in 1..=SAMPLES {
-      black_box(op(sample));
+      prepare(state);
+      black_box(op(state, sample));
     }
     let mut ns = Vec::with_capacity(SAMPLES);
     for sample in SAMPLES + 1..=2 * SAMPLES {
+      prepare(state);
       let start = Instant::now();
-      black_box(op(sample));
+      black_box(op(state, sample));
       ns.push(start.elapsed().as_nanos());
     }
     ns.sort_unstable();
@@ -180,16 +200,118 @@ fn record_pair(size: usize, measure: bool) {
   });
 }
 
+// Each layout uses the same public input vector. Restore in-place input outside the timed operation.
+fn buffer_rows<C: AeadDirect>(
+  suite: &str,
+  cipher: &C,
+  iv: &C::Nonce,
+  plain: &[u8],
+  ciphertext: &[u8],
+  tag: &C::Tag,
+  measure: bool,
+) {
+  let size = plain.len();
+  let mut dest = vec![0; size];
+  for (layout, direct, copy) in [
+    ("direct", true, false),
+    ("in-place", false, false),
+    ("copy-in-place", false, true),
+  ] {
+    for (operation, open) in [("seal", false), ("open", true)] {
+      let source = if open { ciphertext } else { plain };
+      let prepare = |out: &mut [u8]| {
+        if !direct && !copy {
+          out.copy_from_slice(source);
+        }
+      };
+      let run = |out: &mut [u8], _: usize| {
+        if copy {
+          out.copy_from_slice(black_box(source));
+        }
+        let actual = match (open, direct) {
+          (false, true) => Some(
+            cipher
+              .encrypt_into(iv, b"", black_box(source), out)
+              .expect("direct seal"),
+          ),
+          (false, false) => Some(cipher.encrypt_in_place(iv, b"", out).expect("in-place seal")),
+          (true, true) => {
+            cipher
+              .decrypt_into(iv, b"", black_box(source), tag, out)
+              .expect("direct open");
+            None
+          }
+          (true, false) => {
+            cipher.decrypt_in_place(iv, b"", out, tag).expect("in-place open");
+            None
+          }
+        };
+        black_box(&*out);
+        actual
+      };
+      prepare(&mut dest);
+      if let Some(actual) = run(&mut dest, 0) {
+        assert_eq!(actual.as_ref(), tag.as_ref());
+      }
+      assert_eq!(dest, if open { plain } else { ciphertext });
+      samples_prepared(
+        measure,
+        &format!("{suite}-{operation}-{layout}"),
+        size,
+        dest.as_mut_slice(),
+        prepare,
+        run,
+      );
+    }
+  }
+}
+
+fn direct_records(size: usize, measure: bool) {
+  let plain: Vec<_> = (0..size).map(|i| u8::try_from(i % 251).expect("byte")).collect();
+  let iv = nonce(size, 0, 6);
+  let (ciphertext, tag) = reference(&plain, &iv);
+  buffer_rows(
+    "aegis256",
+    &Aegis256::new(&Aegis256Key::from_bytes(KEY)),
+    &iv,
+    &plain,
+    &ciphertext,
+    &Aegis256Tag::from_bytes(tag),
+    measure,
+  );
+
+  let mut nonce_bytes = [0; 24];
+  nonce_bytes[..8].copy_from_slice(&u64::try_from(size).expect("record size").to_le_bytes());
+  let combined = XChaChaOracle::new(&Array(KEY))
+    .encrypt(&Array(nonce_bytes), plain.as_slice())
+    .expect("reference seal");
+  let (ciphertext, tag) = combined.split_at(size);
+  buffer_rows(
+    "xchacha20poly1305",
+    &XChaCha20Poly1305::new(&XChaCha20Poly1305Key::from_bytes(KEY)),
+    &Nonce192::from_bytes(nonce_bytes),
+    &plain,
+    ciphertext,
+    &XChaCha20Poly1305::tag_from_slice(tag).expect("reference tag"),
+    measure,
+  );
+}
+
 fn main() {
   let measure = std::env::args().any(|arg| arg == "--measure");
   if measure {
     println!("operation,payload_bytes,samples,p50_ns,p99_ns");
   }
-  for size in [1024, 4096, 65_536] {
-    record(size, measure);
-    record_pair(size, measure);
+  if !std::env::args().any(|arg| arg == "--direct") {
+    for size in [1024, 4096, 65_536] {
+      record(size, measure);
+      record_pair(size, measure);
+    }
+  }
+  for size in [4096, 65_536] {
+    direct_records(size, measure);
   }
   if !measure {
-    println!("Ciphertext roots and detached tags passed for 1, 4, and 64 KiB.");
+    println!("All selected storage record checks passed.");
   }
 }

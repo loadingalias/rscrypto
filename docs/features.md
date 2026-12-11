@@ -102,6 +102,12 @@ Receivers open messages with `ChaCha20Poly1305`.
 For random nonces, use `xchacha20poly1305` with `os-entropy`. Both peers must support its 24-byte nonce.
 Generic code that calls `seal_random*` needs the `RandomNonceAead` bound.
 
+With `aegis256` or `xchacha20poly1305`, use `AeadDirect` for an immutable input and a separate, equally sized destination.
+Import `aead::expert::AeadWithNonce` to seal with a unique protocol nonce. `encrypt_into` returns a detached tag.
+`decrypt_into` verifies that tag before the caller can use the plaintext.
+The `encrypt_into_uninit` and `decrypt_into_uninit` forms return an initialized slice into caller-owned spare capacity.
+Each leaf works without `alloc` or `std`. A length error preserves the destination. A failed tag check clears it.
+
 The `aes-gcm` and `chacha20poly1305` leaves implement `AeadGather`. It encrypts ordered plaintext
 slices into one ciphertext without allocating. AES-GCM on POWER copies the slices into the output
 range and encrypts them there in place; other backends stage no plaintext.
