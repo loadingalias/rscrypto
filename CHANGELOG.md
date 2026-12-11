@@ -1,6 +1,118 @@
 # Changelog
 
 
+## [0.14.0](https://github.com/loadingalias/rscrypto/compare/v0.13.0...v0.14.0) - 2026-12-10
+- Existing `ChaCha20Poly1305::seal_random*` calls now fail at compile time.
+  Move a fresh key into `ChaCha20Poly1305SealingKey`. Its 12-byte nonces work with existing receivers.
+  For random 24-byte nonces, use XChaCha20-Poly1305 on both peers.
+  Generic random sealing requires `RandomNonceAead`.
+
+- The `getrandom` feature is now `os-entropy`, and rscrypto reads operating-system entropy itself, with no dependency. `entropy::fill` reads it: `getrandom` on Linux and Android, `getentropy` on Apple targets, `ProcessPrng` on Windows, and `random_get` on WASI preview 1. Each helper that returned `getrandom::Error` now returns `EntropyError`. A failed read zeroes the output. Linux and Android need glibc 2.25, musl 1.1.20, or Android API 28. A target with no operating-system source fails to compile with the feature; use the `*_with` constructors there.
+
+- CRC and Adler-32 now select their kernels from the process CPU capabilities.
+  Remove `CrcForce`, `CrcConfig`, `Adler32Force`, `Adler32Config`, and their `config()` accessors.
+  Remove the `RSCRYPTO_CRC*_FORCE` and `RSCRYPTO_ADLER32_FORCE` environment settings.
+  Move read-only reports from `checksum::diag` to `checksum::introspect`.
+  The CRC reports drop `SelectionReason` and the `reason` and `effective_force` fields.
+  Use `kernel_for::<T>(len)` to inspect the selected kernel.
+  To restrict CPU capabilities, call `platform::expert::try_set_override` before detection in a fresh process.
+  
+  Remove the `diag` Cargo feature. Hash and AEAD introspection use their primitive features.
+  Use `auth::argon2::active_kernel()` to report the Argon2 compression kernel.
+
+- `rscrypto::expert::MlDsa65EcdsaP256PendingSignature` signs `id-MLDSA65-ECDSA-P256-SHA512` with external component signers, such as Windows CNG, a TPM, or a Secure Enclave. It gives the signers `M'` or its SHA-256 digest; ML-DSA-65 signs `M'` with `MlDsa65EcdsaP256::LABEL` as its context. It then assembles the composite signature from the two halves and verifies it. `MlDsa65EcdsaP256PublicKey::from_components` binds the two component public keys into one composite key.
+
+- Accelerate BLAKE3 hashing of aligned groups of four chunks on little-endian AArch64 Linux with SVE2.
+
+- Adler-32 adds inputs shorter than 16 bytes inline, four bytes per step, without a kernel call.
+
+- AES-GCM gather sealing on POWER, which the TLS record layer uses, runs the fused in-place POWER kernel.
+
+- On x86-64 CPUs with AVX-512, CRC-32 and the other CRCs that fold with VPCLMULQDQ, and Adler-32 with AVX-512 VNNI, align their 64-byte loads to the cache line for inputs longer than 32 KiB. A load across two cache lines reads both, which costs about a fifth of the throughput on data from L2; glibc places large allocations 16 bytes past a page boundary. From 2 KiB, the Adler-32 VNNI kernel also takes two blocks per step with eight accumulators. On Xeon 6975P-C, CRC-32 of 1 MiB now runs at 123.1 GB/s, up from 93.4, and Adler-32 at 131.3 GB/s, up from 86.0; libdeflate 1.26.1 runs at 123.3 and 125.5. From 4 KiB, Adler-32 is up to 45% faster on Zen 4 and up to 41% on Zen 5.
+
+- Argon2 on POWER8 and IBM Z computes the BlaMka products in vector registers, with vmulouw and vmlof. The POWER kernel now requires POWER8 vector support.
+
+- ChaCha20Rng returns each word from its buffered chunk without the general byte-copy loop.
+
+- A debug build (Cargo `dev` profile) of BLAKE3 and BLAKE2b now needs little stack. No function of the library needs a frame above 64 KiB on x86-64, AArch64, POWER, IBM Z, or RISC-V Linux, down from 750 KB for the BLAKE3 AVX-512 kernel and 81 KB for BLAKE2b. The one exception is the BLAKE3 reader (`Blake3::update_reader` and `update_file`), which holds its 64 KiB stack buffer by design and now needs at most 68 KB, down from 199 KB. Builds without debug assertions compile the same machine code for the BLAKE3 and BLAKE2b kernels.
+
+- A debug build (Cargo `dev` profile) of the TLS 1.3 path of `rscrypto-rustls` now needs little stack. No rscrypto function on that path needs a frame above 64 KiB, and the deepest handshake of the provider's stack worker uses at most 138 KB on x86-64 Linux, AArch64 Linux, and x86-64 Windows, down from 1.3 MB. Builds without debug assertions compile the same machine code for the changed arithmetic and kernels. The constructors of boxed ML-DSA, ML-KEM, and X-Wing keys (the `*_in` functions) now get zeroed memory from the allocator (`Allocator::allocate_zeroed`) and fill it in place, so a by-value copy of the key no longer passes through the stack.
+
+- Document retained post-quantum benchmark results and link migration evidence.
+
+- Use IBM Z PCC for supported P-256 and P-384 ECDH operations. Reduce Ed25519 public-key import and verification work.
+
+- ECDSA P-384 on targets without its field assembly (POWER, IBM Z, RISC-V, Windows on Arm, WASM, and `portable-only` builds) now uses the owned P-384 field arithmetic of P-384 ECDH, in place of code derived from Fiat-Crypto.
+
+- The encryption guide shows how to generate a key, store a nonce, and decrypt a message with XChaCha20-Poly1305.
+
+- Link two rscrypto packages into one binary, such as two versions, or a Git and a registry copy of one version. Each assembly routine is now a Rust naked function, so its symbol and labels are unique to its package, also under fat LTO.
+
+- List ML-KEM, ML-DSA, and SLH-DSA in the package description and link the migration guide.
+
+- ML-DSA key generation compacts its secret noise without bit-by-bit memory updates, samples two noise streams at a time, and expands matrix rows in pairs, as signing and expanded-key import now also do.
+
+- ML-DSA key generation, verification, and signing with an unprepared key are faster. Signing with an unprepared key expands the public matrix once per signature, not once per rejection attempt, except on bare metal (target_os none or uefi), which keeps its smaller stack bounds. Matrix rejection sampling runs eight candidates at a time with AVX2 on Linux and Windows x86-64. The secret-noise sampler compacts the four bit planes of a block with one fixed-shift network.
+
+- ML-KEM-768 and ML-KEM-1024 encapsulation and decapsulation with an encoded key draw their encryption noise in batched SHAKE256 streams, as prepared keys already did.
+
+- ML-KEM decodes 12-bit polynomials, including secret keys, sixteen or thirty-two coefficients at a time with AVX2 or NEON, in constant time.
+
+- ML-KEM runs POWER8 vector NTT, inverse NTT, and base multiplication on little-endian POWER, through the four-lane schedule of IBM Z.
+
+- Importing an expanded ML-DSA secret key (`try_from_slice`, `from_pkcs8_der`, and their `_in` forms) now needs about half the stack: its validation holds s1 and one row of s2 and t0, not the whole signing state. On POWER, the ML-DSA-87 import frame fell from 28,096 to 13,792 bytes. The validation also skips 3K polynomial transforms (24 for ML-DSA-87), and it accepts and rejects the same keys with the same errors.
+
+- On AArch64, `with_data_independent_timing` clears the stack slot of its result before it restores DIT, so a scope that returns a secret by value, such as HPKE `setup`, leaves no extra copy of it. ML-KEM key generation, preparation, encapsulation, and decapsulation, X-Wing encapsulation, and the HPKE `*_in`, single-shot `seal`, and single-shot `open` forms build their secret results in place. The HPKE key schedule builds its context without a moved copy on every target. On AArch64, stack use falls by up to 9.0 KB for ML-KEM key generation, 6.8 KB for HPKE X-Wing seal, and 4.4 KB for X-Wing encapsulation.
+
+- On IBM Z, ECDSA P-256 and P-384 signing and public-key derivation compute the fixed-base product with the PCC instruction when the CPU offers it, as ECDH does.
+
+- On POWER, ML-DSA now blinds the forward NTT of secret polynomials in every build, including `portable-only`. Before, only the vector backend blinded it. Some POWER10 hosts run scalar multiplies with fewer slow samples on zero operands than on random operands, so repeated small coefficients no longer reach the scalar multiplier. Signatures and keys do not change. On POWER, the zero-operand scalar Montgomery and scalar inverse NTT timing cases are now diagnostics; the dense cases stay required.
+
+- On RISC-V, the scalar AES kernels (Zkne and Zknd) use stable `asm!`: the RV64 AES backends no longer need the unstable `riscv_ext_intrinsics` feature. They still need nightly Rust for `portable_simd` and `riscv_target_feature`.
+
+- On RISC-V, the Zknh SHA-2 kernels build on stable Rust 1.100: `sha2` and the features that need it no longer need nightly Rust on `riscv64gc-unknown-linux-gnu` or `riscv32imac-unknown-none-elf`.
+
+- On RISC-V with Zvkned or Zkne, AES-128 and AES-256 key setup uses the vector (`vaeskf1`, `vaeskf2`) or scalar (`aes64ks1i`, `aes64ks2`) key schedule instructions in place of a per-byte GF(2^8) S-box, so AES-GCM, AES-GCM-SIV, AES-SIV, and QUIC key construction is faster.
+
+- On x86-64, the AVX2 Ed25519 and X25519 fixed-base path now splits each selected entry of the IFMA basepoint table, so builds that run this path, such as Windows, carry one 80 KB table instead of two.
+
+- P-256 ECDSA signing on x86-64 CPUs without BMI2 uses the portable order reduction. Before, it ran a BMI2 instruction and stopped with an illegal-instruction fault.
+
+- P-384 field arithmetic keeps its Montgomery quotient as a shift and an add on secret limbs. LLVM folded it into a multiply by 2^32 + 1, and IBM Z then multiplied a secret limb in hardware (MSGR) in P-384 ECDH without the PCC instruction. IBM Z P-384 ECDH and ECDSA now keep the fixed-work multiplier for every secret product.
+
+- Portable XXH3 hashes long inputs in fixed-size stripes with constant secret offsets.
+
+- Reduce AES-GCM gather encryption time for short records on Arm with AES and PMULL.
+
+- Reduce allocations in RSA key encoding and generation. Reuse SHA-2 dispatch and HKDF length calculations.
+
+- RSA private operations on POWER, IBM Z, and RISC-V use width-specialized Montgomery kernels for RSA-3072 and RSA-4096 primes.
+
+- Secret copies that the code left uncleared are now cleared: the AES-GCM GHASH key-power chain and POLYVAL-domain hash key, the HMAC and PBKDF2 prefix states that the key schedule moved out of its frame, the PBKDF2-SHA256 one-iteration tail block, the padded Keccak state of the cSHAKE and SHAKE readers, the MGF1 digest blocks of RSA-OAEP and RSA-PSS, the Argon2 H' chain blocks and their BLAKE2b state, the ECDSA nonce and blinding HMAC blocks, and the XChaCha20-Poly1305 subkey and HChaCha20 state on every exit.
+
+- Secret masks and selections pass through one register barrier on every target with stable `asm!`, in place of per-target `black_box` calls. ECDSA, ECDH, RSA, Ed25519, X25519, ML-KEM, and ML-DSA keep these values in registers, so LLVM cannot turn them into branches or early exits. On WASM the barrier is `black_box`. ML-KEM byte comparisons, including the PKCS #8 pairwise check, now use the barrier too.
+
+- SLH-DSA secret-key import now checks the regenerated PK.root in fixed time, so the time of a rejected import no longer shows how much of the root matched.
+
+- SLH-DSA-SHA2-128s key generation, PKCS #8 import into a caller allocation, and deterministic and hedged signing now carry the ct-intended constant-time claim. See docs/constant-time.md for the evidence.
+
+- Speed up portable X25519 on POWER, IBM Z, RISC-V, WASM, and other targets without the X25519 assembly: one carry pass per field multiplication, a one-product multiplication by the ladder constant, and carry-free ladder subtractions cut each ladder step by 9% to 24% of its instructions. Ed25519 and the X25519 public key gain from the same multiplication. `X25519PublicKey::from_bytes` and `X25519PublicKey::basepoint` are now `const fn`.
+
+- Standalone Poly1305 and SipHash (SipHash13, SipHash24, and SipRandomState) now carry the ct-intended constant-time claim for the key and the keyed state. See docs/constant-time.md for the evidence.
+
+- The NEON, RVV, and AVX2 Poly1305 kernels of ChaCha20-Poly1305 and XChaCha20-Poly1305 clear their derived key powers when a message completes, as the AVX-512 IFMA kernel already does.
+
+- The portable AES cipher and the SHA-1 of `WebSocketAcceptDigest` are now rscrypto's own code, in place of code adapted from RustCrypto `aes` and `sha1`. This covers the bitsliced AES, the RISC-V AEGIS-256 state update, and the portable, x86-64 SHA-NI, and AArch64 SHA-1 kernels. Results are unchanged.
+
+- The portable SHA-1 core runs its 80 rounds unrolled in registers again, which restores WebSocket SHA-1 speed on POWER, IBM Z, and RISC-V.
+
+- Without AES hardware, AEGIS-256 runs the bitsliced fixslice AES round on every target, as RISC-V already did. It replaces the per-byte GF(2^8) inversion, so AEGIS-256 on WebAssembly, x86-64 without AES-NI, AArch64 without AES, and `portable-only` builds is faster.
+
+- Without AES hardware, including WebAssembly, x86-64 without AES-NI, and `portable-only` builds, AES-GCM, AES-GCM-SIV, AES-SIV, QUIC header protection, and QUIC-LB run the bitsliced fixslice AES on every target. It encrypts four blocks in each call and replaces the per-byte GF(2^8) inversion of the previous portable cipher. On a target with an AES hardware backend and `alloc`, a key that this fallback serves allocates its schedule once at construction, as on RISC-V before, so a key that hardware serves stays small. Construction with AES hardware, on WebAssembly, or without `alloc` does not allocate. Sealing, opening, and mask generation never allocate.
+
+- x86-64 SHA-384 and SHA-512 rounds compute Maj with one XOR fewer.
+
+- XXH3-64 and XXH3-128 of 129 to 240 bytes with the default seed run scalar rounds with constant secrets.
 ## [0.13.0](https://github.com/loadingalias/rscrypto/compare/v0.12.0...v0.13.0) - 2026-11-23
 - Add Adler-32 from RFC 1950, the checksum of zlib streams and HTTP `deflate`, behind the new `adler32` leaf feature, part of `checksums`. `Adler32` implements `Checksum`: one-shot `checksum`, incremental `update`, `finalize`, `reset` to the standard initial value, and `with_initial` to resume from an earlier checksum. It implements `ChecksumCombine` with zlib's `adler32_combine` semantics for every length. `Adler32::resume` is the const form of `with_initial`, under `std` the state implements `std::io::Write`, and with `alloc` `Adler32::buffered()` and `checksum::buffered::BufferedAdler32` coalesce short updates as the CRC wrappers do. `checksum::config::Adler32Force` and `Adler32Config`, with `RSCRYPTO_ADLER32_FORCE`, force a kernel for testing as the CRC force controls do. It needs neither `alloc` nor `std` and keeps no input. AArch64 uses NEON kernels, with the dot-product extension where the CPU has it. x86-64 uses SSSE3, AVX2, and AVX-512 VNNI kernels. POWER uses an AltiVec kernel, and IBM Z from z13 a vector-facility kernel. riscv64 uses an RVV kernel where the CPU has the V extension, and wasm32 builds with `simd128` use a SIMD128 kernel. Other targets use the portable kernel. It is non-cryptographic: it detects accidental corruption and gives no authentication. CRC outputs are unchanged.
 
