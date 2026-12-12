@@ -1896,8 +1896,8 @@ The table maps their input classes to the claims that retain coverage. [Original
 | ML-DSA product with one/fixed, minus one/fixed, offset zero/fixed, and one/minus one coefficients | 4 | `signature.mldsa.secret_kernels` retains the production polynomial product comparisons. |
 | ML-DSA-44, ML-DSA-65, and ML-DSA-87 key preparation with zero/random secrets | 3 | `signature.mldsa.secret_kernels` retains valid-key preparation for all three parameter sets. |
 
-The compiler inventory now records 3,826 operations. The earlier composite signer change removed seven entries and added three.
-This cleanup renames the Argon2 kernel report and preserves the inventory count.
+The compiler inventory includes four direct-buffer methods and three internal `DirectKernel` methods.
+The `aead.direct_buffers` entry in [`ct.toml`](../ct.toml) covers both AEGIS-256 and XChaCha20-Poly1305.
 
 DudeCT starts one native library test process for each selected timing case.
 BINSEC builds its public harness and private proof entries with `portable-only`.
