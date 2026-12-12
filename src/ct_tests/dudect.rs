@@ -2,13 +2,13 @@ use alloc::alloc::Global;
 use core::cell::RefCell;
 
 use dudect_bencher::{BenchRng, Class, CtRunner, rand::RngExt};
-use rscrypto::AeadGather;
 use rscrypto::aead::expert::AeadWithNonce;
 use rscrypto::aead::expert::header_protection::{
   Aes128HeaderProtection, Aes128HeaderProtectionKey, Aes256HeaderProtection, Aes256HeaderProtectionKey,
   ChaCha20HeaderProtection, ChaCha20HeaderProtectionKey,
 };
 use rscrypto::auth::rsa::expert::RsaPkcs1v15Decrypt;
+use rscrypto::{AeadDirect, AeadGather};
 use rscrypto::{
   Aegis256, Aegis256Key, Aes128Gcm, Aes128GcmKey, Aes128GcmSiv, Aes128GcmSivKey, Aes256Gcm, Aes256GcmKey, Aes256GcmSiv,
   Aes256GcmSivKey, AesSivCmac256, AesSivCmac256Key, AesSivCmac256Nonce, AesSivCmac256Tag, Argon2Params, Argon2i,
@@ -3418,6 +3418,73 @@ macro_rules! aead_record_gather_fixed_vs_random_key_seal {
   };
 }
 
+// The record crosses a full keystream batch and ends in a partial authentication block.
+fn direct_record_key_case<C: AeadDirect, const OPEN: bool>(
+  runner: &mut CtRunner,
+  rng: &mut BenchRng,
+  nonce: C::Nonce,
+  cipher_for: impl Fn([u8; 32]) -> C,
+) {
+  let mut inputs = Vec::with_capacity(samples());
+  for class in balanced_classes(rng, samples()) {
+    let key = if matches!(class, Class::Left) {
+      [0x37; 32]
+    } else {
+      rand_array::<32>(rng)
+    };
+    inputs.push((class, key));
+  }
+  let plaintext = [0x51; 513];
+  for (class, key) in inputs {
+    let cipher = cipher_for(key);
+    if OPEN {
+      let mut ciphertext = plaintext;
+      let tag = cipher
+        .encrypt_in_place(&nonce, AAD, &mut ciphertext)
+        .expect("bounded fixture");
+      runner.run_one(class, || {
+        let mut out = [core::mem::MaybeUninit::uninit(); 513];
+        let opened = cipher
+          .decrypt_into_uninit(&nonce, AAD, &ciphertext, &tag, &mut out)
+          .expect("valid record");
+        core::hint::black_box(opened);
+      });
+    } else {
+      runner.run_one(class, || {
+        let mut out = [core::mem::MaybeUninit::uninit(); 513];
+        let sealed = cipher
+          .encrypt_into_uninit(&nonce, AAD, &plaintext, &mut out)
+          .expect("bounded fixture");
+        core::hint::black_box(sealed);
+      });
+    }
+  }
+}
+
+fn aegis256_direct_fixed_vs_random_key_seal(runner: &mut CtRunner, rng: &mut BenchRng) {
+  direct_record_key_case::<_, false>(runner, rng, Nonce256::from_bytes([0x16; 32]), |key| {
+    Aegis256::new(&Aegis256Key::from_bytes(key))
+  });
+}
+
+fn aegis256_direct_fixed_vs_random_key_open(runner: &mut CtRunner, rng: &mut BenchRng) {
+  direct_record_key_case::<_, true>(runner, rng, Nonce256::from_bytes([0x16; 32]), |key| {
+    Aegis256::new(&Aegis256Key::from_bytes(key))
+  });
+}
+
+fn xchacha20poly1305_direct_fixed_vs_random_key_seal(runner: &mut CtRunner, rng: &mut BenchRng) {
+  direct_record_key_case::<_, false>(runner, rng, Nonce192::from_bytes([0x16; 24]), |key| {
+    XChaCha20Poly1305::new(&XChaCha20Poly1305Key::from_bytes(key))
+  });
+}
+
+fn xchacha20poly1305_direct_fixed_vs_random_key_open(runner: &mut CtRunner, rng: &mut BenchRng) {
+  direct_record_key_case::<_, true>(runner, rng, Nonce192::from_bytes([0x16; 24]), |key| {
+    XChaCha20Poly1305::new(&XChaCha20Poly1305Key::from_bytes(key))
+  });
+}
+
 /// One 16385-byte message opened in place across a fixed public partition: a
 /// seam inside a block between two native ranges, and an empty segment.
 macro_rules! aead_segments_fixed_vs_random_key_open {
@@ -3977,6 +4044,16 @@ fn measure() {
     (
       chacha20poly1305_record_gather_fixed_vs_random_key_seal,
       Some(0x6368616372656367)
+    ),
+    (aegis256_direct_fixed_vs_random_key_seal, Some(0x6165676964697365)),
+    (aegis256_direct_fixed_vs_random_key_open, Some(0x6165676964696f70)),
+    (
+      xchacha20poly1305_direct_fixed_vs_random_key_seal,
+      Some(0x7863686164697365)
+    ),
+    (
+      xchacha20poly1305_direct_fixed_vs_random_key_open,
+      Some(0x7863686164696f70)
     ),
     (aes128gcm_segments_fixed_vs_random_key_open, Some(0x6131323873656773)),
     (aes256gcm_segments_fixed_vs_random_key_open, Some(0x6132353673656773)),

@@ -6,9 +6,10 @@
 
 #[cfg(feature = "alloc")]
 use alloc::{vec, vec::Vec};
-#[cfg(feature = "alloc")]
-use core::mem::DropGuard;
-use core::{fmt::Debug, mem::MaybeUninit};
+use core::{
+  fmt::Debug,
+  mem::{DropGuard, MaybeUninit},
+};
 
 #[cfg(feature = "os-entropy")]
 use crate::aead::RandomSealError;
@@ -288,6 +289,134 @@ pub trait Aead {
   }
 }
 
+/// A validated, disjoint source and destination for a crate-owned direct transform.
+/// Only the public seal and authenticated-open methods construct this capability.
+pub struct DirectBuffers<'input, 'out> {
+  pub(crate) input: &'input [u8],
+  pub(crate) out: &'out mut [MaybeUninit<u8>],
+}
+
+impl Debug for DirectBuffers<'_, '_> {
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    f.debug_struct("DirectBuffers")
+      .field("input_len", &self.input.len())
+      .field("output_len", &self.out.len())
+      .finish()
+  }
+}
+
+/// Private implementation contract for direct output.
+///
+/// # Safety
+///
+/// A transform must initialize every output byte before it returns. It must never
+/// deinitialize any byte, including on unwind. It must authenticate the same payload it transforms.
+pub unsafe trait DirectKernel: Aead {
+  fn valid_direct_lengths(aad_len: usize, text_len: usize) -> bool;
+  fn direct_tags_equal(computed: &Self::Tag, supplied: &Self::Tag) -> super::ct::CtDecision;
+  fn transform_direct<const OPEN: bool>(
+    &self,
+    nonce: &Self::Nonce,
+    aad: &[u8],
+    buffers: DirectBuffers<'_, '_>,
+  ) -> Self::Tag;
+}
+
+/// Authenticated encryption from one immutable slice into a separate, equally sized destination.
+///
+/// AEGIS-256 and XChaCha20-Poly1305 support this capability without allocation.
+/// Use [`AeadWithNonce::encrypt_into`] to seal with a protocol-defined unique nonce.
+/// Both directions take associated data and keep the tag separate from the payload.
+///
+/// ```
+/// # #[cfg(feature = "aegis256")]
+/// # {
+/// use core::mem::MaybeUninit;
+/// use rscrypto::{AeadDirect, Aegis256, Aegis256Key, aead::{Nonce256, expert::AeadWithNonce}};
+///
+/// let cipher = Aegis256::new(&Aegis256Key::from_bytes([0x42; 32]));
+/// // The protocol uses this nonce once under this key.
+/// let nonce = Nonce256::from_bytes([0x19; 32]);
+/// let plaintext = b"record";
+/// let mut ciphertext = [MaybeUninit::uninit(); 6];
+/// let (tag, sealed) = cipher.encrypt_into_uninit(&nonce, b"header", plaintext, &mut ciphertext)?;
+/// let mut destination = [MaybeUninit::uninit(); 6];
+/// let opened = cipher.decrypt_into_uninit(&nonce, b"header", sealed, &tag, &mut destination)?;
+/// assert_eq!(opened, plaintext);
+/// # }
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub trait AeadDirect: Aead + DirectKernel {
+  /// Open immutable ciphertext directly into initialized storage.
+  ///
+  /// # Errors
+  ///
+  /// A public length error leaves `out` untouched. Authentication failure clears all of `out`.
+  #[inline]
+  fn decrypt_into(
+    &self,
+    nonce: &Self::Nonce,
+    aad: &[u8],
+    ciphertext: &[u8],
+    tag: &Self::Tag,
+    out: &mut [u8],
+  ) -> Result<(), OpenError> {
+    // SAFETY: only crate-owned direct kernels can run here. They never deinitialize bytes.
+    self
+      .decrypt_into_uninit(nonce, aad, ciphertext, tag, unsafe { as_uninit(out) })
+      .map(|_| ())
+  }
+
+  /// Open directly into spare capacity. The returned plaintext borrows the complete destination.
+  ///
+  /// # Errors
+  ///
+  /// A public length error leaves storage untouched. Authentication failure clears provisional plaintext.
+  #[inline]
+  fn decrypt_into_uninit<'out>(
+    &self,
+    nonce: &Self::Nonce,
+    aad: &[u8],
+    ciphertext: &[u8],
+    tag: &Self::Tag,
+    out: &'out mut [MaybeUninit<u8>],
+  ) -> Result<&'out mut [u8], OpenError> {
+    if out.len() != ciphertext.len() {
+      return Err(OpenError::buffer());
+    }
+    if !Self::valid_direct_lengths(aad.len(), ciphertext.len()) {
+      return Err(OpenError::too_large());
+    }
+    super::ct::with_data_independent_timing(|| {
+      let mut guard = DropGuard::new(out, super::ct::zeroize_uninit);
+      let expected = self.transform_direct::<true>(
+        nonce,
+        aad,
+        DirectBuffers {
+          input: ciphertext,
+          out: &mut guard,
+        },
+      );
+      if !Self::direct_tags_equal(&expected, tag).declassify() {
+        return Err(OpenError::verification());
+      }
+      // SAFETY: DirectKernel initialized the entire destination and its tag matched.
+      Ok(unsafe { DropGuard::dismiss(guard).assume_init_mut() })
+    })
+  }
+}
+
+impl<T: DirectKernel> AeadDirect for T {}
+
+/// # Safety
+///
+/// The caller must keep every byte initialized for the duration of this reborrow, including on unwind.
+#[inline]
+unsafe fn as_uninit(out: &mut [u8]) -> &mut [MaybeUninit<u8>] {
+  // SAFETY: MaybeUninit<u8> has the same layout as u8. The reborrow keeps the allocation and length.
+  unsafe { core::slice::from_raw_parts_mut(out.as_mut_ptr().cast(), out.len()) }
+}
+
 /// AEAD over one message held in ordered slices: gather encryption from plaintext
 /// slices, and in-place decryption across ciphertext segments.
 ///
@@ -412,6 +541,59 @@ impl Drop for InitializedGatherOutput<'_> {
 /// Reusing a nonce with the same key can destroy confidentiality and
 /// authenticity.
 pub trait AeadWithNonce: Aead {
+  /// Seal an immutable plaintext directly into `out` and return its detached tag.
+  /// The caller must supply a unique nonce for this key.
+  ///
+  /// # Errors
+  ///
+  /// A length mismatch or algorithm limit error leaves the destination untouched.
+  #[inline]
+  fn encrypt_into(
+    &self,
+    nonce: &Self::Nonce,
+    aad: &[u8],
+    plaintext: &[u8],
+    out: &mut [u8],
+  ) -> Result<Self::Tag, SealError>
+  where
+    Self: AeadDirect,
+  {
+    // SAFETY: only crate-owned direct kernels can run here. They never deinitialize bytes.
+    self
+      .encrypt_into_uninit(nonce, aad, plaintext, unsafe { as_uninit(out) })
+      .map(|(tag, _)| tag)
+  }
+
+  /// Seal directly into spare capacity and return the detached tag and initialized ciphertext.
+  /// The caller must supply a unique nonce for this key.
+  ///
+  /// # Errors
+  ///
+  /// A length mismatch or algorithm limit error leaves the destination untouched.
+  #[inline]
+  fn encrypt_into_uninit<'out>(
+    &self,
+    nonce: &Self::Nonce,
+    aad: &[u8],
+    plaintext: &[u8],
+    out: &'out mut [MaybeUninit<u8>],
+  ) -> Result<(Self::Tag, &'out mut [u8]), SealError>
+  where
+    Self: AeadDirect,
+  {
+    if out.len() != plaintext.len() {
+      return Err(SealError::buffer());
+    }
+    if !Self::valid_direct_lengths(aad.len(), plaintext.len()) {
+      return Err(SealError::too_large());
+    }
+    let tag = super::ct::with_data_independent_timing(|| {
+      self.transform_direct::<false>(nonce, aad, DirectBuffers { input: plaintext, out })
+    });
+    // SAFETY: DirectKernel initialized the entire destination.
+    Ok((tag, unsafe { out.assume_init_mut() }))
+  }
+
   /// Encrypt ordered plaintext slices with a caller-supplied nonce.
   ///
   /// `out` holds ciphertext only; the tag is returned separately. The complete

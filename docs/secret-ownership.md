@@ -114,6 +114,16 @@ Internal AArch64 GCM table descriptors borrow the context's H-power arrays. The 
 `GhashAccumulator` owns the live authentication state; AAD and four-, eight-, and bulk-block
 helpers update it through a mutable borrow. These borrows add no secret owner or allocation.
 
+`AeadDirect` borrows its input and output for one synchronous call. AEGIS-256 uses its existing keyed state and block transform.
+XChaCha20-Poly1305 clears its derived subkey and one-time Poly1305 key on return or unwind.
+The AArch64 NEON bulk path clears its replicated key words when the batch loop finishes or unwinds.
+Its authentication buffer holds only ciphertext.
+The x86-64 AVX-512 path reads the source and writes only the transformed bytes to the destination.
+The other stream paths copy the source into the destination and transform it there.
+On those paths, a seal destination holds the plaintext until the in-place transform returns.
+No direct stream path holds a keystream buffer.
+The open guard clears provisional plaintext on authentication failure or unwind.
+
 `AeadGather` borrows ordered plaintext slices and caller-owned output. It retains no key or
 plaintext copy. Its operation-local `ZeroizingBytes` owner holds a bounded keystream batch and
 the unused bytes of a partial block. The output guard owns initialization progress, not a second

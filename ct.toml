@@ -831,9 +831,27 @@ samples = 20000
 smoke_samples = 2000
 
 [[dudect_case]]
+name = "xchacha20poly1305_direct_fixed_vs_random_key_open"
+primitive = "aead.open_authentication"
+filter = "xchacha20poly1305_direct_fixed_vs_random_key_open"
+left_class = "valid open with fixed secret key"
+right_class = "valid open with random secret key"
+samples = 20000
+smoke_samples = 2000
+
+[[dudect_case]]
 name = "aegis256_fixed_vs_random_key_open"
 primitive = "aead.open_authentication"
 filter = "aegis256_fixed_vs_random_key_open"
+left_class = "valid open with fixed secret key"
+right_class = "valid open with random secret key"
+samples = 20000
+smoke_samples = 2000
+
+[[dudect_case]]
+name = "aegis256_direct_fixed_vs_random_key_open"
+primitive = "aead.open_authentication"
+filter = "aegis256_direct_fixed_vs_random_key_open"
 left_class = "valid open with fixed secret key"
 right_class = "valid open with random secret key"
 samples = 20000
@@ -1755,9 +1773,27 @@ samples = 20000
 smoke_samples = 2000
 
 [[dudect_case]]
+name = "xchacha20poly1305_direct_fixed_vs_random_key_seal"
+primitive = "aead.symmetric_transform"
+filter = "xchacha20poly1305_direct_fixed_vs_random_key_seal"
+left_class = "fixed secret key"
+right_class = "random secret key"
+samples = 20000
+smoke_samples = 2000
+
+[[dudect_case]]
 name = "aegis256_fixed_vs_random_key_seal"
 primitive = "aead.symmetric_transform"
 filter = "aegis256_fixed_vs_random_key_seal"
+left_class = "fixed secret key"
+right_class = "random secret key"
+samples = 20000
+smoke_samples = 2000
+
+[[dudect_case]]
+name = "aegis256_direct_fixed_vs_random_key_seal"
+primitive = "aead.symmetric_transform"
+filter = "aegis256_direct_fixed_vs_random_key_seal"
 left_class = "fixed secret key"
 right_class = "random secret key"
 samples = 20000
@@ -2143,14 +2179,14 @@ binsec = ["aead.open_authentication.poly1305_block_portable.all"]
 id = "aead.open_authentication.xchacha20poly1305"
 primitive = "aead.open_authentication"
 variant = "XChaCha20Poly1305"
-dudect = ["xchacha20poly1305_fixed_vs_random_key_open"]
+dudect = ["xchacha20poly1305_fixed_vs_random_key_open", "xchacha20poly1305_direct_fixed_vs_random_key_open"]
 binsec = ["aead.open_authentication.poly1305_block_portable.all"]
 
 [[evidence_unit]]
 id = "aead.open_authentication.aegis256"
 primitive = "aead.open_authentication"
 variant = "Aegis256"
-dudect = ["aegis256_fixed_vs_random_key_open"]
+dudect = ["aegis256_fixed_vs_random_key_open", "aegis256_direct_fixed_vs_random_key_open"]
 binsec = ["aead.open_authentication.aes_round_portable.all"]
 
 [[evidence_unit]]
@@ -2244,14 +2280,14 @@ binsec = ["aead.symmetric_transform.chacha20poly1305_seal.portable.all"]
 id = "aead.symmetric_transform.xchacha20poly1305"
 primitive = "aead.symmetric_transform"
 variant = "XChaCha20Poly1305"
-dudect = ["xchacha20poly1305_fixed_vs_random_key_seal"]
+dudect = ["xchacha20poly1305_fixed_vs_random_key_seal", "xchacha20poly1305_direct_fixed_vs_random_key_seal"]
 binsec = ["aead.symmetric_transform.chacha20poly1305_seal.portable.all"]
 
 [[evidence_unit]]
 id = "aead.symmetric_transform.aegis256"
 primitive = "aead.symmetric_transform"
 variant = "Aegis256"
-dudect = ["aegis256_fixed_vs_random_key_seal"]
+dudect = ["aegis256_fixed_vs_random_key_seal", "aegis256_direct_fixed_vs_random_key_seal"]
 binsec = ["aead.symmetric_transform.aes_round_portable.all"]
 
 [[evidence_unit]]
@@ -3824,6 +3860,27 @@ evidence = [
   "unit:aead.symmetric_transform.aes_siv_cmac256",
 ]
 limitation = "Release claims require exact target artifacts. Random-nonce helper timing includes the platform entropy source."
+
+[[operation]]
+id = "aead.direct_buffers"
+api = [
+  "rscrypto::aead::expert::AeadWithNonce::{encrypt_into,encrypt_into_uninit}",
+  "rscrypto::AeadDirect::{decrypt_into,decrypt_into_uninit}",
+]
+features = ["aegis256 or xchacha20poly1305"]
+targets = ["all-supported", "backend selected by public target capabilities"]
+secret_inputs = ["key", "plaintext", "derived subkeys", "cipher state"]
+public_inputs = ["nonce", "AAD", "lengths", "ciphertext", "supplied tag", "backend capabilities"]
+variable_time_components = ["public lengths", "public backend dispatch", "opaque authentication result"]
+permitted_leakage = ["algorithm", "lengths", "nonce", "AAD", "backend", "opaque success/failure"]
+claim = "ct-intended"
+evidence = [
+  "dudect:aegis256_direct_fixed_vs_random_key_seal",
+  "dudect:aegis256_direct_fixed_vs_random_key_open",
+  "dudect:xchacha20poly1305_direct_fixed_vs_random_key_seal",
+  "dudect:xchacha20poly1305_direct_fixed_vs_random_key_open",
+]
+limitation = "The cases select separate buffers and a 513-byte record. Timing and linked-code evidence for each release target require separate qualification."
 
 [[operation]]
 id = "aead.gather_seal"

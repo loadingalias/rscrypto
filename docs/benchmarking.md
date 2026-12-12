@@ -417,6 +417,11 @@ Omit `--measure` to run only those checks.
 Each timed row reports p50 and p99 nanoseconds from 2,001 samples after 2,001 warmups.
 The single-record row includes the plaintext copy into the output buffer, one seal, and one whole-ciphertext digest.
 
+Use `just bench-storage-record --direct --measure` for the 4 KiB and 64 KiB direct-buffer comparisons.
+Each suite compares direct, in-place, and copy-then-in-place seal and open against the same public fixture.
+The in-place row restores the input before timing. The copy-then-in-place row includes that copy.
+Both suites check the ciphertext, detached tag, and recovered plaintext against independent implementations before timing.
+
 Two-unit rows preserve both pre-existing unit boundaries and return one root over their concatenated ciphertext.
 Two-record rows preserve each extent and return two independent roots. Their time covers completion of both records.
 The overlap rows include worker communication. All rows use empty associated data and preallocated buffers.

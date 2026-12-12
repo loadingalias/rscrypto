@@ -330,11 +330,11 @@ fn keystream_regs(state: &[i64x2; 6]) -> i64x2 {
 /// # Safety
 ///
 /// Caller must ensure the s390x vector facility is available.
-pub(super) unsafe fn encrypt_fused(
+pub(super) unsafe fn crypt_fused<const OPEN: bool>(
   key: &[u8; KEY_SIZE],
   nonce: &[u8; NONCE_SIZE],
   aad: &[u8],
-  buffer: &mut [u8],
+  payload: super::Payload<'_>,
 ) -> [u8; TAG_SIZE] {
   // SAFETY: caller guarantees the s390x vector facility is available for
   // the full fused operation and all references are valid Rust buffers.
@@ -369,124 +369,29 @@ pub(super) unsafe fn encrypt_fused(
       pad[..aad.len().strict_sub(offset)].copy_from_slice(&aad[offset..]);
       update_regs(&mut state, load_be(&pad), &tables);
     }
-    let msg_len = buffer.len();
-    let len = buffer.len();
-    offset = 0;
-    while offset.strict_add(BLOCK_SIZE) <= len {
-      let z = keystream_regs(&state);
-      let mut tmp = [0u8; 16];
-      tmp.copy_from_slice(&buffer[offset..offset.strict_add(BLOCK_SIZE)]);
-      let xi = load_be(&tmp);
-      update_regs(&mut state, xi, &tables);
-      store_be(xor_vec(xi, z), &mut tmp);
-      buffer[offset..offset.strict_add(BLOCK_SIZE)].copy_from_slice(&tmp);
-      offset = offset.strict_add(BLOCK_SIZE);
-    }
-    if offset < len {
-      let z = keystream_regs(&state);
-      let tail_len = len.strict_sub(offset);
-      let mut pad = [0u8; BLOCK_SIZE];
-      pad[..tail_len].copy_from_slice(&buffer[offset..]);
-      let xi = load_be(&pad);
-      update_regs(&mut state, xi, &tables);
-      let mut ct_bytes = [0u8; BLOCK_SIZE];
-      store_be(xor_vec(xi, z), &mut ct_bytes);
-      buffer[offset..].copy_from_slice(&ct_bytes[..tail_len]);
-    }
+    let msg_len = payload.len();
+    payload.transform_blocks(|input, used| {
+      let data = load_be(&input);
+      let transformed = xor_vec(data, keystream_regs(&state));
+      let mut output = [0; BLOCK_SIZE];
+      store_be(transformed, &mut output);
+      let plain = if OPEN && used != BLOCK_SIZE {
+        output[used..].fill(0);
+        load_be(&output)
+      } else if OPEN {
+        transformed
+      } else {
+        data
+      };
+      update_regs(&mut state, plain, &tables);
+      output
+    });
+
     let ad_bits = (aad.len() as u64).strict_mul(8);
     let msg_bits = (msg_len as u64).strict_mul(8);
     let mut len_bytes = [0u8; BLOCK_SIZE];
     len_bytes[..8].copy_from_slice(&ad_bits.to_le_bytes());
     len_bytes[8..].copy_from_slice(&msg_bits.to_le_bytes());
-    let t = xor_vec(state[3], load_be(&len_bytes));
-    for _ in 0..7 {
-      update_regs(&mut state, t, &tables);
-    }
-    let tag_vec = xor_vec(
-      xor_vec(xor_vec(state[0], state[1]), xor_vec(state[2], state[3])),
-      xor_vec(state[4], state[5]),
-    );
-    let mut tag = [0u8; TAG_SIZE];
-    store_be(tag_vec, &mut tag);
-    tag
-  }
-}
-
-#[target_feature(enable = "vector")]
-/// # Safety
-///
-/// Caller must ensure the s390x vector facility is available.
-pub(super) unsafe fn decrypt_fused(
-  key: &[u8; KEY_SIZE],
-  nonce: &[u8; NONCE_SIZE],
-  aad: &[u8],
-  buffer: &mut [u8],
-) -> [u8; TAG_SIZE] {
-  // SAFETY: caller guarantees the s390x vector facility is available for
-  // the full fused operation and all references are valid Rust buffers.
-  unsafe {
-    let tables = VpermTables::load();
-    let (kh0, kh1) = super::split_halves(key);
-    let (nh0, nh1) = super::split_halves(nonce);
-    let k0 = load_be(kh0);
-    let k1 = load_be(kh1);
-    let n0 = load_be(nh0);
-    let n1 = load_be(nh1);
-    let c0 = load_be(&C0);
-    let c1 = load_be(&C1);
-    let k0_xor_n0 = xor_vec(k0, n0);
-    let k1_xor_n1 = xor_vec(k1, n1);
-    let mut state = [k0_xor_n0, k1_xor_n1, c1, c0, xor_vec(k0, c0), xor_vec(k1, c1)];
-    for _ in 0..4 {
-      update_regs(&mut state, k0, &tables);
-      update_regs(&mut state, k1, &tables);
-      update_regs(&mut state, k0_xor_n0, &tables);
-      update_regs(&mut state, k1_xor_n1, &tables);
-    }
-    let mut offset = 0usize;
-    while offset.strict_add(BLOCK_SIZE) <= aad.len() {
-      let mut tmp = [0u8; 16];
-      tmp.copy_from_slice(&aad[offset..offset.strict_add(BLOCK_SIZE)]);
-      update_regs(&mut state, load_be(&tmp), &tables);
-      offset = offset.strict_add(BLOCK_SIZE);
-    }
-    if offset < aad.len() {
-      let mut pad = [0u8; BLOCK_SIZE];
-      pad[..aad.len().strict_sub(offset)].copy_from_slice(&aad[offset..]);
-      update_regs(&mut state, load_be(&pad), &tables);
-    }
-    let ct_len = buffer.len();
-    let len = buffer.len();
-    offset = 0;
-    while offset.strict_add(BLOCK_SIZE) <= len {
-      let z = keystream_regs(&state);
-      let mut tmp = [0u8; 16];
-      tmp.copy_from_slice(&buffer[offset..offset.strict_add(BLOCK_SIZE)]);
-      let xi = xor_vec(load_be(&tmp), z);
-      update_regs(&mut state, xi, &tables);
-      store_be(xi, &mut tmp);
-      buffer[offset..offset.strict_add(BLOCK_SIZE)].copy_from_slice(&tmp);
-      offset = offset.strict_add(BLOCK_SIZE);
-    }
-    if offset < len {
-      let z = keystream_regs(&state);
-      let tail_len = len.strict_sub(offset);
-      let mut pad = [0u8; BLOCK_SIZE];
-      pad[..tail_len].copy_from_slice(&buffer[offset..]);
-      let mut z_bytes = [0u8; BLOCK_SIZE];
-      store_be(z, &mut z_bytes);
-      let mut pt_pad = [0u8; BLOCK_SIZE];
-      for i in 0..tail_len {
-        pt_pad[i] = pad[i] ^ z_bytes[i];
-      }
-      update_regs(&mut state, load_be(&pt_pad), &tables);
-      buffer[offset..].copy_from_slice(&pt_pad[..tail_len]);
-    }
-    let ad_bits = (aad.len() as u64).strict_mul(8);
-    let ct_bits = (ct_len as u64).strict_mul(8);
-    let mut len_bytes = [0u8; BLOCK_SIZE];
-    len_bytes[..8].copy_from_slice(&ad_bits.to_le_bytes());
-    len_bytes[8..].copy_from_slice(&ct_bits.to_le_bytes());
     let t = xor_vec(state[3], load_be(&len_bytes));
     for _ in 0..7 {
       update_regs(&mut state, t, &tables);

@@ -268,7 +268,7 @@
       "binary": "storage_record",
       "kind": "latency",
       "required": false,
-      "features": ["std", "aegis256", "blake3"]
+      "features": ["std", "aegis256", "xchacha20poly1305", "blake3"]
     },
     "structural": {
       "binary": "structural",

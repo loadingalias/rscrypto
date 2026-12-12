@@ -60,7 +60,7 @@ use core::fmt;
 use crate::traits::VerificationError;
 #[doc(hidden)]
 pub use crate::traits::aead::SealToken as __SealToken;
-pub use crate::traits::{Aead, AeadGather, RandomNonceAead};
+pub use crate::traits::{Aead, AeadDirect, AeadGather, RandomNonceAead};
 
 /// Expert cryptographic capabilities with protocol-enforced preconditions.
 pub mod expert {

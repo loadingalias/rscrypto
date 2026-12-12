@@ -2,8 +2,8 @@
 
 use core::assert_matches;
 use rscrypto::{
-  Aegis256, Aegis256Key, Aegis256Tag, Aes128Gcm, Aes128GcmKey, Aes128GcmSiv, Aes128GcmSivKey, Aes128GcmSivTag,
-  Aes128GcmTag, Aes256Gcm, Aes256GcmKey, Aes256GcmSiv, Aes256GcmSivKey, Aes256GcmSivTag, Aes256GcmTag,
+  AeadDirect, Aegis256, Aegis256Key, Aegis256Tag, Aes128Gcm, Aes128GcmKey, Aes128GcmSiv, Aes128GcmSivKey,
+  Aes128GcmSivTag, Aes128GcmTag, Aes256Gcm, Aes256GcmKey, Aes256GcmSiv, Aes256GcmSivKey, Aes256GcmSivTag, Aes256GcmTag,
   ChaCha20Poly1305, ChaCha20Poly1305Key, ChaCha20Poly1305Tag, XChaCha20Poly1305, XChaCha20Poly1305Key,
   XChaCha20Poly1305Tag,
   aead::{Nonce96, Nonce192, Nonce256, expert::AeadWithNonce},
@@ -136,6 +136,25 @@ fn assert_chacha20poly1305_case(case: &AeadCase) {
   }
 }
 
+fn assert_direct_case<C: AeadDirect>(cipher: &C, nonce: &C::Nonce, tag: &C::Tag, case: &AeadCase) {
+  let mut dest = vec![0xA5; case.ct.len().strict_add(2)];
+  let end = dest.len().strict_sub(1);
+  let opened = cipher.decrypt_into(nonce, &case.aad, &case.ct, tag, &mut dest[1..end]);
+  if case.valid {
+    opened.expect("valid direct Wycheproof open");
+    assert_eq!(&dest[1..end], &case.msg, "direct open tcId {}", case.tc_id);
+    let actual = cipher
+      .encrypt_into(nonce, &case.aad, &case.msg, &mut dest[1..end])
+      .expect("valid direct seal");
+    assert_eq!(&dest[1..end], &case.ct, "direct seal tcId {}", case.tc_id);
+    assert_eq!(actual.as_ref(), &case.tag, "direct tag tcId {}", case.tc_id);
+  } else {
+    assert_eq!(opened, Err(rscrypto::aead::OpenError::verification()));
+    assert_open_failure_clears_buffer(case, &dest[1..end]);
+  }
+  assert_eq!([dest[0], dest[end]], [0xA5; 2]);
+}
+
 fn assert_xchacha20poly1305_case(case: &AeadCase) {
   let key = XChaCha20Poly1305Key::from_bytes(
     case
@@ -159,6 +178,7 @@ fn assert_xchacha20poly1305_case(case: &AeadCase) {
       .expect("Wycheproof XChaCha20-Poly1305 tag must be 16 bytes"),
   );
   let cipher = XChaCha20Poly1305::new(&key);
+  assert_direct_case(&cipher, &nonce, &tag, case);
   let mut buffer = case.ct.clone();
 
   if case.valid {
@@ -435,6 +455,7 @@ fn assert_aegis256_case(case: &AeadCase) {
       .expect("Wycheproof AEGIS-256 tag must be 16 bytes"),
   );
   let cipher = Aegis256::new(&key);
+  assert_direct_case(&cipher, &nonce, &tag, case);
   let mut buffer = case.ct.clone();
 
   if case.valid {

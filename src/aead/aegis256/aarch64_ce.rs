@@ -90,7 +90,7 @@ pub(super) unsafe fn encrypt_fused(
   key: &[u8; KEY_SIZE],
   nonce: &[u8; NONCE_SIZE],
   aad: &[u8],
-  buffer: &mut [u8],
+  mut payload: super::Payload<'_>,
 ) -> [u8; TAG_SIZE] {
   let (kh0, kh1) = super::split_halves(key);
   let (nh0, nh1) = super::split_halves(nonce);
@@ -143,60 +143,60 @@ pub(super) unsafe fn encrypt_fused(
       update_regs(&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5, load(&pad));
     }
   }
-  let msg_len = buffer.len();
-  let ptr = buffer.as_mut_ptr();
-  let len = buffer.len();
+  let msg_len = payload.len();
+  let (src, dst) = payload.pointers();
+  let len = payload.len();
   offset = 0;
   let four_blocks = BLOCK_SIZE.strict_mul(4);
   let two_blocks = BLOCK_SIZE.strict_mul(2);
   while offset.strict_add(four_blocks) <= len {
-    prefetch_read_l1(ptr.wrapping_add(offset.strict_add(192)));
-    // SAFETY: the loop bound places all four 16-byte lanes inside the exclusively borrowed buffer. The entrypoint
-    // enables AES and NEON, and each plaintext lane is loaded before its ciphertext overwrites the same bytes.
+    prefetch_read_l1(src.wrapping_add(offset.strict_add(192)));
+    // SAFETY: the loop bound places all four 16-byte lanes inside both validated spans. The entrypoint
+    // enables AES and NEON, and each plaintext lane is loaded before the corresponding ciphertext store.
     unsafe {
       let z_a = keystream_regs(s1, s2, s3, s4, s5);
-      let xi_a = vld1q_u8(ptr.add(offset));
+      let xi_a = vld1q_u8(src.add(offset));
       update_regs(&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5, xi_a);
-      vst1q_u8(ptr.add(offset), veorq_u8(xi_a, z_a));
+      vst1q_u8(dst.add(offset), veorq_u8(xi_a, z_a));
       let z_b = keystream_regs(s1, s2, s3, s4, s5);
-      let xi_b = vld1q_u8(ptr.add(offset.strict_add(BLOCK_SIZE)));
+      let xi_b = vld1q_u8(src.add(offset.strict_add(BLOCK_SIZE)));
       update_regs(&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5, xi_b);
-      vst1q_u8(ptr.add(offset.strict_add(BLOCK_SIZE)), veorq_u8(xi_b, z_b));
+      vst1q_u8(dst.add(offset.strict_add(BLOCK_SIZE)), veorq_u8(xi_b, z_b));
       let z_c = keystream_regs(s1, s2, s3, s4, s5);
-      let xi_c = vld1q_u8(ptr.add(offset.strict_add(two_blocks)));
+      let xi_c = vld1q_u8(src.add(offset.strict_add(two_blocks)));
       update_regs(&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5, xi_c);
-      vst1q_u8(ptr.add(offset.strict_add(two_blocks)), veorq_u8(xi_c, z_c));
+      vst1q_u8(dst.add(offset.strict_add(two_blocks)), veorq_u8(xi_c, z_c));
       let z_d = keystream_regs(s1, s2, s3, s4, s5);
-      let xi_d = vld1q_u8(ptr.add(offset.strict_add(two_blocks.strict_add(BLOCK_SIZE))));
+      let xi_d = vld1q_u8(src.add(offset.strict_add(two_blocks.strict_add(BLOCK_SIZE))));
       update_regs(&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5, xi_d);
       vst1q_u8(
-        ptr.add(offset.strict_add(two_blocks.strict_add(BLOCK_SIZE))),
+        dst.add(offset.strict_add(two_blocks.strict_add(BLOCK_SIZE))),
         veorq_u8(xi_d, z_d),
       );
     }
     offset = offset.strict_add(four_blocks);
   }
   if offset.strict_add(two_blocks) <= len {
-    // SAFETY: the branch bound places both lanes inside the exclusively borrowed buffer; AES and NEON are enabled.
+    // SAFETY: the branch bound places both lanes inside both validated spans; AES and NEON are enabled.
     unsafe {
       let z_a = keystream_regs(s1, s2, s3, s4, s5);
-      let xi_a = vld1q_u8(ptr.add(offset));
+      let xi_a = vld1q_u8(src.add(offset));
       update_regs(&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5, xi_a);
-      vst1q_u8(ptr.add(offset), veorq_u8(xi_a, z_a));
+      vst1q_u8(dst.add(offset), veorq_u8(xi_a, z_a));
       let z_b = keystream_regs(s1, s2, s3, s4, s5);
-      let xi_b = vld1q_u8(ptr.add(offset.strict_add(BLOCK_SIZE)));
+      let xi_b = vld1q_u8(src.add(offset.strict_add(BLOCK_SIZE)));
       update_regs(&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5, xi_b);
-      vst1q_u8(ptr.add(offset.strict_add(BLOCK_SIZE)), veorq_u8(xi_b, z_b));
+      vst1q_u8(dst.add(offset.strict_add(BLOCK_SIZE)), veorq_u8(xi_b, z_b));
     }
     offset = offset.strict_add(two_blocks);
   }
   if offset.strict_add(BLOCK_SIZE) <= len {
-    // SAFETY: the branch bound provides one complete writable lane in the buffer; AES and NEON are enabled.
+    // SAFETY: the branch bound provides one complete lane in each span; AES and NEON are enabled.
     unsafe {
       let z = keystream_regs(s1, s2, s3, s4, s5);
-      let xi = vld1q_u8(ptr.add(offset));
+      let xi = vld1q_u8(src.add(offset));
       update_regs(&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5, xi);
-      vst1q_u8(ptr.add(offset), veorq_u8(xi, z));
+      vst1q_u8(dst.add(offset), veorq_u8(xi, z));
     }
     offset = offset.strict_add(BLOCK_SIZE);
   }
@@ -205,7 +205,8 @@ pub(super) unsafe fn encrypt_fused(
     let z = unsafe { keystream_regs(s1, s2, s3, s4, s5) };
     let tail_len = len.strict_sub(offset);
     let mut pad = [0u8; BLOCK_SIZE];
-    pad[..tail_len].copy_from_slice(&buffer[offset..]);
+    // SAFETY: the tail fits the source and the disjoint padded block.
+    unsafe { core::ptr::copy_nonoverlapping(src.add(offset), pad.as_mut_ptr(), tail_len) };
     // SAFETY: `pad` is a complete initialized block, and the entrypoint enables NEON.
     let xi = unsafe { load(&pad) };
     // SAFETY: the entrypoint establishes AES and NEON for these valid state registers.
@@ -215,7 +216,8 @@ pub(super) unsafe fn encrypt_fused(
     let mut ct_bytes = [0u8; BLOCK_SIZE];
     // SAFETY: `ct_bytes` is a complete writable block, and the entrypoint enables NEON.
     unsafe { store(veorq_u8(xi, z), &mut ct_bytes) };
-    buffer[offset..].copy_from_slice(&ct_bytes[..tail_len]);
+    // SAFETY: exactly tail_len bytes remain in the destination. The local block is disjoint.
+    unsafe { core::ptr::copy_nonoverlapping(ct_bytes.as_ptr(), dst.add(offset), tail_len) };
   }
   let ad_bits = (aad.len() as u64).strict_mul(8);
   let msg_bits = (msg_len as u64).strict_mul(8);
@@ -245,7 +247,7 @@ pub(super) unsafe fn decrypt_fused(
   key: &[u8; KEY_SIZE],
   nonce: &[u8; NONCE_SIZE],
   aad: &[u8],
-  buffer: &mut [u8],
+  mut payload: super::Payload<'_>,
 ) -> [u8; TAG_SIZE] {
   let (kh0, kh1) = super::split_halves(key);
   let (nh0, nh1) = super::split_halves(nonce);
@@ -298,64 +300,64 @@ pub(super) unsafe fn decrypt_fused(
       update_regs(&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5, load(&pad));
     }
   }
-  let ct_len = buffer.len();
-  let ptr = buffer.as_mut_ptr();
-  let len = buffer.len();
+  let ct_len = payload.len();
+  let (src, dst) = payload.pointers();
+  let len = payload.len();
   offset = 0;
   let four_blocks = BLOCK_SIZE.strict_mul(4);
   let two_blocks = BLOCK_SIZE.strict_mul(2);
   while offset.strict_add(four_blocks) <= len {
-    prefetch_read_l1(ptr.wrapping_add(offset.strict_add(192)));
-    // SAFETY: the loop bound places all four 16-byte lanes inside the exclusively borrowed buffer. The entrypoint
-    // enables AES and NEON, and each ciphertext lane is loaded before its plaintext overwrites the same bytes.
+    prefetch_read_l1(src.wrapping_add(offset.strict_add(192)));
+    // SAFETY: the loop bound places all four 16-byte lanes inside both validated spans. The entrypoint
+    // enables AES and NEON, and each ciphertext lane is loaded before the corresponding plaintext store.
     unsafe {
       let z_a = keystream_regs(s1, s2, s3, s4, s5);
-      let ci_a = vld1q_u8(ptr.add(offset));
+      let ci_a = vld1q_u8(src.add(offset));
       let xi_a = veorq_u8(ci_a, z_a);
       update_regs(&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5, xi_a);
-      vst1q_u8(ptr.add(offset), xi_a);
+      vst1q_u8(dst.add(offset), xi_a);
       let z_b = keystream_regs(s1, s2, s3, s4, s5);
-      let ci_b = vld1q_u8(ptr.add(offset.strict_add(BLOCK_SIZE)));
+      let ci_b = vld1q_u8(src.add(offset.strict_add(BLOCK_SIZE)));
       let xi_b = veorq_u8(ci_b, z_b);
       update_regs(&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5, xi_b);
-      vst1q_u8(ptr.add(offset.strict_add(BLOCK_SIZE)), xi_b);
+      vst1q_u8(dst.add(offset.strict_add(BLOCK_SIZE)), xi_b);
       let z_c = keystream_regs(s1, s2, s3, s4, s5);
-      let ci_c = vld1q_u8(ptr.add(offset.strict_add(two_blocks)));
+      let ci_c = vld1q_u8(src.add(offset.strict_add(two_blocks)));
       let xi_c = veorq_u8(ci_c, z_c);
       update_regs(&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5, xi_c);
-      vst1q_u8(ptr.add(offset.strict_add(two_blocks)), xi_c);
+      vst1q_u8(dst.add(offset.strict_add(two_blocks)), xi_c);
       let z_d = keystream_regs(s1, s2, s3, s4, s5);
-      let ci_d = vld1q_u8(ptr.add(offset.strict_add(two_blocks.strict_add(BLOCK_SIZE))));
+      let ci_d = vld1q_u8(src.add(offset.strict_add(two_blocks.strict_add(BLOCK_SIZE))));
       let xi_d = veorq_u8(ci_d, z_d);
       update_regs(&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5, xi_d);
-      vst1q_u8(ptr.add(offset.strict_add(two_blocks.strict_add(BLOCK_SIZE))), xi_d);
+      vst1q_u8(dst.add(offset.strict_add(two_blocks.strict_add(BLOCK_SIZE))), xi_d);
     }
     offset = offset.strict_add(four_blocks);
   }
   if offset.strict_add(two_blocks) <= len {
-    // SAFETY: the branch bound places both lanes inside the exclusively borrowed buffer; AES and NEON are enabled.
+    // SAFETY: the branch bound places both lanes inside both validated spans; AES and NEON are enabled.
     unsafe {
       let z_a = keystream_regs(s1, s2, s3, s4, s5);
-      let ci_a = vld1q_u8(ptr.add(offset));
+      let ci_a = vld1q_u8(src.add(offset));
       let xi_a = veorq_u8(ci_a, z_a);
       update_regs(&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5, xi_a);
-      vst1q_u8(ptr.add(offset), xi_a);
+      vst1q_u8(dst.add(offset), xi_a);
       let z_b = keystream_regs(s1, s2, s3, s4, s5);
-      let ci_b = vld1q_u8(ptr.add(offset.strict_add(BLOCK_SIZE)));
+      let ci_b = vld1q_u8(src.add(offset.strict_add(BLOCK_SIZE)));
       let xi_b = veorq_u8(ci_b, z_b);
       update_regs(&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5, xi_b);
-      vst1q_u8(ptr.add(offset.strict_add(BLOCK_SIZE)), xi_b);
+      vst1q_u8(dst.add(offset.strict_add(BLOCK_SIZE)), xi_b);
     }
     offset = offset.strict_add(two_blocks);
   }
   if offset.strict_add(BLOCK_SIZE) <= len {
-    // SAFETY: the branch bound provides one complete writable lane in the buffer; AES and NEON are enabled.
+    // SAFETY: the branch bound provides one complete lane in each span; AES and NEON are enabled.
     unsafe {
       let z = keystream_regs(s1, s2, s3, s4, s5);
-      let ci = vld1q_u8(ptr.add(offset));
+      let ci = vld1q_u8(src.add(offset));
       let xi = veorq_u8(ci, z);
       update_regs(&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5, xi);
-      vst1q_u8(ptr.add(offset), xi);
+      vst1q_u8(dst.add(offset), xi);
     }
     offset = offset.strict_add(BLOCK_SIZE);
   }
@@ -364,7 +366,8 @@ pub(super) unsafe fn decrypt_fused(
     let z = unsafe { keystream_regs(s1, s2, s3, s4, s5) };
     let tail_len = len.strict_sub(offset);
     let mut pad = [0u8; BLOCK_SIZE];
-    pad[..tail_len].copy_from_slice(&buffer[offset..]);
+    // SAFETY: the tail fits the source and the disjoint padded block.
+    unsafe { core::ptr::copy_nonoverlapping(src.add(offset), pad.as_mut_ptr(), tail_len) };
     let mut z_bytes = [0u8; BLOCK_SIZE];
     // SAFETY: `z_bytes` is a complete writable block, and the entrypoint enables NEON.
     unsafe { store(z, &mut z_bytes) };
@@ -376,7 +379,8 @@ pub(super) unsafe fn decrypt_fused(
     unsafe {
       update_regs(&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5, load(&pt_pad));
     }
-    buffer[offset..].copy_from_slice(&pt_pad[..tail_len]);
+    // SAFETY: exactly tail_len bytes remain in the destination. The local block is disjoint.
+    unsafe { core::ptr::copy_nonoverlapping(pt_pad.as_ptr(), dst.add(offset), tail_len) };
   }
   let ad_bits = (aad.len() as u64).strict_mul(8);
   let ct_bits = (ct_len as u64).strict_mul(8);

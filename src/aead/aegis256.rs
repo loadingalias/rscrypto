@@ -22,7 +22,11 @@ use super::targets::AeadBackend;
 ))]
 use super::targets::{AeadPrimitive, select_backend};
 use super::{AeadBufferError, Nonce256, OpenError, SealError};
-use crate::traits::{Aead, ct};
+use crate::traits::{
+  Aead,
+  aead::{DirectBuffers, DirectKernel},
+  ct,
+};
 
 const KEY_SIZE: usize = 32;
 const NONCE_SIZE: usize = Nonce256::LENGTH;
@@ -340,75 +344,142 @@ impl Aegis256 {
   }
 }
 
-// Portable encrypt/decrypt helpers
+/// Both forms permit one forward transform. In-place input is read before its output is written.
+enum Payload<'a> {
+  InPlace(&'a mut [u8]),
+  Direct(DirectBuffers<'a, 'a>),
+}
 
-fn encrypt_portable(key: &[u8; KEY_SIZE], nonce: &[u8; NONCE_SIZE], aad: &[u8], buffer: &mut [u8]) -> [u8; TAG_SIZE] {
-  let mut s = init(key, nonce);
-  process_aad(&mut s, aad);
-  let msg_len = buffer.len();
-  let mut offset = 0usize;
-
-  // Full blocks.
-  while offset.strict_add(BLOCK_SIZE) <= buffer.len() {
-    let z = keystream(&s);
-    let mut xi = [0u8; BLOCK_SIZE];
-    xi.copy_from_slice(&buffer[offset..offset.strict_add(BLOCK_SIZE)]);
-    update(&mut s, &xi);
-    buffer[offset..offset.strict_add(BLOCK_SIZE)].copy_from_slice(&xor_block(&xi, &z));
-    offset = offset.strict_add(BLOCK_SIZE);
+impl Payload<'_> {
+  fn len(&self) -> usize {
+    match self {
+      Self::InPlace(bytes) => bytes.len(),
+      Self::Direct(buffers) => buffers.input.len(),
+    }
   }
 
-  // Partial tail.
-  if offset < buffer.len() {
-    let z = keystream(&s);
-    let tail_len = buffer.len().strict_sub(offset);
-    let mut pad = zero_block();
-    pad[..tail_len].copy_from_slice(&buffer[offset..]);
-    update(&mut s, &pad);
-    let ct = xor_block(&pad, &z);
-    buffer[offset..].copy_from_slice(&ct[..tail_len]);
+  #[inline]
+  fn pointers(&mut self) -> (*const u8, *mut u8) {
+    match self {
+      Self::InPlace(bytes) => {
+        let ptr = bytes.as_mut_ptr();
+        (ptr, ptr)
+      }
+      Self::Direct(buffers) => (buffers.input.as_ptr(), buffers.out.as_mut_ptr().cast()),
+    }
   }
 
-  let tag = finalize(&mut s, aad.len(), msg_len);
-  ct::zeroize(s.as_flattened_mut());
+  /// The final block is zero-padded. Only its original bytes go to the destination.
+  #[inline(always)]
+  fn transform_blocks(mut self, mut transform: impl FnMut(Block, usize) -> Block) {
+    let len = self.len();
+    let (src, dst) = self.pointers();
+    let whole = len / BLOCK_SIZE;
+    for i in 0..whole {
+      // SAFETY: both spans contain this entire block. Block has byte alignment.
+      // The value load finishes before the store, including when the pointers are equal.
+      unsafe {
+        let block = src.cast::<Block>().add(i).read();
+        dst.cast::<Block>().add(i).write(transform(block, BLOCK_SIZE));
+      }
+    }
+    let tail = len % BLOCK_SIZE;
+    if tail != 0 {
+      let offset = len.strict_sub(tail);
+      let mut block = [0; BLOCK_SIZE];
+      // SAFETY: both spans have exactly tail bytes left. The local block is disjoint from both.
+      unsafe {
+        core::ptr::copy_nonoverlapping(src.add(offset), block.as_mut_ptr(), tail);
+        let output = transform(block, tail);
+        core::ptr::copy_nonoverlapping(output.as_ptr(), dst.add(offset), tail);
+      }
+    }
+  }
+}
+
+fn crypt_portable<const OPEN: bool>(
+  key: &[u8; KEY_SIZE],
+  nonce: &[u8; NONCE_SIZE],
+  aad: &[u8],
+  payload: Payload<'_>,
+) -> Block {
+  let mut state = init(key, nonce);
+  process_aad(&mut state, aad);
+  let len = payload.len();
+  payload.transform_blocks(|input, used| {
+    let mut output = xor_block(&input, &keystream(&state));
+    if OPEN {
+      output[used..].fill(0);
+    }
+    update(&mut state, if OPEN { &output } else { &input });
+    output
+  });
+  let tag = finalize(&mut state, aad.len(), len);
+  ct::zeroize(state.as_flattened_mut());
   tag
 }
 
-fn decrypt_portable(key: &[u8; KEY_SIZE], nonce: &[u8; NONCE_SIZE], aad: &[u8], buffer: &mut [u8]) -> [u8; TAG_SIZE] {
-  let mut s = init(key, nonce);
-  process_aad(&mut s, aad);
-  let ct_len = buffer.len();
-  let mut offset = 0usize;
-
-  // Full blocks.
-  while offset.strict_add(BLOCK_SIZE) <= buffer.len() {
-    let z = keystream(&s);
-    let mut ci = [0u8; BLOCK_SIZE];
-    ci.copy_from_slice(&buffer[offset..offset.strict_add(BLOCK_SIZE)]);
-    let xi = xor_block(&ci, &z);
-    update(&mut s, &xi);
-    buffer[offset..offset.strict_add(BLOCK_SIZE)].copy_from_slice(&xi);
-    offset = offset.strict_add(BLOCK_SIZE);
-  }
-
-  // Partial tail.
-  if offset < buffer.len() {
-    let z = keystream(&s);
-    let tail_len = buffer.len().strict_sub(offset);
-    let mut pad = zero_block();
-    pad[..tail_len].copy_from_slice(&buffer[offset..]);
-    // Decrypt only valid bytes; rest stays zero for Update.
-    let mut pt_pad = zero_block();
-    for i in 0..tail_len {
-      pt_pad[i] = pad[i] ^ z[i];
+impl Aegis256 {
+  fn crypt<const OPEN: bool>(&self, nonce: &Nonce256, aad: &[u8], payload: Payload<'_>) -> Block {
+    let key = self.key.as_bytes();
+    let nonce = nonce.as_bytes();
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    if self.backend == AeadBackend::X86Aesni {
+      // SAFETY: backend resolution established AES-NI and AVX.
+      return unsafe { ni::crypt_fused::<OPEN>(key, nonce, aad, payload) };
     }
-    update(&mut s, &pt_pad);
-    buffer[offset..].copy_from_slice(&pt_pad[..tail_len]);
+    #[cfg(target_arch = "aarch64")]
+    if self.backend == AeadBackend::Aarch64Aes {
+      // SAFETY: backend resolution established AES-CE and NEON.
+      return unsafe {
+        if OPEN {
+          ce::decrypt_fused(key, nonce, aad, payload)
+        } else {
+          ce::encrypt_fused(key, nonce, aad, payload)
+        }
+      };
+    }
+    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
+    if self.backend == AeadBackend::Power8Crypto {
+      // SAFETY: backend resolution established POWER8 vector crypto.
+      return unsafe { ppc::crypt_fused::<OPEN>(key, nonce, aad, payload) };
+    }
+    #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+    if self.backend == AeadBackend::Riscv64VectorCrypto {
+      // SAFETY: backend resolution established vector AES.
+      return unsafe { rv_zvkned::crypt_fused::<OPEN>(key, nonce, aad, payload) };
+    } else if self.backend == AeadBackend::Riscv64ScalarCrypto {
+      // SAFETY: backend resolution established scalar AES.
+      return unsafe { rv_zkne::crypt_fused::<OPEN>(key, nonce, aad, payload) };
+    }
+    #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+    if self.backend == AeadBackend::S390xVperm {
+      // SAFETY: backend resolution established the vector facility.
+      return unsafe { s390x_vperm::crypt_fused::<OPEN>(key, nonce, aad, payload) };
+    }
+    crypt_portable::<OPEN>(key, nonce, aad, payload)
+  }
+}
+
+// SAFETY: every selected kernel writes exactly the validated payload length.
+// Only initialized block values enter the destination, including on a partial final block.
+unsafe impl DirectKernel for Aegis256 {
+  fn valid_direct_lengths(aad_len: usize, text_len: usize) -> bool {
+    super::AeadByteLengths::try_new_bit_lengths(aad_len, text_len).is_ok()
   }
 
-  let tag = finalize(&mut s, aad.len(), ct_len);
-  ct::zeroize(s.as_flattened_mut());
-  tag
+  fn direct_tags_equal(computed: &Self::Tag, supplied: &Self::Tag) -> ct::CtDecision {
+    computed.ct_eq(supplied)
+  }
+
+  fn transform_direct<const OPEN: bool>(
+    &self,
+    nonce: &Nonce256,
+    aad: &[u8],
+    buffers: DirectBuffers<'_, '_>,
+  ) -> Aegis256Tag {
+    Aegis256Tag::from_bytes(self.crypt::<OPEN>(nonce, aad, Payload::Direct(buffers)))
+  }
 }
 
 impl crate::traits::RandomNonceAead for Aegis256 {}
@@ -454,59 +525,11 @@ impl Aead for Aegis256 {
   ) -> Result<Self::Tag, SealError> {
     super::seal_bit_lengths(aad.len(), buffer.len())?;
 
-    let key = self.key.as_bytes();
-    let nonce = nonce.as_bytes();
-
-    // AEGIS-256 updates six dependent state lanes. The wide VAES kernel packs
-    // them into three YMM registers and needs cross-lane shuffles between
-    // updates; this path keeps the serial state in XMM registers.
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    if self.backend == AeadBackend::X86Aesni {
-      // SAFETY: backend resolution confirmed AES-NI + AVX are available.
-      // VEX encoding gives 3-operand VAESENC, eliminating register copies.
-      let tag = unsafe { ni::encrypt_fused(key, nonce, aad, buffer) };
-      return Ok(Aegis256Tag::from_bytes(tag));
-    }
-
-    #[cfg(target_arch = "aarch64")]
-    if self.backend == AeadBackend::Aarch64Aes {
-      // SAFETY: backend resolution confirmed AES-CE is available.
-      let tag = unsafe { ce::encrypt_fused(key, nonce, aad, buffer) };
-      return Ok(Aegis256Tag::from_bytes(tag));
-    }
-
-    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
-    if self.backend == AeadBackend::Power8Crypto {
-      // SAFETY: backend resolution confirmed POWER8 crypto is available.
-      let tag = unsafe { ppc::encrypt_fused(key, nonce, aad, buffer) };
-      return Ok(Aegis256Tag::from_bytes(tag));
-    }
-
-    #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-    if self.backend == AeadBackend::Riscv64VectorCrypto {
-      // SAFETY: backend resolution confirmed vector AES (`zvkned`) is available.
-      let tag = unsafe { rv_zvkned::encrypt_fused(key, nonce, aad, buffer) };
-      return Ok(Aegis256Tag::from_bytes(tag));
-    }
-
-    #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-    if self.backend == AeadBackend::Riscv64ScalarCrypto {
-      // SAFETY: backend resolution confirmed scalar AES (`zkne`) is available.
-      let tag = unsafe { rv_zkne::encrypt_fused(key, nonce, aad, buffer) };
-      return Ok(Aegis256Tag::from_bytes(tag));
-    }
-
-    #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
-    if self.backend == AeadBackend::S390xVperm {
-      // SAFETY: s390x vperm backend call because:
-      // 1. `resolve_backend` selected `S390xVperm` through `select_backend`.
-      // 2. `select_backend` returns `S390xVperm` only when caps include `s390x::VECTOR`.
-      // 3. `key`, `nonce`, `aad`, and `buffer` are valid references from the safe AEAD API.
-      let tag = unsafe { s390x_vperm::encrypt_fused(key, nonce, aad, buffer) };
-      return Ok(Aegis256Tag::from_bytes(tag));
-    }
-
-    Ok(Aegis256Tag::from_bytes(encrypt_portable(key, nonce, aad, buffer)))
+    Ok(Aegis256Tag::from_bytes(self.crypt::<false>(
+      nonce,
+      aad,
+      Payload::InPlace(buffer),
+    )))
   }
 
   fn decrypt_in_place(
@@ -518,60 +541,7 @@ impl Aead for Aegis256 {
   ) -> Result<(), OpenError> {
     super::open_bit_lengths(aad.len(), buffer.len())?;
 
-    let key = self.key.as_bytes();
-    let nonce = nonce.as_bytes();
-
-    let computed = cfg_select! {
-      all(target_arch = "x86_64", target_feature = "sse2") => {
-        if self.backend == AeadBackend::X86Aesni {
-          // SAFETY: backend resolution confirmed AES-NI + AVX are available.
-          // VEX encoding gives 3-operand VAESENC, eliminating register copies.
-          unsafe { ni::decrypt_fused(key, nonce, aad, buffer) }
-        } else {
-          decrypt_portable(key, nonce, aad, buffer)
-        }
-      }
-      target_arch = "aarch64" => {
-        if self.backend == AeadBackend::Aarch64Aes {
-          // SAFETY: backend resolution confirmed AES-CE is available.
-          unsafe { ce::decrypt_fused(key, nonce, aad, buffer) }
-        } else {
-          decrypt_portable(key, nonce, aad, buffer)
-        }
-      }
-      all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little") => {
-        if self.backend == AeadBackend::Power8Crypto {
-          // SAFETY: backend resolution confirmed POWER8 crypto is available.
-          unsafe { ppc::decrypt_fused(key, nonce, aad, buffer) }
-        } else {
-          decrypt_portable(key, nonce, aad, buffer)
-        }
-      }
-      all(target_arch = "riscv64", not(feature = "portable-only")) => {
-        if self.backend == AeadBackend::Riscv64VectorCrypto {
-          // SAFETY: backend resolution confirmed vector AES (`zvkned`) is available.
-          unsafe { rv_zvkned::decrypt_fused(key, nonce, aad, buffer) }
-        } else if self.backend == AeadBackend::Riscv64ScalarCrypto {
-          // SAFETY: backend resolution confirmed scalar AES (`zkne`) is available.
-          unsafe { rv_zkne::decrypt_fused(key, nonce, aad, buffer) }
-        } else {
-          decrypt_portable(key, nonce, aad, buffer)
-        }
-      }
-      all(target_arch = "s390x", not(feature = "portable-only")) => {
-        if self.backend == AeadBackend::S390xVperm {
-          // SAFETY: s390x vperm backend call because:
-          // 1. `resolve_backend` selected `S390xVperm` through `select_backend`.
-          // 2. `select_backend` returns `S390xVperm` only when caps include `s390x::VECTOR`.
-          // 3. `key`, `nonce`, `aad`, and `buffer` are valid references from the safe AEAD API.
-          unsafe { s390x_vperm::decrypt_fused(key, nonce, aad, buffer) }
-        } else {
-          decrypt_portable(key, nonce, aad, buffer)
-        }
-      }
-      _ => decrypt_portable(key, nonce, aad, buffer),
-    };
-
+    let computed = self.crypt::<true>(nonce, aad, Payload::InPlace(buffer));
     if !ct::fixed_eq(&computed, tag.as_bytes()).declassify() {
       ct::zeroize(buffer);
       return Err(OpenError::verification());
