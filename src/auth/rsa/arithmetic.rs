@@ -1071,9 +1071,13 @@ fn montgomery_n0(n0: u64) -> u64 {
   inv.wrapping_neg()
 }
 
-pub(super) fn mont_square_in_place(value: &mut [u64], tmp: &mut [u64], modulus: &RsaPublicModulus, t: &mut [u64]) {
-  let _ = tmp;
-  mont_square_product(value, modulus, t);
+/// Square in Montgomery form using `2n` scratch limbs.
+pub(super) fn mont_square_in_place(value: &mut [u64], _: &mut [u64], modulus: &RsaPublicModulus, t: &mut [u64]) {
+  let n = modulus.limbs.len();
+  assert_eq!(value.len(), n);
+  let wide = &mut t[..n.strict_mul(2)];
+  square_wide_portable(wide, value);
+  mont_reduce_wide_portable(value, wide, modulus);
 }
 
 pub(super) fn mont_mul_in_place_left(
@@ -1107,7 +1111,7 @@ pub(super) fn mont_square_cios_in_place(value: &mut [u64], tmp: &mut [u64], modu
   }
 
   if t.len() >= modulus.limbs.len().strict_mul(2) {
-    mont_square_portable_in_place(value, modulus, t);
+    mont_square_in_place(value, tmp, modulus, t);
     return;
   }
 
@@ -1280,16 +1284,6 @@ fn mont_mul_cios_portable_at_width<const WIDTH: usize>(
   subtract_modulus_if_needed(out, limbs, t[n]);
 }
 
-/// Montgomery squaring: [`square_wide_portable`] then [`mont_reduce_wide_portable`]. `t` needs
-/// at least `2n` limbs.
-fn mont_square_portable_in_place(value: &mut [u64], modulus: &RsaPublicModulus, t: &mut [u64]) {
-  let n = modulus.limbs.len();
-  debug_assert_eq!(value.len(), n);
-  let wide = &mut t[..n.strict_mul(2)];
-  square_wide_portable(wide, value);
-  mont_reduce_wide_portable(value, wide, modulus);
-}
-
 /// `value²` into `out` (`2n` limbs): the `n(n - 1)/2` cross products once, doubled, then the `n`
 /// diagonal squares.
 fn square_wide_portable(out: &mut [u64], value: &[u64]) {
@@ -1365,6 +1359,8 @@ fn mont_reduce_wide_portable_at_width<const WIDTH: usize>(
   let n = if WIDTH == 0 { modulus.limbs.len() } else { WIDTH };
   debug_assert_eq!(out.len(), n);
   debug_assert_eq!(wide.len(), n.strict_mul(2));
+  let out = &mut out[..n];
+  let wide = &mut wide[..n.strict_mul(2)];
   let limbs = &modulus.limbs[..n];
 
   let mut top = false;
@@ -1439,18 +1435,6 @@ pub(super) fn mont_reduce_cios_portable(out: &mut [u64], value: &[u64], modulus:
 
   out.copy_from_slice(&t[..n]);
   subtract_modulus_if_needed(out, limbs, t[n]);
-}
-
-/// Montgomery squaring for widths without a CIOS kernel: [`square_wide_portable`] then
-/// [`mont_reduce_wide_portable`].
-fn mont_square_product(out: &mut [u64], modulus: &RsaPublicModulus, t: &mut [u64]) {
-  let n = modulus.limbs.len();
-  debug_assert_eq!(out.len(), n);
-  debug_assert!(t.len() >= n.strict_mul(2).strict_add(2));
-
-  let wide = &mut t[..n.strict_mul(2)];
-  square_wide_portable(wide, out);
-  mont_reduce_wide_portable(out, wide, modulus);
 }
 
 /// `a·b·R⁻¹ mod n` for widths without a CIOS kernel: the full product by operand scanning, then

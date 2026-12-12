@@ -140,7 +140,7 @@ fn portable_montgomery_kernels_match_big_integer_products() {
   let widths: &[usize] = if cfg!(miri) {
     &[1, 3]
   } else {
-    &[1, 2, 3, 5, 8, 16, 17, 32, 48, 64, 128]
+    &[1, 2, 3, 5, 8, 16, 17, 24, 32, 48, 64, 128]
   };
   for &words in widths {
     for case in 0..6 {
@@ -182,7 +182,7 @@ fn portable_montgomery_kernels_match_big_integer_products() {
         assert_eq!(product(&out), big(&a) * big(&b) % &n, "mul for {words} limbs");
 
         let mut squared = a.clone();
-        mont_square_portable_in_place(&mut squared, &modulus, &mut t);
+        mont_square_in_place(&mut squared, &mut out, &modulus, &mut t);
         assert!(big(&squared) < n, "square result below n for {words} limbs");
         assert_eq!(product(&squared), big(&a) * big(&a) % &n, "square for {words} limbs");
 
@@ -208,15 +208,6 @@ fn portable_montgomery_kernels_match_big_integer_products() {
         mont_mul(&mut out, &a, &b, &modulus, &mut t);
         assert!(big(&out) < n, "wide mul result below n for {words} limbs");
         assert_eq!(product(&out), big(&a) * big(&b) % &n, "wide mul for {words} limbs");
-
-        let mut squared = a.clone();
-        mont_square_product(&mut squared, &modulus, &mut t);
-        assert!(big(&squared) < n, "wide square result below n for {words} limbs");
-        assert_eq!(
-          product(&squared),
-          big(&a) * big(&a) % &n,
-          "wide square for {words} limbs"
-        );
 
         mont_reduce(&mut out, &a, &modulus, &mut t);
         assert!(big(&out) < n, "wide reduce result below n for {words} limbs");
