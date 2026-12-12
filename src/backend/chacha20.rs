@@ -236,6 +236,53 @@ impl Kernel {
       _ => xor_keystream_portable(key, initial_counter, nonce, buffer),
     }
   }
+
+  /// XOR this class's keystream from `initial_counter` into `input`, write the
+  /// result to all of `out`, and return it. AVX-512 reads `input` directly;
+  /// the other classes transform a copy of `input` in `out`.
+  ///
+  /// # Safety
+  ///
+  /// The contract of [`Kernel::xor_keystream`] for a buffer of `input.len()` bytes.
+  #[cfg(feature = "xchacha20poly1305")]
+  #[inline]
+  pub(crate) unsafe fn xor_keystream_into<'out>(
+    self,
+    key: &[u8; KEY_SIZE],
+    initial_counter: u32,
+    nonce: &[u8; NONCE_SIZE],
+    input: &[u8],
+    out: &'out mut [mem::MaybeUninit<u8>],
+  ) -> &'out mut [u8] {
+    assert_eq!(input.len(), out.len(), "ChaCha20 source and destination lengths");
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    if self == Self::X86Avx512 {
+      let source = x86_avx512::Source {
+        head: input.as_ptr(),
+        head_len: input.len(),
+        tail: &[],
+      };
+      // SAFETY: the caller establishes AVX-512 readiness and the counter range. The source holds
+      // `input.len()` bytes, and the exclusive `out` borrow is disjoint from it and valid for that many writes.
+      unsafe {
+        x86_avx512::xor_from(
+          key,
+          nonce,
+          initial_counter,
+          source,
+          out.as_mut_ptr().cast(),
+          input.len(),
+          None,
+        );
+      }
+      // SAFETY: xor_from writes every message byte of `dst`, and `out` holds exactly the message.
+      return unsafe { out.assume_init_mut() };
+    }
+    let text = out.write_copy_of_slice(input);
+    // SAFETY: the caller establishes this class's capabilities and the counter range for this length.
+    unsafe { self.xor_keystream(key, initial_counter, nonce, text) };
+    text
+  }
 }
 
 /// XOR the host kernel's keystream from `initial_counter` into `buffer`.
@@ -816,6 +863,59 @@ mod tests {
             offset,
             len,
           );
+        }
+      }
+    }
+  }
+
+  #[test]
+  #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "xchacha20poly1305"))]
+  fn x86_direct_backends_match_portable_when_available() {
+    use core::mem::MaybeUninit;
+
+    const GUARD_LEN: usize = 64;
+    let key = [0x29; KEY_SIZE];
+    let nonce = [0x47; NONCE_SIZE];
+    let mut cases = vec![(u32::MAX.strict_sub(63), 4096usize), (u32::MAX, 64)];
+    for initial_counter in [0, 0x7fff_ffff] {
+      for len in [
+        0usize, 1, 63, 64, 65, 511, 512, 513, 575, 576, 577, 1023, 1024, 1025, 4096,
+      ] {
+        cases.push((initial_counter, len));
+      }
+    }
+    for (kernel, capability) in [
+      (super::Kernel::X86Avx512, x86::AVX512_READY),
+      (super::Kernel::X86Avx2, x86::AVX2),
+    ] {
+      if !crate::platform::caps().has(capability) {
+        continue;
+      }
+      for &(initial_counter, len) in &cases {
+        for (input_offset, output_offset) in [(0usize, 0usize), (1, 63), (31, 7), (63, 1)] {
+          let input: Vec<u8> = (0..input_offset.strict_add(len))
+            .map(|index| index.strict_mul(29).strict_add(3).to_le_bytes()[0])
+            .collect();
+          let source = &input[input_offset..];
+          let mut expected = source.to_vec();
+          xor_keystream_portable(&key, initial_counter, &nonce, &mut expected);
+          let start = GUARD_LEN.strict_add(output_offset);
+          let mut storage = vec![MaybeUninit::new(0xa5u8); start.strict_add(len).strict_add(GUARD_LEN)];
+          // SAFETY: the loop skipped this class unless the CPU provides it, and each case leaves room for its
+          // blocks in the counter range.
+          let actual =
+            unsafe { kernel.xor_keystream_into(&key, initial_counter, &nonce, source, &mut storage[start..][..len]) };
+          let context =
+            format!("{kernel:?} counter={initial_counter} len={len} offsets={input_offset},{output_offset}");
+          assert_eq!(actual, expected.as_slice(), "{context}");
+          // SAFETY: the guard bytes were initialized and the kernel writes only its destination.
+          let guards = unsafe {
+            (
+              storage[..start].assume_init_ref(),
+              storage[start.strict_add(len)..].assume_init_ref(),
+            )
+          };
+          assert!(guards.0.iter().chain(guards.1).all(|&byte| byte == 0xa5), "{context}");
         }
       }
     }

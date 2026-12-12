@@ -149,9 +149,6 @@ impl<const OPEN: bool> poly1305::WithAeadMac for DirectText<'_, '_, '_, OPEN> {
   type Output = XChaCha20Poly1305Tag;
 
   fn run<K: poly1305::AeadKernel>(self, mut mac: poly1305::AeadMac<'_, K>) -> Self::Output {
-    // A batch fills four sixteen-block AVX-512 passes and stays in L1 from the copy to the MAC.
-    const BLOCKS: usize = 64;
-    const BYTES: usize = BLOCKS * chacha20::BLOCK_SIZE;
     let kernel = chacha20::Kernel::current();
     let (input, out, first_counter) = (self.buffers.input, self.buffers.out, 1u32);
     #[cfg(target_arch = "aarch64")]
@@ -170,20 +167,16 @@ impl<const OPEN: bool> poly1305::WithAeadMac for DirectText<'_, '_, '_, OPEN> {
         (input, out, first_counter)
       }
     };
-    for (batch, (input, output)) in input.chunks(BYTES).zip(out.chunks_mut(BYTES)).enumerate() {
-      let delta = u32::try_from(batch.strict_mul(BLOCKS)).expect("validated XChaCha20 block counter");
-      let counter = first_counter.strict_add(delta);
-      // Only ciphertext enters Poly1305. Every nonfinal batch contains whole MAC blocks.
-      if OPEN {
-        mac.update(input);
-      }
-      let text = output.write_copy_of_slice(input);
-      // SAFETY: current() established CPU support. Public preflight bounds the last block
-      // of the complete payload by u32::MAX, including this batch and a partial tail.
-      unsafe { kernel.xor_keystream(self.key, counter, self.nonce, text) };
-      if !OPEN {
-        mac.update(text);
-      }
+    // Only ciphertext enters Poly1305. One range keeps the vector MAC kernels to one lane reduction,
+    // as in the in-place path; NEON batches before it hold whole MAC blocks.
+    if OPEN {
+      mac.update(input);
+    }
+    // SAFETY: current() established CPU support. Public preflight bounds the last block
+    // of the complete payload by u32::MAX.
+    let text = unsafe { kernel.xor_keystream_into(self.key, first_counter, self.nonce, input, out) };
+    if !OPEN {
+      mac.update(text);
     }
     XChaCha20Poly1305Tag::from_bytes(mac.finish())
   }
