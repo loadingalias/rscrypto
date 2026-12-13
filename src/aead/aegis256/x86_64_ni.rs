@@ -60,6 +60,44 @@ fn keystream(s1: __m128i, s2: __m128i, s3: __m128i, s4: __m128i, s5: __m128i) ->
   unsafe { _mm_xor_si128(_mm_xor_si128(s1, s4), _mm_xor_si128(s5, _mm_and_si128(s2, s3))) }
 }
 
+/// The opened block `data ^ keystream`, with `s1` and `s4` in its last step.
+///
+/// The new `s0` takes this block, and `s1` is the last state word that the round before makes
+/// ready. Through two-input XORs, `s1` reached `s0` after four of them, and the path from `s1`
+/// back to `s1` set the pace of the loop: a 64 KiB record opened 4% to 11% slower than it
+/// sealed. The assembly keeps the order of the two three-input steps.
+///
+/// # Safety
+///
+/// Caller must ensure the CPU supports `avx512f` and `avx512vl`.
+#[inline(always)]
+unsafe fn opened_avx512vl(data: __m128i, s1: __m128i, s2: __m128i, s3: __m128i, s4: __m128i, s5: __m128i) -> __m128i {
+  // SAFETY: SSE2 is part of the x86_64 baseline, and the caller guarantees AVX-512F and
+  // AVX-512VL. The block reads and writes only its register operands. 0x78 is `a ^ (b & c)` and
+  // 0x96 is `a ^ b ^ c`. `s5` and the data are ready first, so they join first.
+  unsafe {
+    let mut block = _mm_xor_si128(data, s5);
+    core::arch::asm!(
+      "vpternlogq {block}, {s2}, {s3}, 0x78",
+      "vpternlogq {block}, {s1}, {s4}, 0x96",
+      block = inout(xmm_reg) block,
+      s1 = in(xmm_reg) s1,
+      s2 = in(xmm_reg) s2,
+      s3 = in(xmm_reg) s3,
+      s4 = in(xmm_reg) s4,
+      options(pure, nomem, nostack, preserves_flags),
+    );
+    block
+  }
+}
+
+/// Whether the cached CPU capabilities include AVX-512F and AVX-512VL.
+#[inline(always)]
+fn has_avx512vl() -> bool {
+  use crate::platform::caps::x86;
+  cfg!(not(miri)) && crate::platform::caps().has(x86::AVX512F.union(x86::AVX512VL))
+}
+
 #[target_feature(enable = "aes,avx")]
 /// # Safety
 ///
@@ -109,11 +147,17 @@ pub(super) unsafe fn crypt_fused<const OPEN: bool>(
   }
 
   let msg_len = payload.len();
+  let three_input = OPEN && has_avx512vl();
   payload.transform_blocks(
     #[inline(always)]
     |input, used| {
       let data = load(&input);
-      let transformed = _mm_xor_si128(data, keystream(s1, s2, s3, s4, s5));
+      let transformed = if three_input {
+        // SAFETY: `three_input` holds only on a CPU with AVX-512F and AVX-512VL.
+        unsafe { opened_avx512vl(data, s1, s2, s3, s4, s5) }
+      } else {
+        _mm_xor_si128(data, keystream(s1, s2, s3, s4, s5))
+      };
       let mut output = [0; BLOCK_SIZE];
       store(transformed, &mut output);
       let plain = if OPEN && used != BLOCK_SIZE {
