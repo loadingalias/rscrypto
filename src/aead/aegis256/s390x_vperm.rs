@@ -370,22 +370,25 @@ pub(super) unsafe fn crypt_fused<const OPEN: bool>(
       update_regs(&mut state, load_be(&pad), &tables);
     }
     let msg_len = payload.len();
-    payload.transform_blocks(|input, used| {
-      let data = load_be(&input);
-      let transformed = xor_vec(data, keystream_regs(&state));
-      let mut output = [0; BLOCK_SIZE];
-      store_be(transformed, &mut output);
-      let plain = if OPEN && used != BLOCK_SIZE {
-        output[used..].fill(0);
-        load_be(&output)
-      } else if OPEN {
-        transformed
-      } else {
-        data
-      };
-      update_regs(&mut state, plain, &tables);
-      output
-    });
+    payload.transform_blocks(
+      #[inline(always)]
+      |input, used| {
+        let data = load_be(&input);
+        let transformed = xor_vec(data, keystream_regs(&state));
+        let mut output = [0; BLOCK_SIZE];
+        store_be(transformed, &mut output);
+        let plain = if OPEN && used != BLOCK_SIZE {
+          output[used..].fill(0);
+          load_be(&output)
+        } else if OPEN {
+          transformed
+        } else {
+          data
+        };
+        update_regs(&mut state, plain, &tables);
+        output
+      },
+    );
 
     let ad_bits = (aad.len() as u64).strict_mul(8);
     let msg_bits = (msg_len as u64).strict_mul(8);

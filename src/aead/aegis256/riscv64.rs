@@ -48,14 +48,17 @@ macro_rules! impl_riscv_aegis {
         }
 
         let msg_len = payload.len();
-        payload.transform_blocks(|input, used| {
-          let mut output = xor_block(&input, &keystream(&s));
-          if OPEN {
-            output[used..].fill(0);
-          }
-          update(&mut s, if OPEN { &output } else { &input });
-          output
-        });
+        payload.transform_blocks(
+          #[inline(always)]
+          |input, used| {
+            let mut output = xor_block(&input, &keystream(&s));
+            if OPEN {
+              output[used..].fill(0);
+            }
+            update(&mut s, if OPEN { &output } else { &input });
+            output
+          },
+        );
 
         let ad_bits = (aad.len() as u64).strict_mul(8);
         let msg_bits = (msg_len as u64).strict_mul(8);

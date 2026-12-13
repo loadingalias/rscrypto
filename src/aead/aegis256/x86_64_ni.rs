@@ -109,22 +109,25 @@ pub(super) unsafe fn crypt_fused<const OPEN: bool>(
   }
 
   let msg_len = payload.len();
-  payload.transform_blocks(|input, used| {
-    let data = load(&input);
-    let transformed = _mm_xor_si128(data, keystream(s1, s2, s3, s4, s5));
-    let mut output = [0; BLOCK_SIZE];
-    store(transformed, &mut output);
-    let plain = if OPEN && used != BLOCK_SIZE {
-      output[used..].fill(0);
-      load(&output)
-    } else if OPEN {
-      transformed
-    } else {
-      data
-    };
-    aesni.update((&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5), plain);
-    output
-  });
+  payload.transform_blocks(
+    #[inline(always)]
+    |input, used| {
+      let data = load(&input);
+      let transformed = _mm_xor_si128(data, keystream(s1, s2, s3, s4, s5));
+      let mut output = [0; BLOCK_SIZE];
+      store(transformed, &mut output);
+      let plain = if OPEN && used != BLOCK_SIZE {
+        output[used..].fill(0);
+        load(&output)
+      } else if OPEN {
+        transformed
+      } else {
+        data
+      };
+      aesni.update((&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5), plain);
+      output
+    },
+  );
 
   let ad_bits = (aad.len() as u64).strict_mul(8);
   let msg_bits = (msg_len as u64).strict_mul(8);

@@ -370,6 +370,9 @@ impl Payload<'_> {
   }
 
   /// The final block is zero-padded. Only its original bytes go to the destination.
+  ///
+  /// Each caller marks its closure `#[inline(always)]`. An out-of-line closure keeps the cipher
+  /// state in memory, passes each block by value, and takes `used` at run time.
   #[inline(always)]
   fn transform_blocks(mut self, mut transform: impl FnMut(Block, usize) -> Block) {
     let len = self.len();
@@ -406,14 +409,17 @@ fn crypt_portable<const OPEN: bool>(
   let mut state = init(key, nonce);
   process_aad(&mut state, aad);
   let len = payload.len();
-  payload.transform_blocks(|input, used| {
-    let mut output = xor_block(&input, &keystream(&state));
-    if OPEN {
-      output[used..].fill(0);
-    }
-    update(&mut state, if OPEN { &output } else { &input });
-    output
-  });
+  payload.transform_blocks(
+    #[inline(always)]
+    |input, used| {
+      let mut output = xor_block(&input, &keystream(&state));
+      if OPEN {
+        output[used..].fill(0);
+      }
+      update(&mut state, if OPEN { &output } else { &input });
+      output
+    },
+  );
   let tag = finalize(&mut state, aad.len(), len);
   ct::zeroize(state.as_flattened_mut());
   tag

@@ -1,35 +1,23 @@
-use core::{arch::asm, simd::i64x2};
+use core::{
+  arch::asm,
+  simd::{ToBytes, i64x2, u8x16},
+};
 
 use super::{BLOCK_SIZE, C0, C1, KEY_SIZE, NONCE_SIZE, TAG_SIZE};
 
 /// Load a 16-byte block into a POWER vector register (big-endian byte order).
-#[inline]
+///
+/// The reversal stays in the vector registers. A load through general registers put the
+/// decrypted block, and with it the state chain, through two register-file transfers.
+#[inline(always)]
 fn load_be(bytes: &[u8; 16]) -> i64x2 {
-  let elems = [
-    i64::from_be_bytes([
-      bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
-    ]),
-    i64::from_be_bytes([
-      bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-    ]),
-  ];
-  #[cfg(target_endian = "little")]
-  {
-    i64x2::from_array(elems)
-  }
+  i64x2::from_ne_bytes(u8x16::from_array(*bytes).reverse())
 }
 
 /// Store a POWER vector register back to a 16-byte block.
 #[inline(always)]
 fn store_be(v: i64x2, out: &mut [u8; 16]) {
-  let arr = v.to_array();
-  #[cfg(target_endian = "little")]
-  {
-    let hi = u64::from_ne_bytes(arr[1].to_ne_bytes()).to_be_bytes();
-    let lo = u64::from_ne_bytes(arr[0].to_ne_bytes()).to_be_bytes();
-    out[0..8].copy_from_slice(&hi);
-    out[8..16].copy_from_slice(&lo);
-  }
+  *out = v.to_ne_bytes().reverse().to_array();
 }
 
 /// Single AES round: vcipher(state, round_key).
@@ -60,16 +48,12 @@ unsafe fn aes_round(block: i64x2, round_key: i64x2) -> i64x2 {
 
 #[inline(always)]
 fn xor_vec(a: i64x2, b: i64x2) -> i64x2 {
-  let aa = a.to_array();
-  let ba = b.to_array();
-  i64x2::from_array([aa[0] ^ ba[0], aa[1] ^ ba[1]])
+  a ^ b
 }
 
 #[inline(always)]
 fn and_vec(a: i64x2, b: i64x2) -> i64x2 {
-  let aa = a.to_array();
-  let ba = b.to_array();
-  i64x2::from_array([aa[0] & ba[0], aa[1] & ba[1]])
+  a & b
 }
 
 type StateMut<'a> = (
@@ -160,22 +144,25 @@ pub(super) unsafe fn crypt_fused<const OPEN: bool>(
   }
 
   let msg_len = payload.len();
-  payload.transform_blocks(|input, used| {
-    let data = load_be(&input);
-    let transformed = xor_vec(data, keystream_regs(s1, s2, s3, s4, s5));
-    let mut output = [0; BLOCK_SIZE];
-    store_be(transformed, &mut output);
-    let plain = if OPEN && used != BLOCK_SIZE {
-      output[used..].fill(0);
-      load_be(&output)
-    } else if OPEN {
-      transformed
-    } else {
-      data
-    };
-    power8.update((&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5), plain);
-    output
-  });
+  payload.transform_blocks(
+    #[inline(always)]
+    |input, used| {
+      let data = load_be(&input);
+      let transformed = xor_vec(data, keystream_regs(s1, s2, s3, s4, s5));
+      let mut output = [0; BLOCK_SIZE];
+      store_be(transformed, &mut output);
+      let plain = if OPEN && used != BLOCK_SIZE {
+        output[used..].fill(0);
+        load_be(&output)
+      } else if OPEN {
+        transformed
+      } else {
+        data
+      };
+      power8.update((&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5), plain);
+      output
+    },
+  );
 
   let ad_bits = (aad.len() as u64).strict_mul(8);
   let msg_bits = (msg_len as u64).strict_mul(8);
