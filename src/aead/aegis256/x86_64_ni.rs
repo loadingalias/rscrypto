@@ -60,18 +60,26 @@ fn keystream(s1: __m128i, s2: __m128i, s3: __m128i, s4: __m128i, s5: __m128i) ->
   unsafe { _mm_xor_si128(_mm_xor_si128(s1, s4), _mm_xor_si128(s5, _mm_and_si128(s2, s3))) }
 }
 
-/// The opened block `data ^ keystream`, with `s1` and `s4` in its last step.
+/// `data ^ keystream` in three instructions, with `s1` and `s4` in the last step.
 ///
-/// The new `s0` takes this block, and `s1` is the last state word that the round before makes
-/// ready. Through two-input XORs, `s1` reached `s0` after four of them, and the path from `s1`
-/// back to `s1` set the pace of the loop: a 64 KiB record opened 4% to 11% slower than it
-/// sealed. The assembly keeps the order of the two three-input steps.
+/// When a record opens, the new `s0` takes this block, and `s1` is the last state word that the
+/// round before makes ready. Through two-input XORs, `s1` reached `s0` after four of them, and
+/// the path from `s1` back to `s1` set the pace of the loop: a 64 KiB record opened 4% to 11%
+/// slower than it sealed. The assembly keeps the order of the two three-input steps. Sealing
+/// uses the same steps, because they are two instructions fewer.
 ///
 /// # Safety
 ///
 /// Caller must ensure the CPU supports `avx512f` and `avx512vl`.
 #[inline(always)]
-unsafe fn opened_avx512vl(data: __m128i, s1: __m128i, s2: __m128i, s3: __m128i, s4: __m128i, s5: __m128i) -> __m128i {
+unsafe fn xor_keystream_avx512vl(
+  data: __m128i,
+  s1: __m128i,
+  s2: __m128i,
+  s3: __m128i,
+  s4: __m128i,
+  s5: __m128i,
+) -> __m128i {
   // SAFETY: SSE2 is part of the x86_64 baseline, and the caller guarantees AVX-512F and
   // AVX-512VL. The block reads and writes only its register operands. 0x78 is `a ^ (b & c)` and
   // 0x96 is `a ^ b ^ c`. `s5` and the data are ready first, so they join first.
@@ -147,14 +155,14 @@ pub(super) unsafe fn crypt_fused<const OPEN: bool>(
   }
 
   let msg_len = payload.len();
-  let three_input = OPEN && has_avx512vl();
+  let three_input = has_avx512vl();
   payload.transform_blocks(
     #[inline(always)]
     |input, used| {
       let data = load(&input);
       let transformed = if three_input {
         // SAFETY: `three_input` holds only on a CPU with AVX-512F and AVX-512VL.
-        unsafe { opened_avx512vl(data, s1, s2, s3, s4, s5) }
+        unsafe { xor_keystream_avx512vl(data, s1, s2, s3, s4, s5) }
       } else {
         _mm_xor_si128(data, keystream(s1, s2, s3, s4, s5))
       };
