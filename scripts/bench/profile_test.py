@@ -120,7 +120,7 @@ class ProfileTests(unittest.TestCase):
     self.assertEqual(collector['frequency'], profile_runner.SAMPLE_FREQUENCY)
     self.assertEqual(collector['access'], 'runner')
     self.assertEqual(collector['version'], 'perf fixture')
-    for name in ('host.json', 'capabilities.json', 'perf.data', 'perf-report.txt', 'output.txt'):
+    for name in ('host.json', 'capabilities.json', 'perf.data', 'perf-report.txt', 'perf-annotate.txt', 'output.txt'):
       self.assertTrue((root / name).is_file(), name)
     output = (root / 'output.txt').read_text()
     self.assertIn(f'--freq {profile_runner.SAMPLE_FREQUENCY}', output)

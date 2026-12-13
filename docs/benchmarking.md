@@ -362,8 +362,9 @@ How a capture runs:
 1. It records with `perf record`.
 1. It writes a symbol hotspot report with `perf report --stdio --no-inline`.
    The report includes call paths when the runner supports them.
+1. It writes the sampled instructions of each function above 2% with `perf annotate --stdio`.
 1. The GitHub job summary shows the report.
-   The artifact keeps the exact binary, the raw `perf.data`, the report, and the machine identity.
+   The artifact keeps the exact binary, the raw `perf.data`, both reports, and the machine identity.
 
 Collector setup:
 

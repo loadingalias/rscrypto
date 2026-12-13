@@ -183,6 +183,10 @@ def perf_capture(root: Path, command: list[str], env: dict) -> tuple[str, str | 
     if riscv_host and re.search(r'^\s+\d+(?:\.\d+)?%.*\[\.\]\s+\$[dx]\S*', report, re.MULTILINE):
       raise ProfileIncomplete('perf report exposed RISC-V mapping symbols instead of functions')
     (root / 'perf-report.txt').write_text(report)
+    # Instruction-level samples of each function above 2%. A failure here leaves the report complete.
+    with (root / 'perf-annotate.txt').open('w') as annotate:
+      subprocess.run([perf, 'annotate', '--stdio', '--percent-limit', '2', '--input', str(root / 'perf.data')],
+                     env=env, stdout=annotate, stderr=subprocess.DEVNULL, check=False)
   except ProfileIncomplete as error:
     return 'partial', str(error), collector_info
   except (OSError, subprocess.CalledProcessError) as error:
