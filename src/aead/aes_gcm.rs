@@ -38,28 +38,19 @@ const X86_AESNI_GCM_MIN_LEN: usize = 64;
 struct Gcm<const N: usize> {
   /// Pre-expanded AES round keys.
   ek: AesEncKey<N>,
-  /// Precomputed H powers [H^4, H^3, H^2, H] in the POLYVAL domain
-  /// for 4-block wide GHASH processing.
-  #[cfg(not(any(
-    all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
-    all(target_arch = "x86_64", target_feature = "sse2")
-  )))]
-  h_powers_rev: [u128; 4],
-  /// Precomputed H powers [H^8, H^7, ..., H] for 8-block GHASH windows.
+  /// Precomputed H powers [H^8, H^7, ..., H] in the POLYVAL domain for 8-block GHASH windows.
   #[cfg(not(any(
     all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
     all(target_arch = "x86_64", target_feature = "sse2")
   )))]
   h_powers_rev_8: [u128; 8],
-  /// Precomputed H powers [H^16, H^15, ..., H] for 16-block GHASH windows.
-  #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
-  h_powers_rev_16: [u128; 16],
-  /// Reversed H powers; every x86 GHASH window is a suffix of this table.
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  powers: polyval::X86GcmPowers,
-  /// Pair-packed 16-block GHASH powers for AArch64 assembly.
-  #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
-  h_powers_rev_16_pair: [u128; 24],
+  /// Reversed H powers; every GHASH window is a suffix of this table. Construction computes the
+  /// short-message windows, and the first long message computes the wide ones.
+  #[cfg(any(
+    all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
+    all(target_arch = "x86_64", target_feature = "sse2")
+  ))]
+  powers: polyval::GcmPowers,
   backend: AeadBackend,
 }
 
@@ -70,79 +61,62 @@ where
   // The wrapper's `Aead::new` holds this body, as the per-key-size constructor did.
   #[inline(always)]
   fn new(key: &<AesEncKey<N> as AesKey>::Bytes, primitive: AeadPrimitive) -> Self {
-    let ek = AesEncKey::expand(key);
+    let mut slot = core::mem::MaybeUninit::uninit();
+    Self::init(&mut slot, key, primitive);
+    // SAFETY: `init` initialized every field of the slot.
+    unsafe { slot.assume_init() }
+  }
 
-    // H = AES_K(0^128)
-    let mut h = [0u8; 16];
-    ek.encrypt_block(&mut h);
+  /// Initialize `slot` for `key`.
+  ///
+  /// Out of line, so the caller's storage receives the key schedule and the GHASH powers
+  /// directly instead of a copy of a context that was built on this frame.
+  #[inline(never)]
+  fn init(slot: &mut core::mem::MaybeUninit<Self>, key: &<AesEncKey<N> as AesKey>::Bytes, primitive: AeadPrimitive) {
+    let this = slot.as_mut_ptr();
+    // SAFETY: in-place initialization because:
+    // 1. `this` is the exclusively borrowed slot, and each field is written once below.
+    // 2. `ek` is read only after its write, and each table reference covers a written field.
+    unsafe {
+      (&raw mut (*this).ek).write(AesEncKey::expand(key));
+      (&raw mut (*this).backend).write(select_backend(
+        primitive,
+        crate::platform::arch(),
+        crate::platform::caps(),
+      ));
 
-    // Precompute H powers for 4/8-block wide GHASH.
-    // GHASH loads H as BE, then applies mulX_POLYVAL to get the POLYVAL-domain key.
-    let mut h_polyval = ghash::h_to_polyval(&h);
-    ct::zeroize(&mut h);
-    // One chain of powers feeds every window table; each table is a reversed prefix.
-    #[cfg_attr(
-      all(target_arch = "x86_64", target_feature = "sse2"),
-      expect(unused_mut, reason = "the x86 table owns the chain")
-    )]
-    let mut powers = cfg_select! {
-      all(target_arch = "x86_64", target_feature = "sse2") => polyval::X86GcmPowers::new(h_polyval),
-      all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")) => {
-        polyval::precompute_powers_chained::<16>(h_polyval)
+      // H = AES_K(0^128)
+      let mut h = [0u8; 16];
+      (*this).ek.encrypt_block(&mut h);
+      // GHASH loads H as BE, then applies mulX_POLYVAL to get the POLYVAL-domain key.
+      let mut h_polyval = ghash::h_to_polyval(&h);
+      ct::zeroize(&mut h);
+
+      // The table is written where it stays, and every GHASH window is a suffix of it.
+      cfg_select! {
+        any(
+          all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
+          all(target_arch = "x86_64", target_feature = "sse2")
+        ) => {
+          polyval::GcmPowers::init(&mut *(&raw mut (*this).powers).cast(), h_polyval);
+        }
+        _ => {
+          polyval::precompute_powers_rev::<8>(h_polyval, &mut *(&raw mut (*this).h_powers_rev_8).cast());
+        }
       }
-      _ => polyval::precompute_powers_chained::<8>(h_polyval),
-    };
-    #[cfg(not(any(
-      all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
-      all(target_arch = "x86_64", target_feature = "sse2")
-    )))]
-    let h_powers_rev = [powers[3], powers[2], powers[1], powers[0]];
-    #[cfg(not(any(
-      all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
-      all(target_arch = "x86_64", target_feature = "sse2")
-    )))]
-    let h_powers_rev_8 = core::array::from_fn(|i| powers[7usize.strict_sub(i)]);
-    #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
-    let h_powers_rev_16 = core::array::from_fn(|i| powers[15usize.strict_sub(i)]);
-    #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
-    let h_powers_rev_16_pair = polyval::precompute_powers_16_pair(&h_powers_rev_16);
-    // The window tables now hold the powers; clear the chain and H.
-    #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
-    ct::zeroize_words(&mut powers);
-    ct::zeroize_words(core::slice::from_mut(&mut h_polyval));
-    let backend = select_backend(primitive, crate::platform::arch(), crate::platform::caps());
-
-    Self {
-      ek,
-      #[cfg(not(any(
-        all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
-        all(target_arch = "x86_64", target_feature = "sse2")
-      )))]
-      h_powers_rev,
-      #[cfg(not(any(
-        all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
-        all(target_arch = "x86_64", target_feature = "sse2")
-      )))]
-      h_powers_rev_8,
-      #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
-      h_powers_rev_16,
-      #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-      powers,
-      #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
-      h_powers_rev_16_pair,
-      backend,
+      ct::zeroize_words(core::slice::from_mut(&mut h_polyval));
     }
   }
 
-  // The smaller GHASH windows are suffixes of the 16-power authority on these targets.
+  // The smaller GHASH windows are suffixes of each target's one table.
   #[inline]
   fn h_powers_4(&self) -> &[u128; 4] {
     cfg_select! {
-      all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")) => {
-        &self.h_powers_rev_16.as_chunks::<4>().0[3]
-      }
-      all(target_arch = "x86_64", target_feature = "sse2") => self.powers.window::<4>(),
-      _ => &self.h_powers_rev,
+      any(
+        all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
+        all(target_arch = "x86_64", target_feature = "sse2")
+      ) => self.powers.window::<4>(),
+      _ => &self.h_powers_rev_8.as_chunks::<4>().0[1],
     }
   }
 
@@ -153,9 +127,7 @@ where
   #[inline]
   fn h_powers_8(&self) -> &[u128; 8] {
     cfg_select! {
-      all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")) => {
-        &self.h_powers_rev_16.as_chunks::<8>().0[1]
-      }
+      all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")) => self.powers.window::<8>(),
       _ => &self.h_powers_rev_8,
     }
   }
@@ -168,11 +140,7 @@ where
       h_powers_rev: self.h_powers_4(),
       h_powers_rev_16: self.powers.window::<16>(),
       #[cfg(any(target_os = "linux", target_os = "windows"))]
-      h_powers_rev_32: self.powers.window::<32>(),
-      #[cfg(any(target_os = "linux", target_os = "windows"))]
-      h_powers_rev_64: self.powers.window::<64>(),
-      #[cfg(any(target_os = "linux", target_os = "windows"))]
-      h_powers_rev_128: self.powers.window::<128>(),
+      powers: &self.powers,
     }
   }
 
@@ -183,9 +151,7 @@ where
       h_powers_rev: self.h_powers_4(),
       h_powers_rev_8: self.h_powers_8(),
       #[cfg(any(target_os = "macos", target_os = "linux"))]
-      h_powers_rev_16: &self.h_powers_rev_16,
-      #[cfg(any(target_os = "macos", target_os = "linux"))]
-      h_powers_rev_16_pair: &self.h_powers_rev_16_pair,
+      powers: &self.powers,
     }
   }
 
@@ -1007,7 +973,12 @@ where
       target_feature = "sse2",
       any(target_os = "linux", target_os = "windows")
     ))]
-    if self.backend == AeadBackend::X86VaesVpclmul && out.len() >= X86_VAES_GCM_MIN_LEN {
+    // A batch needs the 32-power window. While another thread computes it for the key's first
+    // long message, this message takes the general path.
+    if self.backend == AeadBackend::X86VaesVpclmul
+      && out.len() >= X86_VAES_GCM_MIN_LEN
+      && (out.len() < 256 || self.powers.batch_window::<32>().is_some())
+    {
       let length_block = super::seal_bit_lengths(aad.len(), out.len())?.to_be_bits_block();
       let tables = self.x86_gcm_tables();
       // SAFETY: the selected backend establishes VPCLMULQDQ and its AVX-512 prerequisites.
@@ -1078,15 +1049,13 @@ where
 impl<const N: usize> Drop for Gcm<N> {
   fn drop(&mut self) {
     cfg_select! {
-      all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")) => {
-        ct::zeroize_words(&mut self.h_powers_rev_16);
-        ct::zeroize_words(&mut self.h_powers_rev_16_pair);
-      }
-      all(target_arch = "x86_64", target_feature = "sse2") => {
+      any(
+        all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
+        all(target_arch = "x86_64", target_feature = "sse2")
+      ) => {
         self.powers.clear();
       }
       _ => {
-        ct::zeroize_words(&mut self.h_powers_rev);
         ct::zeroize_words(&mut self.h_powers_rev_8);
       }
     }
@@ -1359,17 +1328,6 @@ macro_rules! define_aes_gcm {
       type Nonce = Nonce96;
       type Tag = $tag;
 
-      // Allow optimized GNU std callers to coalesce the returned context's storage.
-      #[cfg_attr(
-        all(
-          target_arch = "aarch64",
-          any(target_os = "linux", target_os = "windows"),
-          target_env = "gnu",
-          feature = "std",
-          not(debug_assertions)
-        ),
-        inline(always)
-      )]
       fn new(key: &Self::Key) -> Self {
         Self {
           inner: Gcm::new(key.as_bytes(), AeadPrimitive::$name),
@@ -1450,6 +1408,14 @@ define_aes_gcm! {
   key: Aes256GcmKey(32, "AES-256-GCM secret key (32 bytes)."),
   tag: Aes256GcmTag("AES-256-GCM authentication tag (16 bytes).")
 }
+
+// A context's power table has interior mutability on x86-64 and AArch64. Its auto traits are
+// public API.
+const _: () = {
+  const fn shared<T: Send + Sync + core::panic::UnwindSafe + core::panic::RefUnwindSafe>() {}
+  shared::<Aes128Gcm>();
+  shared::<Aes256Gcm>();
+};
 
 #[cfg(test)]
 mod tests {

@@ -1237,7 +1237,10 @@ pub(super) unsafe fn encrypt_ctr32_be_xor_ghash_128b_chunks_core<const N: usize>
   unsafe {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-      if crate::platform::caps().has(crate::platform::caps::aarch64::PMULL_EOR3_READY) {
+      // While another thread computes the key's 16-power window, the 8-block kernel runs.
+      if crate::platform::caps().has(crate::platform::caps::aarch64::PMULL_EOR3_READY)
+        && let Some((powers, pair)) = tables.powers.batch_tables()
+      {
         let mut state = asm::AesGcmAarch64State::new(*acc, ctr, data.as_ptr());
         asm_for_size!(
           N,
@@ -1247,9 +1250,9 @@ pub(super) unsafe fn encrypt_ctr32_be_xor_ghash_128b_chunks_core<const N: usize>
           iv_prefix.as_ptr(),
           data.as_mut_ptr(),
           data.len(),
-          tables.h_powers_rev_16.as_ptr(),
-          tables.mid_powers().as_ptr().cast::<u64>(),
-          tables.h_powers_rev_16_pair.as_ptr(),
+          powers.as_ptr(),
+          super::aarch64_mid_powers(pair),
+          pair.as_ptr(),
           &raw mut state,
         );
         if state.processed != 0 {
@@ -1333,7 +1336,10 @@ pub(super) unsafe fn decrypt_ctr32_be_xor_ghash_128b_chunks_core<const N: usize>
   unsafe {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-      if crate::platform::caps().has(crate::platform::caps::aarch64::PMULL_EOR3_READY) {
+      // While another thread computes the key's 16-power window, the 8-block kernel runs.
+      if crate::platform::caps().has(crate::platform::caps::aarch64::PMULL_EOR3_READY)
+        && let Some((powers, pair)) = tables.powers.batch_tables()
+      {
         let mut state = asm::AesGcmAarch64State::new(*acc, ctr, data.as_ptr());
         asm_for_size!(
           N,
@@ -1343,9 +1349,9 @@ pub(super) unsafe fn decrypt_ctr32_be_xor_ghash_128b_chunks_core<const N: usize>
           iv_prefix.as_ptr(),
           data.as_mut_ptr(),
           data.len(),
-          tables.h_powers_rev_16.as_ptr(),
-          tables.mid_powers().as_ptr().cast::<u64>(),
-          tables.h_powers_rev_16_pair.as_ptr(),
+          powers.as_ptr(),
+          super::aarch64_mid_powers(pair),
+          pair.as_ptr(),
           &raw mut state,
         );
         if state.processed != 0 {
@@ -1871,7 +1877,10 @@ pub(super) unsafe fn encrypt_ctr32_be_gather_ghash_core<'output, const N: usize>
     // entered only after its full runtime capability check. AAPCS64 scratch x15
     // carries the read pointer; the assembly preserves all callee-saved registers.
     unsafe {
-      if crate::platform::caps().has(crate::platform::caps::aarch64::PMULL_EOR3_READY) {
+      // While another thread computes the key's 16-power window, the 8-block kernel runs.
+      if crate::platform::caps().has(crate::platform::caps::aarch64::PMULL_EOR3_READY)
+        && let Some((powers, pair)) = tables.powers.batch_tables()
+      {
         asm_for_size!(
           N,
           rscrypto_aes128_gcm_seal_16x_eor3_aarch64,
@@ -1880,9 +1889,9 @@ pub(super) unsafe fn encrypt_ctr32_be_gather_ghash_core<'output, const N: usize>
           iv_prefix.as_ptr(),
           out.as_mut_ptr().cast(),
           plaintext.byte_len(),
-          tables.h_powers_rev_16.as_ptr(),
-          tables.mid_powers().as_ptr().cast::<u64>(),
-          tables.h_powers_rev_16_pair.as_ptr(),
+          powers.as_ptr(),
+          super::aarch64_mid_powers(pair),
+          pair.as_ptr(),
           &raw mut state,
         );
       } else {

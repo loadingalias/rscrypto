@@ -88,34 +88,6 @@ mod pclmul {
     }
   }
 
-  /// Fill `powers[i]` with `H^(i + 1)`, the operand of every GHASH window table.
-  ///
-  /// `H^(2m) = H^m · H^m` and `H^(2m + 1) = H^m · H^(m + 1)`, so each power depends only on
-  /// powers about half its exponent: the dependency depth is logarithmic instead of linear,
-  /// and every multiplication inlines here rather than calling the dispatched multiply.
-  /// Montgomery products compose (`M(H^a, H^b) = H^(a + b)` in this domain), so the results
-  /// equal the serial chain `H^(k + 1) = M(H^k, H)` exactly. Operand indices depend only on
-  /// the public table length.
-  ///
-  /// # Safety
-  /// Caller must ensure the CPU supports PCLMULQDQ and SSE2.
-  #[cfg(feature = "aes-gcm")]
-  #[target_feature(enable = "pclmulqdq,sse2")]
-  pub(super) unsafe fn precompute_powers_tree<const N: usize>(h: u128, powers: &mut [u128; N]) {
-    let Some(first) = powers.first_mut() else {
-      return;
-    };
-    *first = h;
-    // Exponent k + 1 lives at index k; k >= 1 reads only indices below k.
-    for k in 1..N {
-      let exponent = k.strict_add(1);
-      let low = exponent.strict_div(2).strict_sub(1);
-      let high = exponent.strict_sub(exponent.strict_div(2)).strict_sub(1);
-      // SAFETY: the target-feature contract is this function's own; low and high are below k.
-      powers[k] = unsafe { clmul128_reduce(powers[low], powers[high]) };
-    }
-  }
-
   /// Process 4 POLYVAL-domain blocks using PCLMULQDQ and one shared reduction.
   ///
   /// Computes `(acc ^ b0) * H^4 ^ b1 * H^3 ^ b2 * H^2 ^ b3 * H`.
@@ -304,16 +276,9 @@ mod pmull {
   /// # Safety
   ///
   /// Caller must establish NEON and PMULL availability.
-  #[cfg(all(
-    feature = "aes-gcm",
-    target_endian = "little",
-    not(feature = "portable-only"),
-    any(
-      test,
-      all(target_os = "linux", target_env = "gnu", feature = "std", not(debug_assertions))
-    )
-  ))]
+  #[cfg(all(feature = "aes-gcm", target_endian = "little", not(feature = "portable-only")))]
   #[target_feature(enable = "aes,neon")]
+  #[inline]
   pub(super) unsafe fn square128_reduce(a: u128) -> u128 {
     // SAFETY: the caller established NEON and PMULL. Scalar halves and every
     // intermediate vector bit pattern are valid; the block dereferences no pointers.
@@ -323,6 +288,35 @@ mod pmull {
       let hh = vreinterpretq_u64_p128(vmull_p64(hi, hi));
       let result = mont_reduce_neon(ll, hh);
       (vgetq_lane_u64(result, 0) as u128) | ((vgetq_lane_u64(result, 1) as u128) << 64)
+    }
+  }
+
+  /// Write `[H^8, ..., H^2, H]` to `table`.
+  ///
+  /// Even powers square `H^m`, and odd powers multiply `H^m` by `H^(m + 1)`: the dependency
+  /// depth is logarithmic, four of the products are the cheaper squares, and every product is
+  /// inline. Montgomery products compose (`M(H^a, H^b) = H^(a + b)`), so each power equals the
+  /// serial chain exactly. Operand indices depend only on the public table length.
+  ///
+  /// # Safety
+  ///
+  /// Caller must establish NEON and PMULL availability.
+  #[cfg(all(feature = "aes-gcm", target_endian = "little", not(feature = "portable-only")))]
+  #[target_feature(enable = "aes,neon")]
+  pub(super) unsafe fn powers_rev_8(h: u128, table: &mut [core::mem::MaybeUninit<u128>; 8]) {
+    // The exponent `e` is at index `8 - e`.
+    table[7].write(h);
+    // SAFETY: the caller established NEON and PMULL.
+    table[6].write(unsafe { square128_reduce(h) });
+    for m in 1..4usize {
+      // SAFETY: the caller established NEON and PMULL. The exponents `m` and `m + 1` are at
+      // most 4, and the statements above or an earlier iteration wrote them.
+      unsafe {
+        let low = table[8usize.strict_sub(m)].assume_init();
+        let high = table[7usize.strict_sub(m)].assume_init();
+        table[7usize.strict_sub(m.strict_mul(2))].write(clmul128_reduce_core(low, high));
+        table[6usize.strict_sub(m.strict_mul(2))].write(square128_reduce(high));
+      }
     }
   }
 
@@ -1109,7 +1103,7 @@ mod vpclmul {
   ///
   /// # Safety
   /// Caller must ensure AVX-512F + AVX-512VL + AVX-512BW + AVX-512DQ + VPCLMULQDQ.
-  #[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv"))]
+  #[cfg(feature = "aes-gcm-siv")]
   #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
   pub(super) fn precompute_powers<const N: usize>(h: u128, powers: &mut [u128; N]) {
     // The caller selects this path only for N >= 4 with N a multiple of 4.
@@ -1140,6 +1134,69 @@ mod vpclmul {
         }
       }
       filled = filled.strict_add(count);
+    }
+  }
+
+  /// Write `[H^16, ..., H^2, H]` to the 16 powers before `end`.
+  ///
+  /// Five lane-wise products in registers, with a dependency depth of four: `H^2`, then `H^4`
+  /// and `H^3`, then one group of four, then two. Montgomery products compose
+  /// (`M(H^a, H^b) = H^(a + b)`), so every lane equals the serial chain exactly.
+  ///
+  /// # Safety
+  /// Caller must ensure AVX-512F + AVX-512VL + AVX-512BW + AVX-512DQ + VPCLMULQDQ, and the 16
+  /// powers before `end` must be writable.
+  #[cfg(feature = "aes-gcm")]
+  #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
+  pub(super) unsafe fn powers_rev_16(h: u128, end: *mut u128) {
+    let h1 = u128_to_m128(h);
+    let h1_lane = _mm512_zextsi128_si512(h1);
+    let h2 = _mm512_castsi512_si128(mul4(h1_lane, h1_lane));
+    // `[H^2, H]` gives `[H^4, H^3]`, and both pairs form the first group of four.
+    let pair = _mm256_set_m128i(h1, h2);
+    let squares = mul4(_mm512_broadcast_i32x4(h2), _mm512_zextsi256_si512(pair));
+    let low = _mm512_inserti64x4::<1>(squares, pair);
+    let mid = mul4(low, _mm512_broadcast_i32x4(_mm512_castsi512_si128(squares)));
+    let h8 = _mm512_broadcast_i32x4(_mm512_castsi512_si128(mid));
+    // SAFETY: the caller's contract covers the four 64-byte stores, which fill the 16 powers
+    // before `end`. Unaligned vector stores are permitted.
+    unsafe {
+      _mm512_storeu_si512(end.sub(16).cast(), mul4(mid, h8));
+      _mm512_storeu_si512(end.sub(12).cast(), mul4(low, h8));
+      _mm512_storeu_si512(end.sub(8).cast(), mid);
+      _mm512_storeu_si512(end.sub(4).cast(), low);
+    }
+  }
+
+  /// Extend the reversed powers that end at `end` from `[H^filled, ..., H]` to `[H^want, ..., H]`.
+  ///
+  /// Each step multiplies every group of four powers by `H^filled`, which doubles the table:
+  /// the products of one step are independent, and 28 of them extend 16 powers to 128. Every
+  /// lane equals the serial chain exactly, as in [`powers_rev_16`]. All indices depend only on
+  /// the public table lengths.
+  ///
+  /// # Safety
+  /// Caller must ensure AVX-512F + AVX-512VL + AVX-512BW + AVX-512DQ + VPCLMULQDQ. `filled` is a
+  /// multiple of 4, and `want` is `filled` times a power of two. The `want` powers before `end`
+  /// are writable, no other reference covers the `want - filled` new ones, and the last `filled`
+  /// are initialized.
+  #[cfg(all(feature = "aes-gcm", any(target_os = "linux", target_os = "windows")))]
+  #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
+  pub(super) unsafe fn extend_powers_rev(end: *mut u128, mut filled: usize, want: usize) {
+    // SAFETY: the caller's contract covers the features and every read and write below: each
+    // step reads the last `filled` powers and writes the `filled` powers before them, within
+    // the `want` powers before `end`. Unaligned vector loads and stores are permitted.
+    unsafe {
+      while filled < want {
+        let source = end.sub(filled);
+        let factor = _mm512_broadcast_i32x4(_mm_loadu_si128(source.cast()));
+        for group in (0..filled).step_by(4) {
+          let lanes = source.add(group);
+          let product = mul4(_mm512_loadu_si512(lanes.cast()), factor);
+          _mm512_storeu_si512(lanes.sub(filled).cast(), product);
+        }
+        filled = filled.strict_mul(2);
+      }
     }
   }
 
@@ -1881,143 +1938,307 @@ pub(super) fn precompute_powers(h: u128) -> [u128; 4] {
   [h, h2, h3, h4]
 }
 
-/// Number of reversed GHASH powers an x86-64 AES-GCM key keeps. Linux and Windows run the 128-block
-/// kernels; other x86-64 targets use windows of at most 16 blocks.
-#[cfg(all(feature = "aes-gcm", target_arch = "x86_64", target_feature = "sse2"))]
-pub(super) const X86_GCM_POWERS: usize = if cfg!(any(target_os = "linux", target_os = "windows")) {
+/// Number of reversed GHASH powers in the table of an x86-64 or AArch64 AES-GCM key. Linux and
+/// Windows x86-64 run the 128-block kernels; the other targets use windows of at most 16 blocks.
+#[cfg(all(
+  feature = "aes-gcm",
+  any(
+    all(target_arch = "x86_64", target_feature = "sse2"),
+    all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))
+  )
+))]
+pub(super) const GCM_POWERS: usize = if cfg!(all(
+  target_arch = "x86_64",
+  any(target_os = "linux", target_os = "windows")
+)) {
   128
 } else {
   16
 };
 
-/// `[H^N, ..., H^2, H]` in the POLYVAL domain for x86-64 GHASH.
+/// `[H^N, ..., H^2, H]` in the POLYVAL domain: the GHASH powers of one x86-64 or AArch64 AES-GCM
+/// key.
 ///
-/// Every smaller window is a suffix of this one table, so key setup computes, stores and
-/// clears the powers once. Each suffix starts at a multiple of 64 bytes, so the alignment
-/// keeps every window's vector loads within cache lines.
-#[cfg(all(feature = "aes-gcm", target_arch = "x86_64", target_feature = "sse2"))]
-#[repr(C, align(64))]
-pub(super) struct X86GcmPowers([u128; X86_GCM_POWERS]);
+/// Every GHASH window is a suffix of this one table. Construction computes only the suffix that
+/// short messages use: on x86-64, 16 powers when VPCLMULQDQ is ready and four otherwise; on
+/// AArch64, eight. The first message that reaches a wider batch kernel computes the powers of
+/// its window in place, and on AArch64 the pair-packed table of that kernel. A key pays for a
+/// wide window only when a message uses it.
+///
+/// On x86-64, each suffix starts at a multiple of 64 bytes, so the alignment keeps every
+/// window's vector loads within cache lines.
+#[cfg(all(
+  feature = "aes-gcm",
+  any(
+    all(target_arch = "x86_64", target_feature = "sse2"),
+    all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))
+  )
+))]
+#[cfg_attr(target_arch = "x86_64", repr(C, align(64)))]
+pub(super) struct GcmPowers {
+  table: core::cell::UnsafeCell<[core::mem::MaybeUninit<u128>; GCM_POWERS]>,
+  /// The 16 powers in the pair-packed form of the AArch64 assembly kernels. It is initialized
+  /// when `ready` counts 16 powers.
+  #[cfg(target_arch = "aarch64")]
+  pair: core::cell::UnsafeCell<[core::mem::MaybeUninit<u128>; 24]>,
+  /// The count of initialized powers at the end of `table`, plus [`Self::EXTENDING`] while one
+  /// thread computes more. The count only grows.
+  ready: core::sync::atomic::AtomicUsize,
+}
 
-#[cfg(all(feature = "aes-gcm", target_arch = "x86_64", target_feature = "sse2"))]
-impl X86GcmPowers {
-  /// Precompute the table for the POLYVAL-domain hash key `h`.
+#[cfg(all(
+  feature = "aes-gcm",
+  any(
+    all(target_arch = "x86_64", target_feature = "sse2"),
+    all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))
+  )
+))]
+// SAFETY: shared access is synchronized because:
+// 1. Only the thread that sets `EXTENDING` writes, and only powers above the count and the pair
+//    table that belongs to them.
+// 2. A reader takes a window only after an Acquire load shows a count that covers it. That count
+//    comes from construction or from a Release store that follows the writes of its powers.
+// 3. No write to an initialized power follows until `clear`, which borrows the table mutably. A
+//    context does not implement `Clone`, and a move needs the same exclusive access.
+unsafe impl Sync for GcmPowers {}
+
+// A panic cannot leave the table in a state that a later reader observes as broken: a count
+// covers only initialized powers.
+#[cfg(all(
+  feature = "aes-gcm",
+  any(
+    all(target_arch = "x86_64", target_feature = "sse2"),
+    all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))
+  )
+))]
+impl core::panic::RefUnwindSafe for GcmPowers {}
+
+#[cfg(all(
+  feature = "aes-gcm",
+  any(
+    all(target_arch = "x86_64", target_feature = "sse2"),
+    all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))
+  )
+))]
+impl GcmPowers {
+  /// Set in `ready` while one thread computes more powers. Each count is a multiple of four.
+  const EXTENDING: usize = 1;
+
+  /// Initialize `slot` for the POLYVAL-domain hash key `h`, with the window that short messages
+  /// use. The table is filled in place, so no stack copy of the powers is left behind.
   #[inline]
-  pub(super) fn new(h: u128) -> Self {
-    let mut powers = precompute_powers_chained::<X86_GCM_POWERS>(h);
-    let table = Self(core::array::from_fn(|i| {
-      powers[X86_GCM_POWERS.strict_sub(1).strict_sub(i)]
-    }));
-    crate::traits::ct::zeroize_words(&mut powers);
-    table
+  pub(super) fn init(slot: &mut core::mem::MaybeUninit<Self>, h: u128) -> &mut Self {
+    let this = slot.as_mut_ptr();
+    // SAFETY: in-place initialization because:
+    // 1. `this` is the exclusively borrowed slot. `ready` is written whole, and every power that
+    //    it counts is written before the slot is read as initialized. The other powers and the
+    //    pair table are `MaybeUninit`.
+    // 2. `end` is one past the table of at least 16 powers, so each branch writes inside it.
+    // 3. The capability test establishes the vector kernel's features.
+    unsafe {
+      let end = (&raw mut (*this).table).cast::<u128>().add(GCM_POWERS);
+      let ready = cfg_select! {
+        target_arch = "x86_64" => {{
+          if current_caps().has(crate::platform::caps::x86::VPCLMUL_READY) {
+            vpclmul::powers_rev_16(h, end);
+            16
+          } else {
+            let h2 = clmul128_reduce(h, h);
+            end
+              .sub(4)
+              .cast::<[u128; 4]>()
+              .write([clmul128_reduce(h2, h2), clmul128_reduce(h2, h), h2, h]);
+            4
+          }
+        }}
+        _ => {{
+          precompute_powers_rev::<8>(h, &mut *end.sub(8).cast());
+          8
+        }}
+      };
+      (&raw mut (*this).ready).write(core::sync::atomic::AtomicUsize::new(ready));
+      slot.assume_init_mut()
+    }
   }
 
-  /// `[H^K, ..., H]`, the suffix window for `K`-block GHASH.
+  /// One past the last power, `H`.
+  #[inline]
+  fn end(&self) -> *mut u128 {
+    // SAFETY: the offset is the table's own length.
+    unsafe { self.table.get().cast::<u128>().add(GCM_POWERS) }
+  }
+
+  /// `[H^K, ..., H]`, a suffix window that construction computed. x86-64 computes four powers
+  /// on every CPU and 16 when VPCLMULQDQ is ready. AArch64 computes eight.
   #[inline]
   pub(super) fn window<const K: usize>(&self) -> &[u128; K] {
-    const { assert!(K != 0 && K <= X86_GCM_POWERS && X86_GCM_POWERS.is_multiple_of(K)) };
-    &self.0.as_chunks::<K>().0[const { X86_GCM_POWERS / K - 1 }]
+    const { assert!(K == 4 || K == if cfg!(target_arch = "x86_64") { 16 } else { 8 }) };
+    // The count never falls below its construction value, which any ordering reads.
+    #[cfg(target_arch = "x86_64")]
+    assert!(K == 4 || self.ready.load(core::sync::atomic::Ordering::Relaxed) >= K);
+    // SAFETY: construction initialized the last `K` powers, and nothing writes them before
+    // `clear`.
+    unsafe { &*self.end().sub(K).cast() }
+  }
+
+  /// `[H^K, ..., H]` for a batch kernel's window. The first call that needs more powers computes
+  /// them. Returns `None` while another thread computes powers, and on an x86-64 CPU without
+  /// VPCLMULQDQ; the caller then takes a narrower window.
+  #[cfg(not(all(target_arch = "x86_64", not(any(target_os = "linux", target_os = "windows")))))]
+  #[inline]
+  pub(super) fn batch_window<const K: usize>(&self) -> Option<&[u128; K]> {
+    const { assert!(K > 8 && K <= GCM_POWERS && K.is_power_of_two()) };
+    // `EXTENDING` adds one to an even count, so it never turns a count below `K` into `K`.
+    if self.ready.load(core::sync::atomic::Ordering::Acquire) < K && !self.extend(K) {
+      return None;
+    }
+    // SAFETY: the count covers the last `K` powers: this thread observed it with an Acquire
+    // load, here or in `extend`, or stored it in `extend`. Nothing writes them before `clear`.
+    Some(unsafe { &*self.end().sub(K).cast() })
+  }
+
+  /// The 16-power window and its pair-packed table, for the AArch64 assembly kernels. See
+  /// [`Self::batch_window`].
+  #[cfg(target_arch = "aarch64")]
+  #[inline]
+  pub(super) fn batch_tables(&self) -> Option<(&[u128; 16], &[u128; 24])> {
+    let powers = self.batch_window::<16>()?;
+    // SAFETY: the count of 16 covers the pair table, which `extend` wrote before the count.
+    Some((powers, unsafe { &*self.pair.get().cast() }))
+  }
+
+  /// Compute the powers up to `H^want` unless another thread is computing powers. Returns
+  /// whether the table now holds them.
+  #[cfg(not(all(target_arch = "x86_64", not(any(target_os = "linux", target_os = "windows")))))]
+  #[cold]
+  #[inline(never)]
+  fn extend(&self, want: usize) -> bool {
+    use core::sync::atomic::Ordering;
+
+    let ready = self.ready.load(Ordering::Acquire);
+    // Another thread can publish the powers after the caller's load. The count must not shrink.
+    if ready >= want {
+      return true;
+    }
+    // On x86-64, a table that the scalar multiply built has no vector kernel to grow it.
+    if cfg!(target_arch = "x86_64") && ready < 16
+      || ready & Self::EXTENDING != 0
+      || self
+        .ready
+        .compare_exchange(ready, ready | Self::EXTENDING, Ordering::AcqRel, Ordering::Relaxed)
+        .is_err()
+    {
+      return false;
+    }
+    // SAFETY: elected in-place extension because:
+    // 1. Only the thread that sets `EXTENDING` reaches these writes, and the flag stays set
+    //    until the store below, so no other thread writes the table.
+    // 2. The Acquire exchange observed the last `ready` powers as initialized, and `ready` is
+    //    below `want`. The writes cover only the `want - ready` powers before them and the pair
+    //    table, which no reader takes before the store below. The reads cover initialized powers.
+    // 3. On x86-64, a count of 16 or more shows that construction established the kernel's
+    //    features.
+    unsafe {
+      let end = self.end();
+      cfg_select! {
+        target_arch = "x86_64" => {
+          vpclmul::extend_powers_rev(end, ready, want);
+        }
+        _ => {
+          // `H^e = H^(e-8)·H^8`: eight independent products.
+          let h8 = end.sub(8).read();
+          for exponent in ready.strict_add(1)..=want {
+            end
+              .sub(exponent)
+              .write(clmul128_reduce(end.sub(exponent.strict_sub(8)).read(), h8));
+          }
+          precompute_powers_16_pair(&*end.sub(16).cast(), &mut *self.pair.get());
+        }
+      }
+    }
+    self.ready.store(want, Ordering::Release);
+    true
   }
 
   /// Clear the secret-derived powers.
   #[inline]
   pub(super) fn clear(&mut self) {
-    // SAFETY: H-power byte view because:
-    // 1. `[u128; X86_GCM_POWERS]` is a contiguous initialized array of `size_of_val` bytes.
-    // 2. `self` is mutably borrowed, so no alias observes the byte view.
-    crate::traits::ct::zeroize(unsafe {
-      core::slice::from_raw_parts_mut(self.0.as_mut_ptr().cast::<u8>(), core::mem::size_of_val(&self.0))
+    let ready = *self.ready.get_mut();
+    // The exclusive borrow shows that no thread is extending the table, so the count is exact.
+    // The flag stays set only when an extension did not complete: clear every power then.
+    let written = if ready & Self::EXTENDING == 0 {
+      ready
+    } else {
+      GCM_POWERS
+    };
+    let powers = &mut self.table.get_mut()[GCM_POWERS.strict_sub(written)..];
+    // SAFETY: the bytes of the exclusively borrowed powers, which need not be initialized.
+    crate::traits::ct::zeroize_uninit(unsafe {
+      core::slice::from_raw_parts_mut(powers.as_mut_ptr().cast(), core::mem::size_of_val(powers))
     });
+    #[cfg(target_arch = "aarch64")]
+    if written == GCM_POWERS {
+      let pair = self.pair.get_mut();
+      // SAFETY: as for the powers.
+      crate::traits::ct::zeroize_uninit(unsafe {
+        core::slice::from_raw_parts_mut(pair.as_mut_ptr().cast(), core::mem::size_of_val(pair))
+      });
+    }
   }
 }
 
-/// Precompute hash key powers [H, H^2, ..., H^N].
+/// Write the hash key powers `[H^N, ..., H^2, H]` to `table`, and return it initialized.
 ///
-/// On x86-64, a four-lane VPCLMULQDQ doubling schedule fills tables whose length is a multiple
-/// of four when AVX-512 is ready; otherwise PCLMULQDQ uses an inlined balanced recurrence.
-/// Other wide tables use eight independent chains: H through H^8 are serial, and every later
-/// power is `H^(i-8)·H^8`. Eligible 16-power GNU AArch64 setup uses a balanced chain with
-/// cheaper squares. All recurrences produce the same Montgomery-domain powers.
-#[cfg(feature = "aes-gcm")]
-pub(super) fn precompute_powers_chained<const N: usize>(h: u128) -> [u128; N] {
-  let mut powers = [0u128; N];
-  #[cfg(all(
-    target_arch = "aarch64",
-    target_endian = "little",
-    target_os = "linux",
-    target_env = "gnu",
-    feature = "std",
-    not(debug_assertions),
-    not(feature = "portable-only")
-  ))]
-  if N == 16 && current_caps().has(crate::platform::caps::aarch64::PMULL) {
-    // Even powers square H^m; odd powers multiply H^m by H^(m+1).
-    // This keeps the same Montgomery-domain powers with eight cheaper squares.
-    powers[0] = h;
-    // SAFETY: the capability gate establishes PMULL and AArch64's NEON
-    // baseline. The input is an initialized field element.
-    powers[1] = unsafe { pmull::square128_reduce(h) };
-    // Keep this small table's operand indices constant instead of testing
-    // exponent parity at every multiplication.
-    macro_rules! next_pair {
-      ($m:literal) => {{
-        let m: usize = $m;
-        let output = m.strict_mul(2);
-        // SAFETY: the same capability gate applies. Each m is 1..=7, so these
-        // operands are initialized earlier powers and both outputs fit N=16.
-        unsafe {
-          powers[output] = pmull::clmul128_reduce_core(powers[m.strict_sub(1)], powers[m]);
-          powers[output.strict_add(1)] = pmull::square128_reduce(powers[m]);
-        }
-      }};
+/// AArch64 with PMULL fills eight powers with a balanced chain of inline products. The other
+/// tables use eight independent chains: H through H^8 are serial, and every later power is
+/// `H^(e-8)·H^8`. Both recurrences produce the same Montgomery-domain powers. The table is
+/// filled in place, so no stack copy of the powers is left behind.
+#[cfg(all(feature = "aes-gcm", not(all(target_arch = "x86_64", target_feature = "sse2"))))]
+pub(super) fn precompute_powers_rev<const N: usize>(
+  h: u128,
+  table: &mut [core::mem::MaybeUninit<u128>; N],
+) -> &mut [u128; N] {
+  // The exponent `e` is at index `N - e`.
+  let fill = |table: &mut [core::mem::MaybeUninit<u128>; N]| {
+    #[cfg(all(target_arch = "aarch64", target_endian = "little", not(feature = "portable-only")))]
+    if let Ok(table) = <&mut [_; 8]>::try_from(table.as_mut_slice())
+      && current_caps().has(crate::platform::caps::aarch64::PMULL)
+    {
+      // SAFETY: the capability test establishes PMULL and AArch64's NEON baseline.
+      unsafe { pmull::powers_rev_8(h, table) };
+      return;
     }
-    next_pair!(1);
-    next_pair!(2);
-    next_pair!(3);
-    next_pair!(4);
-    next_pair!(5);
-    next_pair!(6);
-    next_pair!(7);
-    return powers;
-  }
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  if N >= 4 && N.is_multiple_of(4) && current_caps().has(crate::platform::caps::x86::VPCLMUL_READY) {
-    // SAFETY: the capability gate establishes AVX-512F/VL/BW/DQ, VPCLMULQDQ and PCLMULQDQ.
-    unsafe { vpclmul::precompute_powers(h, &mut powers) };
-    return powers;
-  }
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  if current_caps().has(crate::platform::caps::x86::PCLMULQDQ) {
-    // SAFETY: the capability gate establishes PCLMULQDQ; SSE2 is this target's baseline.
-    unsafe { pclmul::precompute_powers_tree(h, &mut powers) };
-    return powers;
-  }
-  let serial = N.min(8);
-  let mut i = 0usize;
-  while i < serial {
-    powers[i] = if i == 0 {
-      h
-    } else {
-      clmul128_reduce(powers[i.strict_sub(1)], h)
-    };
-    i = i.strict_add(1);
-  }
-  while i < N {
-    powers[i] = clmul128_reduce(powers[i.strict_sub(8)], powers[7]);
-    i = i.strict_add(1);
-  }
-  powers
+    for exponent in 1..=N {
+      // SAFETY: each operand has a lower exponent, which an earlier iteration wrote.
+      let power = unsafe {
+        match exponent {
+          1 => h,
+          2..=8 => clmul128_reduce(table[N.strict_sub(exponent).strict_add(1)].assume_init(), h),
+          _ => clmul128_reduce(
+            table[N.strict_sub(exponent).strict_add(8)].assume_init(),
+            table[N.strict_sub(8)].assume_init(),
+          ),
+        }
+      };
+      table[N.strict_sub(exponent)].write(power);
+    }
+  };
+  fill(table);
+  // SAFETY: `fill` wrote every power, and `MaybeUninit<u128>` has the layout of `u128`.
+  unsafe { &mut *core::ptr::from_mut(table).cast() }
 }
 
 /// Pack eight pairs of GHASH powers as 16 interleaved low/high words followed
-/// by eight paired middle words. Each middle half is `lo64 ^ hi64`.
+/// by eight paired middle words. Each middle half is `lo64 ^ hi64`. Writes every word of `table`.
 #[cfg(all(
   feature = "aes-gcm",
   target_arch = "aarch64",
   any(target_os = "macos", target_os = "linux")
 ))]
-pub(super) fn precompute_powers_16_pair(h_powers_rev_16: &[u128; 16]) -> [u128; 24] {
-  let mut table = [0u128; 24];
+pub(super) fn precompute_powers_16_pair<'table>(
+  h_powers_rev_16: &[u128; 16],
+  table: &'table mut [core::mem::MaybeUninit<u128>; 24],
+) -> &'table mut [u128; 24] {
   let (halves, mids) = table.split_at_mut(16);
   for ((pair, halves), mid) in h_powers_rev_16
     .as_chunks::<2>()
@@ -2028,11 +2249,13 @@ pub(super) fn precompute_powers_16_pair(h_powers_rev_16: &[u128; 16]) -> [u128; 
   {
     let (lo0, hi0) = split_u128_le(pair[0]);
     let (lo1, hi1) = split_u128_le(pair[1]);
-    halves[0] = (lo0 as u128) | ((lo1 as u128) << 64);
-    halves[1] = (hi0 as u128) | ((hi1 as u128) << 64);
-    *mid = ((lo0 ^ hi0) as u128) | (((lo1 ^ hi1) as u128) << 64);
+    halves[0].write((lo0 as u128) | ((lo1 as u128) << 64));
+    halves[1].write((hi0 as u128) | ((hi1 as u128) << 64));
+    mid.write(((lo0 ^ hi0) as u128) | (((lo1 ^ hi1) as u128) << 64));
   }
-  table
+  // SAFETY: the eight iterations wrote two halves and one middle word each, which is every
+  // word, and `MaybeUninit<u128>` has the layout of `u128`.
+  unsafe { &mut *core::ptr::from_mut(table).cast() }
 }
 
 /// Process 4 blocks through the hash accumulator in one shot.
@@ -2989,45 +3212,93 @@ mod tests {
     assert_eq!(powers[3], clmul128_reduce(powers[2], h), "powers[3] should be H^4");
   }
 
-  /// The eight-chain powers equal a serial power chain built with the portable multiply, and
-  /// the shorter tables are its prefixes.
-  #[cfg(feature = "aes-gcm")]
+  /// Each reversed power table equals a serial power chain built with the portable multiply:
+  /// the eight-chain recurrence at each table length, and the AArch64 balanced chain at eight.
+  #[cfg(all(feature = "aes-gcm", not(all(target_arch = "x86_64", target_feature = "sse2"))))]
   #[test]
-  fn precompute_powers_chained_matches_portable_serial_chain() {
-    let keys = [
+  fn precompute_powers_rev_matches_portable_serial_chain() {
+    use core::mem::MaybeUninit;
+
+    for h in [
       0,
       u128::from_le_bytes(RFC_H),
       1,
       u128::MAX,
       0x8000_0000_0000_0000_0000_0000_0000_0001,
       0x1287_3d5b_fedc_ba09_7654_3210_f0e1_d2c3,
-    ];
-    for h in keys {
-      #[cfg(all(target_arch = "aarch64", target_endian = "little", not(feature = "portable-only")))]
-      if current_caps().has(crate::platform::caps::aarch64::PMULL) {
-        // SAFETY: the capability check establishes PMULL and AArch64's NEON
-        // baseline. This calls the production square leaf with a field value.
-        let square = unsafe { pmull::square128_reduce(h) };
-        assert_eq!(square, clmul128_reduce_portable(h, h));
+    ] {
+      let mut expected = [0u128; 128];
+      let mut power = h;
+      for slot in expected.iter_mut().rev() {
+        *slot = power;
+        power = clmul128_reduce_portable(power, h);
       }
-      let chained = precompute_powers_chained::<128>(h);
-      let mut expected = h;
-      for (index, &power) in chained.iter().enumerate() {
-        assert_eq!(power, expected, "H^{} for H = {h:#x}", index.strict_add(1));
-        expected = clmul128_reduce_portable(expected, h);
-      }
-      assert_eq!(precompute_powers_chained::<16>(h)[..], chained[..16]);
-      assert_eq!(precompute_powers_chained::<8>(h)[..], chained[..8]);
+      assert_eq!(
+        precompute_powers_rev(h, &mut [MaybeUninit::uninit(); 128])[..],
+        expected[..],
+        "H = {h:#x}"
+      );
+      assert_eq!(
+        precompute_powers_rev(h, &mut [MaybeUninit::uninit(); 16])[..],
+        expected[112..],
+        "H = {h:#x}"
+      );
+      assert_eq!(
+        precompute_powers_rev(h, &mut [MaybeUninit::uninit(); 8])[..],
+        expected[120..],
+        "H = {h:#x}"
+      );
     }
   }
 
-  /// Each x86 power kernel, called directly, equals the portable serial chain. The dispatched
-  /// test above reaches only the kernel the host selects.
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm"))]
+  /// `[H^128, ..., H]` from a serial power chain built with the portable multiply.
+  #[cfg(all(
+    feature = "aes-gcm",
+    any(
+      all(target_arch = "x86_64", target_feature = "sse2"),
+      all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))
+    )
+  ))]
+  fn portable_powers_rev(h: u128) -> [u128; 128] {
+    let mut powers = [0u128; 128];
+    let mut power = h;
+    for slot in powers.iter_mut().rev() {
+      *slot = power;
+      power = clmul128_reduce_portable(power, h);
+    }
+    powers
+  }
+
+  /// Whether a new key's table can compute batch windows: always on AArch64, and on x86-64
+  /// with VPCLMULQDQ.
+  #[cfg(all(
+    feature = "aes-gcm",
+    any(
+      all(target_arch = "x86_64", target_feature = "sse2"),
+      all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))
+    )
+  ))]
+  fn power_table_extends() -> bool {
+    cfg_select! {
+      target_arch = "x86_64" => current_caps().has(crate::platform::caps::x86::VPCLMUL_READY),
+      _ => true,
+    }
+  }
+
+  /// Each window of a key's power table equals the portable serial chain: the windows from
+  /// construction, a batch window that is the table's first extension, and one that follows a
+  /// narrower window. A window taken before an extension does not change.
+  #[cfg(all(
+    feature = "aes-gcm",
+    any(
+      all(target_arch = "x86_64", target_feature = "sse2"),
+      all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))
+    )
+  ))]
   #[test]
-  fn x86_power_kernels_match_portable_serial_chain() {
-    use crate::platform::caps::x86;
-    let caps = current_caps();
+  fn power_table_windows_match_portable_serial_chain() {
+    #[cfg(target_arch = "x86_64")]
+    let extends = power_table_extends();
     for h in [
       0,
       1,
@@ -3035,28 +3306,181 @@ mod tests {
       u128::from_le_bytes(RFC_H),
       0x1287_3d5b_fedc_ba09_7654_3210_f0e1_d2c3,
     ] {
-      let mut expected = [0u128; 128];
+      let expected = portable_powers_rev(h);
+      let mut slot = core::mem::MaybeUninit::uninit();
+      let table = &*GcmPowers::init(&mut slot, h);
+      let short = table.window::<4>();
+      assert_eq!(short[..], expected[124..], "H = {h:#x}");
+      #[cfg(target_arch = "x86_64")]
+      if extends {
+        assert_eq!(table.window::<16>()[..], expected[112..], "H = {h:#x}");
+      }
+      #[cfg(target_arch = "aarch64")]
+      {
+        assert_eq!(table.window::<8>()[..], expected[120..], "H = {h:#x}");
+        assert_eq!(
+          table.batch_window::<16>().map(|window| &window[..]),
+          Some(&expected[112..])
+        );
+      }
+      #[cfg(all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows")))]
+      {
+        let first = table.batch_window::<32>();
+        assert_eq!(first.map(|window| &window[..]), extends.then_some(&expected[96..]));
+        assert_eq!(
+          table.batch_window::<64>().map(|window| &window[..]),
+          extends.then_some(&expected[64..])
+        );
+        assert_eq!(
+          table.batch_window::<128>().map(|window| &window[..]),
+          extends.then_some(&expected[..])
+        );
+        assert_eq!(
+          table.batch_window::<32>().map(|window| &window[..]),
+          extends.then_some(&expected[96..])
+        );
+        assert_eq!(first.map(|window| &window[..]), extends.then_some(&expected[96..]));
+        let mut slot = core::mem::MaybeUninit::uninit();
+        assert_eq!(
+          GcmPowers::init(&mut slot, h)
+            .batch_window::<128>()
+            .map(|window| &window[..]),
+          extends.then_some(&expected[..])
+        );
+      }
+      assert_eq!(short[..], expected[124..]);
+    }
+  }
+
+  /// Threads that take batch windows of one new table at the same time get the portable serial
+  /// chain or no window, and the table then gives its widest window.
+  #[cfg(all(
+    feature = "std",
+    feature = "aes-gcm",
+    any(
+      all(
+        target_arch = "x86_64",
+        target_feature = "sse2",
+        any(target_os = "linux", target_os = "windows")
+      ),
+      all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))
+    )
+  ))]
+  #[test]
+  fn power_table_extends_under_contention() {
+    use core::sync::atomic::{AtomicBool, Ordering};
+
+    if !power_table_extends() {
+      return;
+    }
+    let h = u128::from_le_bytes(RFC_H);
+    let expected = portable_powers_rev(h);
+    for _ in 0..if cfg!(miri) { 4 } else { 512 } {
+      let mut slot = core::mem::MaybeUninit::uninit();
+      let table = &*GcmPowers::init(&mut slot, h);
+      let start = AtomicBool::new(false);
+      std::thread::scope(|scope| {
+        for thread in 0..4usize {
+          let (start, expected) = (&start, &expected);
+          scope.spawn(move || {
+            while !start.load(Ordering::Acquire) {
+              core::hint::spin_loop();
+            }
+            let window = cfg_select! {
+              target_arch = "x86_64" => match thread {
+                0 => table.batch_window::<32>().map(|window| &window[..]),
+                1 => table.batch_window::<64>().map(|window| &window[..]),
+                _ => table.batch_window::<128>().map(|window| &window[..]),
+              },
+              _ => {{
+                let _ = thread;
+                table.batch_window::<16>().map(|window| &window[..])
+              }}
+            };
+            if let Some(window) = window {
+              assert_eq!(window, &expected[128usize.strict_sub(window.len())..]);
+            }
+          });
+        }
+        start.store(true, Ordering::Release);
+      });
+      assert_eq!(
+        table.batch_window::<{ GCM_POWERS }>().map(|window| &window[..]),
+        Some(&expected[128usize.strict_sub(GCM_POWERS)..])
+      );
+    }
+  }
+
+  /// `clear` zeroes each power that construction and an extension wrote, and the AArch64
+  /// pair-packed table.
+  #[cfg(all(
+    feature = "aes-gcm",
+    any(
+      all(target_arch = "x86_64", target_feature = "sse2"),
+      all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))
+    )
+  ))]
+  #[test]
+  fn power_table_clear_zeroes_every_written_power() {
+    for extend in [false, true] {
+      let mut slot = core::mem::MaybeUninit::uninit();
+      let table = GcmPowers::init(&mut slot, u128::from_le_bytes(RFC_H));
+      #[cfg(not(all(target_arch = "x86_64", not(any(target_os = "linux", target_os = "windows")))))]
+      let extended = extend && table.batch_window::<{ GCM_POWERS }>().is_some();
+      #[cfg(all(target_arch = "x86_64", not(any(target_os = "linux", target_os = "windows"))))]
+      let extended = false;
+      let written = if extended {
+        GCM_POWERS
+      } else if cfg!(target_arch = "aarch64") {
+        8
+      } else if power_table_extends() {
+        16
+      } else {
+        4
+      };
+      assert_eq!(*table.ready.get_mut(), written, "extend = {extend}");
+      table.clear();
+      // SAFETY: construction and the extension initialized the last `written` powers, and
+      // `clear` wrote zero to each of them.
+      let powers = unsafe { core::slice::from_raw_parts(table.end().sub(written), written) };
+      assert!(powers.iter().all(|&power| power == 0), "extend = {extend}");
+      #[cfg(target_arch = "aarch64")]
+      if extended {
+        // SAFETY: the extension initialized the pair-packed table, and `clear` wrote zero to it.
+        let pair = unsafe { &*table.pair.get().cast::<[u128; 24]>() };
+        assert_eq!(pair, &[0; 24]);
+      }
+    }
+  }
+
+  /// The AES-GCM-SIV four-lane power kernel equals the portable serial chain.
+  #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm-siv"))]
+  #[test]
+  fn x86_gcmsiv_power_kernel_matches_portable_serial_chain() {
+    if !current_caps().has(crate::platform::caps::x86::VPCLMUL_READY) {
+      return;
+    }
+    for h in [
+      0,
+      1,
+      u128::MAX,
+      u128::from_le_bytes(RFC_H),
+      0x1287_3d5b_fedc_ba09_7654_3210_f0e1_d2c3,
+    ] {
+      let mut expected = [0u128; 16];
       expected[0] = h;
-      for i in 1..128 {
+      for i in 1..16 {
         expected[i] = clmul128_reduce_portable(expected[i - 1], h);
       }
-      if caps.has(x86::PCLMULQDQ) {
-        let mut tree = [0u128; 128];
-        // SAFETY: the capability check establishes PCLMULQDQ; SSE2 is the target baseline.
-        unsafe { pclmul::precompute_powers_tree(h, &mut tree) };
-        assert_eq!(tree, expected, "scalar tree for H = {h:#x}");
+      let mut wide = [0u128; 16];
+      let mut short = [0u128; 4];
+      // SAFETY: the capability check establishes every feature of the four-lane kernel.
+      unsafe {
+        vpclmul::precompute_powers(h, &mut wide);
+        vpclmul::precompute_powers(h, &mut short);
       }
-      if caps.has(x86::VPCLMUL_READY) {
-        let mut wide = [0u128; 128];
-        let mut short = [0u128; 16];
-        // SAFETY: the capability check establishes every feature of the four-lane kernel.
-        unsafe {
-          vpclmul::precompute_powers(h, &mut wide);
-          vpclmul::precompute_powers(h, &mut short);
-        }
-        assert_eq!(wide, expected, "four-lane kernel for H = {h:#x}");
-        assert_eq!(short[..], expected[..16]);
-      }
+      assert_eq!(wide, expected, "four-lane kernel for H = {h:#x}");
+      assert_eq!(short[..], expected[..4]);
     }
   }
 

@@ -233,16 +233,19 @@ unsafe fn x86_gcm_bulk_asm<K: X86GcmKernels>(
       let out = output.add(done);
       let scratch = core::ptr::from_mut(&mut state);
       // Each width calls its kernel in its own branch; one call through a
-      // selected kernel would be an indirect call.
-      if wide >= 4096 {
-        let powers = tables.h_powers_rev_128.as_ptr();
-        (K::X128)(round_keys, nonce, out, batch_len, powers, scratch);
-      } else if rest >= 1024 {
-        let powers = tables.h_powers_rev_64.as_ptr();
-        (K::X64)(round_keys, nonce, out, batch_len, powers, scratch);
-      } else {
-        let powers = tables.h_powers_rev_32.as_ptr();
-        (K::X16)(round_keys, nonce, out, batch_len, powers, scratch);
+      // selected kernel would be an indirect call. A window that another
+      // thread is still computing selects the next narrower kernel, and no
+      // window leaves the range to the caller.
+      if wide >= 4096
+        && let Some(powers) = tables.powers.batch_window::<128>()
+      {
+        (K::X128)(round_keys, nonce, out, batch_len, powers.as_ptr(), scratch);
+      } else if rest >= 1024
+        && let Some(powers) = tables.powers.batch_window::<64>()
+      {
+        (K::X64)(round_keys, nonce, out, batch_len, powers.as_ptr(), scratch);
+      } else if let Some(powers) = tables.powers.batch_window::<32>() {
+        (K::X16)(round_keys, nonce, out, batch_len, powers.as_ptr(), scratch);
       }
       *acc = state.acc();
       ctr = state.ctr;
@@ -440,24 +443,21 @@ impl<const N: usize> AesEncKey<N> {
 pub(crate) struct Aarch64GcmTables<'a> {
   pub(crate) h_powers_rev: &'a [u128; 4],
   pub(crate) h_powers_rev_8: &'a [u128; 8],
+  /// The key's table, which computes the window of the 16-block kernels on first use.
   #[cfg(any(target_os = "macos", target_os = "linux"))]
-  pub(crate) h_powers_rev_16: &'a [u128; 16],
-  #[cfg(any(target_os = "macos", target_os = "linux"))]
-  pub(crate) h_powers_rev_16_pair: &'a [u128; 24],
+  pub(crate) powers: &'a super::polyval::GcmPowers,
 }
 
+/// The paired middle words of a pair-packed table: its last eight words hold 16 contiguous
+/// initialized u64 mids on the little-endian ARM targets of the assembly backend.
 #[cfg(all(
   target_arch = "aarch64",
   feature = "aes-gcm",
   any(target_os = "macos", target_os = "linux")
 ))]
-impl Aarch64GcmTables<'_> {
-  // The last eight words contain 16 contiguous initialized u64 mids on the
-  // little-endian ARM targets of the assembly backend. Both views are read-only.
-  #[inline]
-  pub(crate) fn mid_powers(&self) -> &[u128; 8] {
-    &self.h_powers_rev_16_pair.as_chunks::<8>().0[2]
-  }
+#[inline]
+fn aarch64_mid_powers(pair: &[u128; 24]) -> *const u64 {
+  pair.as_chunks::<8>().0[2].as_ptr().cast()
 }
 
 /// Update an owned accumulator without returning H or GHASH state through the caller's registers.
@@ -490,12 +490,9 @@ pub(crate) struct X86GcmTables<'a> {
   pub(crate) h_polyval: u128,
   pub(crate) h_powers_rev: &'a [u128; 4],
   pub(crate) h_powers_rev_16: &'a [u128; 16],
+  /// The key's table, which computes each batch kernel's window on first use.
   #[cfg(any(target_os = "linux", target_os = "windows"))]
-  pub(crate) h_powers_rev_32: &'a [u128; 32],
-  #[cfg(any(target_os = "linux", target_os = "windows"))]
-  pub(crate) h_powers_rev_64: &'a [u128; 64],
-  #[cfg(any(target_os = "linux", target_os = "windows"))]
-  pub(crate) h_powers_rev_128: &'a [u128; 128],
+  pub(crate) powers: &'a super::polyval::GcmPowers,
 }
 
 // AesEncKey: enum-dispatched key storage
@@ -3128,31 +3125,37 @@ impl<const N: usize> AesEncKey<N> {
       // Each cadence receives its matching initialized H-power table. The SysV
       // assembly preserves r12 and restores its aligned scratch stack on all exits.
       unsafe {
-        if whole_message_aligned && plaintext.byte_len() >= 4096 && plaintext.byte_len().is_multiple_of(2048) {
+        if whole_message_aligned
+          && plaintext.byte_len() >= 4096
+          && plaintext.byte_len().is_multiple_of(2048)
+          && let Some(powers) = tables.powers.batch_window::<128>()
+        {
           (X86Seal::<N>::X128)(
             rk.as_ptr(),
             initial_counter.as_ptr(),
             out.as_mut_ptr().cast(),
             plaintext.byte_len(),
-            tables.h_powers_rev_128.as_ptr(),
+            powers.as_ptr(),
             core::ptr::from_mut(&mut state),
           );
-        } else if plaintext.byte_len() >= 1024 {
+        } else if plaintext.byte_len() >= 1024
+          && let Some(powers) = tables.powers.batch_window::<64>()
+        {
           (X86Seal::<N>::X64)(
             rk.as_ptr(),
             initial_counter.as_ptr(),
             out.as_mut_ptr().cast(),
             plaintext.byte_len(),
-            tables.h_powers_rev_64.as_ptr(),
+            powers.as_ptr(),
             core::ptr::from_mut(&mut state),
           );
-        } else {
+        } else if let Some(powers) = tables.powers.batch_window::<32>() {
           (X86Seal::<N>::X16)(
             rk.as_ptr(),
             initial_counter.as_ptr(),
             out.as_mut_ptr().cast(),
             plaintext.byte_len(),
-            tables.h_powers_rev_32.as_ptr(),
+            powers.as_ptr(),
             core::ptr::from_mut(&mut state),
           );
         }
@@ -3461,55 +3464,42 @@ mod tests {
   #[cfg(all(target_arch = "aarch64", feature = "aes-gcm"))]
   struct Aarch64GcmTestPowers {
     h_polyval: u128,
-    h_powers_rev: [u128; 4],
     h_powers_rev_8: [u128; 8],
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    h_powers_rev_16: [u128; 16],
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    h_powers_rev_16_pair: [u128; 24],
+    powers: core::mem::MaybeUninit<crate::aead::polyval::GcmPowers>,
   }
 
   #[cfg(all(target_arch = "aarch64", feature = "aes-gcm"))]
   impl Aarch64GcmTestPowers {
     fn tables(&self) -> Aarch64GcmTables<'_> {
       Aarch64GcmTables {
-        h_powers_rev: &self.h_powers_rev,
+        h_powers_rev: &self.h_powers_rev_8.as_chunks::<4>().0[1],
         h_powers_rev_8: &self.h_powers_rev_8,
+        // SAFETY: `aarch64_gcm_test_powers` initialized the table in place.
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        h_powers_rev_16: &self.h_powers_rev_16,
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        h_powers_rev_16_pair: &self.h_powers_rev_16_pair,
+        powers: unsafe { self.powers.assume_init_ref() },
       }
     }
   }
 
   #[cfg(all(target_arch = "aarch64", feature = "aes-gcm"))]
-  fn aarch64_gcm_test_powers() -> Aarch64GcmTestPowers {
+  fn aarch64_gcm_test_powers() -> alloc::boxed::Box<Aarch64GcmTestPowers> {
+    use core::mem::MaybeUninit;
+
     let h_polyval = 0x1287_3d5b_fedc_ba09_7654_3210_f0e1_d2c3u128;
-    let powers = crate::aead::polyval::precompute_powers_chained::<8>(h_polyval);
-    let h_powers_rev = [powers[3], powers[2], powers[1], powers[0]];
-    let h_powers_rev_8 = [
-      powers[7], powers[6], powers[5], powers[4], powers[3], powers[2], powers[1], powers[0],
-    ];
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let h_powers_rev_16 = {
-      let powers = crate::aead::polyval::precompute_powers_chained::<16>(h_polyval);
-      [
-        powers[15], powers[14], powers[13], powers[12], powers[11], powers[10], powers[9], powers[8], powers[7],
-        powers[6], powers[5], powers[4], powers[3], powers[2], powers[1], powers[0],
-      ]
-    };
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let h_powers_rev_16_pair = crate::aead::polyval::precompute_powers_16_pair(&h_powers_rev_16);
-    Aarch64GcmTestPowers {
+    #[cfg_attr(
+      not(any(target_os = "macos", target_os = "linux")),
+      expect(unused_mut, reason = "only macOS and Linux fill the lazy table")
+    )]
+    let mut fixture = alloc::boxed::Box::new(Aarch64GcmTestPowers {
       h_polyval,
-      h_powers_rev,
-      h_powers_rev_8,
+      h_powers_rev_8: *crate::aead::polyval::precompute_powers_rev(h_polyval, &mut [MaybeUninit::uninit(); 8]),
       #[cfg(any(target_os = "macos", target_os = "linux"))]
-      h_powers_rev_16,
-      #[cfg(any(target_os = "macos", target_os = "linux"))]
-      h_powers_rev_16_pair,
-    }
+      powers: MaybeUninit::uninit(),
+    });
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    crate::aead::polyval::GcmPowers::init(&mut fixture.powers, h_polyval);
+    fixture
   }
 
   /// The AArch64 message functions against the portable CTR keystream, GHASH,
@@ -3762,56 +3752,36 @@ mod tests {
   #[cfg(all(all(target_arch = "x86_64", target_feature = "sse2"), feature = "aes-gcm"))]
   struct X86GcmTestPowers16 {
     h_polyval: u128,
-    h_powers_rev: [u128; 4],
-    h_powers_rev_16: [u128; 16],
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
-    h_powers_rev_32: [u128; 32],
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
-    h_powers_rev_64: [u128; 64],
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
-    h_powers_rev_128: [u128; 128],
+    powers: core::mem::MaybeUninit<crate::aead::polyval::GcmPowers>,
   }
 
   #[cfg(all(all(target_arch = "x86_64", target_feature = "sse2"), feature = "aes-gcm"))]
   impl X86GcmTestPowers16 {
+    fn powers(&self) -> &crate::aead::polyval::GcmPowers {
+      // SAFETY: `x86_gcm_test_powers_16` initialized the table in place.
+      unsafe { self.powers.assume_init_ref() }
+    }
+
     fn tables<'a>(&'a self) -> X86GcmTables<'a> {
       X86GcmTables {
         h_polyval: self.h_polyval,
-        h_powers_rev: &self.h_powers_rev,
-        h_powers_rev_16: &self.h_powers_rev_16,
+        h_powers_rev: self.powers().window::<4>(),
+        h_powers_rev_16: self.powers().window::<16>(),
         #[cfg(any(target_os = "linux", target_os = "windows"))]
-        h_powers_rev_32: &self.h_powers_rev_32,
-        #[cfg(any(target_os = "linux", target_os = "windows"))]
-        h_powers_rev_64: &self.h_powers_rev_64,
-        #[cfg(any(target_os = "linux", target_os = "windows"))]
-        h_powers_rev_128: &self.h_powers_rev_128,
+        powers: self.powers(),
       }
     }
   }
 
   #[cfg(all(all(target_arch = "x86_64", target_feature = "sse2"), feature = "aes-gcm"))]
-  fn x86_gcm_test_powers_16() -> X86GcmTestPowers16 {
+  fn x86_gcm_test_powers_16() -> alloc::boxed::Box<X86GcmTestPowers16> {
     let h_polyval = 0x1287_3d5b_fedc_ba09_7654_3210_f0e1_d2c3u128;
-    let powers = crate::aead::polyval::precompute_powers_chained::<128>(h_polyval);
-    X86GcmTestPowers16 {
+    let mut fixture = alloc::boxed::Box::new(X86GcmTestPowers16 {
       h_polyval,
-      h_powers_rev: [powers[3], powers[2], powers[1], powers[0]],
-      h_powers_rev_16: [
-        powers[15], powers[14], powers[13], powers[12], powers[11], powers[10], powers[9], powers[8], powers[7],
-        powers[6], powers[5], powers[4], powers[3], powers[2], powers[1], powers[0],
-      ],
-      #[cfg(any(target_os = "linux", target_os = "windows"))]
-      h_powers_rev_32: [
-        powers[31], powers[30], powers[29], powers[28], powers[27], powers[26], powers[25], powers[24], powers[23],
-        powers[22], powers[21], powers[20], powers[19], powers[18], powers[17], powers[16], powers[15], powers[14],
-        powers[13], powers[12], powers[11], powers[10], powers[9], powers[8], powers[7], powers[6], powers[5],
-        powers[4], powers[3], powers[2], powers[1], powers[0],
-      ],
-      #[cfg(any(target_os = "linux", target_os = "windows"))]
-      h_powers_rev_64: core::array::from_fn(|i| powers[63usize.strict_sub(i)]),
-      #[cfg(any(target_os = "linux", target_os = "windows"))]
-      h_powers_rev_128: core::array::from_fn(|i| powers[127usize.strict_sub(i)]),
-    }
+      powers: core::mem::MaybeUninit::uninit(),
+    });
+    crate::aead::polyval::GcmPowers::init(&mut fixture.powers, h_polyval);
+    fixture
   }
 
   #[cfg(all(all(target_arch = "x86_64", target_feature = "sse2"), feature = "aes-gcm"))]
@@ -3960,7 +3930,7 @@ mod tests {
 
             let mut sealed = plaintext.clone();
             // SAFETY: runtime caps above confirmed AES-NI, PCLMULQDQ, and SSSE3; SSE2 is the target baseline.
-            let acc = unsafe { ek.ctr32_encrypt_be_aesni_pclmul_ghash(&counter, &mut sealed, seed_acc, powers.h_polyval, &powers.h_powers_rev) };
+            let acc = unsafe { ek.ctr32_encrypt_be_aesni_pclmul_ghash(&counter, &mut sealed, seed_acc, powers.h_polyval, powers.powers().window::<4>()) };
             assert_eq!(
               (sealed.as_slice(), acc),
               (expected.as_slice(), expected_acc),
@@ -3969,7 +3939,7 @@ mod tests {
 
             let mut opened = expected.clone();
             // SAFETY: as above.
-            let acc = unsafe { ek.ctr32_decrypt_be_aesni_pclmul_ghash(&counter, &mut opened, seed_acc, powers.h_polyval, &powers.h_powers_rev) };
+            let acc = unsafe { ek.ctr32_decrypt_be_aesni_pclmul_ghash(&counter, &mut opened, seed_acc, powers.h_polyval, powers.powers().window::<4>()) };
             assert_eq!(
               (opened.as_slice(), acc),
               (plaintext.as_slice(), expected_acc),

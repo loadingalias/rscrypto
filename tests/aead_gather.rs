@@ -239,6 +239,50 @@ fn byte_chunks_cross_cipher_and_batch_boundaries() {
   );
 }
 
+/// Threads that start the first long messages of one new key at the same time each produce the
+/// oracle's bytes. On x86-64 with AVX-512, the first long message computes the key's wide GHASH
+/// windows while the other threads take narrower ones.
+#[test]
+#[cfg(feature = "aes-gcm")]
+fn threads_share_a_new_gcm_key_for_its_first_long_messages() {
+  use core::sync::atomic::{AtomicBool, Ordering};
+
+  let messages: Vec<_> = [600usize, 1536, 4096, 8192]
+    .into_iter()
+    .zip(0u8..)
+    .map(|(len, thread)| {
+      let plaintext: Vec<_> = (0..len).map(|i| i.to_le_bytes()[0] ^ thread).collect();
+      ([thread; 12], plaintext)
+    })
+    .collect();
+  for round in 0u8..128 {
+    let key = [round; 32];
+    let cipher = rscrypto::Aes256Gcm::new(&rscrypto::Aes256GcmKey::from_bytes(key));
+    let reference = aes_gcm::Aes256Gcm::new(&Array(key));
+    let start = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+      for (nonce, plaintext) in &messages {
+        let (cipher, start) = (&cipher, &start);
+        let expected = oracle(&reference, nonce, b"record header", plaintext);
+        scope.spawn(move || {
+          while !start.load(Ordering::Acquire) {
+            core::hint::spin_loop();
+          }
+          check(
+            cipher,
+            *nonce,
+            b"record header",
+            plaintext,
+            &[plaintext.len().strict_div(2)],
+            &expected,
+          );
+        });
+      }
+      start.store(true, Ordering::Release);
+    });
+  }
+}
+
 #[test]
 #[cfg(feature = "aes-gcm")]
 fn short_gcm_gathers_pad_aad_and_ciphertext_separately() {

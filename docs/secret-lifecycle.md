@@ -539,9 +539,12 @@ first span to the existing integrated seal kernel, which reads it directly. At m
 remaining plaintext is first encrypted through the stream path, and the kernel authenticates it
 as trailing ciphertext. Its `SealData` key copy follows the same tag overwrite and remaining-half
 clear.
-Each x86-64 AES-GCM context's private power table is one initialized array with no internal
-padding: 2048 bytes on Linux and Windows and 256 bytes on other x86-64 targets. Context drop clears it once.
-Its 64-byte alignment changes placement, not cleanup ownership. The provider
+Each x86-64 AES-GCM context's private power table is one array with no internal
+padding: 2048 bytes on Linux and Windows and 256 bytes on other x86-64 targets. The AArch64
+macOS/Linux table is 256 bytes with a 384-byte pair-packed table. Construction and
+the first message of each wider batch window initialize the powers in place, from the end.
+Context drop clears each initialized power once; the other bytes never hold a power.
+The x86-64 table's 64-byte alignment changes placement, not cleanup ownership. The provider
 construction scrub addresses copies within its reviewed stack region; construction
 through other callers, live registers, and unrelated object padding retain their
 separate qualification limits.

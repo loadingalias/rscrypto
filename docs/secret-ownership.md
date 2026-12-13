@@ -77,13 +77,26 @@ the owning key's modulus and public exponent, the remaining use count, and the
 copies the pair into the scratch, and writes the next pair back. The workspace
 never exposes the pair. See [cleanup boundaries](secret-lifecycle.md#rsa-signing-workspace).
 
-### x86-64 AES-GCM power table
+### AES-GCM power table
 
-Each x86-64 AES-128-GCM and AES-256-GCM context retains one private, 64-byte-aligned table of
-reversed GHASH powers: 128 powers on Linux and Windows and 16 on other x86-64 targets. Every GHASH window
-borrows a suffix of this table. The context retains cleanup ownership and clears the whole table
-on drop. The table adds no copy, formatting, or export API. Compiler-created construction copies
-remain outside this inventory's proof.
+Each x86-64 and AArch64 macOS/Linux AES-128-GCM and AES-256-GCM context retains one private table
+of reversed GHASH powers. The x86-64 table is 64-byte-aligned, with room for 128 powers on Linux
+and Windows and for 16 on other x86-64 targets. The AArch64 table has room for 16 powers and for
+the 24-word pair-packed table of its assembly kernels.
+
+Construction writes the powers of short messages into the context: on x86-64, 16 powers with
+AVX-512 and VPCLMULQDQ and four otherwise; on AArch64, eight. The first message that reaches a
+wider batch kernel writes the powers of its window into the same table: 32, 64, or 128 powers on
+x86-64 Linux and Windows, and 16 powers with the pair-packed table on AArch64. One thread at a
+time extends the table, and a message that arrives during an extension uses the powers that are
+complete. A count in the context records the initialized powers.
+
+Every GHASH window borrows a suffix of this table. The context retains cleanup ownership. Drop
+clears every initialized power and the initialized pair-packed table; if an extension did not
+complete, drop clears the whole table. The context does not implement `Clone`. The table adds no
+copy, formatting, or export API. Construction writes the table and the AES schedule into the
+caller's storage; other compiler-created construction copies remain outside this inventory's
+proof.
 
 ### rustls symmetric adapters
 
@@ -104,9 +117,9 @@ drop. The transcript owner clears its accumulator, the blocks that wait for a fo
 window, and the padded final block; AES-GCM-SIV hashes plaintext, so these copies are secret.
 AES-GCM-SIV also clears its per-message power array and digest copy.
 
-On little-endian AArch64 macOS/Linux, each AES-GCM context retains one 16-power
-GHASH table and one packed pair table. Its four/eight-power windows and 64-bit
-middle halves borrow those owners. Drop clears both complete tables. The context keeps no
+On little-endian AArch64 macOS/Linux, each AES-GCM context retains the
+[power table](#aes-gcm-power-table) with its packed pair table. The four/eight-power windows and
+the 64-bit middle halves borrow that owner. The context keeps no
 raw H; construction clears its copy after it derives the power table.
 Private AES-CE schedules retain exactly 176/240 initialized bytes at 16-byte alignment.
 
