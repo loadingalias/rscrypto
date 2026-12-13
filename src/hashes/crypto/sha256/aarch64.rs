@@ -30,6 +30,34 @@ static K32: Aligned64<[u32; 64]> = Aligned64([
   0xc67178f2,
 ]);
 
+/// Four rounds on `abcd` and `efgh` with the schedule-plus-constant words `wk`.
+///
+/// `sha256h` overwrites `abcd`, and `sha256h2` needs its old value, so each step copies one
+/// register. The copy here feeds `sha256h2`, as in the OpenSSL kernel: the `abcd` chain then
+/// holds no register move. From the intrinsics, LLVM puts the copy in front of `sha256h`.
+///
+/// # Safety
+///
+/// Caller must ensure `sha2` CPU feature is available.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "sha2")]
+#[inline]
+unsafe fn rounds4(abcd: &mut uint32x4_t, efgh: &mut uint32x4_t, wk: uint32x4_t) {
+  // SAFETY: the caller guarantees `sha2`. The block reads and writes only its register operands.
+  unsafe {
+    core::arch::asm!(
+      "mov {prev:v}.16b, {abcd:v}.16b",
+      "sha256h {abcd:q}, {efgh:q}, {wk:v}.4s",
+      "sha256h2 {efgh:q}, {prev:q}, {wk:v}.4s",
+      abcd = inout(vreg) *abcd,
+      efgh = inout(vreg) *efgh,
+      wk = in(vreg) wk,
+      prev = out(vreg) _,
+      options(pure, nomem, nostack, preserves_flags),
+    );
+  }
+}
+
 /// SHA-256 single-block compression with fully unrolled rounds.
 ///
 /// All 64 rounds are written out explicitly (no loop for rounds 16-63),
@@ -65,27 +93,19 @@ pub(crate) unsafe fn compress_single_block_aarch64_sha2(state: &mut [u32; 8], bl
 
     // Rounds 0-3
     let mut tmp = vaddq_u32(s0, vld1q_u32(kp));
-    let mut abcd_prev = abcd;
-    abcd = vsha256hq_u32(abcd_prev, efgh, tmp);
-    efgh = vsha256h2q_u32(efgh, abcd_prev, tmp);
+    rounds4(&mut abcd, &mut efgh, tmp);
 
     // Rounds 4-7
     tmp = vaddq_u32(s1, vld1q_u32(kp.add(4)));
-    abcd_prev = abcd;
-    abcd = vsha256hq_u32(abcd_prev, efgh, tmp);
-    efgh = vsha256h2q_u32(efgh, abcd_prev, tmp);
+    rounds4(&mut abcd, &mut efgh, tmp);
 
     // Rounds 8-11
     tmp = vaddq_u32(s2, vld1q_u32(kp.add(8)));
-    abcd_prev = abcd;
-    abcd = vsha256hq_u32(abcd_prev, efgh, tmp);
-    efgh = vsha256h2q_u32(efgh, abcd_prev, tmp);
+    rounds4(&mut abcd, &mut efgh, tmp);
 
     // Rounds 12-15
     tmp = vaddq_u32(s3, vld1q_u32(kp.add(12)));
-    abcd_prev = abcd;
-    abcd = vsha256hq_u32(abcd_prev, efgh, tmp);
-    efgh = vsha256h2q_u32(efgh, abcd_prev, tmp);
+    rounds4(&mut abcd, &mut efgh, tmp);
 
     // --- Rounds 16-31: batch schedule, then hash ---
     s0 = vsha256su1q_u32(vsha256su0q_u32(s0, s1), s2, s3);
@@ -94,21 +114,13 @@ pub(crate) unsafe fn compress_single_block_aarch64_sha2(state: &mut [u32; 8], bl
     s3 = vsha256su1q_u32(vsha256su0q_u32(s3, s0), s1, s2);
 
     tmp = vaddq_u32(s0, vld1q_u32(kp.add(16)));
-    abcd_prev = abcd;
-    abcd = vsha256hq_u32(abcd_prev, efgh, tmp);
-    efgh = vsha256h2q_u32(efgh, abcd_prev, tmp);
+    rounds4(&mut abcd, &mut efgh, tmp);
     tmp = vaddq_u32(s1, vld1q_u32(kp.add(20)));
-    abcd_prev = abcd;
-    abcd = vsha256hq_u32(abcd_prev, efgh, tmp);
-    efgh = vsha256h2q_u32(efgh, abcd_prev, tmp);
+    rounds4(&mut abcd, &mut efgh, tmp);
     tmp = vaddq_u32(s2, vld1q_u32(kp.add(24)));
-    abcd_prev = abcd;
-    abcd = vsha256hq_u32(abcd_prev, efgh, tmp);
-    efgh = vsha256h2q_u32(efgh, abcd_prev, tmp);
+    rounds4(&mut abcd, &mut efgh, tmp);
     tmp = vaddq_u32(s3, vld1q_u32(kp.add(28)));
-    abcd_prev = abcd;
-    abcd = vsha256hq_u32(abcd_prev, efgh, tmp);
-    efgh = vsha256h2q_u32(efgh, abcd_prev, tmp);
+    rounds4(&mut abcd, &mut efgh, tmp);
 
     // --- Rounds 32-47: batch schedule, then hash ---
     s0 = vsha256su1q_u32(vsha256su0q_u32(s0, s1), s2, s3);
@@ -117,21 +129,13 @@ pub(crate) unsafe fn compress_single_block_aarch64_sha2(state: &mut [u32; 8], bl
     s3 = vsha256su1q_u32(vsha256su0q_u32(s3, s0), s1, s2);
 
     tmp = vaddq_u32(s0, vld1q_u32(kp.add(32)));
-    abcd_prev = abcd;
-    abcd = vsha256hq_u32(abcd_prev, efgh, tmp);
-    efgh = vsha256h2q_u32(efgh, abcd_prev, tmp);
+    rounds4(&mut abcd, &mut efgh, tmp);
     tmp = vaddq_u32(s1, vld1q_u32(kp.add(36)));
-    abcd_prev = abcd;
-    abcd = vsha256hq_u32(abcd_prev, efgh, tmp);
-    efgh = vsha256h2q_u32(efgh, abcd_prev, tmp);
+    rounds4(&mut abcd, &mut efgh, tmp);
     tmp = vaddq_u32(s2, vld1q_u32(kp.add(40)));
-    abcd_prev = abcd;
-    abcd = vsha256hq_u32(abcd_prev, efgh, tmp);
-    efgh = vsha256h2q_u32(efgh, abcd_prev, tmp);
+    rounds4(&mut abcd, &mut efgh, tmp);
     tmp = vaddq_u32(s3, vld1q_u32(kp.add(44)));
-    abcd_prev = abcd;
-    abcd = vsha256hq_u32(abcd_prev, efgh, tmp);
-    efgh = vsha256h2q_u32(efgh, abcd_prev, tmp);
+    rounds4(&mut abcd, &mut efgh, tmp);
 
     // --- Rounds 48-63: batch schedule, then hash ---
     s0 = vsha256su1q_u32(vsha256su0q_u32(s0, s1), s2, s3);
@@ -140,21 +144,13 @@ pub(crate) unsafe fn compress_single_block_aarch64_sha2(state: &mut [u32; 8], bl
     s3 = vsha256su1q_u32(vsha256su0q_u32(s3, s0), s1, s2);
 
     tmp = vaddq_u32(s0, vld1q_u32(kp.add(48)));
-    abcd_prev = abcd;
-    abcd = vsha256hq_u32(abcd_prev, efgh, tmp);
-    efgh = vsha256h2q_u32(efgh, abcd_prev, tmp);
+    rounds4(&mut abcd, &mut efgh, tmp);
     tmp = vaddq_u32(s1, vld1q_u32(kp.add(52)));
-    abcd_prev = abcd;
-    abcd = vsha256hq_u32(abcd_prev, efgh, tmp);
-    efgh = vsha256h2q_u32(efgh, abcd_prev, tmp);
+    rounds4(&mut abcd, &mut efgh, tmp);
     tmp = vaddq_u32(s2, vld1q_u32(kp.add(56)));
-    abcd_prev = abcd;
-    abcd = vsha256hq_u32(abcd_prev, efgh, tmp);
-    efgh = vsha256h2q_u32(efgh, abcd_prev, tmp);
+    rounds4(&mut abcd, &mut efgh, tmp);
     tmp = vaddq_u32(s3, vld1q_u32(kp.add(60)));
-    abcd_prev = abcd;
-    abcd = vsha256hq_u32(abcd_prev, efgh, tmp);
-    efgh = vsha256h2q_u32(efgh, abcd_prev, tmp);
+    rounds4(&mut abcd, &mut efgh, tmp);
 
     // Add saved state back.
     abcd = vaddq_u32(abcd, abcd_save);
@@ -221,27 +217,19 @@ pub(crate) unsafe fn compress_blocks_aarch64_sha2(state: &mut [u32; 8], blocks: 
 
       // Rounds 0-3
       let mut tmp = vaddq_u32(s0, vld1q_u32(kp));
-      let mut abcd_prev = abcd;
-      abcd = vsha256hq_u32(abcd_prev, efgh, tmp);
-      efgh = vsha256h2q_u32(efgh, abcd_prev, tmp);
+      rounds4(&mut abcd, &mut efgh, tmp);
 
       // Rounds 4-7
       tmp = vaddq_u32(s1, vld1q_u32(kp.add(4)));
-      abcd_prev = abcd;
-      abcd = vsha256hq_u32(abcd_prev, efgh, tmp);
-      efgh = vsha256h2q_u32(efgh, abcd_prev, tmp);
+      rounds4(&mut abcd, &mut efgh, tmp);
 
       // Rounds 8-11
       tmp = vaddq_u32(s2, vld1q_u32(kp.add(8)));
-      abcd_prev = abcd;
-      abcd = vsha256hq_u32(abcd_prev, efgh, tmp);
-      efgh = vsha256h2q_u32(efgh, abcd_prev, tmp);
+      rounds4(&mut abcd, &mut efgh, tmp);
 
       // Rounds 12-15
       tmp = vaddq_u32(s3, vld1q_u32(kp.add(12)));
-      abcd_prev = abcd;
-      abcd = vsha256hq_u32(abcd_prev, efgh, tmp);
-      efgh = vsha256h2q_u32(efgh, abcd_prev, tmp);
+      rounds4(&mut abcd, &mut efgh, tmp);
 
       // Rounds 16-63: compact loop (3 iterations × 16 rounds each).
       //
@@ -250,27 +238,19 @@ pub(crate) unsafe fn compress_blocks_aarch64_sha2(state: &mut [u32; 8], blocks: 
       for t in (16..64).step_by(16) {
         s0 = vsha256su1q_u32(vsha256su0q_u32(s0, s1), s2, s3);
         tmp = vaddq_u32(s0, vld1q_u32(kp.add(t)));
-        abcd_prev = abcd;
-        abcd = vsha256hq_u32(abcd_prev, efgh, tmp);
-        efgh = vsha256h2q_u32(efgh, abcd_prev, tmp);
+        rounds4(&mut abcd, &mut efgh, tmp);
 
         s1 = vsha256su1q_u32(vsha256su0q_u32(s1, s2), s3, s0);
         tmp = vaddq_u32(s1, vld1q_u32(kp.add(t.strict_add(4))));
-        abcd_prev = abcd;
-        abcd = vsha256hq_u32(abcd_prev, efgh, tmp);
-        efgh = vsha256h2q_u32(efgh, abcd_prev, tmp);
+        rounds4(&mut abcd, &mut efgh, tmp);
 
         s2 = vsha256su1q_u32(vsha256su0q_u32(s2, s3), s0, s1);
         tmp = vaddq_u32(s2, vld1q_u32(kp.add(t.strict_add(8))));
-        abcd_prev = abcd;
-        abcd = vsha256hq_u32(abcd_prev, efgh, tmp);
-        efgh = vsha256h2q_u32(efgh, abcd_prev, tmp);
+        rounds4(&mut abcd, &mut efgh, tmp);
 
         s3 = vsha256su1q_u32(vsha256su0q_u32(s3, s0), s1, s2);
         tmp = vaddq_u32(s3, vld1q_u32(kp.add(t.strict_add(12))));
-        abcd_prev = abcd;
-        abcd = vsha256hq_u32(abcd_prev, efgh, tmp);
-        efgh = vsha256h2q_u32(efgh, abcd_prev, tmp);
+        rounds4(&mut abcd, &mut efgh, tmp);
       }
 
       // Add saved state back.
