@@ -343,6 +343,8 @@ It takes one native Linux architecture and one curated primitive.
   Signing is deterministic.
   Signing and verification do not include key preparation.
 - `auth/mlkem768-decapsulate-import` imports and checks ML-KEM-768 decapsulation-key bytes, then decapsulates one ciphertext.
+- `aead/aegis256-open` opens a 64 KiB AEGIS-256 record in place.
+- `auth/p256-verify-import` parses a SEC1 P-256 key and verifies one ES256 signature with it.
 - The SLH-DSA presets are `auth/slhdsa-sha2-128s-sign`, `auth/slhdsa-shake-128s-sign`, and `auth/slhdsa-sha2-128s-verify`.
 
 The GitHub UI shows the same two inputs as the CLI:

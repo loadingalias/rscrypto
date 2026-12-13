@@ -26,8 +26,10 @@ on:
           - aead/aes128-gcm-siv
           - aead/chacha20
           - aead/aegis256
+          - aead/aegis256-open
           - aead/ascon
           - auth/p256-ecdh
+          - auth/p256-verify-import
           - auth/p384-ecdh
           - auth/p384-sign
           - auth/argon2id

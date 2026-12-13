@@ -584,6 +584,10 @@
       "bench": "aead",
       "case": "aegis-256/copy-and-encrypt/rscrypto/4096"
     },
+    "aead/aegis256-open": {
+      "bench": "aead",
+      "case": "aegis-256/copy-and-decrypt/rscrypto/65536"
+    },
     "aead/ascon": {
       "bench": "aead",
       "case": "ascon-aead128/copy-and-encrypt/rscrypto/4096"
@@ -591,6 +595,10 @@
     "auth/p256-ecdh": {
       "bench": "auth",
       "case": "p256-ecdh/public-key/rscrypto"
+    },
+    "auth/p256-verify-import": {
+      "bench": "auth",
+      "case": "ecdsa-p256/verify/import-key/rscrypto/32"
     },
     "auth/p384-ecdh": {
       "bench": "auth",
