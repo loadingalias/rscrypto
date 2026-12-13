@@ -1145,8 +1145,8 @@ Four `[[asm_public_input]]` rules now classify the function:
 - RISC-V: `syscall 258`, riscv_hwprobe;
 - IBM Z: `stfle` and `call getauxval@plt`.
 
-The leaves follow from `x86.rs`, `riscv.rs`, and `s390x.rs`. AArch64 Linux and POWER detection have no
-select-shaped branch, and Apple has no detection waiver, so they have no rule.
+The leaves follow from `x86.rs`, `riscv.rs`, and `s390x.rs`.
+At the time, AArch64 Linux, POWER and Apple needed no rule.
 
 The class needs a precise slice model. Six defects made a slice reach values that the code does not read,
 or miss values that it does read:
@@ -1531,12 +1531,15 @@ At `53e0aba2`, all 18 selected release-profile timing cases passed on an Apple M
 The compiler was `nightly-2026-10-24`. Each case used 20,000 samples.
 The largest absolute t-statistic was 3.34301. The threshold was 10.
 These cases cover ML-KEM, X-Wing, and HPKE setup with X-Wing.
-The Apple assembly scan still has 53 blocking findings and 39 stale review records.
-The 11 blocking sites that X-Wing HPKE reaches read public CPU capabilities through `sysctlbyname`.
-The full Apple verdict remains open.
+The Apple scan at `53e0aba2` reported 53 blocking findings and 39 stale review records.
+The 11 sites that X-Wing HPKE reached read CPU capabilities through `sysctlbyname`.
+The selected cases did not cover the full Apple timing suite.
 
-The local report is `target/ct/aarch64-apple-darwin/release/ct-report.json`.
-The timing binary and raw samples are under `dudect/runs/run-9fjzmysd/` in the same directory.
+### Apple assembly review at `20b6b03e`
+
+The review replaced 43 stale records with 41 exact RSA conditions and eight P-256 conditions.
+The [two Apple CPU rules](../ct.toml) cover 11 branches in `runtime_aarch64` and `detect_apple_sme_features`.
+The only external input is the result of `sysctlbyname` for a fixed hardware flag.
 
 ### ML-KEM compression proof
 
