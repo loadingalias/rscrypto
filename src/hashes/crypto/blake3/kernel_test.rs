@@ -855,7 +855,7 @@ mod tests {
                 let mut actual = force_hasher_kernel(seed.clone(), id);
                 let pass = tail_lanes(id, full, partial).is_some();
                 let taken = actual.try_partial_forest_update(&data[..end]);
-                if !pass && cfg!(target_arch = "aarch64") {
+                if !pass && cfg!(target_arch = "aarch64") && full % 4 != 0 {
                   assert_eq!(taken, None);
                   continue;
                 }

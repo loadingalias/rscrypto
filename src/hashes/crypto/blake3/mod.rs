@@ -2986,9 +2986,9 @@ impl Blake3 {
       return None;
     }
     let pass = tail_lanes(self.bulk_kernel_id, full_chunks, input.len().strict_rem(CHUNK_LEN));
-    // On AArch64, `hash_many` runs a lone chunk on the scalar assembly, which Graviton5 runs about
-    // 20% slower than the portable chunk state that the serial route uses otherwise.
-    if pass.is_none() && cfg!(target_arch = "aarch64") {
+    // On AArch64, `hash_many` runs a chunk outside a group of four on the scalar assembly, which
+    // Graviton5 runs about 20% slower than the portable chunk state of the other serial route.
+    if pass.is_none() && cfg!(target_arch = "aarch64") && !full_chunks.is_multiple_of(4) {
       return None;
     }
     self.partial_forest_update(input, full_chunks, pass);
