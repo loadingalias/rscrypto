@@ -152,9 +152,8 @@ impl<R: Read> Decoder<R> {
     }
     let len = usize::try_from(node.len()).expect("one chunk fits usize");
     self.inner.read_exact(&mut self.chunk.0[..len])?;
-    let mut subtree = self.tree.subtree(node.input_offset()).map_err(|_| invalid_data())?;
-    subtree.update(&self.chunk.0[..len]).map_err(|_| invalid_data())?;
-    let actual = subtree.finalize().map_err(|_| invalid_data())?;
+    // Verified parents give each node a chunk-aligned offset and 1 to 1,024 bytes.
+    let actual = self.tree.chunk_cv(node.input_offset(), &self.chunk.0[..len]);
     if !ct::fixed_eq(actual.as_bytes(), node.as_bytes()).declassify() {
       return Err(invalid_data());
     }

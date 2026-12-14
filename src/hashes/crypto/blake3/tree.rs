@@ -354,6 +354,27 @@ impl Blake3Tree {
     })
   }
 
+  /// The chaining value of the 1 to 1,024 bytes of `chunk` at the chunk-aligned `input_offset`.
+  ///
+  /// This hashes the chunk directly, without the streaming state of a [`Blake3Subtree`].
+  #[cfg(feature = "std")]
+  pub(crate) fn chunk_cv(&self, input_offset: u64, chunk: &[u8]) -> Blake3ChainingValue {
+    assert!(input_offset.is_multiple_of(CHUNK_LEN_U64) && (1..=CHUNK_LEN).contains(&chunk.len()));
+    let kernel = dispatch::hasher_dispatch().stream_kernel();
+    let output = super::single_chunk_output(kernel, self.key_words, input_offset / CHUNK_LEN_U64, self.flags, chunk);
+    let mut words = output.chaining_value();
+    let cv = Blake3ChainingValue {
+      bytes: words8_to_le_bytes(&words),
+      input_offset,
+      len: chunk.len() as u64,
+      flags: self.flags,
+    };
+    if self.flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) != 0 {
+      ct::zeroize_words(&mut words);
+    }
+    cv
+  }
+
   /// Validate a parent merge and return the parent's input length.
   fn check_merge(&self, left: &Blake3ChainingValue, right: &Blake3ChainingValue) -> Result<u64, Blake3SubtreeError> {
     if left.flags != self.flags || right.flags != self.flags {
