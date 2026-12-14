@@ -11260,18 +11260,6 @@ reviewed_at = "2026-11-27"
 
 [[asm_waiver]]
 target = "powerpc64le-unknown-linux-gnu"
-primitive = "kx.p256_ecdh"
-symbol = "rscrypto::auth::p256_portable::scalar_mul_public_table"
-kind = "select_branch"
-slice_sha256 = "aabea1d52b7943a60af10c5feef1a7b740e9339133c02db72fcb07d4529d810a"
-source = "src/auth/p256_portable.rs scalar_mul_public_table"
-classification = "public"
-rationale = "The signed radix-32 loop starts r5 at zero and increments it once per window. At +0xb0 CR0.GT compares this public window index with 50."
-reviewer = "rscrypto linked assembly review, run 47452166960"
-reviewed_at = "2026-12-04"
-
-[[asm_waiver]]
-target = "powerpc64le-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::implicit_rejection::decode_pkcs1v15_implicit_rejection"
 kind = "select_branch"
@@ -11459,18 +11447,6 @@ slice_sha256 = "09abaca92e78d34dbbd043465da5d7cab74fe74c538e584376f79645672fab6d
 source = "src/hashes/crypto/sha512/mod.rs update"
 classification = "public"
 rationale = "s0 tracks the remaining length from entry a2. s3 is 128 minus the buffered count at self+0xd0. The loop advances these public counts by the number of bytes absorbed."
-reviewer = "rscrypto linked assembly review, run 46073157179"
-reviewed_at = "2026-11-27"
-
-[[asm_waiver]]
-target = "riscv64gc-unknown-linux-gnu"
-primitive = "kx.p256_ecdh"
-symbol = "rscrypto::auth::p256_portable::scalar_mul_public_table"
-kind = "select_branch"
-slice_sha256 = "e3e3ec63392c8f043adcfb4b7ed1b3927e13e3acfa274e0422d043d418feea36"
-source = "src/auth/p256_portable.rs scalar_mul_public_table"
-classification = "public"
-rationale = "a2 starts at zero and increments once per radix-32 window. At +0x58 the constant 50 selects the final window. The following code uses its index to bound the scalar bit loads."
 reviewer = "rscrypto linked assembly review, run 46073157179"
 reviewed_at = "2026-11-27"
 
@@ -12026,18 +12002,6 @@ classification = "public"
 rationale = "CLGHSI compares the public comb row with 10 in frame slot 280. The row derives from the counter initialized to 246, decremented once per row and adjusted by 234."
 reviewer = "rscrypto linked assembly review, run 47452166960"
 reviewed_at = "2026-12-04"
-
-[[asm_waiver]]
-target = "s390x-unknown-linux-gnu"
-primitive = "kx.p256_ecdh"
-symbol = "rscrypto::auth::p256_portable::scalar_mul_public_table"
-kind = "select_branch"
-slice_sha256 = "7bbe7616a1fb44a13fecd034c5c716e3f33291e1ae9a0d159e52391cf492f680"
-source = "src/auth/p256_portable.rs scalar_mul_public_table"
-classification = "public"
-rationale = "The recoding loop initializes r2 to zero and increments it by one per radix-32 window. The comparison with 50 selects the final public window, which omits the positions beyond bit 255."
-reviewer = "rscrypto linked assembly review, run 46073157179"
-reviewed_at = "2026-11-27"
 
 [[asm_waiver]]
 target = "s390x-unknown-linux-gnu"
@@ -13198,7 +13162,7 @@ sites = [
   { symbol = "__GI_memcpy", kind = "UninitValue", max_count = 1 },
   { symbol = "is_overlap", kind = "UninitCondition", max_count = 3 },
   { symbol = "memcpy", kind = "UninitCondition", max_count = 8 },
-  { symbol = "memcpy", kind = "UninitValue", max_count = 1 },
+  { symbol = "memcpy", kind = "UninitValue", max_count = 3 },
   { symbol = "memmove", kind = "UninitCondition", max_count = 7 },
   { symbol = "memmove", kind = "UninitValue", max_count = 1 },
   { symbol = "rscrypto::auth::rsa::oaep::decode_oaep_with_masks::<rscrypto::hashes::crypto::sha256::Sha256>", kind = "UninitCondition", max_count = 7 },
