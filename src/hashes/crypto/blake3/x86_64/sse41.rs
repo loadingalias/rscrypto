@@ -461,10 +461,11 @@ pub(crate) unsafe fn hash4_with_last_block_len(
   }
 }
 
-/// Finish three chunks while retaining the fourth chunk's unfinished state.
+/// Finish one to three chunks while retaining the following chunk's unfinished state, in one
+/// four-lane pass.
 ///
-/// `out[0..3]` receive complete chunk CVs. `out[3]` receives the partial
-/// chunk's CV before its last buffered block; the return value counts the
+/// Lanes before `whole = input.len() / CHUNK_LEN` receive complete chunk CVs. Lane `whole`
+/// receives the partial chunk's CV before its last buffered block; the return value counts the
 /// blocks already compressed there. Later outputs are left unchanged.
 ///
 /// Callers compile this body under their own target features, so wider
@@ -472,42 +473,46 @@ pub(crate) unsafe fn hash4_with_last_block_len(
 ///
 /// # Safety
 ///
-/// SSE4.1 and SSSE3 must be available. `input` must contain three full chunks
-/// followed by 1..=1023 bytes, and `counter` must permit three successors. The
-/// input and output borrows must be disjoint. `key` and `flags` define the same
-/// mode as the caller's chunk state.
+/// SSE4.1 and SSSE3 must be available. `input` must contain one to three full
+/// chunks followed by 1..=1023 bytes, and `counter` must permit `whole`
+/// successors. The input and output borrows must be disjoint. `key` and `flags`
+/// define the same mode as the caller's chunk state.
 #[inline(always)]
-pub(crate) unsafe fn hash3_and_partial4(
+pub(crate) unsafe fn hash_chunks_and_partial4(
   input: &[u8],
   key: &[u32; 8],
   counter: u64,
   flags: u32,
   out: &mut [[u32; 8]; 16],
 ) -> u8 {
-  debug_assert!((3 * CHUNK_LEN + 1..4 * CHUNK_LEN).contains(&input.len()));
-  debug_assert!(counter.checked_add(3).is_some());
+  let whole = input.len().strict_div(CHUNK_LEN);
+  debug_assert!((1..DEGREE).contains(&whole));
+  debug_assert!(!input.len().is_multiple_of(CHUNK_LEN));
+  debug_assert!(
+    counter
+      .checked_add(u64::try_from(whole).expect("BLAKE3 lane count fits in u64"))
+      .is_some()
+  );
   let partial_blocks = input
     .len()
-    .strict_sub(3 * CHUNK_LEN)
+    .strict_sub(whole.strict_mul(CHUNK_LEN))
     .strict_sub(1)
     .strict_div(BLOCK_LEN);
-  out[3] = *key;
+  out[whole] = *key;
 
   // SAFETY: the caller establishes SSE4.1/SSSE3, lengths and counter bounds.
-  // Lanes zero through two read complete chunks. Lane three reads only the
-  // blocks preceding its last buffered block; later blocks reread the first
-  // chunk, and that lane's final CV is never stored. Each store targets one of
-  // the first three disjoint `[u32; 8]` outputs.
+  // Lanes before `whole` read complete chunks. Lane `whole` reads only the
+  // blocks preceding its last buffered block; later blocks and unused lanes
+  // reread the first chunk, and their CVs are never stored. Each store targets
+  // a distinct `[u32; 8]` output below `whole`.
   unsafe {
     let rot16_mask = _mm_setr_epi8(2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13);
     let rot8_mask = _mm_setr_epi8(1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12);
     let base = input.as_ptr();
-    let mut inputs = [
-      base,
-      base.add(CHUNK_LEN),
-      base.add(2 * CHUNK_LEN),
-      base.add(3 * CHUNK_LEN),
-    ];
+    let mut inputs = [base; DEGREE];
+    for (lane, ptr) in inputs.iter_mut().enumerate().take(whole.strict_add(1)) {
+      *ptr = base.add(lane.strict_mul(CHUNK_LEN));
+    }
     let (counter_low_vec, counter_high_vec) = load_counters(counter, true);
     let mut h_vecs = [
       set1(key[0]),
@@ -522,7 +527,7 @@ pub(crate) unsafe fn hash3_and_partial4(
 
     for block in 0..CHUNK_LEN / BLOCK_LEN {
       if block == partial_blocks {
-        inputs[3] = base;
+        inputs[whole] = base;
       }
       let mut block_flags = flags;
       if block == 0 {
@@ -561,8 +566,14 @@ pub(crate) unsafe fn hash3_and_partial4(
         h_vecs[word] = xor(v[word], v[word.strict_add(8)]);
       }
       if block.strict_add(1) == partial_blocks {
-        for (word, saved) in out[3].iter_mut().enumerate() {
-          *saved = _mm_extract_epi32::<3>(h_vecs[word]).cast_unsigned();
+        for (word, saved) in out[whole].iter_mut().enumerate() {
+          // `whole` is a public lane index, so the branch reveals nothing.
+          *saved = match whole {
+            1 => _mm_extract_epi32::<1>(h_vecs[word]),
+            2 => _mm_extract_epi32::<2>(h_vecs[word]),
+            _ => _mm_extract_epi32::<3>(h_vecs[word]),
+          }
+          .cast_unsigned();
         }
       }
     }
@@ -571,7 +582,7 @@ pub(crate) unsafe fn hash3_and_partial4(
     let mut hi = [h_vecs[4], h_vecs[5], h_vecs[6], h_vecs[7]];
     transpose_vecs(&mut lo);
     transpose_vecs(&mut hi);
-    for (lane, cv) in out.iter_mut().enumerate().take(3) {
+    for (lane, cv) in out.iter_mut().enumerate().take(whole) {
       storeu(lo[lane], cv.as_mut_ptr().cast::<u8>());
       storeu(hi[lane], cv.as_mut_ptr().add(4).cast::<u8>());
     }

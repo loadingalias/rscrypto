@@ -1387,29 +1387,38 @@ pub(crate) unsafe fn hash_many_contiguous_neon(
   }
 }
 
-/// Finish three chunks while retaining the fourth chunk's unfinished state.
+/// Finish one to three chunks while retaining the following chunk's unfinished
+/// state, in one four-lane pass.
 ///
-/// The fourth output is the CV before its last buffered block. The return value
-/// counts the blocks already compressed in that lane; the caller retains the
-/// remaining one to 64 bytes for later absorption or finalization.
+/// Outputs before `whole = input.len() / CHUNK_LEN` receive complete chunk CVs.
+/// Output `whole` is the partial chunk's CV before its last buffered block. The
+/// return value counts the blocks already compressed in that lane; the caller
+/// retains the remaining one to 64 bytes for later absorption or finalization.
+/// Later outputs are left unchanged.
 ///
 /// # Safety
 ///
-/// NEON must be available. `input` must contain three full chunks followed by
-/// one to 1023 bytes, and `counter` must permit three successors. The input and
-/// output borrows must be disjoint. `key` and `flags` define the same mode as
-/// the caller's chunk state.
+/// NEON must be available. `input` must contain one to three full chunks
+/// followed by one to 1023 bytes, and `counter` must permit `whole` successors.
+/// The input and output borrows must be disjoint. `key` and `flags` define the
+/// same mode as the caller's chunk state.
 #[cfg(all(target_endian = "little", not(feature = "portable-only")))]
 #[target_feature(enable = "neon")]
-pub(crate) unsafe fn hash3_and_partial_neon(
+pub(crate) unsafe fn hash_chunks_and_partial_neon(
   input: &[u8],
   key: &[u32; 8],
   counter: u64,
   flags: u32,
   out: &mut [[u32; 8]; 4],
 ) -> u8 {
-  debug_assert!((3 * CHUNK_LEN + 1..4 * CHUNK_LEN).contains(&input.len()));
-  debug_assert!(counter.checked_add(3).is_some());
+  let whole = input.len().strict_div(CHUNK_LEN);
+  debug_assert!((1..4).contains(&whole));
+  debug_assert!(!input.len().is_multiple_of(CHUNK_LEN));
+  debug_assert!(
+    counter
+      .checked_add(u64::try_from(whole).expect("BLAKE3 lane count fits in u64"))
+      .is_some()
+  );
 
   struct Working {
     cv: [uint32x4_t; 8],
@@ -1433,14 +1442,14 @@ pub(crate) unsafe fn hash3_and_partial_neon(
     }
   }
 
-  let partial_len = input.len().strict_sub(3 * CHUNK_LEN);
+  let partial_len = input.len().strict_sub(whole.strict_mul(CHUNK_LEN));
   let partial_blocks = partial_len.strict_sub(1).strict_div(BLOCK_LEN);
-  out[3].copy_from_slice(key);
+  out[whole].copy_from_slice(key);
 
   // SAFETY: the caller establishes NEON, lengths and counter bounds. Lanes
-  // zero through two read complete chunks. Lane three reads only the blocks
-  // preceding its last buffered block; later rounds borrow the first complete
-  // chunk instead. That lane's later results are never returned or committed.
+  // before `whole` read complete chunks. Lane `whole` reads only the blocks
+  // preceding its last buffered block; later rounds and unused lanes borrow the
+  // first complete chunk instead. Their results are never returned or committed.
   unsafe {
     let zero = vdupq_n_u32(0);
     let mut working = Working {
@@ -1453,16 +1462,13 @@ pub(crate) unsafe fn hash3_and_partial_neon(
     let high = vld1q_u32(high.as_ptr());
     let rotate = vld1q_u8(ROT8_TABLE.as_ptr());
     for block in 0usize..16 {
-      let inputs = [
-        input.as_ptr(),
-        input.as_ptr().add(CHUNK_LEN),
-        input.as_ptr().add(2 * CHUNK_LEN),
-        if block < partial_blocks {
-          input.as_ptr().add(3 * CHUNK_LEN)
+      let inputs: [*const u8; 4] = core::array::from_fn(|lane| {
+        if lane < whole || (lane == whole && block < partial_blocks) {
+          input.as_ptr().add(lane.strict_mul(CHUNK_LEN))
         } else {
           input.as_ptr()
-        },
-      ];
+        }
+      });
       for (lane_block, words) in working.message.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let offset = block.strict_mul(BLOCK_LEN).strict_add(lane_block.strict_mul(16));
         for (word, source) in words.iter_mut().zip(inputs) {
@@ -1497,14 +1503,23 @@ pub(crate) unsafe fn hash3_and_partial_neon(
       for word in 0usize..8 {
         working.cv[word] = veorq_u32(working.state[word], working.state[word.strict_add(8)]);
         if block.strict_add(1) == partial_blocks {
-          out[3][word] = vgetq_lane_u32::<3>(working.cv[word]);
+          // `whole` is a public lane index, so the branch reveals nothing.
+          out[whole][word] = match whole {
+            1 => vgetq_lane_u32::<1>(working.cv[word]),
+            2 => vgetq_lane_u32::<2>(working.cv[word]),
+            _ => vgetq_lane_u32::<3>(working.cv[word]),
+          };
         }
       }
     }
     for word in 0..8 {
       out[0][word] = vgetq_lane_u32::<0>(working.cv[word]);
-      out[1][word] = vgetq_lane_u32::<1>(working.cv[word]);
-      out[2][word] = vgetq_lane_u32::<2>(working.cv[word]);
+      if whole > 1 {
+        out[1][word] = vgetq_lane_u32::<1>(working.cv[word]);
+      }
+      if whole > 2 {
+        out[2][word] = vgetq_lane_u32::<2>(working.cv[word]);
+      }
     }
   }
   u8::try_from(partial_blocks).expect("unfinished BLAKE3 chunk has fewer than sixteen compressed blocks")

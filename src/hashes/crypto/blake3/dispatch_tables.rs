@@ -601,9 +601,9 @@ pub(crate) static PROFILE_X86_AVX512: FamilyProfile = FamilyProfile {
 #[cfg(target_arch = "aarch64")]
 pub(crate) static PROFILE_AARCH64_NEON: FamilyProfile = FamilyProfile {
   dispatch: DispatchTable {
-    boundaries: [64, 4095, 4096],
-    // Graviton-class attribution shows that for short inputs (<4KiB), the
-    // portable path has lower latency than the NEON one-shot path.
+    boundaries: [64, 3072, 4096],
+    // Up to three chunks, the portable path has lower latency than the NEON
+    // one-shot path. Three chunks and a partial chunk share one NEON pass.
     xs: KernelId::Portable,
     s: KernelId::Portable,
     m: KernelId::Aarch64Neon,

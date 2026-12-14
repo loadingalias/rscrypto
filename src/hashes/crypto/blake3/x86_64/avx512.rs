@@ -684,17 +684,39 @@ pub(crate) unsafe fn hash_chunks_and_partial16(
   u8::try_from(partial_blocks).expect("unfinished BLAKE3 chunk has fewer than sixteen compressed blocks")
 }
 
-/// Finish three chunks and retain the fourth chunk's unfinished state with
-/// AVX-512VL rotates.
+/// Finish one to seven chunks and retain the following chunk's unfinished state
+/// with AVX-512VL rotates.
 ///
-/// See [`super::sse41::hash3_and_partial4`] for the output contract.
+/// See [`super::avx2::hash_chunks_and_partial8`] for the output contract.
+///
+/// # Safety
+///
+/// AVX-512F, AVX-512VL, and AVX2 must be available. The remaining contract is
+/// that of [`super::avx2::hash_chunks_and_partial8`].
+#[target_feature(enable = "avx512f,avx512vl,avx2")]
+pub(crate) unsafe fn hash_chunks_and_partial8_avx512vl(
+  input: &[u8],
+  key: &[u32; 8],
+  counter: u64,
+  flags: u32,
+  out: &mut [[u32; 8]; DEGREE],
+) -> u8 {
+  // SAFETY: this function enables a superset of the body's AVX2 requirement,
+  // and the caller upholds its input, counter and output contract.
+  unsafe { super::avx2::hash_chunks_and_partial8(input, key, counter, flags, out) }
+}
+
+/// Finish one to three chunks and retain the following chunk's unfinished state
+/// with AVX-512VL rotates.
+///
+/// See [`super::sse41::hash_chunks_and_partial4`] for the output contract.
 ///
 /// # Safety
 ///
 /// AVX-512F, AVX-512VL, SSE4.1, and SSSE3 must be available. The remaining
-/// contract is that of [`super::sse41::hash3_and_partial4`].
+/// contract is that of [`super::sse41::hash_chunks_and_partial4`].
 #[target_feature(enable = "avx512f,avx512vl,sse4.1,ssse3")]
-pub(crate) unsafe fn hash3_and_partial4_avx512vl(
+pub(crate) unsafe fn hash_chunks_and_partial4_avx512vl(
   input: &[u8],
   key: &[u32; 8],
   counter: u64,
@@ -703,7 +725,7 @@ pub(crate) unsafe fn hash3_and_partial4_avx512vl(
 ) -> u8 {
   // SAFETY: this function enables a superset of the body's SSE4.1/SSSE3
   // requirement, and the caller upholds its input, counter and output contract.
-  unsafe { super::sse41::hash3_and_partial4(input, key, counter, flags, out) }
+  unsafe { super::sse41::hash_chunks_and_partial4(input, key, counter, flags, out) }
 }
 
 /// Hash 16 contiguous independent inputs in parallel.

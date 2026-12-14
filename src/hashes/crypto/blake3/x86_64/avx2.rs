@@ -6,8 +6,9 @@
 
 use core::arch::x86_64::*;
 
+use super::super::{CHUNK_END, CHUNK_LEN, CHUNK_START};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-use super::super::{CHUNK_END, CHUNK_LEN, CHUNK_START, OUT_LEN, PARENT};
+use super::super::{OUT_LEN, PARENT};
 use super::{
   super::{BLOCK_LEN, BLOCK_LEN_U32, IV, portable::MSG_SCHEDULE},
   HashManyRequest, counter_high, counter_low,
@@ -944,6 +945,133 @@ pub(crate) unsafe fn hash8_owned_with_last_block_len(
     storeu(h_vecs[6], out.add(6usize.strict_mul(stride)));
     storeu(h_vecs[7], out.add(7usize.strict_mul(stride)));
   }
+}
+
+/// Finish one to seven chunks while retaining the following chunk's unfinished
+/// state, in one eight-lane pass.
+///
+/// Lanes before `whole = input.len() / CHUNK_LEN` receive complete chunk CVs.
+/// Lane `whole` receives the partial chunk's CV before its last buffered block;
+/// the return value counts the blocks already compressed there. Later outputs
+/// are left unchanged.
+///
+/// Callers compile this body under their own target features, so AVX-512VL
+/// rotates can replace the AVX2 shift pairs.
+///
+/// # Safety
+///
+/// AVX2 must be available. `input` must contain one to seven full chunks
+/// followed by 1..=1023 bytes, and `counter` must permit `whole` successors.
+/// The input and output borrows must be disjoint. `key` and `flags` define the
+/// same mode as the caller's chunk state.
+#[inline(always)]
+pub(crate) unsafe fn hash_chunks_and_partial8(
+  input: &[u8],
+  key: &[u32; 8],
+  counter: u64,
+  flags: u32,
+  out: &mut [[u32; 8]; 16],
+) -> u8 {
+  let whole = input.len().strict_div(CHUNK_LEN);
+  debug_assert!((1..DEGREE).contains(&whole));
+  debug_assert!(!input.len().is_multiple_of(CHUNK_LEN));
+  debug_assert!(
+    counter
+      .checked_add(u64::try_from(whole).expect("BLAKE3 lane count fits in u64"))
+      .is_some()
+  );
+  let partial_blocks = input
+    .len()
+    .strict_sub(whole.strict_mul(CHUNK_LEN))
+    .strict_sub(1)
+    .strict_div(BLOCK_LEN);
+  out[whole] = *key;
+
+  // SAFETY: the caller establishes AVX2, lengths and counter bounds. Lanes
+  // before `whole` read complete chunks. Lane `whole` reads only the blocks
+  // preceding its last buffered block; later blocks and unused lanes reread the
+  // first chunk, and their CVs are never stored. Each store targets a distinct
+  // `[u32; 8]` output below `whole`.
+  unsafe {
+    let rot16_mask = _mm256_setr_epi8(
+      2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13, 2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13,
+    );
+    let rot8_mask = _mm256_setr_epi8(
+      1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12, 1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12,
+    );
+    let base = input.as_ptr();
+    let mut inputs = [base; DEGREE];
+    for (lane, ptr) in inputs.iter_mut().enumerate().take(whole.strict_add(1)) {
+      *ptr = base.add(lane.strict_mul(CHUNK_LEN));
+    }
+    let partial_lane = _mm256_set1_epi32(i32::try_from(whole).expect("BLAKE3 lane index fits in i32"));
+    let (counter_low_vec, counter_high_vec) = load_counters(counter, true);
+    let mut h_vecs = [
+      set1(key[0]),
+      set1(key[1]),
+      set1(key[2]),
+      set1(key[3]),
+      set1(key[4]),
+      set1(key[5]),
+      set1(key[6]),
+      set1(key[7]),
+    ];
+
+    for block in 0..CHUNK_LEN / BLOCK_LEN {
+      if block == partial_blocks {
+        inputs[whole] = base;
+      }
+      let mut block_flags = flags;
+      if block == 0 {
+        block_flags |= CHUNK_START;
+      }
+      if block.strict_add(1) == CHUNK_LEN / BLOCK_LEN {
+        block_flags |= CHUNK_END;
+      }
+      let msg_vecs = transpose_msg_vecs(&inputs, block.strict_mul(BLOCK_LEN));
+      let mut v = [
+        h_vecs[0],
+        h_vecs[1],
+        h_vecs[2],
+        h_vecs[3],
+        h_vecs[4],
+        h_vecs[5],
+        h_vecs[6],
+        h_vecs[7],
+        set1(IV[0]),
+        set1(IV[1]),
+        set1(IV[2]),
+        set1(IV[3]),
+        counter_low_vec,
+        counter_high_vec,
+        set1(BLOCK_LEN_U32),
+        set1(block_flags),
+      ];
+      round(&mut v, &msg_vecs, 0, rot16_mask, rot8_mask);
+      round(&mut v, &msg_vecs, 1, rot16_mask, rot8_mask);
+      round(&mut v, &msg_vecs, 2, rot16_mask, rot8_mask);
+      round(&mut v, &msg_vecs, 3, rot16_mask, rot8_mask);
+      round(&mut v, &msg_vecs, 4, rot16_mask, rot8_mask);
+      round(&mut v, &msg_vecs, 5, rot16_mask, rot8_mask);
+      round(&mut v, &msg_vecs, 6, rot16_mask, rot8_mask);
+      for word in 0..8 {
+        h_vecs[word] = xor(v[word], v[word.strict_add(8)]);
+      }
+      if block.strict_add(1) == partial_blocks {
+        for (word, saved) in out[whole].iter_mut().enumerate() {
+          let lane = _mm256_permutevar8x32_epi32(h_vecs[word], partial_lane);
+          *saved = _mm256_cvtsi256_si32(lane).cast_unsigned();
+        }
+      }
+    }
+
+    // The transpose leaves each vector with one lane's eight CV words.
+    transpose8x8(&mut h_vecs);
+    for (lane, cv) in out.iter_mut().enumerate().take(whole) {
+      storeu(h_vecs[lane], cv.as_mut_ptr().cast::<u8>());
+    }
+  }
+  u8::try_from(partial_blocks).expect("unfinished BLAKE3 chunk has fewer than sixteen compressed blocks")
 }
 
 /// Hash `DEGREE` independent inputs in parallel.

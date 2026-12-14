@@ -587,7 +587,9 @@ mod tests {
         blake3::Hasher::new_from_context_key(&context_key)
       }),
     ];
-    // (chunks, bytes in the last chunk)
+    // (chunks, bytes in the last chunk). Each chunk count to 17 with three tails reaches each choice
+    // of the final-group policy on the running CPU.
+    let tails = (2usize..=17).flat_map(|chunks| [1usize, 65, CHUNK_LEN - 1].map(|last| (chunks, last)));
     let shapes = [
       (2usize, 1usize),
       (2, CHUNK_LEN),
@@ -604,14 +606,16 @@ mod tests {
       (2048, CHUNK_LEN),
       (2049, 1),
       (3073, 1),
-    ];
+    ]
+    .into_iter()
+    .chain(tails);
     // One leading byte keeps the input off any alignment boundary.
     let storage = pattern(3073 * CHUNK_LEN + 1);
     for &id in ALL {
       if !crate::platform::caps().has(required_caps(id)) {
         continue;
       }
-      for (chunks, last) in shapes {
+      for (chunks, last) in shapes.clone() {
         let data = &storage[1..=(chunks - 1) * CHUNK_LEN + last];
         for (flags, key, reference) in &modes {
           let output = OneshotTree::new(id, *key, *flags).root_output(kernel_for_id(id), data);
@@ -620,6 +624,108 @@ mod tests {
           let mut want = [0u8; 131];
           reference.clone().update(data).finalize_xof().fill(&mut want);
           assert_eq!(got, want, "{id:?} chunks={chunks} last={last} flags={flags}");
+        }
+      }
+    }
+  }
+
+  /// Each pass kernel hashes one to `max` complete chunks with a partial chunk. Its complete CVs,
+  /// and the partial CV that its retained state finishes, must equal independent upstream CVs.
+  #[cfg(any(
+    all(target_arch = "aarch64", target_endian = "little", not(feature = "portable-only")),
+    all(target_arch = "x86_64", target_feature = "sse2")
+  ))]
+  #[test]
+  fn partial_lane_passes_match_upstream_for_each_lane_count() {
+    use blake3::hazmat::HasherExt as _;
+
+    use super::super::{
+      BLOCK_LEN, CHUNK_END, CHUNK_LEN, CHUNK_START, DERIVE_KEY_MATERIAL, IV, KEYED_HASH, PartialLanes, kernels,
+      portable, words8_to_le_bytes,
+    };
+
+    #[cfg(target_arch = "aarch64")]
+    let passes: Vec<(&str, PartialLanes, usize)> = vec![("neon4", super::super::hash_tail_lanes_neon, 3)];
+    #[cfg(target_arch = "x86_64")]
+    let passes = {
+      let mut passes: Vec<(&str, PartialLanes, usize)> = Vec::new();
+      let vl = kernels::avx512vl_partial_lane_available();
+      let full = kernels::avx512_partial_lane_available();
+      if vl {
+        passes.push((
+          "avx512vl4",
+          super::super::x86_64::avx512::hash_chunks_and_partial4_avx512vl,
+          3,
+        ));
+      }
+      if vl && full {
+        passes.push((
+          "avx512vl8",
+          super::super::x86_64::avx512::hash_chunks_and_partial8_avx512vl,
+          7,
+        ));
+      }
+      if full {
+        passes.push(("avx512x16", super::super::x86_64::avx512::hash_chunks_and_partial16, 15));
+      }
+      passes
+    };
+    let words = |bytes: &[u8; 32]| {
+      core::array::from_fn(|i| u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().expect("key word")))
+    };
+    let context_key = blake3::hazmat::hash_derive_key_context(CONTEXT);
+    let modes = [
+      (0, IV, blake3::Hasher::new()),
+      (KEYED_HASH, words(KEY), blake3::Hasher::new_keyed(KEY)),
+      (
+        DERIVE_KEY_MATERIAL,
+        words(&context_key),
+        blake3::Hasher::new_from_context_key(&context_key),
+      ),
+    ];
+    let upstream_cv = |hasher: &blake3::Hasher, chunk: u64, bytes: &[u8]| {
+      hasher
+        .clone()
+        .set_input_offset(chunk * 1024)
+        .update(bytes)
+        .finalize_non_root()
+    };
+    // One leading byte keeps the input off any alignment boundary, and a nonzero counter gives
+    // each lane a distinct counter.
+    let storage = pattern(16 * CHUNK_LEN + 1);
+    let counter = 5u64;
+    for (name, lanes, max) in passes {
+      for whole in 1..=max {
+        for partial in [1usize, 63, 64, 65, CHUNK_LEN - 1] {
+          let input = &storage[1..=whole * CHUNK_LEN + partial];
+          for (flags, key, reference) in &modes {
+            let context = alloc::format!("{name} whole={whole} partial={partial} flags={flags}");
+            let mut out = [[0u32; 8]; 16];
+            // SAFETY: the selected kernel's CPU features were checked above. `input` holds `whole`
+            // complete chunks, within the kernel's width, and a partial chunk.
+            let blocks = unsafe { lanes(input, key, counter, *flags, &mut out) };
+            assert_eq!(usize::from(blocks), (partial - 1) / BLOCK_LEN, "{context}");
+            for (lane, cv) in out.iter().enumerate().take(whole) {
+              let chunk = &input[lane * CHUNK_LEN..(lane + 1) * CHUNK_LEN];
+              let expected = upstream_cv(reference, counter + lane as u64, chunk);
+              assert_eq!(words8_to_le_bytes(cv), expected, "{context} lane={lane}");
+            }
+            let rest = &input[whole * CHUNK_LEN + usize::from(blocks) * BLOCK_LEN..];
+            let mut block = [0u8; BLOCK_LEN];
+            block[..rest.len()].copy_from_slice(rest);
+            let start = if blocks == 0 { CHUNK_START } else { 0 };
+            let finished = kernels::compress_block_inline(
+              Blake3KernelId::Portable,
+              &out[whole],
+              &portable::block_words(&block),
+              counter + whole as u64,
+              u32::try_from(rest.len()).expect("block length"),
+              flags | start | CHUNK_END,
+            );
+            let partial_cv: [u32; 8] = finished[..8].try_into().expect("eight CV words");
+            let expected = upstream_cv(reference, counter + whole as u64, &input[whole * CHUNK_LEN..]);
+            assert_eq!(words8_to_le_bytes(&partial_cv), expected, "{context} partial lane");
+          }
         }
       }
     }
