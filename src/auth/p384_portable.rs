@@ -251,7 +251,9 @@ impl Scalar {
       if shift > 64 - WINDOW_BITS {
         window |= self.0.0.get(limb.strict_add(1)).copied().unwrap_or(0) << (64usize.strict_sub(shift));
       }
-      let value = (window & 0x1f).strict_add(carry);
+      // The window is at most 31 and the carry at most 1, so the secret sum wraps: a checked add
+      // would branch on it.
+      let value = (window & 0x1f).wrapping_add(carry);
       let negative = 16u64.wrapping_sub(value) >> 63;
       *digit = value.wrapping_sub(negative << WINDOW_BITS).to_le_bytes()[0];
       carry = negative;

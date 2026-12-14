@@ -515,6 +515,7 @@ It uses the binary that DudeCT prepared; a target with no DudeCT case prepares t
 - Each root runs in its own Memcheck process. The report is `memcheck/memcheck-report.json`, beside one XML
   report and the output of each process.
 - A shard runs every Nth canary and root, so the RISC-V shards share the work.
+- A root skips each target that its `unexecuted` table names, and the report lists it with the reason.
 - Valgrind 3.28.1 fails a VEX assertion on large AArch64 blocks with origin tracking, so every lane uses
   short unchased blocks.
 

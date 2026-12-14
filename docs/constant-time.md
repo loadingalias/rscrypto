@@ -316,20 +316,26 @@ its pinned source. The `[[memcheck_root]]` rows of `ct.toml` cover each root of 
   exceeds the count.
 - A root names its sites through groups in `[memcheck.declassified]`. Each group gives one reason for
   its sites, for example the accept or reject decision of an AEAD open, or SampleNTT on the public `rho`.
+- On IBM Z, Valgrind checks the memory operands of KM, KMA, KIMD, and PCC as it checks system-call
+  arguments. The `s390x_cpacf` group declares each place where a secret enters one of them.
 - Origin tracking names the source of each report. A client request is a secret mark. A stack or heap
   allocation is memory that no code wrote; such a site declares `origin = "uninitialized"`. Memcheck
   keeps one origin for each value, so an unknown origin counts as a secret.
 - The runner fails when a case marks other names than `ct.toml`, or when a claimed root has no row.
+- A root that Valgrind cannot execute on a target names the target and the reason in `unexecuted`.
+  The report lists it. On RISC-V, Valgrind 3.28.1 does not decode MULHSU, so P-384 ECDH agreement
+  has no Memcheck run there.
 - Three canaries plant a secret branch, a secret table index, and a secret `write` argument.
   A lane that misses one has no evidence, so it fails.
 
 A checked `strict_*` operation on a secret-derived value is a secret branch here, because its overflow
 test reads the value. Memcheck found such operations in the P-384 inversion, the ML-DSA field
-arithmetic, and the Poly1305 block functions, so those use `wrapping_*` with the bounds stated.
+arithmetic, the portable ML-KEM base-case multiplication, and the Poly1305 block functions, so those use
+`wrapping_*` with the bounds stated.
 Its first runs also found variable-time compares and final subtractions on secret representatives in
 the RSA public-exponent steps of private operations and on candidate scalars in P-256 and P-384 key
-generation, and checked digit arithmetic in the Ed25519 and X25519 radix-16 scalar recoding. Those are
-now branch-free.
+generation, and checked digit arithmetic in the Ed25519, X25519, and portable P-256 scalar recoding.
+The portable X25519 public-key map also branched on the secret-derived `Z - Y`. Those are now branch-free.
 
 Memcheck reads control flow and addresses only. It does not see the operands of variable-latency
 instructions, so the instruction scans and DudeCT stay. Valgrind's virtual CPU hides some features,

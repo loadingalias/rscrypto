@@ -377,7 +377,8 @@ impl ExtendedPoint {
   ///
   /// `u = (Z + Y) / (Z - Y)` is the standard birational map from
   /// Edwards25519 to Curve25519. The identity maps to the Montgomery
-  /// 2-torsion point `u = 0`.
+  /// 2-torsion point `u = 0`: it has `Z = Y`, and inversion by exponentiation
+  /// maps zero to zero, so the map needs no branch on the secret-derived `Z - Y`.
   #[cfg(all(
     feature = "x25519",
     any(
@@ -402,11 +403,7 @@ impl ExtendedPoint {
   pub(crate) fn to_montgomery_u(self) -> FieldElement {
     let numerator = self.z.add(&self.y);
     let denominator = self.z.sub(&self.y);
-    if denominator.is_zero() {
-      FieldElement::ZERO
-    } else {
-      numerator.mul(&denominator.invert()).normalize()
-    }
+    numerator.mul(&denominator.invert()).normalize()
   }
 
   /// Compare two extended points without converting to affine coordinates.

@@ -123,7 +123,7 @@ def main() -> int:
     "schema_version": 1, "kind": "rscrypto.ct.memcheck-report", "target": args.target, "shard": args.shard,
     "valgrind": subprocess.check_output([valgrind, "--version"], text=True).strip(),
     "binary": {"path": binary, "sha256": sha256_file(Path(binary))}, "native_caps": native_caps,
-    "canaries": [], "roots": [], "findings": [], "failures": [],
+    "canaries": [], "roots": [], "unexecuted_roots": [], "findings": [], "failures": [],
   }
   claimed = {symbol for primitive in ct["primitive"] if primitive["claim"] in ("ct-intended", "ct-claimed")
              for symbol in primitive.get("harness", {}).get("symbols", [])}
@@ -131,6 +131,9 @@ def main() -> int:
   if claimed != declared:
     raise ValueError(f"Memcheck roots differ from the claimed roots: missing {sorted(claimed - declared)}, "
                      f"extra {sorted(declared - claimed)}")
+  lanes = {row["name"] for row in ct["target"] if row.get("memcheck") == "required"}
+  if stray := {target for row in ct["memcheck_root"] for target in row.get("unexecuted", {})} - lanes:
+    raise ValueError(f"unexecuted names targets without a Memcheck lane: {sorted(stray)}")
   groups = ct["memcheck"]["declassified"]
   named = {name for row in ct["memcheck_root"] for name in row.get("declassified", [])}
   if named != set(groups):
@@ -151,6 +154,10 @@ def main() -> int:
     if not planted:
       report["failures"].append(f"{canary['root']}: Memcheck reported no {canary['kind']}; the lane detects nothing")
   for root in roots:
+    # Valgrind cannot decode every instruction of every target; ct.toml names each such root and why.
+    if reason := root.get("unexecuted", {}).get(args.target):
+      report["unexecuted_roots"].append({"root": root["root"], "reason": reason})
+      continue
     print(f"memcheck: {root['root']}", flush=True)
     try:
       marked, reported = run_root(valgrind, binary, root["root"], args.out, args.timeout)

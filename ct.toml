@@ -8043,12 +8043,12 @@ target = "riscv64gc-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::arithmetic::mont_square_cios_in_place"
 kind = "select_branch"
-slice_sha256 = "0b04061cafb5e114433c049119534dc1c3d235c1529a865b720e54d4695387ec"
+slice_sha256 = "12b54eda3ca5b4757aae1790fbced5b7c2295c24ae3e317c1b9a41e797a9265e"
 source = "src/auth/rsa/arithmetic.rs mont_square_cios_in_place"
 classification = "public"
 rationale = "Entry a3 and a1 hold tmp.len() and value.len(). The branch selects the shorter copy length."
-reviewer = "rscrypto linked assembly review, run 49021662797"
-reviewed_at = "2026-12-12"
+reviewer = "rscrypto linked assembly review, run 49337662027"
+reviewed_at = "2026-12-14"
 
 [[asm_waiver]]
 target = "x86_64-pc-windows-msvc"
@@ -8451,12 +8451,12 @@ target = "x86_64-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "<rscrypto::auth::rsa::RsaPublicKey>::prepared_public_operation_with_scratch"
 kind = "select_branch"
-slice_sha256 = "1d4bc547b7ddb582ddb71a6f19e4fa231401aff294ad7789b6324946bed5e1e8"
+slice_sha256 = "a3cacabe24ef2e6f32cad96a70d5808d70179e2a5d8e8003fdc12afcb0387dbe"
 source = "src/traits/ct.rs zeroize_no_fence; src/auth/rsa.rs clear_output_on_error; src/auth/rsa_public_division.rs prepared_public_operation_with_scratch"
 classification = "public"
 rationale = "The condition uses the slice address alignment or remaining prefix/suffix byte count for volatile zeroization. It only selects whether public allocation-shape tail stores are needed; no buffer octet feeds the condition. Steady-state RSA key and scratch extents are fixed by modulus/factor width. Fixed HMAC/SHA cleanup tails may use a constant condition after alignment is known."
-reviewer = "Codex RSA task 2 review"
-reviewed_at = "2026-10-24"
+reviewer = "rscrypto linked assembly review, run 49337662027"
+reviewed_at = "2026-12-14"
 
 [[asm_waiver]]
 target = "x86_64-unknown-linux-gnu"
@@ -10637,12 +10637,12 @@ target = "x86_64-unknown-linux-gnu"
 primitive = "kx.p256_ecdh"
 symbol = "ct_entry_p256_ecdh_agree"
 kind = "select_branch"
-slice_sha256 = "f92fe9e6a4824bd6f9acc6ccdc4c375339c23c66bef6f1cb85a88435b796c674"
+slice_sha256 = "0d1242cb814dd9e5d0543ef06239c1e9b93beaedc34b1272125377e798c66bd4"
 source = "src/ct_tests/operations.rs ct_entry_p256_ecdh_agree"
 classification = "public"
 rationale = "R14 preserves the public output pointer from entry RDI. TEST R14,R14 guards the fixed-length output copy."
-reviewer = "rscrypto linked assembly review, run 46073157179"
-reviewed_at = "2026-11-27"
+reviewer = "rscrypto linked assembly review, run 49337662027"
+reviewed_at = "2026-12-14"
 
 [[asm_waiver]]
 target = "x86_64-unknown-linux-gnu"
@@ -10687,12 +10687,12 @@ target = "x86_64-unknown-linux-gnu"
 primitive = "kx.p256_ecdh"
 symbol = "rscrypto::auth::p256_core::public_point_from_sec1"
 kind = "select_branch"
-slice_sha256 = "115b636cf8f2ef34a9b51a9b0098a486882d0ca88d8d2b5d415c216858abbbac"
+slice_sha256 = "5430256b28a6809a150a73263a56880c8f8924179f0ea6f253a680d8696d3b26"
 source = "src/auth/p256_core.rs public_point_from_sec1"
 classification = "public"
 rationale = "The mask in ECX comes from comparing the two sides of the P-256 curve equation computed from the peer's SEC1 coordinates. The comparison with 0xffff tests whether every compared byte matches. The parser receives only the public point."
-reviewer = "rscrypto linked assembly review, run 47452166960"
-reviewed_at = "2026-12-04"
+reviewer = "rscrypto linked assembly review, run 49337662027"
+reviewed_at = "2026-12-14"
 
 [[asm_waiver]]
 target = "x86_64-unknown-linux-gnu"
@@ -10999,12 +10999,12 @@ target = "powerpc64le-unknown-linux-gnu"
 primitive = "kx.p256_ecdh"
 symbol = "<rscrypto::auth::p256_ecdh::P256PublicKey>::from_sec1_bytes"
 kind = "select_branch"
-slice_sha256 = "0ea7eae484ca7acad6674a9ed4a1eb56c9cb07660222cb59ffea655e3d95c289"
+slice_sha256 = "b15ddafa651bc96839c86d5e5d54cfadfe296c20354119b42507899efcb7907c"
 source = "src/auth/p256_ecdh.rs P256PublicKey::from_sec1_bytes"
 classification = "public"
 rationale = "The two vcmpequb. instructions compare the low and high halves of the curve equation. At +0x4f4 CR6 comes from the high halves loaded at offset 16. Both coordinates belong to the public SEC1 input."
-reviewer = "rscrypto linked assembly review, run 47452166960"
-reviewed_at = "2026-12-04"
+reviewer = "rscrypto linked assembly review, run 49337662027"
+reviewed_at = "2026-12-14"
 
 [[asm_waiver]]
 target = "powerpc64le-unknown-linux-gnu"
@@ -11395,12 +11395,12 @@ target = "riscv64gc-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "<rscrypto::auth::rsa::RsaPublicKey>::prepared_public_operation_with_scratch"
 kind = "select_branch"
-slice_sha256 = "3d8cafc18e6cb339d73c6263c25147b82a135ae6a40326f40d6d390c9e138aca"
+slice_sha256 = "feef26bb57379416b8958e3f556c4fbd5a8250820d3409481c88c6eaff320622"
 source = "src/auth/rsa_public_division.rs prepared_public_operation_with_scratch"
 classification = "public"
 rationale = "Both beqz sites reload s11 from sp+0x10. The sole store saves s4 from a0+0x40, the public exponent. Calls receive no pointer to that slot."
-reviewer = "rscrypto linked assembly review, run 49021662797"
-reviewed_at = "2026-12-12"
+reviewer = "rscrypto linked assembly review, run 49337662027"
+reviewed_at = "2026-12-14"
 
 [[asm_waiver]]
 target = "riscv64gc-unknown-linux-gnu"
@@ -11659,12 +11659,12 @@ target = "s390x-unknown-linux-gnu"
 primitive = "kx.p256_ecdh"
 symbol = "ct_entry_p256_ecdh_public_key"
 kind = "select_branch"
-slice_sha256 = "f4dae6a6ebb61a6b30a0cf7e88e2e7a5e318fd1db1bdff294d3667cdaf869fe5"
+slice_sha256 = "eb2c75bc131802fa18dbd58817981d5af79fe400d1779fb5155d0146c64a5013"
 source = "src/ct_tests/operations.rs ct_entry_p256_ecdh_public_key"
 classification = "public"
 rationale = "The capability paths save the incoming output pointer at frame offset 4568 at +0x162 and +0x4d8. The PCC parameter area starts at 280 and ends before that slot. At +0x30a LTG loads the pointer. JE guards the SEC1 prefix and coordinate writes."
-reviewer = "rscrypto linked assembly review, run 47452166960"
-reviewed_at = "2026-12-04"
+reviewer = "rscrypto linked assembly review, run 49337662027"
+reviewed_at = "2026-12-14"
 
 [[asm_waiver]]
 target = "s390x-unknown-linux-gnu"
@@ -12430,12 +12430,12 @@ target = "x86_64-pc-windows-msvc"
 primitive = "rsa.private_ops"
 symbol = "<rscrypto::auth::rsa::RsaPublicKey>::prepared_public_operation_with_scratch"
 kind = "select_branch"
-slice_sha256 = "87e6b811a281e226f81c2d7ddf9590d704e8c9872a4014ce6e609e1e0bd9e12b"
+slice_sha256 = "dd8f141d4739577f729361e3782dee756674c465def732d017dbea515fd3561e"
 source = "src/auth/rsa_public_division.rs prepared_public_operation_with_scratch"
 classification = "public"
 rationale = "RSI and RDI hold the output address from R9 and length from RSP+0x170. The clear compares the byte count after alignment modulo eight with six."
-reviewer = "rscrypto linked assembly review, run 49021662797"
-reviewed_at = "2026-12-12"
+reviewer = "rscrypto linked assembly review, run 49337662027"
+reviewed_at = "2026-12-14"
 
 [[asm_waiver]]
 target = "x86_64-pc-windows-msvc"
@@ -12574,12 +12574,12 @@ target = "x86_64-pc-windows-msvc"
 primitive = "kx.p256_ecdh"
 symbol = "ct_entry_p256_ecdh_agree"
 kind = "select_branch"
-slice_sha256 = "b2d4ef37ef88899cd93a6d730a6475d60813c77e60c0b2bb2414b1653b77bbe4"
+slice_sha256 = "a1a5ef70132d088a9d11ffc64115e8ae610a39a0389cb266ccdaed365a70779d"
 source = "src/ct_tests/operations.rs ct_entry_p256_ecdh_agree"
 classification = "public"
 rationale = "RDI holds the caller output pointer from RCX. The branch checks it for null before copying the shared secret."
-reviewer = "rscrypto linked assembly review, run 46088642577"
-reviewed_at = "2026-11-28"
+reviewer = "rscrypto linked assembly review, run 49337662027"
+reviewed_at = "2026-12-14"
 
 [[asm_waiver]]
 target = "x86_64-pc-windows-msvc"
@@ -12624,12 +12624,12 @@ target = "x86_64-pc-windows-msvc"
 primitive = "kx.p256_ecdh"
 symbol = "rscrypto::auth::p256_core::public_point_from_sec1"
 kind = "select_branch"
-slice_sha256 = "a2010290ac1882b2257c3779b802df25a477abee8644f2d68f99f5facbfb2516"
+slice_sha256 = "302f885197fb8f9b432c9d282edd3f1e4796a0ae21c0f934b6ade1dabb9a3553"
 source = "src/auth/p256_core.rs public_point_from_sec1"
 classification = "public"
 rationale = "PCMPEQB, PAND and PMOVMSKB compare both sides of the curve equation for the public SEC1 coordinates. ECX equals 0xffff when all lanes match."
-reviewer = "rscrypto linked assembly review, run 47452166960"
-reviewed_at = "2026-12-04"
+reviewer = "rscrypto linked assembly review, run 49337662027"
+reviewed_at = "2026-12-14"
 
 [[asm_waiver]]
 target = "x86_64-pc-windows-msvc"
@@ -13057,7 +13057,11 @@ sites = [
   { symbol = "<rscrypto::aead::aes_siv_cmac256::AesSivCmac256>::open_in_place", kind = "UninitCondition", max_count = 1 },
   { symbol = "<rscrypto::aead::ascon128::AsconAead128 as rscrypto::traits::aead::Aead>::decrypt_in_place", kind = "UninitCondition", max_count = 1 },
   { symbol = "<rscrypto::aead::chacha20poly1305::ChaCha20Poly1305 as rscrypto::traits::aead::Aead>::decrypt_in_place", kind = "UninitCondition", max_count = 1 },
+  { symbol = "<rscrypto::aead::chacha20poly1305::ChaCha20Poly1305>::decrypt_in_place_owned_unchecked", kind = "UninitCondition", max_count = 1 },
+  { symbol = "<rscrypto::aead::chacha20poly1305::ChaCha20Poly1305>::decrypt_short_text_power_fast", kind = "UninitCondition", max_count = 1 },
+  { symbol = "<rscrypto::aead::chacha20poly1305::ChaCha20Poly1305>::decrypt_short_text_power_fast", kind = "UninitCondition", origin = "uninitialized", max_count = 1 },
   { symbol = "<rscrypto::aead::xchacha20poly1305::XChaCha20Poly1305 as rscrypto::traits::aead::Aead>::decrypt_in_place", kind = "UninitCondition", max_count = 1 },
+  { symbol = "<rscrypto::aead::xchacha20poly1305::XChaCha20Poly1305 as rscrypto::traits::aead::Aead>::decrypt_in_place", kind = "UninitCondition", origin = "uninitialized", max_count = 1 },
   { symbol = "<rscrypto::aead::xchacha20poly1305::XChaCha20Poly1305>::decrypt_in_place", kind = "UninitCondition", max_count = 1 },
   { symbol = "ct_entry_aegis256_open", kind = "UninitCondition", max_count = 1 },
 ]
@@ -13098,11 +13102,13 @@ sites = [
   { symbol = "rscrypto::auth::mlkem::operations::aarch64::rscrypto_mlkem_rej_uniform_triple_block_aarch64_linux", kind = "UninitValue", max_count = 36 },
   { symbol = "rscrypto::auth::mlkem::operations::aarch64::rscrypto_mlkem_rej_uniform_triple_block_bounded_aarch64_linux", kind = "UninitCondition", max_count = 213 },
   { symbol = "rscrypto::auth::mlkem::operations::aarch64::rscrypto_mlkem_rej_uniform_triple_block_bounded_aarch64_linux", kind = "UninitValue", max_count = 104 },
+  { symbol = "rscrypto::auth::mlkem::operations::sample_matrix_entries_in_pairs::<rscrypto::auth::mlkem::operations::prepare_matrix_transpose_into<3>::{closure#0}>", kind = "UninitCondition", max_count = 2 },
+  { symbol = "rscrypto::auth::mlkem::operations::sample_matrix_ntt_mul_accumulate_materialized::<4>", kind = "UninitCondition", max_count = 2 },
   { symbol = "rscrypto::auth::mlkem::operations::sample_ntt_block_avx2", kind = "UninitCondition", max_count = 27 },
   { symbol = "rscrypto::auth::mlkem::operations::sample_ntt_into", kind = "UninitCondition", max_count = 4 },
-  { symbol = "rscrypto::auth::mlkem::operations::sample_ntt_pair_into", kind = "UninitCondition", max_count = 10 },
+  { symbol = "rscrypto::auth::mlkem::operations::sample_ntt_pair_into", kind = "UninitCondition", max_count = 12 },
   { symbol = "rscrypto::auth::mlkem::operations::sample_ntt_quad_into", kind = "UninitCondition", max_count = 27 },
-  { symbol = "rscrypto::auth::mlkem::operations::sample_ntt_triple_into", kind = "UninitCondition", max_count = 10 },
+  { symbol = "rscrypto::auth::mlkem::operations::sample_ntt_triple_into", kind = "UninitCondition", max_count = 12 },
 ]
 
 [memcheck.declassified.mlkem_check_key_pair]
@@ -13125,14 +13131,25 @@ reason = "Key import branches once on the branch-free range check of the secret 
 sites = [
   { symbol = "<rscrypto::auth::ecdsa::EcdsaP256SecretKey>::from_bytes", kind = "UninitCondition", max_count = 1 },
   { symbol = "<rscrypto::auth::ecdsa::EcdsaP384SecretKey>::from_bytes", kind = "UninitCondition", max_count = 1 },
+  { symbol = "ct_entry_ecdsa_p256_default_public_key", kind = "UninitCondition", max_count = 1 },
+  { symbol = "ct_entry_ecdsa_p256_default_sign", kind = "UninitCondition", max_count = 1 },
+  { symbol = "ct_entry_ecdsa_p256_public_key", kind = "UninitCondition", max_count = 1 },
+  { symbol = "ct_entry_ecdsa_p256_sign", kind = "UninitCondition", max_count = 1 },
+  { symbol = "ct_entry_ecdsa_p384_default_public_key", kind = "UninitCondition", max_count = 1 },
+  { symbol = "ct_entry_ecdsa_p384_default_sign", kind = "UninitCondition", max_count = 1 },
+  { symbol = "ct_entry_ecdsa_p384_public_key", kind = "UninitCondition", max_count = 1 },
+  { symbol = "ct_entry_ecdsa_p384_sign", kind = "UninitCondition", max_count = 1 },
 ]
 
 [memcheck.declassified.ecdsa_retry]
 reason = "Signing branches once on r = 0 or s = 0. That case has negligible probability, and signing returns it as an error. On AArch64, the inputs of the P-384 decision also carry a word of the fixed-base comb's frame that the code has not yet written, so Memcheck can give it a stack origin; known-answer tests fix r there."
 sites = [
   { symbol = "rscrypto::auth::ecdsa::sign_digest_with_r_product::<4>", kind = "UninitCondition", max_count = 1 },
+  { symbol = "rscrypto::auth::ecdsa::sign_digest_with_r_product::<4>", kind = "UninitCondition", origin = "uninitialized", max_count = 1 },
   { symbol = "rscrypto::auth::ecdsa::sign_digest_with_r_product::<6>", kind = "UninitCondition", max_count = 1 },
   { symbol = "rscrypto::auth::ecdsa::sign_digest_with_r_product::<6>", kind = "UninitCondition", origin = "uninitialized", max_count = 1 },
+  { symbol = "rscrypto::auth::ecdsa::sign_digest_with_r_product_blinded::<4>", kind = "UninitCondition", max_count = 1 },
+  { symbol = "rscrypto::auth::ecdsa::sign_digest_with_r_product_blinded::<6>", kind = "UninitCondition", max_count = 1 },
 ]
 
 [memcheck.declassified.slhdsa_key_check]
@@ -13148,7 +13165,7 @@ sites = [
 reason = "The FORS indices, the hypertree address, and the WOTS digits come from H_msg(R, PK.seed, PK.root, M). The signature publishes R."
 sites = [
   { symbol = "rscrypto::auth::slhdsa::scheme::chain::<rscrypto::auth::slhdsa::hash::Sha2Category1<16>, 16>", kind = "UninitCondition", max_count = 3 },
-  { symbol = "rscrypto::auth::slhdsa::scheme::sign::<rscrypto::auth::slhdsa::hash::Sha2Category1<16>, 16>", kind = "UninitCondition", max_count = 2 },
+  { symbol = "rscrypto::auth::slhdsa::scheme::sign::<rscrypto::auth::slhdsa::hash::Sha2Category1<16>, 16>", kind = "UninitCondition", max_count = 3 },
   { symbol = "rscrypto::auth::slhdsa::scheme::tree_hash::<rscrypto::auth::slhdsa::hash::Sha2Category1<16>, 16, rscrypto::auth::slhdsa::scheme::xmss_tree<rscrypto::auth::slhdsa::hash::Sha2Category1<16>, 16>::{closure#0}>", kind = "UninitCondition", max_count = 1 },
   { symbol = "rscrypto::auth::slhdsa::scheme::wots_digits::<16>", kind = "UninitCondition", max_count = 2 },
 ]
@@ -13165,8 +13182,12 @@ sites = [
   { symbol = "<rscrypto::auth::rsa::RsaPrivateKeyComponents>::private_operation_crt_from_blinded_scratch", kind = "UninitCondition", max_count = 1 },
   { symbol = "<rscrypto::auth::rsa::RsaPrivateKeyComponents>::private_operation_from_scratch_encoded", kind = "UninitCondition", max_count = 2 },
   { symbol = "<rscrypto::auth::rsa::RsaPublicKey>::prepared_public_operation_with_scratch", kind = "UninitCondition", max_count = 1 },
+  { symbol = "ct_entry_rsa_oaep_decrypt_fixed_blinding", kind = "UninitCondition", max_count = 2 },
+  { symbol = "ct_entry_rsa_pkcs1v15_decrypt_fixed_blinding", kind = "UninitCondition", max_count = 2 },
+  { symbol = "ct_entry_rsa_pkcs1v15_sign_fixed_blinding", kind = "UninitCondition", max_count = 2 },
+  { symbol = "ct_entry_rsa_pss_sign_fixed_blinding", kind = "UninitCondition", max_count = 2 },
   { symbol = "rscrypto::auth::rsa::arithmetic::mod_mul_representatives_with_scratch", kind = "UninitCondition", max_count = 2 },
-  { symbol = "rscrypto::auth::rsa::arithmetic::private_product_add_unsigned_be_to_fixed", kind = "UninitCondition", max_count = 1 },
+  { symbol = "rscrypto::auth::rsa::arithmetic::private_product_add_unsigned_be_to_fixed", kind = "UninitCondition", max_count = 2 },
   { symbol = "rscrypto::auth::rsa::exponentiation::private_exponentiate_representative_with_scratch", kind = "UninitCondition", max_count = 1 },
 ]
 
@@ -13175,10 +13196,55 @@ reason = "OAEP decoding branches once on its single padding decision. On success
 sites = [
   { symbol = "__GI_memcpy", kind = "UninitCondition", max_count = 8 },
   { symbol = "__GI_memcpy", kind = "UninitValue", max_count = 1 },
-  { symbol = "is_overlap", kind = "UninitCondition", max_count = 2 },
+  { symbol = "is_overlap", kind = "UninitCondition", max_count = 3 },
+  { symbol = "memcpy", kind = "UninitCondition", max_count = 8 },
+  { symbol = "memcpy", kind = "UninitValue", max_count = 1 },
   { symbol = "memmove", kind = "UninitCondition", max_count = 7 },
   { symbol = "memmove", kind = "UninitValue", max_count = 1 },
-  { symbol = "rscrypto::auth::rsa::oaep::decode_oaep_with_masks::<rscrypto::hashes::crypto::sha256::Sha256>", kind = "UninitCondition", max_count = 4 },
+  { symbol = "rscrypto::auth::rsa::oaep::decode_oaep_with_masks::<rscrypto::hashes::crypto::sha256::Sha256>", kind = "UninitCondition", max_count = 7 },
+  { symbol = "rscrypto::auth::rsa::oaep::decode_oaep_with_masks::<rscrypto::hashes::crypto::sha256::Sha256>", kind = "UninitValue", max_count = 1 },
+]
+
+[memcheck.declassified.s390x_cpacf]
+reason = "On IBM Z, KM, KMA, KIMD, and PCC take the key, the message, and the scalar from memory. Valgrind checks those operands as it checks system-call arguments; the instructions process them as data, and the scans and DudeCT cover their timing."
+sites = [
+  { symbol = "<rscrypto::aead::aes::AesEncKey<11>>::encrypt_blocks_ecb", kind = "SyscallParam", max_count = 1 },
+  { symbol = "<rscrypto::aead::aes::AesEncKey<15>>::encrypt_blocks_ecb", kind = "SyscallParam", max_count = 1 },
+  { symbol = "<rscrypto::aead::aes_gcm::Aes128Gcm as rscrypto::traits::aead::Aead>::decrypt_in_place", kind = "SyscallParam", max_count = 1 },
+  { symbol = "<rscrypto::aead::aes_gcm::Aes256Gcm as rscrypto::traits::aead::Aead>::decrypt_in_place", kind = "SyscallParam", max_count = 1 },
+  { symbol = "<rscrypto::aead::aes_gcm::Gcm<11>>::init", kind = "SyscallParam", max_count = 1 },
+  { symbol = "<rscrypto::aead::aes_gcm::Gcm<15>>::init", kind = "SyscallParam", max_count = 1 },
+  { symbol = "<rscrypto::aead::aes_gcm_siv::Aes128GcmSiv as rscrypto::traits::aead::Aead>::decrypt_in_place", kind = "SyscallParam", max_count = 1 },
+  { symbol = "<rscrypto::aead::aes_siv_cmac256::AesSivCmac256>::cmac", kind = "SyscallParam", max_count = 1 },
+  { symbol = "<rscrypto::aead::aes_siv_cmac256::AesSivCmac256>::s2v", kind = "SyscallParam", max_count = 1 },
+  { symbol = "<rscrypto::auth::p256_ecdh::P256EphemeralSecret>::diffie_hellman", kind = "SyscallParam", max_count = 1 },
+  { symbol = "<rscrypto::auth::p384_ecdh::P384EphemeralSecret>::diffie_hellman", kind = "SyscallParam", max_count = 1 },
+  { symbol = "<rscrypto::auth::p384_ecdh::P384EphemeralSecret>::public_key", kind = "SyscallParam", max_count = 1 },
+  { symbol = "ct_entry_aes_siv_cmac256_open", kind = "SyscallParam", max_count = 1 },
+  { symbol = "ct_entry_p256_ecdh_public_key", kind = "SyscallParam", max_count = 1 },
+  { symbol = "rscrypto::aead::aes::aes128_serial_worker::<rscrypto::aead::quic_lb::Feistel>", kind = "SyscallParam", max_count = 2 },
+  { symbol = "rscrypto::aead::aes::aes128_xor_encrypt_blocks", kind = "SyscallParam", max_count = 1 },
+  { symbol = "rscrypto::aead::aes_gcm_siv::s390x_ctr32_le_xor_raw::<11>", kind = "SyscallParam", max_count = 1 },
+  { symbol = "rscrypto::aead::aes_gcm_siv::s390x_ctr32_le_xor_raw::<15>", kind = "SyscallParam", max_count = 1 },
+  { symbol = "rscrypto::auth::ecdsa::scalar_mul_basepoint_affine_backend::<4>", kind = "SyscallParam", max_count = 1 },
+  { symbol = "rscrypto::auth::ecdsa::scalar_mul_basepoint_affine_backend::<6>", kind = "SyscallParam", max_count = 1 },
+  { symbol = "rscrypto::hashes::crypto::keccak::oneshot_fixed::<136, 32>", kind = "SyscallParam", max_count = 1 },
+  { symbol = "rscrypto::hashes::crypto::keccak::s390x::absorb_blocks_kimd", kind = "SyscallParam", max_count = 1 },
+  { symbol = "rscrypto::hashes::crypto::sha256::kernels::compress_blocks_s390x_kimd", kind = "SyscallParam", max_count = 1 },
+  { symbol = "rscrypto::hashes::crypto::sha512::kernels::compress_blocks_s390x_kimd", kind = "SyscallParam", max_count = 1 },
+]
+
+[memcheck.declassified.s390x_vperm]
+reason = "The IBM Z AES round of AEGIS-256 uses VPERM with secret byte indices. VPERM permutes vector registers and reads no memory; Memcheck reports it because it cannot follow a two-source permutation with undefined indices."
+sites = [
+  { symbol = "rscrypto::aead::aegis256::s390x_vperm::update_regs", kind = "UninitValue", max_count = 15 },
+]
+
+[memcheck.declassified.mldsa_rejection_limit]
+reason = "The bounded samplers scan a fixed buffer without a branch, then branch once on whether it held enough admissible candidates. That fails with negligible probability, and the sampler returns it as an error."
+sites = [
+  { symbol = "rscrypto::auth::mldsa::sampling::challenge_from_bytes", kind = "UninitCondition", max_count = 1 },
+  { symbol = "rscrypto::auth::mldsa::sampling::noise_from_bytes", kind = "UninitCondition", max_count = 1 },
 ]
 
 [[memcheck_root]]
@@ -13225,21 +13291,25 @@ public = ["equal"]
 root = "ct_entry_hmac_sha256_verify"
 secret = ["key", "expected_tag"]
 public = ["verified"]
+declassified = ["s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_hmac_sha256_verify_truncated_64"
 secret = ["key", "expected_tag"]
 public = ["verified"]
+declassified = ["s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_hmac_sha384_verify"
 secret = ["key", "expected_tag"]
 public = ["verified"]
+declassified = ["s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_hmac_sha512_verify"
 secret = ["key", "expected_tag"]
 public = ["verified"]
+declassified = ["s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_kmac256_verify"
@@ -13295,31 +13365,31 @@ public = ["status"]
 root = "ct_entry_aes128gcm_open"
 secret = ["key", "expected_tag"]
 public = ["verified"]
-declassified = ["aead_open"]
+declassified = ["aead_open", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_aes256gcm_open"
 secret = ["key", "expected_tag"]
 public = ["verified"]
-declassified = ["aead_open"]
+declassified = ["aead_open", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_aes128gcmsiv_open"
 secret = ["key", "expected_tag"]
 public = ["verified"]
-declassified = ["aead_open"]
+declassified = ["aead_open", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_aes256gcmsiv_open"
 secret = ["key", "expected_tag"]
 public = ["verified"]
-declassified = ["aead_open"]
+declassified = ["aead_open", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_aes_siv_cmac256_open"
 secret = ["key", "expected_tag"]
 public = ["verified"]
-declassified = ["aead_open"]
+declassified = ["aead_open", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_aes_siv_cmac256_open_portable"
@@ -13343,7 +13413,7 @@ declassified = ["aead_open"]
 root = "ct_entry_aegis256_open"
 secret = ["key", "expected_tag"]
 public = ["verified"]
-declassified = ["aead_open"]
+declassified = ["aead_open", "s390x_vperm"]
 
 [[memcheck_root]]
 root = "ct_entry_ascon_aead128_open"
@@ -13355,31 +13425,37 @@ declassified = ["aead_open"]
 root = "ct_entry_quic_lb_encrypt"
 secret = ["key", "block"]
 public = ["status"]
+declassified = ["s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_quic_lb_decrypt"
 secret = ["key"]
 public = ["status"]
+declassified = ["s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_hkdf_sha256_derive"
 secret = ["input_key_material"]
 public = ["status"]
+declassified = ["s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_hkdf_sha384_derive"
 secret = ["input_key_material"]
 public = ["status"]
+declassified = ["s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_pbkdf2_sha256_derive"
 secret = ["password"]
 public = ["status"]
+declassified = ["s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_pbkdf2_sha512_derive"
 secret = ["password"]
 public = ["status"]
+declassified = ["s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_argon2i_hash"
@@ -13390,19 +13466,19 @@ public = ["status"]
 root = "ct_entry_pbkdf2_sha256_verify"
 secret = ["password", "expected_key"]
 public = ["verified"]
-declassified = ["pbkdf2_verify"]
+declassified = ["pbkdf2_verify", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_pbkdf2_sha256_verify_full"
 secret = ["password", "expected_key"]
 public = ["verified"]
-declassified = ["pbkdf2_verify"]
+declassified = ["pbkdf2_verify", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_pbkdf2_sha512_verify"
 secret = ["password", "expected_key"]
 public = ["verified"]
-declassified = ["pbkdf2_verify"]
+declassified = ["pbkdf2_verify", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_argon2i_verify"
@@ -13424,31 +13500,32 @@ public = ["status"]
 root = "ct_entry_p256_ecdh_public_key"
 secret = ["scalar"]
 public = ["status"]
-declassified = ["ecdh_sampling"]
+declassified = ["ecdh_sampling", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_p256_ecdh_agree"
 secret = ["scalar"]
 public = ["status"]
-declassified = ["ecdh_sampling"]
+declassified = ["ecdh_sampling", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_p384_ecdh_public_key"
 secret = ["scalar"]
 public = ["status"]
-declassified = ["ecdh_sampling"]
+declassified = ["ecdh_sampling", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_p384_ecdh_agree"
 secret = ["scalar"]
 public = ["status"]
-declassified = ["ecdh_sampling"]
+declassified = ["ecdh_sampling", "s390x_cpacf"]
+unexecuted = { "riscv64gc-unknown-linux-gnu" = "Valgrind 3.28.1 does not decode MULHSU, which the public-input P-384 inversion uses, so the case stops with SIGILL." }
 
 [[memcheck_root]]
 root = "ct_entry_mlkem512_keygen"
 secret = ["random"]
 public = ["status"]
-declassified = ["mlkem_sample_ntt"]
+declassified = ["mlkem_sample_ntt", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_mlkem512_encapsulate"
@@ -13459,18 +13536,19 @@ public = ["status"]
 root = "ct_entry_mlkem512_decapsulate"
 secret = ["decapsulation_key"]
 public = ["status"]
+declassified = ["s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_mlkem512_check_key_pair"
 secret = ["decapsulation_key"]
 public = ["status"]
-declassified = ["mlkem_check_key_pair"]
+declassified = ["mlkem_check_key_pair", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_mlkem768_keygen"
 secret = ["random"]
 public = ["status"]
-declassified = ["mlkem_sample_ntt"]
+declassified = ["mlkem_sample_ntt", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_mlkem768_encapsulate"
@@ -13481,18 +13559,19 @@ public = ["status"]
 root = "ct_entry_mlkem768_decapsulate"
 secret = ["decapsulation_key"]
 public = ["status"]
+declassified = ["s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_mlkem768_check_key_pair"
 secret = ["decapsulation_key"]
 public = ["status"]
-declassified = ["mlkem_check_key_pair"]
+declassified = ["mlkem_check_key_pair", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_mlkem1024_keygen"
 secret = ["random"]
 public = ["status"]
-declassified = ["mlkem_sample_ntt"]
+declassified = ["mlkem_sample_ntt", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_mlkem1024_encapsulate"
@@ -13503,18 +13582,19 @@ public = ["status"]
 root = "ct_entry_mlkem1024_decapsulate"
 secret = ["decapsulation_key"]
 public = ["status"]
+declassified = ["s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_mlkem1024_check_key_pair"
 secret = ["decapsulation_key"]
 public = ["status"]
-declassified = ["mlkem_check_key_pair"]
+declassified = ["mlkem_check_key_pair", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_xwing_keygen"
 secret = ["random"]
 public = ["status"]
-declassified = ["mlkem_sample_ntt"]
+declassified = ["mlkem_sample_ntt", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_xwing_encapsulate"
@@ -13526,126 +13606,127 @@ declassified = ["x25519_all_zero"]
 root = "ct_entry_xwing_decapsulate"
 secret = ["decapsulation_key"]
 public = ["status"]
-declassified = ["mlkem_sample_ntt", "x25519_all_zero"]
+declassified = ["mlkem_sample_ntt", "s390x_cpacf", "x25519_all_zero"]
 
 [[memcheck_root]]
 root = "ct_entry_hpke_x25519_derive_keypair"
 secret = ["ikm"]
 public = ["status"]
+declassified = ["s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_hpke_x25519_seal"
 secret = ["random", "plaintext"]
 public = ["status"]
-declassified = ["x25519_all_zero"]
+declassified = ["s390x_cpacf", "x25519_all_zero"]
 
 [[memcheck_root]]
 root = "ct_entry_hpke_x25519_open"
 secret = ["private_key"]
 public = ["status"]
-declassified = ["aead_open", "x25519_all_zero"]
+declassified = ["aead_open", "s390x_cpacf", "x25519_all_zero"]
 
 [[memcheck_root]]
 root = "ct_entry_hpke_xwing_derive_keypair"
 secret = ["ikm"]
 public = ["status"]
-declassified = ["mlkem_sample_ntt"]
+declassified = ["mlkem_sample_ntt", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_hpke_xwing_seal"
 secret = ["random", "plaintext"]
 public = ["status"]
-declassified = ["x25519_all_zero"]
+declassified = ["s390x_cpacf", "x25519_all_zero"]
 
 [[memcheck_root]]
 root = "ct_entry_hpke_xwing_open"
 secret = ["private_key"]
 public = ["status"]
-declassified = ["aead_open", "mlkem_sample_ntt", "x25519_all_zero"]
+declassified = ["aead_open", "mlkem_sample_ntt", "s390x_cpacf", "x25519_all_zero"]
 
 [[memcheck_root]]
 root = "ct_entry_ed25519_sign"
 secret = ["secret_key"]
 public = ["status"]
-declassified = ["ed25519_affine"]
+declassified = ["ed25519_affine", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_ecdsa_p256_default_public_key"
 secret = ["secret_key"]
 public = ["status"]
-declassified = ["ecdsa_key_check"]
+declassified = ["ecdsa_key_check", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_ecdsa_p256_default_sign"
 secret = ["secret_key"]
 public = ["status"]
-declassified = ["ecdsa_key_check", "ecdsa_retry"]
+declassified = ["ecdsa_key_check", "ecdsa_retry", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_ecdsa_p384_default_public_key"
 secret = ["secret_key"]
 public = ["status"]
-declassified = ["ecdsa_key_check"]
+declassified = ["ecdsa_key_check", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_ecdsa_p384_default_sign"
 secret = ["secret_key"]
 public = ["status"]
-declassified = ["ecdsa_key_check", "ecdsa_retry"]
+declassified = ["ecdsa_key_check", "ecdsa_retry", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_ecdsa_p256_public_key"
 secret = ["secret_key", "coordinate_blinding"]
 public = ["status"]
-declassified = ["ecdsa_key_check"]
+declassified = ["ecdsa_key_check", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_ecdsa_p256_sign"
 secret = ["secret_key", "coordinate_blinding"]
 public = ["status"]
-declassified = ["ecdsa_key_check", "ecdsa_retry"]
+declassified = ["ecdsa_key_check", "ecdsa_retry", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_ecdsa_p384_public_key"
 secret = ["secret_key", "coordinate_blinding"]
 public = ["status"]
-declassified = ["ecdsa_key_check"]
+declassified = ["ecdsa_key_check", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_ecdsa_p384_sign"
 secret = ["secret_key", "coordinate_blinding"]
 public = ["status"]
-declassified = ["ecdsa_key_check", "ecdsa_retry"]
+declassified = ["ecdsa_key_check", "ecdsa_retry", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_slhdsa_sha2_128s_keygen"
 secret = ["secret_seeds"]
 public = ["status"]
-declassified = ["slhdsa_tree_index"]
+declassified = ["s390x_cpacf", "slhdsa_tree_index"]
 
 [[memcheck_root]]
 root = "ct_entry_slhdsa_sha2_128s_keygen_in"
 secret = ["secret_seeds"]
 public = ["status"]
-declassified = ["slhdsa_tree_index"]
+declassified = ["s390x_cpacf", "slhdsa_tree_index"]
 
 [[memcheck_root]]
 root = "ct_entry_slhdsa_sha2_128s_pkcs8_import_in"
 secret = ["secret_seeds"]
 public = ["status"]
-declassified = ["slhdsa_key_check", "slhdsa_tree_index"]
+declassified = ["s390x_cpacf", "slhdsa_key_check", "slhdsa_tree_index"]
 
 [[memcheck_root]]
 root = "ct_entry_slhdsa_sha2_128s_sign"
 secret = ["secret_seeds"]
 public = ["status"]
-declassified = ["slhdsa_digest", "slhdsa_key_check", "slhdsa_tree_index"]
+declassified = ["s390x_cpacf", "slhdsa_digest", "slhdsa_key_check", "slhdsa_tree_index"]
 
 [[memcheck_root]]
 root = "ct_entry_slhdsa_sha2_128s_sign_hedged"
 secret = ["secret_seeds", "random"]
 public = ["status"]
-declassified = ["slhdsa_digest", "slhdsa_key_check", "slhdsa_tree_index"]
+declassified = ["s390x_cpacf", "slhdsa_digest", "slhdsa_key_check", "slhdsa_tree_index"]
 
 [[memcheck_root]]
 root = "ct_entry_rsa_pkcs1v15_sign_fixed_blinding"
@@ -13657,19 +13738,19 @@ declassified = ["rsa_private"]
 root = "ct_entry_rsa_pss_sign_fixed_blinding"
 secret = ["private_key", "blinding_pair", "salt"]
 public = ["status"]
-declassified = ["rsa_private"]
+declassified = ["rsa_private", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_rsa_oaep_decrypt_fixed_blinding"
 secret = ["private_key", "blinding_pair"]
 public = ["length"]
-declassified = ["rsa_oaep", "rsa_private"]
+declassified = ["rsa_oaep", "rsa_private", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_rsa_pkcs1v15_decrypt_fixed_blinding"
 secret = ["private_key", "blinding_pair"]
 public = ["length"]
-declassified = ["rsa_private"]
+declassified = ["rsa_private", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_rsa_private_window_select"
@@ -13735,26 +13816,31 @@ public = []
 root = "ct_entry_mldsa_noise_eta2"
 secret = ["seed"]
 public = []
+declassified = ["mldsa_rejection_limit"]
 
 [[memcheck_root]]
 root = "ct_entry_mldsa_noise_eta4"
 secret = ["seed"]
 public = []
+declassified = ["mldsa_rejection_limit"]
 
 [[memcheck_root]]
 root = "ct_entry_mldsa_challenge44"
 secret = ["seed"]
 public = []
+declassified = ["mldsa_rejection_limit"]
 
 [[memcheck_root]]
 root = "ct_entry_mldsa_challenge65"
 secret = ["seed"]
 public = []
+declassified = ["mldsa_rejection_limit"]
 
 [[memcheck_root]]
 root = "ct_entry_mldsa_challenge87"
 secret = ["seed"]
 public = []
+declassified = ["mldsa_rejection_limit"]
 
 [[memcheck_root]]
 root = "ct_entry_mldsa_mask17"

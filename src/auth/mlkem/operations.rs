@@ -5998,13 +5998,15 @@ fn add_mod_u32x8_avx2(a: __m256i, b: __m256i) -> __m256i {
   not(any(target_arch = "aarch64", all(target_arch = "x86_64", target_feature = "sse2")))
 ))]
 fn base_case_multiply(a0: u16, a1: u16, b0: u16, b1: u16, gamma_mont: i16) -> (u16, u16) {
+  // Each product has magnitude below 3329 * 2^15, so each sum of two stays below 2^31. The secret
+  // sums wrap: a checked add branched on them on RISC-V, where LLVM cannot bound the products.
   let a0b0 = mul_i32_secret(i32::from(a0), i32::from(b0));
   let a1b1 = montgomery_reduce_i32(mul_i32_secret(i32::from(a1), i32::from(b1)));
   let c0 = signed_to_mod_q(montgomery_reduce_i32(
-    a0b0.strict_add(mul_i32_secret(i32::from(a1b1), i32::from(gamma_mont))),
+    a0b0.wrapping_add(mul_i32_secret(i32::from(a1b1), i32::from(gamma_mont))),
   ));
   let c1 = signed_to_mod_q(montgomery_reduce_i32(
-    mul_i32_secret(i32::from(a0), i32::from(b1)).strict_add(mul_i32_secret(i32::from(a1), i32::from(b0))),
+    mul_i32_secret(i32::from(a0), i32::from(b1)).wrapping_add(mul_i32_secret(i32::from(a1), i32::from(b0))),
   ));
   (c0, c1)
 }
