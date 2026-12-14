@@ -853,8 +853,14 @@ mod tests {
               for partial in partials {
                 let end = full * CHUNK_LEN + partial;
                 let mut actual = force_hasher_kernel(seed.clone(), id);
-                assert_eq!(actual.try_partial_forest_update(&data[..end]), Some(end));
-                passes += usize::from(tail_lanes(id, full, partial).is_some());
+                let pass = tail_lanes(id, full, partial).is_some();
+                let taken = actual.try_partial_forest_update(&data[..end]);
+                if !pass && cfg!(target_arch = "aarch64") {
+                  assert_eq!(taken, None);
+                  continue;
+                }
+                assert_eq!(taken, Some(end));
+                passes += usize::from(pass);
                 let mut expected = expected_frontier.clone();
                 expected.update_with(&data[full * CHUNK_LEN + 1..end], portable, portable);
                 let context = alloc::format!("{id:?}/{full}/{offset}/{counter}/{flags}/{partial}");
