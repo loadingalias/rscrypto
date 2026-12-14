@@ -435,8 +435,10 @@ caller-selected `Allocator` and returns `Box<XWingPreparedDecapsulationKey, A>`.
 - `Blake3ChainingValue::as_bytes` borrows the bytes.
 
 `Blake3Tree::merge_level` owns bounded scratch for 32 child and 16 parent CVs
-(1,536 bytes). Its destructor clears both arrays and fences. All shape and
-pair validation precedes scratch population and output mutation. The tree's
+(1,536 bytes). In keyed and derive-key modes, its destructor clears each slot
+that a batch populated, then fences. Plain trees hold chaining values of public
+input and skip the clear. All shape and pair validation precedes scratch
+population and output mutation. The tree's
 existing outer by-value key arguments and backend scratch retain their separate
 cleanup limits.
 

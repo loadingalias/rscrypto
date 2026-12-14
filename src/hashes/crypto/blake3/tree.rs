@@ -4,6 +4,8 @@
 //! so a merge rejects any pair that is not a valid BLAKE3 parent node instead
 //! of returning an unrelated hash.
 
+use core::mem::MaybeUninit;
+
 use super::{
   Blake3, Blake3DeriveContext, Blake3XofReader, CHUNK_LEN, ChunkState, DERIVE_KEY_MATERIAL, IV, KEYED_HASH, OUT_LEN,
   RootEmitState, dispatch, kernels, parent_output, words8_from_le_bytes_32, words8_to_le_bytes,
@@ -242,24 +244,38 @@ impl Blake3Tree {
 
     let kernel = dispatch::hasher_dispatch().bulk_kernel_for_update(usize::MAX).id;
     let mut scratch = MergeLevelScratch {
-      children: [[0; 8]; MERGE_LEVEL_PARENTS * 2],
-      parents: [[0; 8]; MERGE_LEVEL_PARENTS],
+      children: [const { MaybeUninit::uninit() }; MERGE_LEVEL_PARENTS * 2],
+      parents: [const { MaybeUninit::uninit() }; MERGE_LEVEL_PARENTS],
+      children_len: 0,
+      parents_len: 0,
+      secret: self.flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) != 0,
     };
     for (children, out) in children
       .chunks(MERGE_LEVEL_PARENTS * 2)
       .zip(out.chunks_mut(MERGE_LEVEL_PARENTS))
     {
-      for (child, words) in children.iter().zip(scratch.children.iter_mut()) {
-        *words = child.words();
+      for (child, slot) in children.iter().zip(&mut scratch.children) {
+        slot.write(child.words());
       }
-      kernels::parent_cvs_many_from_cvs_inline(
-        kernel,
-        &scratch.children[..children.len()],
-        self.key_words,
-        self.flags,
-        &mut scratch.parents[..out.len()],
-      );
-      for ((pair, words), parent) in children.as_chunks::<2>().0.iter().zip(scratch.parents.iter()).zip(out) {
+      for slot in scratch
+        .parents
+        .get_mut(scratch.parents_len..out.len())
+        .unwrap_or_default()
+      {
+        slot.write([0; 8]);
+      }
+      scratch.children_len = scratch.children_len.max(children.len());
+      scratch.parents_len = scratch.parents_len.max(out.len());
+      // SAFETY: this batch wrote its child slots above, and each parent slot below the length of a
+      // batch is initialized.
+      let (child_words, parents) = unsafe {
+        (
+          scratch.children[..children.len()].assume_init_ref(),
+          scratch.parents[..out.len()].assume_init_mut(),
+        )
+      };
+      kernels::parent_cvs_many_from_cvs_inline(kernel, child_words, self.key_words, self.flags, parents);
+      for ((pair, words), parent) in children.as_chunks::<2>().0.iter().zip(parents.iter()).zip(out) {
         *parent = Blake3ChainingValue {
           bytes: words8_to_le_bytes(words),
           input_offset: pair[0].input_offset,
@@ -602,16 +618,30 @@ impl core::fmt::Debug for Blake3ChainingValue {
 // One group fills the widest parent kernel without allocating per-level storage.
 const MERGE_LEVEL_PARENTS: usize = 16;
 
+/// Contiguous CVs for one batch of parent compressions. A slot is initialized on its first use.
 struct MergeLevelScratch {
-  children: [[u32; 8]; MERGE_LEVEL_PARENTS * 2],
-  parents: [[u32; 8]; MERGE_LEVEL_PARENTS],
+  children: [MaybeUninit<[u32; 8]>; MERGE_LEVEL_PARENTS * 2],
+  parents: [MaybeUninit<[u32; 8]>; MERGE_LEVEL_PARENTS],
+  /// The initialized prefixes, which secret modes clear.
+  children_len: usize,
+  parents_len: usize,
+  secret: bool,
 }
 
 impl Drop for MergeLevelScratch {
   fn drop(&mut self) {
-    ct::zeroize_words_no_fence(self.children.as_flattened_mut());
-    ct::zeroize_words_no_fence(self.parents.as_flattened_mut());
-    ct::zeroize_fence();
+    if self.secret {
+      // SAFETY: the first `children_len` and `parents_len` slots are initialized.
+      let (children, parents) = unsafe {
+        (
+          self.children[..self.children_len].assume_init_mut(),
+          self.parents[..self.parents_len].assume_init_mut(),
+        )
+      };
+      ct::zeroize_words_no_fence(children.as_flattened_mut());
+      ct::zeroize_words_no_fence(parents.as_flattened_mut());
+      ct::zeroize_fence();
+    }
   }
 }
 
