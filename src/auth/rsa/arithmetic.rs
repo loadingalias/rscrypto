@@ -264,7 +264,9 @@ impl RsaPublicModulus {
     }
 
     limbs_from_be_into(input, x);
-    if cmp_limbs(x, &self.limbs) != core::cmp::Ordering::Less {
+    // Private-key blinding and fault checks pass secret representatives, so the range check reads
+    // every limb and branches only on its result.
+    if !ct_limbs_lt(x, &self.limbs) {
       return Err(RsaPublicOpError::RepresentativeOutOfRange);
     }
 

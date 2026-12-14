@@ -175,7 +175,8 @@ Missing or old evidence removes the claim; it never weakens a gate.
   The [provider test commands](scripts/README.md#test-entry-points) document campaign scope and exclusions.
 - **Constant time:** [`ct.toml`](ct.toml) lists the exact operations under test.
   The evidence combines inspection of optimized linked binaries,
-  BINSEC proofs for fixed-shape kernels, and DudeCT timing tests for end-to-end operations.
+  BINSEC proofs for fixed-shape kernels, DudeCT timing tests for end-to-end operations,
+  and Valgrind Memcheck runs that follow each secret input through the linked binary on Linux.
 - **Secrets:** types that own secrets hide their contents in `Debug` output
   and clear their initialized storage on drop.
   Copy rules vary by type; for example, keyed BLAKE2 and BLAKE3 state supports `Clone`.

@@ -19,7 +19,8 @@
 //! Montgomery form of the inverse of the Montgomery-form input.
 //!
 //! In [`invert_montgomery`] every loop has a public, fixed trip count, and
-//! every secret-dependent choice is a mask. Its divstep loop is AArch64 or
+//! every secret-dependent choice is a mask. Limb arithmetic wraps: the bounds
+//! above exclude overflow, and a checked operation would branch on the secret. Its divstep loop is AArch64 or
 //! x86-64 inline assembly so that its masks stay integer ALU operations without
 //! compiler-inserted selects. Like the Fermat chain, it does not clear its
 //! intermediate values.
@@ -254,7 +255,7 @@ fn divsteps(mut delta: i64, f: u64, g: u64) -> (i64, Transition) {
 
 #[inline(always)]
 fn wide(left: i64, right: i64) -> i128 {
-  i128::from(left).strict_mul(i128::from(right))
+  i128::from(left).wrapping_mul(i128::from(right))
 }
 
 /// Replace `(f, g)` with `(u * f + v * g, q * f + r * g) / 2^62`.
@@ -262,14 +263,14 @@ fn wide(left: i64, right: i64) -> i128 {
 /// Each limb sum stays below `2^126` in magnitude because matrix rows have
 /// absolute sum at most `2^62` and limbs are below `2^62`.
 fn update_fg(f: &mut Signed62, g: &mut Signed62, t: &Transition) {
-  let mut cf = wide(t.u, f[0]).strict_add(wide(t.v, g[0]));
-  let mut cg = wide(t.q, f[0]).strict_add(wide(t.r, g[0]));
+  let mut cf = wide(t.u, f[0]).wrapping_add(wide(t.v, g[0]));
+  let mut cg = wide(t.q, f[0]).wrapping_add(wide(t.r, g[0]));
   debug_assert!(low_u64(cf) & M62 == 0 && low_u64(cg) & M62 == 0);
   cf >>= 62;
   cg >>= 62;
   for index in 1..LIMBS62 {
-    cf = cf.strict_add(wide(t.u, f[index])).strict_add(wide(t.v, g[index]));
-    cg = cg.strict_add(wide(t.q, f[index])).strict_add(wide(t.r, g[index]));
+    cf = cf.wrapping_add(wide(t.u, f[index])).wrapping_add(wide(t.v, g[index]));
+    cg = cg.wrapping_add(wide(t.q, f[index])).wrapping_add(wide(t.r, g[index]));
     f[index.strict_sub(1)] = (low_u64(cf) & M62).cast_signed();
     g[index.strict_sub(1)] = (low_u64(cg) & M62).cast_signed();
     cf >>= 62;
@@ -289,26 +290,26 @@ fn update_fg(f: &mut Signed62, g: &mut Signed62, t: &Transition) {
 fn update_de(d: &mut Signed62, e: &mut Signed62, t: &Transition) {
   let sign_d = d[LIMBS62 - 1] >> 63;
   let sign_e = e[LIMBS62 - 1] >> 63;
-  let mut md = (t.u & sign_d).strict_add(t.v & sign_e);
-  let mut me = (t.q & sign_d).strict_add(t.r & sign_e);
-  let mut cd = wide(t.u, d[0]).strict_add(wide(t.v, e[0]));
-  let mut ce = wide(t.q, d[0]).strict_add(wide(t.r, e[0]));
-  md = md.strict_sub((MODULUS_INV62.wrapping_mul(low_u64(cd)).wrapping_add(md.cast_unsigned()) & M62).cast_signed());
-  me = me.strict_sub((MODULUS_INV62.wrapping_mul(low_u64(ce)).wrapping_add(me.cast_unsigned()) & M62).cast_signed());
-  cd = cd.strict_add(wide(MODULUS[0], md));
-  ce = ce.strict_add(wide(MODULUS[0], me));
+  let mut md = (t.u & sign_d).wrapping_add(t.v & sign_e);
+  let mut me = (t.q & sign_d).wrapping_add(t.r & sign_e);
+  let mut cd = wide(t.u, d[0]).wrapping_add(wide(t.v, e[0]));
+  let mut ce = wide(t.q, d[0]).wrapping_add(wide(t.r, e[0]));
+  md = md.wrapping_sub((MODULUS_INV62.wrapping_mul(low_u64(cd)).wrapping_add(md.cast_unsigned()) & M62).cast_signed());
+  me = me.wrapping_sub((MODULUS_INV62.wrapping_mul(low_u64(ce)).wrapping_add(me.cast_unsigned()) & M62).cast_signed());
+  cd = cd.wrapping_add(wide(MODULUS[0], md));
+  ce = ce.wrapping_add(wide(MODULUS[0], me));
   debug_assert!(low_u64(cd) & M62 == 0 && low_u64(ce) & M62 == 0);
   cd >>= 62;
   ce >>= 62;
   for index in 1..LIMBS62 {
     cd = cd
-      .strict_add(wide(t.u, d[index]))
-      .strict_add(wide(t.v, e[index]))
-      .strict_add(wide(MODULUS[index], md));
+      .wrapping_add(wide(t.u, d[index]))
+      .wrapping_add(wide(t.v, e[index]))
+      .wrapping_add(wide(MODULUS[index], md));
     ce = ce
-      .strict_add(wide(t.q, d[index]))
-      .strict_add(wide(t.r, e[index]))
-      .strict_add(wide(MODULUS[index], me));
+      .wrapping_add(wide(t.q, d[index]))
+      .wrapping_add(wide(t.r, e[index]))
+      .wrapping_add(wide(MODULUS[index], me));
     d[index.strict_sub(1)] = (low_u64(cd) & M62).cast_signed();
     e[index.strict_sub(1)] = (low_u64(ce) & M62).cast_signed();
     cd >>= 62;
@@ -323,24 +324,24 @@ fn add_modulus_if_negative(value: &mut Signed62) {
   let mask = value[LIMBS62 - 1] >> 63;
   let mut carry = 0i64;
   for (limb, modulus) in value.iter_mut().zip(MODULUS).take(LIMBS62 - 1) {
-    carry = carry.strict_add(*limb).strict_add(modulus & mask);
+    carry = carry.wrapping_add(*limb).wrapping_add(modulus & mask);
     *limb = carry & M62.cast_signed();
     carry >>= 62;
   }
   value[LIMBS62 - 1] = value[LIMBS62 - 1]
-    .strict_add(MODULUS[LIMBS62 - 1] & mask)
-    .strict_add(carry);
+    .wrapping_add(MODULUS[LIMBS62 - 1] & mask)
+    .wrapping_add(carry);
 }
 
 /// Negate `value` when `mask` is all ones, renormalizing limbs.
 fn negate_masked(value: &mut Signed62, mask: i64) {
   let mut carry = 0i64;
   for limb in value.iter_mut().take(LIMBS62 - 1) {
-    carry = carry.strict_add((*limb ^ mask).strict_sub(mask));
+    carry = carry.wrapping_add((*limb ^ mask).wrapping_sub(mask));
     *limb = carry & M62.cast_signed();
     carry >>= 62;
   }
-  value[LIMBS62 - 1] = (value[LIMBS62 - 1] ^ mask).strict_sub(mask).strict_add(carry);
+  value[LIMBS62 - 1] = (value[LIMBS62 - 1] ^ mask).wrapping_sub(mask).wrapping_add(carry);
 }
 
 #[cfg(any(

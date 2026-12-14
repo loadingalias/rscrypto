@@ -235,7 +235,7 @@ def test_proof_failure_stops_timing():
       failed = name == "ct-binsec"
       return full.CommandResult(name, args, "fail" if failed else "pass", int(failed),
                                 "", "", "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00", 0)
-    manifest = {"target": [{"name": "x86_64-unknown-linux-gnu", "binsec": "required"}]}
+    manifest = {"target": [{"name": "x86_64-unknown-linux-gnu", "binsec": "required", "memcheck": "required"}]}
     console = io.StringIO()
     summary = root / "step-summary.md"
     with redirect_stdout(console), patch.object(full, "__file__", str(root / "scripts/ct/full.py")), \
@@ -250,8 +250,9 @@ def test_proof_failure_stops_timing():
       assert selector.call_args_list[0].args[0] == [sys.executable, "-X", "utf8", str(root.resolve() / "scripts/lib/toolchain.py")]
     report = json.loads((root / "target/ct/x86_64-unknown-linux-gnu/release/ct-report.json").read_text())
     assert report["status"] == "fail"
-    assert report["steps"][-1]["name"] == "ct-dudect"
-    assert report["steps"][-1]["reason"] == "proof gate failed; timing was not started"
+    steps = {step["name"]: step for step in report["steps"]}
+    assert steps["ct-dudect"]["reason"] == "proof gate failed; timing was not started"
+    assert steps["ct-memcheck"]["reason"] == "proof gate failed; Memcheck was not started"
     assert "ct-binsec failed before complete evidence" in console.getvalue()
     assert summary.read_text() == (root / "target/ct/x86_64-unknown-linux-gnu/release/ct-report.md").read_text()
 

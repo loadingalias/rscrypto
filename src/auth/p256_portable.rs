@@ -1076,7 +1076,10 @@ pub(super) fn scalar_is_canonical_nonzero(bytes: &[u8; FIELD_BYTES]) -> bool {
   let Some(candidate) = Uint::from_be_slice(bytes) else {
     return false;
   };
-  candidate.zero_mask() == 0 && candidate.cmp(&SCALAR_MODULUS).is_lt()
+  // An accepted candidate is the secret scalar, so the check reads every limb and branches only on
+  // the accept or reject decision.
+  let (_, below_order) = candidate.sub_raw(SCALAR_MODULUS);
+  !candidate.zero_mask() & below_order.wrapping_neg() != 0
 }
 
 #[cfg(feature = "p256-ecdh")]

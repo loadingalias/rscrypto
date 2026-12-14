@@ -151,6 +151,8 @@ jobs:
           path: target/cross-download
       - name: Measure the prepared binaries on native hardware
         if: matrix.target
+        env:
+          RSCRYPTO_REQUIRE_MEMCHECK: ${{ !inputs.diagnostic_case && '1' || '0' }}
         run: |
           scripts/tooling/"$PLATFORM.sh" --ci-cross-run "target/cross-download/${{ matrix.target }}-tools.tar.gz"
           source "$HOME/.local/share/rscrypto-tooling/environment.sh"

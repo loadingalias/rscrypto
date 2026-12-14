@@ -17,6 +17,7 @@
 //   x4 = t[66] mut u64 scratch
 //
 // Computes out = value * R^-1 mod modulus using CIOS Montgomery reduction.
+// The final subtraction selects with a mask, as in the words variant; no branch reads the result.
 
         .macro RSCRYPTO_RSA_CIOS32_REDC_STEP_{me} offset
         ldr x10, [x3, #\offset]
@@ -169,151 +170,240 @@ Lrscrypto_rsa_redc32_outer_{me}:
         ldp x10, x11, [x5, #496]
         stp x10, x11, [x0, #240]
 
-        ldr x10, [x5, #512]
-        cbnz x10, Lrscrypto_rsa_redc32_subtract_{me}
-
-        mov x9, #31
-Lrscrypto_rsa_redc32_compare_{me}:
-        ldr x10, [x0, x9, lsl #3]
-        ldr x11, [x3, x9, lsl #3]
-        cmp x10, x11
-        b.hi Lrscrypto_rsa_redc32_subtract_{me}
-        b.lo Lrscrypto_rsa_redc32_done_{me}
-        subs x9, x9, #1
-        b.pl Lrscrypto_rsa_redc32_compare_{me}
-
-Lrscrypto_rsa_redc32_subtract_{me}:
+        // Subtract the modulus into t[0..32] with one borrow chain. Its borrow and the carry word
+        // build a mask that selects the result, so no branch reads a secret value.
         cmp xzr, xzr
-        ldr x10, [x0, #0]
-        ldr x11, [x3, #0]
-        sbcs x10, x10, x11
-        str x10, [x0, #0]
-        ldr x10, [x0, #8]
-        ldr x11, [x3, #8]
-        sbcs x10, x10, x11
-        str x10, [x0, #8]
-        ldr x10, [x0, #16]
-        ldr x11, [x3, #16]
-        sbcs x10, x10, x11
-        str x10, [x0, #16]
-        ldr x10, [x0, #24]
-        ldr x11, [x3, #24]
-        sbcs x10, x10, x11
-        str x10, [x0, #24]
-        ldr x10, [x0, #32]
-        ldr x11, [x3, #32]
-        sbcs x10, x10, x11
-        str x10, [x0, #32]
-        ldr x10, [x0, #40]
-        ldr x11, [x3, #40]
-        sbcs x10, x10, x11
-        str x10, [x0, #40]
-        ldr x10, [x0, #48]
-        ldr x11, [x3, #48]
-        sbcs x10, x10, x11
-        str x10, [x0, #48]
-        ldr x10, [x0, #56]
-        ldr x11, [x3, #56]
-        sbcs x10, x10, x11
-        str x10, [x0, #56]
-        ldr x10, [x0, #64]
-        ldr x11, [x3, #64]
-        sbcs x10, x10, x11
-        str x10, [x0, #64]
-        ldr x10, [x0, #72]
-        ldr x11, [x3, #72]
-        sbcs x10, x10, x11
-        str x10, [x0, #72]
-        ldr x10, [x0, #80]
-        ldr x11, [x3, #80]
-        sbcs x10, x10, x11
-        str x10, [x0, #80]
-        ldr x10, [x0, #88]
-        ldr x11, [x3, #88]
-        sbcs x10, x10, x11
-        str x10, [x0, #88]
-        ldr x10, [x0, #96]
-        ldr x11, [x3, #96]
-        sbcs x10, x10, x11
-        str x10, [x0, #96]
-        ldr x10, [x0, #104]
-        ldr x11, [x3, #104]
-        sbcs x10, x10, x11
-        str x10, [x0, #104]
-        ldr x10, [x0, #112]
-        ldr x11, [x3, #112]
-        sbcs x10, x10, x11
-        str x10, [x0, #112]
-        ldr x10, [x0, #120]
-        ldr x11, [x3, #120]
-        sbcs x10, x10, x11
-        str x10, [x0, #120]
-        ldr x10, [x0, #128]
-        ldr x11, [x3, #128]
-        sbcs x10, x10, x11
-        str x10, [x0, #128]
-        ldr x10, [x0, #136]
-        ldr x11, [x3, #136]
-        sbcs x10, x10, x11
-        str x10, [x0, #136]
-        ldr x10, [x0, #144]
-        ldr x11, [x3, #144]
-        sbcs x10, x10, x11
-        str x10, [x0, #144]
-        ldr x10, [x0, #152]
-        ldr x11, [x3, #152]
-        sbcs x10, x10, x11
-        str x10, [x0, #152]
-        ldr x10, [x0, #160]
-        ldr x11, [x3, #160]
-        sbcs x10, x10, x11
-        str x10, [x0, #160]
-        ldr x10, [x0, #168]
-        ldr x11, [x3, #168]
-        sbcs x10, x10, x11
-        str x10, [x0, #168]
-        ldr x10, [x0, #176]
-        ldr x11, [x3, #176]
-        sbcs x10, x10, x11
-        str x10, [x0, #176]
-        ldr x10, [x0, #184]
-        ldr x11, [x3, #184]
-        sbcs x10, x10, x11
-        str x10, [x0, #184]
-        ldr x10, [x0, #192]
-        ldr x11, [x3, #192]
-        sbcs x10, x10, x11
-        str x10, [x0, #192]
-        ldr x10, [x0, #200]
-        ldr x11, [x3, #200]
-        sbcs x10, x10, x11
-        str x10, [x0, #200]
-        ldr x10, [x0, #208]
-        ldr x11, [x3, #208]
-        sbcs x10, x10, x11
-        str x10, [x0, #208]
-        ldr x10, [x0, #216]
-        ldr x11, [x3, #216]
-        sbcs x10, x10, x11
-        str x10, [x0, #216]
-        ldr x10, [x0, #224]
-        ldr x11, [x3, #224]
-        sbcs x10, x10, x11
-        str x10, [x0, #224]
-        ldr x10, [x0, #232]
-        ldr x11, [x3, #232]
-        sbcs x10, x10, x11
-        str x10, [x0, #232]
-        ldr x10, [x0, #240]
-        ldr x11, [x3, #240]
-        sbcs x10, x10, x11
-        str x10, [x0, #240]
-        ldr x10, [x0, #248]
-        ldr x11, [x3, #248]
-        sbcs x10, x10, x11
-        str x10, [x0, #248]
-
-Lrscrypto_rsa_redc32_done_{me}:
+        ldp x10, x11, [x0, #0]
+        ldp x12, x13, [x3, #0]
+        sbcs x10, x10, x12
+        sbcs x11, x11, x13
+        stp x10, x11, [x5, #0]
+        ldp x10, x11, [x0, #16]
+        ldp x12, x13, [x3, #16]
+        sbcs x10, x10, x12
+        sbcs x11, x11, x13
+        stp x10, x11, [x5, #16]
+        ldp x10, x11, [x0, #32]
+        ldp x12, x13, [x3, #32]
+        sbcs x10, x10, x12
+        sbcs x11, x11, x13
+        stp x10, x11, [x5, #32]
+        ldp x10, x11, [x0, #48]
+        ldp x12, x13, [x3, #48]
+        sbcs x10, x10, x12
+        sbcs x11, x11, x13
+        stp x10, x11, [x5, #48]
+        ldp x10, x11, [x0, #64]
+        ldp x12, x13, [x3, #64]
+        sbcs x10, x10, x12
+        sbcs x11, x11, x13
+        stp x10, x11, [x5, #64]
+        ldp x10, x11, [x0, #80]
+        ldp x12, x13, [x3, #80]
+        sbcs x10, x10, x12
+        sbcs x11, x11, x13
+        stp x10, x11, [x5, #80]
+        ldp x10, x11, [x0, #96]
+        ldp x12, x13, [x3, #96]
+        sbcs x10, x10, x12
+        sbcs x11, x11, x13
+        stp x10, x11, [x5, #96]
+        ldp x10, x11, [x0, #112]
+        ldp x12, x13, [x3, #112]
+        sbcs x10, x10, x12
+        sbcs x11, x11, x13
+        stp x10, x11, [x5, #112]
+        ldp x10, x11, [x0, #128]
+        ldp x12, x13, [x3, #128]
+        sbcs x10, x10, x12
+        sbcs x11, x11, x13
+        stp x10, x11, [x5, #128]
+        ldp x10, x11, [x0, #144]
+        ldp x12, x13, [x3, #144]
+        sbcs x10, x10, x12
+        sbcs x11, x11, x13
+        stp x10, x11, [x5, #144]
+        ldp x10, x11, [x0, #160]
+        ldp x12, x13, [x3, #160]
+        sbcs x10, x10, x12
+        sbcs x11, x11, x13
+        stp x10, x11, [x5, #160]
+        ldp x10, x11, [x0, #176]
+        ldp x12, x13, [x3, #176]
+        sbcs x10, x10, x12
+        sbcs x11, x11, x13
+        stp x10, x11, [x5, #176]
+        ldp x10, x11, [x0, #192]
+        ldp x12, x13, [x3, #192]
+        sbcs x10, x10, x12
+        sbcs x11, x11, x13
+        stp x10, x11, [x5, #192]
+        ldp x10, x11, [x0, #208]
+        ldp x12, x13, [x3, #208]
+        sbcs x10, x10, x12
+        sbcs x11, x11, x13
+        stp x10, x11, [x5, #208]
+        ldp x10, x11, [x0, #224]
+        ldp x12, x13, [x3, #224]
+        sbcs x10, x10, x12
+        sbcs x11, x11, x13
+        stp x10, x11, [x5, #224]
+        ldp x10, x11, [x0, #240]
+        ldp x12, x13, [x3, #240]
+        sbcs x10, x10, x12
+        sbcs x11, x11, x13
+        stp x10, x11, [x5, #240]
+        cset x14, cs
+        ldr x10, [x5, #512]
+        cmp x10, #0
+        cset x15, ne
+        orr x14, x14, x15
+        neg x14, x14
+        mvn x15, x14
+        ldp x10, x11, [x0, #0]
+        ldp x12, x13, [x5, #0]
+        and x10, x10, x15
+        and x11, x11, x15
+        and x12, x12, x14
+        and x13, x13, x14
+        orr x10, x10, x12
+        orr x11, x11, x13
+        stp x10, x11, [x0, #0]
+        ldp x10, x11, [x0, #16]
+        ldp x12, x13, [x5, #16]
+        and x10, x10, x15
+        and x11, x11, x15
+        and x12, x12, x14
+        and x13, x13, x14
+        orr x10, x10, x12
+        orr x11, x11, x13
+        stp x10, x11, [x0, #16]
+        ldp x10, x11, [x0, #32]
+        ldp x12, x13, [x5, #32]
+        and x10, x10, x15
+        and x11, x11, x15
+        and x12, x12, x14
+        and x13, x13, x14
+        orr x10, x10, x12
+        orr x11, x11, x13
+        stp x10, x11, [x0, #32]
+        ldp x10, x11, [x0, #48]
+        ldp x12, x13, [x5, #48]
+        and x10, x10, x15
+        and x11, x11, x15
+        and x12, x12, x14
+        and x13, x13, x14
+        orr x10, x10, x12
+        orr x11, x11, x13
+        stp x10, x11, [x0, #48]
+        ldp x10, x11, [x0, #64]
+        ldp x12, x13, [x5, #64]
+        and x10, x10, x15
+        and x11, x11, x15
+        and x12, x12, x14
+        and x13, x13, x14
+        orr x10, x10, x12
+        orr x11, x11, x13
+        stp x10, x11, [x0, #64]
+        ldp x10, x11, [x0, #80]
+        ldp x12, x13, [x5, #80]
+        and x10, x10, x15
+        and x11, x11, x15
+        and x12, x12, x14
+        and x13, x13, x14
+        orr x10, x10, x12
+        orr x11, x11, x13
+        stp x10, x11, [x0, #80]
+        ldp x10, x11, [x0, #96]
+        ldp x12, x13, [x5, #96]
+        and x10, x10, x15
+        and x11, x11, x15
+        and x12, x12, x14
+        and x13, x13, x14
+        orr x10, x10, x12
+        orr x11, x11, x13
+        stp x10, x11, [x0, #96]
+        ldp x10, x11, [x0, #112]
+        ldp x12, x13, [x5, #112]
+        and x10, x10, x15
+        and x11, x11, x15
+        and x12, x12, x14
+        and x13, x13, x14
+        orr x10, x10, x12
+        orr x11, x11, x13
+        stp x10, x11, [x0, #112]
+        ldp x10, x11, [x0, #128]
+        ldp x12, x13, [x5, #128]
+        and x10, x10, x15
+        and x11, x11, x15
+        and x12, x12, x14
+        and x13, x13, x14
+        orr x10, x10, x12
+        orr x11, x11, x13
+        stp x10, x11, [x0, #128]
+        ldp x10, x11, [x0, #144]
+        ldp x12, x13, [x5, #144]
+        and x10, x10, x15
+        and x11, x11, x15
+        and x12, x12, x14
+        and x13, x13, x14
+        orr x10, x10, x12
+        orr x11, x11, x13
+        stp x10, x11, [x0, #144]
+        ldp x10, x11, [x0, #160]
+        ldp x12, x13, [x5, #160]
+        and x10, x10, x15
+        and x11, x11, x15
+        and x12, x12, x14
+        and x13, x13, x14
+        orr x10, x10, x12
+        orr x11, x11, x13
+        stp x10, x11, [x0, #160]
+        ldp x10, x11, [x0, #176]
+        ldp x12, x13, [x5, #176]
+        and x10, x10, x15
+        and x11, x11, x15
+        and x12, x12, x14
+        and x13, x13, x14
+        orr x10, x10, x12
+        orr x11, x11, x13
+        stp x10, x11, [x0, #176]
+        ldp x10, x11, [x0, #192]
+        ldp x12, x13, [x5, #192]
+        and x10, x10, x15
+        and x11, x11, x15
+        and x12, x12, x14
+        and x13, x13, x14
+        orr x10, x10, x12
+        orr x11, x11, x13
+        stp x10, x11, [x0, #192]
+        ldp x10, x11, [x0, #208]
+        ldp x12, x13, [x5, #208]
+        and x10, x10, x15
+        and x11, x11, x15
+        and x12, x12, x14
+        and x13, x13, x14
+        orr x10, x10, x12
+        orr x11, x11, x13
+        stp x10, x11, [x0, #208]
+        ldp x10, x11, [x0, #224]
+        ldp x12, x13, [x5, #224]
+        and x10, x10, x15
+        and x11, x11, x15
+        and x12, x12, x14
+        and x13, x13, x14
+        orr x10, x10, x12
+        orr x11, x11, x13
+        stp x10, x11, [x0, #224]
+        ldp x10, x11, [x0, #240]
+        ldp x12, x13, [x5, #240]
+        and x10, x10, x15
+        and x11, x11, x15
+        and x12, x12, x14
+        and x13, x13, x14
+        orr x10, x10, x12
+        orr x11, x11, x13
+        stp x10, x11, [x0, #240]
         ret
 
         .purgem RSCRYPTO_RSA_CIOS32_REDC_STEP_{me}

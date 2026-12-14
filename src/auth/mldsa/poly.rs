@@ -258,7 +258,8 @@ impl Poly {
         let zeta = Q.strict_sub(ROOTS[root]);
         let (left, right) = block.split_at_mut(width);
         for (a, b) in left.iter_mut().zip(right) {
-          let difference = a.strict_add(Q).strict_sub(*b);
+          // Canonical coefficients keep the difference below 2q; wrapping keeps a secret check out.
+          let difference = a.wrapping_add(Q).wrapping_sub(*b);
           *a = add(*a, *b);
           *b = scalar_multiply::<NATIVE>(zeta, difference);
         }
@@ -271,8 +272,8 @@ impl Poly {
     // factor is an ordinary residue, so both outputs leave Montgomery form.
     let (left, right) = self.0.split_at_mut(N / 2);
     for (a, b) in left.iter_mut().zip(right) {
-      let difference = a.strict_add(Q).strict_sub(*b);
-      *a = scalar_multiply::<NATIVE>(a.strict_add(*b), INV_N);
+      let difference = a.wrapping_add(Q).wrapping_sub(*b);
+      *a = scalar_multiply::<NATIVE>(a.wrapping_add(*b), INV_N);
       *b = scalar_multiply::<NATIVE>(difference, LAST_FACTOR);
     }
   }
@@ -608,7 +609,7 @@ fn exceeds_bound_scalar(a: &[u32; N], bound: u32) -> u32 {
   let mut invalid = 0;
   for &x in a {
     let negative = u32::from(x > Q / 2);
-    let magnitude = select(x, Q.strict_sub(x), negative);
+    let magnitude = select(x, Q.wrapping_sub(x), negative);
     invalid |= u32::from(magnitude >= bound);
   }
   invalid
@@ -755,16 +756,17 @@ pub(super) fn reduce(x: u32) -> u32 {
 ))]
 #[inline]
 pub(super) fn add(a: u32, b: u32) -> u32 {
-  reduce(a.strict_add(b))
+  reduce(a.wrapping_add(b))
 }
 
 #[inline]
 pub(super) fn sub(a: u32, b: u32) -> u32 {
-  reduce(a.strict_add(Q).strict_sub(b))
+  reduce(a.wrapping_add(Q).wrapping_sub(b))
 }
 
 /// Accept operands below 2q and return a canonical residue below q.
-/// With t < 4q^2 and m < 2^32, t + mq < 2^56 cannot overflow.
+/// With t < 4q^2 and m < 2^32, t + mq < 2^56 cannot overflow, so the arithmetic
+/// wraps: a checked operation would branch on the secret operands.
 /// Its quotient is below q + 4q^2/2^32 < 2q, so one subtraction suffices.
 #[inline]
 #[expect(
@@ -772,9 +774,9 @@ pub(super) fn sub(a: u32, b: u32) -> u32 {
   reason = "low word is arithmetic modulo 2^32; the shifted quotient is below 2q"
 )]
 pub(super) fn montgomery(a: u32, b: u32) -> u32 {
-  let t = (a as u64).strict_mul(b as u64);
+  let t = (a as u64).wrapping_mul(b as u64);
   let m = (t as u32).wrapping_mul(NEG_Q_INVERSE);
-  reduce((t.strict_add((m as u64).strict_mul(Q as u64)) >> 32) as u32)
+  reduce((t.wrapping_add((m as u64).wrapping_mul(Q as u64)) >> 32) as u32)
 }
 
 /// Select arithmetic at monomorphization, keeping one scalar transform schedule.
@@ -843,7 +845,7 @@ const ROOTS: [u32; N] = {
 
 /// Algorithm 35. The low component is returned as a canonical residue.
 pub(super) fn power2_round(x: u32) -> (u32, u32) {
-  let high = x.strict_add(4095) >> 13;
+  let high = x.wrapping_add(4095) >> 13;
   (high, sub(x, high << 13))
 }
 
@@ -859,7 +861,8 @@ pub(super) fn power2_round(x: u32) -> (u32, u32) {
 ))]
 pub(super) fn decompose(x: u32, gamma2: u32) -> (u32, u32) {
   let high = high_bits(x, gamma2);
-  (high, sub(x, high.strict_mul(gamma2.strict_mul(2))))
+  // high * 2 * gamma2 is at most q; wrapping keeps a check on the secret out of the code.
+  (high, sub(x, high.wrapping_mul(gamma2.wrapping_mul(2))))
 }
 
 /// High component of Algorithm 36 for canonical coefficients.
@@ -875,7 +878,8 @@ pub(super) fn decompose(x: u32, gamma2: u32) -> (u32, u32) {
 ))]
 #[inline]
 pub(super) fn high_bits(x: u32, gamma2: u32) -> u32 {
-  let rounded = x.strict_add(gamma2).strict_sub(1);
+  // A canonical x keeps the sum below 2^24; wrapping keeps a check on the secret out of the code.
+  let rounded = x.wrapping_add(gamma2).wrapping_sub(1);
   let (quotient, modulus) = if gamma2 == 95_232 {
     (rounded / 190_464, 44)
   } else {

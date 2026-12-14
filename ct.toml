@@ -3588,6 +3588,7 @@ compiler_api_sha256 = "46aeb525f8a3d70ad31a4d0bdceafe7cf255171c78fb767240d2195d5
 claim = "ct-intended"
 physical_timing = "required"
 binsec = "required"
+memcheck = "required"
 
 [[target]]
 name = "aarch64-unknown-linux-gnu"
@@ -3599,6 +3600,7 @@ compiler_api_sha256 = "46aeb525f8a3d70ad31a4d0bdceafe7cf255171c78fb767240d2195d5
 claim = "ct-intended"
 physical_timing = "required"
 binsec = "required"
+memcheck = "required"
 
 [[target]]
 name = "x86_64-unknown-linux-musl"
@@ -3607,9 +3609,11 @@ backend = "llvm"
 linker = "platform-default-unpinned"
 claim = "ct-intended"
 physical_timing = "unsupported"
-physical_timing_reason = "No CT workflow scans or measures this target. At a90e8371 the pre-link assembly of every rscrypto function equaled x86-64 GNU's, except Blake3::update_file, which reads files through libc. The GNU evidence covers that code, not the MUSL libc."
+physical_timing_reason = "No CT workflow scans or measures this target. After the last target_env change (8e6bdfec), the pre-link assembly of every rscrypto function equaled x86-64 GNU's, except Blake3::update_file, which reads files through libc. The GNU evidence covers that code, not the MUSL libc."
 binsec = "unsupported"
 binsec_reason = "MUSL BINSEC evidence is deferred; current published BINSEC evidence runs on native GNU Linux targets."
+memcheck = "unsupported"
+memcheck_reason = "No CT workflow runs this target. Its code equals x86-64 GNU's, except a libc file read, so Memcheck runs the GNU build."
 
 [[target]]
 name = "aarch64-unknown-linux-musl"
@@ -3623,6 +3627,7 @@ physical_timing = "unsupported"
 physical_timing_reason = "The AArch64 Linux CT job scans the artifacts of this target without timing. Its code differs from GNU's in 253 functions, because five GNU-only gates select other AES-GCM and clearing paths, so the GNU timing evidence does not cover them."
 binsec = "unsupported"
 binsec_reason = "MUSL BINSEC evidence is deferred; current published BINSEC evidence runs on native GNU Linux targets."
+memcheck = "required"
 
 [[target]]
 name = "x86_64-pc-windows-msvc"
@@ -3635,6 +3640,8 @@ compiler_api_sha256 = "46aeb525f8a3d70ad31a4d0bdceafe7cf255171c78fb767240d2195d5
 physical_timing = "required"
 binsec = "unsupported"
 binsec_reason = "BINSEC PE/Windows evidence is not part of the current release evidence gate."
+memcheck = "unsupported"
+memcheck_reason = "Valgrind does not run Windows executables."
 
 [[target]]
 name = "aarch64-pc-windows-msvc"
@@ -3646,6 +3653,8 @@ physical_timing = "unsupported"
 physical_timing_reason = "No CT workflow scans or measures AArch64 Windows builds, so this target has no CT evidence. The x86-64 Windows lane does not qualify them."
 binsec = "unsupported"
 binsec_reason = "BINSEC PE/Windows evidence is not part of the current release evidence gate."
+memcheck = "unsupported"
+memcheck_reason = "Valgrind does not run Windows executables."
 
 [[target]]
 name = "aarch64-apple-darwin"
@@ -3658,6 +3667,8 @@ claim = "ct-intended"
 physical_timing = "required"
 binsec = "unsupported"
 binsec_reason = "BINSEC does not provide native Mach-O loading; macOS evidence is artifact/heuristic plus DudeCT."
+memcheck = "unsupported"
+memcheck_reason = "Valgrind 3.28.1 runs macOS only on x86-64, up to macOS 13."
 
 [[target]]
 name = "s390x-unknown-linux-gnu"
@@ -3670,6 +3681,7 @@ claim = "ct-intended"
 physical_timing = "required"
 binsec = "unsupported"
 binsec_reason = "BINSEC/Rel does not list s390x as a supported ISA; s390x evidence is artifact/heuristic plus DudeCT on native Linux."
+memcheck = "required"
 
 [[target]]
 name = "powerpc64le-unknown-linux-gnu"
@@ -3682,6 +3694,7 @@ claim = "ct-intended"
 physical_timing = "required"
 binsec = "unsupported"
 binsec_reason = "BINSEC/Rel 0.11.1 loads powerpc64le ELF objects as little-endian PPC64, but its shipped PPC64 decoder registers only big-endian PPC64; POWER10 evidence is artifact/heuristic plus DudeCT until BINSEC supports little-endian PPC64 decoding."
+memcheck = "required"
 
 [[target]]
 name = "riscv64gc-unknown-linux-gnu"
@@ -3694,6 +3707,7 @@ claim = "ct-intended"
 physical_timing = "required"
 binsec = "unsupported"
 binsec_reason = "BINSEC/Rel 0.11.1 can load RISC-V ELF binaries, but the release-sized RISC-V HMAC/HKDF/KMAC/PBKDF2/RSA leaf proofs do not complete within the current proof budget. RISC-V evidence is artifact/heuristic plus native DudeCT until the proof kernels are reduced or BINSEC RISC-V solver support improves."
+memcheck = "required"
 
 [[target]]
 name = "thumbv6m-none-eabi"
@@ -3705,6 +3719,8 @@ physical_timing = "unsupported"
 physical_timing_reason = "No CT evidence runs for this target. The CT harness needs std, full, parallel, and os-entropy, so the artifact scan cannot build it, and no native DudeCT environment exists."
 binsec = "unsupported"
 binsec_reason = "Bare-metal targets do not run the native Linux BINSEC executable harness."
+memcheck = "unsupported"
+memcheck_reason = "Valgrind runs Linux user-space processes; a bare-metal build has none."
 
 [[target]]
 name = "riscv32imac-unknown-none-elf"
@@ -3716,6 +3732,8 @@ physical_timing = "unsupported"
 physical_timing_reason = "No CT evidence runs for this target. The CT harness needs std, full, parallel, and os-entropy, so the artifact scan cannot build it, and no native DudeCT environment exists."
 binsec = "unsupported"
 binsec_reason = "Bare-metal targets do not run the native Linux BINSEC executable harness."
+memcheck = "unsupported"
+memcheck_reason = "Valgrind runs Linux user-space processes; a bare-metal build has none."
 
 [[target]]
 name = "aarch64-unknown-none"
@@ -3727,6 +3745,8 @@ physical_timing = "unsupported"
 physical_timing_reason = "No CT evidence runs for this target. The CT harness needs std, full, parallel, and os-entropy, so the artifact scan cannot build it, and no native DudeCT environment exists."
 binsec = "unsupported"
 binsec_reason = "Bare-metal targets do not run the native Linux BINSEC executable harness."
+memcheck = "unsupported"
+memcheck_reason = "Valgrind runs Linux user-space processes; a bare-metal build has none."
 
 [[target]]
 name = "x86_64-unknown-none"
@@ -3738,6 +3758,8 @@ physical_timing = "unsupported"
 physical_timing_reason = "No CT evidence runs for this target. The CT harness needs std, full, parallel, and os-entropy, so the artifact scan cannot build it, and no native DudeCT environment exists."
 binsec = "unsupported"
 binsec_reason = "Bare-metal targets do not run the native Linux BINSEC executable harness."
+memcheck = "unsupported"
+memcheck_reason = "Valgrind runs Linux user-space processes; a bare-metal build has none."
 
 [[target]]
 name = "wasm32-unknown-unknown"
@@ -3749,6 +3771,8 @@ physical_timing = "unsupported"
 physical_timing_reason = "No CT evidence runs for this target. The asm scanner reads native instruction sets only, and DudeCT timing needs a separate WASM runtime policy."
 binsec = "unsupported"
 binsec_reason = "WASM targets do not run the native Linux BINSEC executable harness."
+memcheck = "unsupported"
+memcheck_reason = "Valgrind does not run WebAssembly."
 
 [[target]]
 name = "wasm32-wasip1"
@@ -3760,6 +3784,8 @@ physical_timing = "unsupported"
 physical_timing_reason = "No CT evidence runs for this target. The asm scanner reads native instruction sets only, and DudeCT timing needs a separate WASM runtime policy."
 binsec = "unsupported"
 binsec_reason = "WASM targets do not run the native Linux BINSEC executable harness."
+memcheck = "unsupported"
+memcheck_reason = "Valgrind does not run WebAssembly."
 
 [[operation]]
 id = "secrets.fixed_owner_equality"
@@ -13000,3 +13026,797 @@ classification = "public"
 rationale = "The decoded processor model at RSP+0x11c indexes a constant hybrid-model bit mask after subtracting 0x97. BT selects the capability policy."
 reviewer = "rscrypto linked assembly review, run 46088642577"
 reviewed_at = "2026-11-28"
+
+# Valgrind Memcheck runs each root below with its secret inputs marked undefined. A report of a
+# branch, address, or system-call argument on a secret fails the lane, except at a declared site.
+# Each canary plants one report of its kind; a lane that misses a canary detects nothing.
+[[memcheck_canary]]
+root = "memcheck_canary_branch"
+kind = "UninitCondition"
+
+[[memcheck_canary]]
+root = "memcheck_canary_address"
+kind = "UninitValue"
+
+[[memcheck_canary]]
+root = "memcheck_canary_syscall"
+kind = "SyscallParam"
+
+[memcheck]
+# Why a root may release each output that a case declassifies.
+public = { equal = "CtDecision::declassify releases the equality result by contract.", verified = "Verification returns its accept or reject decision to the caller.", status = "The root reports success for the valid public shapes that the case supplies.", length = "Decryption returns the plaintext length to the caller." }
+
+
+[memcheck.declassified.aead_open]
+reason = "After a branch-free tag comparison, open branches once on the accept or reject decision."
+sites = [
+  { symbol = "<rscrypto::aead::aes_gcm::Aes128Gcm as rscrypto::traits::aead::Aead>::decrypt_in_place", kind = "UninitCondition", max_count = 1 },
+  { symbol = "<rscrypto::aead::aes_gcm::Aes256Gcm as rscrypto::traits::aead::Aead>::decrypt_in_place", kind = "UninitCondition", max_count = 1 },
+  { symbol = "<rscrypto::aead::aes_gcm_siv::Aes128GcmSiv as rscrypto::traits::aead::Aead>::decrypt_in_place", kind = "UninitCondition", max_count = 1 },
+  { symbol = "<rscrypto::aead::aes_gcm_siv::Aes256GcmSiv as rscrypto::traits::aead::Aead>::decrypt_in_place", kind = "UninitCondition", max_count = 1 },
+  { symbol = "<rscrypto::aead::aes_siv_cmac256::AesSivCmac256>::open_in_place", kind = "UninitCondition", max_count = 1 },
+  { symbol = "<rscrypto::aead::ascon128::AsconAead128 as rscrypto::traits::aead::Aead>::decrypt_in_place", kind = "UninitCondition", max_count = 1 },
+  { symbol = "<rscrypto::aead::chacha20poly1305::ChaCha20Poly1305 as rscrypto::traits::aead::Aead>::decrypt_in_place", kind = "UninitCondition", max_count = 1 },
+  { symbol = "<rscrypto::aead::xchacha20poly1305::XChaCha20Poly1305 as rscrypto::traits::aead::Aead>::decrypt_in_place", kind = "UninitCondition", max_count = 1 },
+  { symbol = "<rscrypto::aead::xchacha20poly1305::XChaCha20Poly1305>::decrypt_in_place", kind = "UninitCondition", max_count = 1 },
+  { symbol = "ct_entry_aegis256_open", kind = "UninitCondition", max_count = 1 },
+]
+
+[memcheck.declassified.pbkdf2_verify]
+reason = "After a branch-free comparison, verification branches once on its accept or reject decision."
+sites = [
+  { symbol = "ct_entry_pbkdf2_sha256_verify", kind = "UninitCondition", max_count = 1 },
+  { symbol = "ct_entry_pbkdf2_sha512_verify", kind = "UninitCondition", max_count = 1 },
+]
+
+[memcheck.declassified.x25519_all_zero]
+reason = "X25519 rejects an all-zero shared secret (RFC 7748, section 6.1). With a clamped scalar, only a public point of small order gives it."
+sites = [
+  { symbol = "<rscrypto::auth::hpke::HpkeReceiver<rscrypto::auth::hpke::x25519_aes128gcm::HpkeX25519HkdfSha256Aes128Gcm>>::set_up", kind = "UninitCondition", max_count = 1 },
+  { symbol = "<rscrypto::auth::xwing::XWingPreparedDecapsulationKey>::decapsulate_into", kind = "UninitCondition", max_count = 1 },
+  { symbol = "ct_entry_hpke_x25519_seal", kind = "UninitCondition", max_count = 1 },
+  { symbol = "ct_entry_hpke_xwing_seal", kind = "UninitCondition", max_count = 1 },
+  { symbol = "ct_entry_x25519", kind = "UninitCondition", max_count = 1 },
+  { symbol = "ct_entry_xwing_encapsulate", kind = "UninitCondition", max_count = 1 },
+]
+
+[memcheck.declassified.ecdh_sampling]
+reason = "Scalar sampling branches on whether each candidate is canonical and nonzero. It discards a rejected candidate, so the branch tells nothing about the scalar that it keeps."
+sites = [
+  { symbol = "ct_entry_p256_ecdh_agree", kind = "UninitCondition", max_count = 2 },
+  { symbol = "ct_entry_p256_ecdh_public_key", kind = "UninitCondition", max_count = 2 },
+  { symbol = "ct_entry_p384_ecdh_agree", kind = "UninitCondition", max_count = 2 },
+  { symbol = "ct_entry_p384_ecdh_public_key", kind = "UninitCondition", max_count = 2 },
+]
+
+[memcheck.declassified.mlkem_sample_ntt]
+reason = "SampleNTT rejects candidates from rho, which the encapsulation key publishes. Key generation derives rho from the secret seed, so Memcheck sees it as secret."
+sites = [
+  { symbol = "rscrypto::auth::mlkem::operations::aarch64::rscrypto_mlkem_rej_uniform_block_aarch64_linux", kind = "UninitValue", max_count = 12 },
+  { symbol = "rscrypto::auth::mlkem::operations::aarch64::rscrypto_mlkem_rej_uniform_block_bounded_aarch64_linux", kind = "UninitCondition", max_count = 78 },
+  { symbol = "rscrypto::auth::mlkem::operations::aarch64::rscrypto_mlkem_rej_uniform_block_bounded_aarch64_linux", kind = "UninitValue", max_count = 38 },
+  { symbol = "rscrypto::auth::mlkem::operations::aarch64::rscrypto_mlkem_rej_uniform_triple_block_aarch64_linux", kind = "UninitValue", max_count = 36 },
+  { symbol = "rscrypto::auth::mlkem::operations::aarch64::rscrypto_mlkem_rej_uniform_triple_block_bounded_aarch64_linux", kind = "UninitCondition", max_count = 213 },
+  { symbol = "rscrypto::auth::mlkem::operations::aarch64::rscrypto_mlkem_rej_uniform_triple_block_bounded_aarch64_linux", kind = "UninitValue", max_count = 104 },
+  { symbol = "rscrypto::auth::mlkem::operations::sample_ntt_block_avx2", kind = "UninitCondition", max_count = 27 },
+  { symbol = "rscrypto::auth::mlkem::operations::sample_ntt_into", kind = "UninitCondition", max_count = 4 },
+  { symbol = "rscrypto::auth::mlkem::operations::sample_ntt_pair_into", kind = "UninitCondition", max_count = 10 },
+  { symbol = "rscrypto::auth::mlkem::operations::sample_ntt_quad_into", kind = "UninitCondition", max_count = 27 },
+  { symbol = "rscrypto::auth::mlkem::operations::sample_ntt_triple_into", kind = "UninitCondition", max_count = 10 },
+]
+
+[memcheck.declassified.mlkem_check_key_pair]
+reason = "The key-pair check branches once on its accept or reject decision, which it returns."
+sites = [
+  { symbol = "ct_entry_mlkem1024_check_key_pair", kind = "UninitCondition", max_count = 1 },
+  { symbol = "ct_entry_mlkem512_check_key_pair", kind = "UninitCondition", max_count = 1 },
+  { symbol = "ct_entry_mlkem768_check_key_pair", kind = "UninitCondition", max_count = 1 },
+]
+
+[memcheck.declassified.ed25519_affine]
+reason = "Signing converts R to affine coordinates. Z of an extended point is never zero, the coordinates are always canonical, and the signature publishes R."
+sites = [
+  { symbol = "<rscrypto::auth::curve25519_edwards::point::ExtendedPoint>::to_affine", kind = "UninitCondition", max_count = 1 },
+  { symbol = "rscrypto::auth::ed25519::x86_64_asm::extended_point_from_affine", kind = "UninitCondition", max_count = 2 },
+]
+
+[memcheck.declassified.ecdsa_key_check]
+reason = "Key import branches once on the branch-free range check of the secret scalar. Import returns that decision."
+sites = [
+  { symbol = "<rscrypto::auth::ecdsa::EcdsaP256SecretKey>::from_bytes", kind = "UninitCondition", max_count = 1 },
+  { symbol = "<rscrypto::auth::ecdsa::EcdsaP384SecretKey>::from_bytes", kind = "UninitCondition", max_count = 1 },
+]
+
+[memcheck.declassified.ecdsa_retry]
+reason = "Signing branches once on r = 0 or s = 0. That case has negligible probability, and signing returns it as an error. On AArch64, the inputs of the P-384 decision also carry a word of the fixed-base comb's frame that the code has not yet written, so Memcheck can give it a stack origin; known-answer tests fix r there."
+sites = [
+  { symbol = "rscrypto::auth::ecdsa::sign_digest_with_r_product::<4>", kind = "UninitCondition", max_count = 1 },
+  { symbol = "rscrypto::auth::ecdsa::sign_digest_with_r_product::<6>", kind = "UninitCondition", max_count = 1 },
+  { symbol = "rscrypto::auth::ecdsa::sign_digest_with_r_product::<6>", kind = "UninitCondition", origin = "uninitialized", max_count = 1 },
+]
+
+[memcheck.declassified.slhdsa_key_check]
+reason = "Key import recomputes PK.root from SK.seed and rejects a mismatch. PK.root is public, so the decision is public."
+sites = [
+  { symbol = "<rscrypto::auth::slhdsa::HashSlhDsaSha2_128sWithSha256SecretKey>::try_from_slice", kind = "UninitCondition", max_count = 1 },
+  { symbol = "<rscrypto::auth::slhdsa::SlhDsaSha2_128sSecretKey>::pkcs8_into", kind = "UninitCondition", max_count = 1 },
+  { symbol = "ct_entry_slhdsa_sha2_128s_sign", kind = "UninitCondition", max_count = 1 },
+  { symbol = "ct_entry_slhdsa_sha2_128s_sign_hedged", kind = "UninitCondition", max_count = 1 },
+]
+
+[memcheck.declassified.slhdsa_digest]
+reason = "The FORS indices, the hypertree address, and the WOTS digits come from H_msg(R, PK.seed, PK.root, M). The signature publishes R."
+sites = [
+  { symbol = "rscrypto::auth::slhdsa::scheme::chain::<rscrypto::auth::slhdsa::hash::Sha2Category1<16>, 16>", kind = "UninitCondition", max_count = 3 },
+  { symbol = "rscrypto::auth::slhdsa::scheme::sign::<rscrypto::auth::slhdsa::hash::Sha2Category1<16>, 16>", kind = "UninitCondition", max_count = 2 },
+  { symbol = "rscrypto::auth::slhdsa::scheme::tree_hash::<rscrypto::auth::slhdsa::hash::Sha2Category1<16>, 16, rscrypto::auth::slhdsa::scheme::xmss_tree<rscrypto::auth::slhdsa::hash::Sha2Category1<16>, 16>::{closure#0}>", kind = "UninitCondition", max_count = 1 },
+  { symbol = "rscrypto::auth::slhdsa::scheme::wots_digits::<16>", kind = "UninitCondition", max_count = 2 },
+]
+
+[memcheck.declassified.slhdsa_tree_index]
+reason = "tree_hash branches on a bit of the node index. On AArch64, LLVM computes the condition with ccmp, which reads a stack slot of keygen that the code has not yet written; the earlier compare decides the flags. The index is public in key generation, and signing derives it from the published R."
+sites = [
+  { symbol = "rscrypto::auth::slhdsa::scheme::tree_hash::<rscrypto::auth::slhdsa::hash::Sha2Category1<16>, 16, rscrypto::auth::slhdsa::scheme::xmss_tree<rscrypto::auth::slhdsa::hash::Sha2Category1<16>, 16>::{closure#0}>", kind = "UninitCondition", origin = "uninitialized", max_count = 1 },
+]
+
+[memcheck.declassified.rsa_private]
+reason = "Range checks compare reduced values and the blinding pair with their modulus without a branch, then branch on a result that is always in range. The CRT recombination branches on a carry that its sizes exclude. The blinding and fault checks branch once on their branch-free comparison."
+sites = [
+  { symbol = "<rscrypto::auth::rsa::RsaPrivateKeyComponents>::private_operation_crt_from_blinded_scratch", kind = "UninitCondition", max_count = 1 },
+  { symbol = "<rscrypto::auth::rsa::RsaPrivateKeyComponents>::private_operation_from_scratch_encoded", kind = "UninitCondition", max_count = 2 },
+  { symbol = "<rscrypto::auth::rsa::RsaPublicKey>::prepared_public_operation_with_scratch", kind = "UninitCondition", max_count = 1 },
+  { symbol = "rscrypto::auth::rsa::arithmetic::mod_mul_representatives_with_scratch", kind = "UninitCondition", max_count = 2 },
+  { symbol = "rscrypto::auth::rsa::arithmetic::private_product_add_unsigned_be_to_fixed", kind = "UninitCondition", max_count = 1 },
+  { symbol = "rscrypto::auth::rsa::exponentiation::private_exponentiate_representative_with_scratch", kind = "UninitCondition", max_count = 1 },
+]
+
+[memcheck.declassified.rsa_oaep]
+reason = "OAEP decoding branches once on its single padding decision. On success, the plaintext length that decryption returns sets the copy."
+sites = [
+  { symbol = "__GI_memcpy", kind = "UninitCondition", max_count = 8 },
+  { symbol = "__GI_memcpy", kind = "UninitValue", max_count = 1 },
+  { symbol = "is_overlap", kind = "UninitCondition", max_count = 2 },
+  { symbol = "memmove", kind = "UninitCondition", max_count = 7 },
+  { symbol = "memmove", kind = "UninitValue", max_count = 1 },
+  { symbol = "rscrypto::auth::rsa::oaep::decode_oaep_with_masks::<rscrypto::hashes::crypto::sha256::Sha256>", kind = "UninitCondition", max_count = 4 },
+]
+
+[[memcheck_root]]
+root = "ct_entry_owner_eq_16"
+secret = ["left", "right"]
+public = ["equal"]
+
+[[memcheck_root]]
+root = "ct_entry_owner_eq_28"
+secret = ["left", "right"]
+public = ["equal"]
+
+[[memcheck_root]]
+root = "ct_entry_owner_eq_32"
+secret = ["left", "right"]
+public = ["equal"]
+
+[[memcheck_root]]
+root = "ct_entry_owner_eq_48"
+secret = ["left", "right"]
+public = ["equal"]
+
+[[memcheck_root]]
+root = "ct_entry_owner_eq_64"
+secret = ["left", "right"]
+public = ["equal"]
+
+[[memcheck_root]]
+root = "ct_entry_owner_eq_1632"
+secret = ["left", "right"]
+public = ["equal"]
+
+[[memcheck_root]]
+root = "ct_entry_owner_eq_2400"
+secret = ["left", "right"]
+public = ["equal"]
+
+[[memcheck_root]]
+root = "ct_entry_owner_eq_3168"
+secret = ["left", "right"]
+public = ["equal"]
+
+[[memcheck_root]]
+root = "ct_entry_hmac_sha256_verify"
+secret = ["key", "expected_tag"]
+public = ["verified"]
+
+[[memcheck_root]]
+root = "ct_entry_hmac_sha256_verify_truncated_64"
+secret = ["key", "expected_tag"]
+public = ["verified"]
+
+[[memcheck_root]]
+root = "ct_entry_hmac_sha384_verify"
+secret = ["key", "expected_tag"]
+public = ["verified"]
+
+[[memcheck_root]]
+root = "ct_entry_hmac_sha512_verify"
+secret = ["key", "expected_tag"]
+public = ["verified"]
+
+[[memcheck_root]]
+root = "ct_entry_kmac256_verify"
+secret = ["key", "expected_tag"]
+public = ["verified"]
+
+[[memcheck_root]]
+root = "ct_entry_blake3_verify_keyed"
+secret = ["key", "expected_tag"]
+public = ["verified"]
+
+[[memcheck_root]]
+root = "ct_entry_blake2b256_keyed_digest"
+secret = ["key"]
+public = ["status"]
+
+[[memcheck_root]]
+root = "ct_entry_blake2b512_keyed_digest"
+secret = ["key"]
+public = ["status"]
+
+[[memcheck_root]]
+root = "ct_entry_blake2s128_keyed_digest"
+secret = ["key"]
+public = ["status"]
+
+[[memcheck_root]]
+root = "ct_entry_blake2s256_keyed_digest"
+secret = ["key"]
+public = ["status"]
+
+[[memcheck_root]]
+root = "ct_entry_blake3_keyed_digest"
+secret = ["key"]
+public = ["status"]
+
+[[memcheck_root]]
+root = "ct_entry_poly1305_authenticate"
+secret = ["key"]
+public = ["status"]
+
+[[memcheck_root]]
+root = "ct_entry_siphash_hash"
+secret = ["key"]
+public = ["status"]
+
+[[memcheck_root]]
+root = "ct_entry_chacha20_rng_fill"
+secret = ["seed"]
+public = ["status"]
+
+[[memcheck_root]]
+root = "ct_entry_aes128gcm_open"
+secret = ["key", "expected_tag"]
+public = ["verified"]
+declassified = ["aead_open"]
+
+[[memcheck_root]]
+root = "ct_entry_aes256gcm_open"
+secret = ["key", "expected_tag"]
+public = ["verified"]
+declassified = ["aead_open"]
+
+[[memcheck_root]]
+root = "ct_entry_aes128gcmsiv_open"
+secret = ["key", "expected_tag"]
+public = ["verified"]
+declassified = ["aead_open"]
+
+[[memcheck_root]]
+root = "ct_entry_aes256gcmsiv_open"
+secret = ["key", "expected_tag"]
+public = ["verified"]
+declassified = ["aead_open"]
+
+[[memcheck_root]]
+root = "ct_entry_aes_siv_cmac256_open"
+secret = ["key", "expected_tag"]
+public = ["verified"]
+declassified = ["aead_open"]
+
+[[memcheck_root]]
+root = "ct_entry_aes_siv_cmac256_open_portable"
+secret = ["key", "expected_tag"]
+public = []
+declassified = ["aead_open"]
+
+[[memcheck_root]]
+root = "ct_entry_chacha20poly1305_open"
+secret = ["key", "expected_tag"]
+public = ["verified"]
+declassified = ["aead_open"]
+
+[[memcheck_root]]
+root = "ct_entry_xchacha20poly1305_open"
+secret = ["key", "expected_tag"]
+public = ["verified"]
+declassified = ["aead_open"]
+
+[[memcheck_root]]
+root = "ct_entry_aegis256_open"
+secret = ["key", "expected_tag"]
+public = ["verified"]
+declassified = ["aead_open"]
+
+[[memcheck_root]]
+root = "ct_entry_ascon_aead128_open"
+secret = ["key", "expected_tag"]
+public = ["verified"]
+declassified = ["aead_open"]
+
+[[memcheck_root]]
+root = "ct_entry_quic_lb_encrypt"
+secret = ["key", "block"]
+public = ["status"]
+
+[[memcheck_root]]
+root = "ct_entry_quic_lb_decrypt"
+secret = ["key"]
+public = ["status"]
+
+[[memcheck_root]]
+root = "ct_entry_hkdf_sha256_derive"
+secret = ["input_key_material"]
+public = ["status"]
+
+[[memcheck_root]]
+root = "ct_entry_hkdf_sha384_derive"
+secret = ["input_key_material"]
+public = ["status"]
+
+[[memcheck_root]]
+root = "ct_entry_pbkdf2_sha256_derive"
+secret = ["password"]
+public = ["status"]
+
+[[memcheck_root]]
+root = "ct_entry_pbkdf2_sha512_derive"
+secret = ["password"]
+public = ["status"]
+
+[[memcheck_root]]
+root = "ct_entry_argon2i_hash"
+secret = ["password"]
+public = ["status"]
+
+[[memcheck_root]]
+root = "ct_entry_pbkdf2_sha256_verify"
+secret = ["password", "expected_key"]
+public = ["verified"]
+declassified = ["pbkdf2_verify"]
+
+[[memcheck_root]]
+root = "ct_entry_pbkdf2_sha256_verify_full"
+secret = ["password", "expected_key"]
+public = ["verified"]
+declassified = ["pbkdf2_verify"]
+
+[[memcheck_root]]
+root = "ct_entry_pbkdf2_sha512_verify"
+secret = ["password", "expected_key"]
+public = ["verified"]
+declassified = ["pbkdf2_verify"]
+
+[[memcheck_root]]
+root = "ct_entry_argon2i_verify"
+secret = ["password", "expected_key"]
+public = ["verified"]
+
+[[memcheck_root]]
+root = "ct_entry_x25519"
+secret = ["scalar"]
+public = ["status"]
+declassified = ["x25519_all_zero"]
+
+[[memcheck_root]]
+root = "ct_entry_x25519_public_key"
+secret = ["scalar"]
+public = ["status"]
+
+[[memcheck_root]]
+root = "ct_entry_p256_ecdh_public_key"
+secret = ["scalar"]
+public = ["status"]
+declassified = ["ecdh_sampling"]
+
+[[memcheck_root]]
+root = "ct_entry_p256_ecdh_agree"
+secret = ["scalar"]
+public = ["status"]
+declassified = ["ecdh_sampling"]
+
+[[memcheck_root]]
+root = "ct_entry_p384_ecdh_public_key"
+secret = ["scalar"]
+public = ["status"]
+declassified = ["ecdh_sampling"]
+
+[[memcheck_root]]
+root = "ct_entry_p384_ecdh_agree"
+secret = ["scalar"]
+public = ["status"]
+declassified = ["ecdh_sampling"]
+
+[[memcheck_root]]
+root = "ct_entry_mlkem512_keygen"
+secret = ["random"]
+public = ["status"]
+declassified = ["mlkem_sample_ntt"]
+
+[[memcheck_root]]
+root = "ct_entry_mlkem512_encapsulate"
+secret = ["random"]
+public = ["status"]
+
+[[memcheck_root]]
+root = "ct_entry_mlkem512_decapsulate"
+secret = ["decapsulation_key"]
+public = ["status"]
+
+[[memcheck_root]]
+root = "ct_entry_mlkem512_check_key_pair"
+secret = ["decapsulation_key"]
+public = ["status"]
+declassified = ["mlkem_check_key_pair"]
+
+[[memcheck_root]]
+root = "ct_entry_mlkem768_keygen"
+secret = ["random"]
+public = ["status"]
+declassified = ["mlkem_sample_ntt"]
+
+[[memcheck_root]]
+root = "ct_entry_mlkem768_encapsulate"
+secret = ["random"]
+public = ["status"]
+
+[[memcheck_root]]
+root = "ct_entry_mlkem768_decapsulate"
+secret = ["decapsulation_key"]
+public = ["status"]
+
+[[memcheck_root]]
+root = "ct_entry_mlkem768_check_key_pair"
+secret = ["decapsulation_key"]
+public = ["status"]
+declassified = ["mlkem_check_key_pair"]
+
+[[memcheck_root]]
+root = "ct_entry_mlkem1024_keygen"
+secret = ["random"]
+public = ["status"]
+declassified = ["mlkem_sample_ntt"]
+
+[[memcheck_root]]
+root = "ct_entry_mlkem1024_encapsulate"
+secret = ["random"]
+public = ["status"]
+
+[[memcheck_root]]
+root = "ct_entry_mlkem1024_decapsulate"
+secret = ["decapsulation_key"]
+public = ["status"]
+
+[[memcheck_root]]
+root = "ct_entry_mlkem1024_check_key_pair"
+secret = ["decapsulation_key"]
+public = ["status"]
+declassified = ["mlkem_check_key_pair"]
+
+[[memcheck_root]]
+root = "ct_entry_xwing_keygen"
+secret = ["random"]
+public = ["status"]
+declassified = ["mlkem_sample_ntt"]
+
+[[memcheck_root]]
+root = "ct_entry_xwing_encapsulate"
+secret = ["random"]
+public = ["status"]
+declassified = ["x25519_all_zero"]
+
+[[memcheck_root]]
+root = "ct_entry_xwing_decapsulate"
+secret = ["decapsulation_key"]
+public = ["status"]
+declassified = ["mlkem_sample_ntt", "x25519_all_zero"]
+
+[[memcheck_root]]
+root = "ct_entry_hpke_x25519_derive_keypair"
+secret = ["ikm"]
+public = ["status"]
+
+[[memcheck_root]]
+root = "ct_entry_hpke_x25519_seal"
+secret = ["random", "plaintext"]
+public = ["status"]
+declassified = ["x25519_all_zero"]
+
+[[memcheck_root]]
+root = "ct_entry_hpke_x25519_open"
+secret = ["private_key"]
+public = ["status"]
+declassified = ["aead_open", "x25519_all_zero"]
+
+[[memcheck_root]]
+root = "ct_entry_hpke_xwing_derive_keypair"
+secret = ["ikm"]
+public = ["status"]
+declassified = ["mlkem_sample_ntt"]
+
+[[memcheck_root]]
+root = "ct_entry_hpke_xwing_seal"
+secret = ["random", "plaintext"]
+public = ["status"]
+declassified = ["x25519_all_zero"]
+
+[[memcheck_root]]
+root = "ct_entry_hpke_xwing_open"
+secret = ["private_key"]
+public = ["status"]
+declassified = ["aead_open", "mlkem_sample_ntt", "x25519_all_zero"]
+
+[[memcheck_root]]
+root = "ct_entry_ed25519_sign"
+secret = ["secret_key"]
+public = ["status"]
+declassified = ["ed25519_affine"]
+
+[[memcheck_root]]
+root = "ct_entry_ecdsa_p256_default_public_key"
+secret = ["secret_key"]
+public = ["status"]
+declassified = ["ecdsa_key_check"]
+
+[[memcheck_root]]
+root = "ct_entry_ecdsa_p256_default_sign"
+secret = ["secret_key"]
+public = ["status"]
+declassified = ["ecdsa_key_check", "ecdsa_retry"]
+
+[[memcheck_root]]
+root = "ct_entry_ecdsa_p384_default_public_key"
+secret = ["secret_key"]
+public = ["status"]
+declassified = ["ecdsa_key_check"]
+
+[[memcheck_root]]
+root = "ct_entry_ecdsa_p384_default_sign"
+secret = ["secret_key"]
+public = ["status"]
+declassified = ["ecdsa_key_check", "ecdsa_retry"]
+
+[[memcheck_root]]
+root = "ct_entry_ecdsa_p256_public_key"
+secret = ["secret_key", "coordinate_blinding"]
+public = ["status"]
+declassified = ["ecdsa_key_check"]
+
+[[memcheck_root]]
+root = "ct_entry_ecdsa_p256_sign"
+secret = ["secret_key", "coordinate_blinding"]
+public = ["status"]
+declassified = ["ecdsa_key_check", "ecdsa_retry"]
+
+[[memcheck_root]]
+root = "ct_entry_ecdsa_p384_public_key"
+secret = ["secret_key", "coordinate_blinding"]
+public = ["status"]
+declassified = ["ecdsa_key_check"]
+
+[[memcheck_root]]
+root = "ct_entry_ecdsa_p384_sign"
+secret = ["secret_key", "coordinate_blinding"]
+public = ["status"]
+declassified = ["ecdsa_key_check", "ecdsa_retry"]
+
+[[memcheck_root]]
+root = "ct_entry_slhdsa_sha2_128s_keygen"
+secret = ["secret_seeds"]
+public = ["status"]
+declassified = ["slhdsa_tree_index"]
+
+[[memcheck_root]]
+root = "ct_entry_slhdsa_sha2_128s_keygen_in"
+secret = ["secret_seeds"]
+public = ["status"]
+declassified = ["slhdsa_tree_index"]
+
+[[memcheck_root]]
+root = "ct_entry_slhdsa_sha2_128s_pkcs8_import_in"
+secret = ["secret_seeds"]
+public = ["status"]
+declassified = ["slhdsa_key_check", "slhdsa_tree_index"]
+
+[[memcheck_root]]
+root = "ct_entry_slhdsa_sha2_128s_sign"
+secret = ["secret_seeds"]
+public = ["status"]
+declassified = ["slhdsa_digest", "slhdsa_key_check", "slhdsa_tree_index"]
+
+[[memcheck_root]]
+root = "ct_entry_slhdsa_sha2_128s_sign_hedged"
+secret = ["secret_seeds", "random"]
+public = ["status"]
+declassified = ["slhdsa_digest", "slhdsa_key_check", "slhdsa_tree_index"]
+
+[[memcheck_root]]
+root = "ct_entry_rsa_pkcs1v15_sign_fixed_blinding"
+secret = ["private_key", "blinding_pair"]
+public = ["status"]
+declassified = ["rsa_private"]
+
+[[memcheck_root]]
+root = "ct_entry_rsa_pss_sign_fixed_blinding"
+secret = ["private_key", "blinding_pair", "salt"]
+public = ["status"]
+declassified = ["rsa_private"]
+
+[[memcheck_root]]
+root = "ct_entry_rsa_oaep_decrypt_fixed_blinding"
+secret = ["private_key", "blinding_pair"]
+public = ["length"]
+declassified = ["rsa_oaep", "rsa_private"]
+
+[[memcheck_root]]
+root = "ct_entry_rsa_pkcs1v15_decrypt_fixed_blinding"
+secret = ["private_key", "blinding_pair"]
+public = ["length"]
+declassified = ["rsa_private"]
+
+[[memcheck_root]]
+root = "ct_entry_rsa_private_window_select"
+secret = ["table", "window"]
+public = []
+
+[[memcheck_root]]
+root = "ct_entry_rsa_private_component_validation_32"
+secret = ["component", "other"]
+public = []
+
+[[memcheck_root]]
+root = "ct_entry_mldsa_ntt"
+secret = ["coefficients"]
+public = []
+
+[[memcheck_root]]
+root = "ct_entry_mldsa_montgomery"
+secret = ["coefficients"]
+public = []
+
+[[memcheck_root]]
+root = "ct_entry_mldsa_inverse_ntt"
+secret = ["coefficients"]
+public = []
+
+[[memcheck_root]]
+root = "ct_entry_mldsa_inverse_ntt_portable"
+secret = ["coefficients"]
+public = []
+
+[[memcheck_root]]
+root = "ct_entry_mldsa_norm"
+secret = ["coefficients"]
+public = []
+
+[[memcheck_root]]
+root = "ct_entry_mldsa_rounding44"
+secret = ["coefficients"]
+public = []
+
+[[memcheck_root]]
+root = "ct_entry_mldsa_rounding65"
+secret = ["coefficients"]
+public = []
+
+[[memcheck_root]]
+root = "ct_entry_mldsa_product"
+secret = ["coefficients"]
+public = []
+
+[[memcheck_root]]
+root = "ct_entry_mldsa_accumulate"
+secret = ["coefficients"]
+public = []
+
+[[memcheck_root]]
+root = "ct_entry_mldsa_row_product"
+secret = ["coefficients"]
+public = []
+
+[[memcheck_root]]
+root = "ct_entry_mldsa_noise_eta2"
+secret = ["seed"]
+public = []
+
+[[memcheck_root]]
+root = "ct_entry_mldsa_noise_eta4"
+secret = ["seed"]
+public = []
+
+[[memcheck_root]]
+root = "ct_entry_mldsa_challenge44"
+secret = ["seed"]
+public = []
+
+[[memcheck_root]]
+root = "ct_entry_mldsa_challenge65"
+secret = ["seed"]
+public = []
+
+[[memcheck_root]]
+root = "ct_entry_mldsa_challenge87"
+secret = ["seed"]
+public = []
+
+[[memcheck_root]]
+root = "ct_entry_mldsa_mask17"
+secret = ["seed"]
+public = []
+
+[[memcheck_root]]
+root = "ct_entry_mldsa_mask19"
+secret = ["seed"]
+public = []
+
+[[memcheck_root]]
+root = "ct_entry_mldsa_prepare44"
+secret = ["secret_key"]
+public = ["status"]
+
+[[memcheck_root]]
+root = "ct_entry_mldsa_prepare65"
+secret = ["secret_key"]
+public = ["status"]
+
+[[memcheck_root]]
+root = "ct_entry_mldsa_prepare87"
+secret = ["secret_key"]
+public = ["status"]
+
+[[memcheck_root]]
+root = "ct_entry_mlkem_diag_ntt"
+secret = ["coefficients"]
+public = []
+
+[[memcheck_root]]
+root = "ct_entry_mlkem_diag_inverse_ntt"
+secret = ["coefficients"]
+public = []
+
+[[memcheck_root]]
+root = "ct_entry_mlkem_diag_to_product_domain"
+secret = ["coefficients"]
+public = []
+
+[[memcheck_root]]
+root = "ct_entry_mlkem_diag_from_product_domain"
+secret = ["coefficients"]
+public = []
+
+[[memcheck_root]]
+root = "ct_entry_mlkem_diag_multiply_ntts_add_assign"
+secret = ["coefficients"]
+public = []
+
+[[memcheck_root]]
+root = "ct_entry_mlkem_diag_multiply_ntts_accumulate_k3"
+secret = ["coefficients"]
+public = []
+
+[[memcheck_root]]
+root = "ct_entry_mlkem_diag_multiply_ntts_accumulate_k4"
+secret = ["coefficients"]
+public = []
+
+[[memcheck_root]]
+root = "ct_entry_mlkem_diag_compress_decompress"
+secret = ["coefficients"]
+public = []

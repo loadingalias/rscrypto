@@ -182,6 +182,13 @@ def validate(data):
             or not perf_source.get('packages') \
             or any(not re.fullmatch(r'[a-z0-9][a-z0-9+.-]*', package) for package in perf_source.get('packages', [])):
         raise ValueError('ci-cross-run: invalid pinned perf source')
+    valgrind = data['ci-memcheck']['valgrind']
+    if set(valgrind) != {'version', 'url', 'sha256', 'packages'} \
+            or not re.fullmatch(r'\d+\.\d+\.\d+', valgrind['version']) \
+            or valgrind['url'] != f'https://sourceware.org/pub/valgrind/valgrind-{valgrind["version"]}.tar.bz2' \
+            or not re.fullmatch(r'[0-9a-f]{64}', valgrind['sha256']) \
+            or any(not re.fullmatch(r'[a-z0-9][a-z0-9+.-]*', package) for package in valgrind['packages']):
+        raise ValueError('ci-memcheck: invalid pinned Valgrind source')
     if not re.fullmatch(r'\d+\.\d+\.\d+\n', (ROOT / '.python-version').read_text()):
         raise ValueError('.python-version must hold one exact Python version')
     proof = data['ci-ct-proof']

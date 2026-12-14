@@ -67,10 +67,18 @@ elif name == 'perf':
     if os.environ.get('INSTALL_PERF_AFTER_PACKAGE') and not installed:
         sys.exit(1)
     print('perf version fixture')
+elif name == 'tar' and any(arg.endswith('valgrind.tar.bz2') for arg in args):
+    # The Valgrind source configures its prefix; its install creates the tool there.
+    configure = pathlib.Path(args[args.index('-C') + 1]) / 'configure'
+    configure.write_text('#!/bin/sh\nprintf "%s" "${1#--prefix=}" > .prefix\n')
+    configure.chmod(0o755)
 elif name == 'tar':
     destination = pathlib.Path(args[args.index('-C') + 1])
     source = destination / ('linux-' + os.environ['INSTALL_PERF_SOURCE_VERSION']) / 'tools' / 'perf'
     source.mkdir(parents=True)
+elif name == 'make' and pathlib.Path('.prefix').exists():
+    if args == ['install']:
+        (pathlib.Path(pathlib.Path('.prefix').read_text()) / 'bin').mkdir(parents=True)
 elif name == 'make':
     build = pathlib.Path(next(arg.removeprefix('O=') for arg in args if arg.startswith('O=')))
     build.mkdir(parents=True, exist_ok=True)
@@ -287,11 +295,12 @@ class LinuxInstall(unittest.TestCase):
                     installs = [f"{c[-1]}@{c[c.index('--version') + 1]}" for c in calls
                                 if c[0] == 'cargo' and 'install' in c]
                 self.assertEqual(installs, [f"{t}@{CATALOG['cargo'][t]}" for t in CATALOG[profile]['cargo']])
-                # The AArch64 CT job also scans the MUSL build.
+                # The AArch64 CT job also scans the MUSL build, and each CT job builds Valgrind for Memcheck.
                 musl = profile == 'ci-ct' and platform == 'aarch64-linux'
                 self.assertEqual(package_installs(calls),
                                  [CATALOG['linux-ci' if profile == 'ci-bench' else profile]['packages']
-                                  + (CATALOG['ci-musl']['packages'] if musl else [])])
+                                  + (CATALOG['ci-musl']['packages'] if musl else [])
+                                  + (CATALOG['ci-memcheck']['valgrind']['packages'] if profile == 'ci-ct' else [])])
                 rustup = [c for c in calls if c[:3] == ['rustup', 'toolchain', 'install']]
                 # One canonical toolchain carries every lane's components.
                 self.assertEqual(len(rustup), 1)
@@ -357,6 +366,28 @@ class LinuxInstall(unittest.TestCase):
                     # A target or a transferred archive decides these installations; nothing records them.
                     self.assertFalse(any(c[0].endswith('/fingerprint.py') for c in python(calls)))
                     self.assertEqual(list((root / '.local/share/rscrypto-tooling').glob('fingerprint.*')), [])
+
+    def test_memcheck_valgrind_is_built_once_and_only_for_ct(self):
+        def built(calls):
+            return [c for c in python(calls) if c[1:4] == ['download-entry', 'ci-memcheck', 'valgrind']]
+        # A cross-run test lane skips the build; a cross-run CT lane asks for it.
+        for switch in ('', '1'):
+            with self.subTest(switch=switch):
+                result, calls, root = self.provision('riscv64-linux', profile='ci-cross-run',
+                                                     extra_env={'RSCRYPTO_REQUIRE_MEMCHECK': switch})
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(len(built(calls)), 1 if switch else 0)
+                environment = (root / '.local/share/rscrypto-tooling/environment.sh').read_text()
+                self.assertEqual('RSCRYPTO_VALGRIND=' in environment, bool(switch))
+        # The receipt of a complete build keeps a second run from building again.
+        result, calls, root = self.provision('x86_64-linux', profile='ci-ct', again={})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(built(calls), [])
+        prefix = root / '.local/share/rscrypto-tooling/valgrind' / CATALOG['ci-memcheck']['valgrind']['sha256'][:16]
+        environment = root / '.local/share/rscrypto-tooling/environment.sh'
+        published = subprocess.run([BASH, '-c', 'source "$1" && printf %s "$RSCRYPTO_VALGRIND"', '-', str(environment)],
+                                   capture_output=True, text=True, check=True).stdout
+        self.assertEqual(published, f'{prefix}/bin/valgrind')
 
     def test_cross_run_uses_generic_perf_when_the_kernel_package_is_absent(self):
         result, calls, _ = self.provision(

@@ -395,6 +395,7 @@ They do not detect a compromised producer that forges its own metadata.
 | `ct/artifacts.sh`      | `just ct-artifacts`, `ct/full.py` |
 | `ct/dudect.sh`         | `just ct-dudect`, `ct/full.py` (preparation only) |
 | `ct/dudect_execute.py` | `ct/dudect.sh`, `ct/full.py`, `ct/replay.py` |
+| `ct/memcheck.py`       | `ct/full.py` |
 | `ct/renew_waivers.py`  | `just ct-renew` |
 
 - `ct/full.py`, `ct/binsec.py`, and `ct/validate.py` implement `just ct-full`, `just ct-binsec`,
@@ -501,6 +502,21 @@ and provenance snapshot for each invocation, under `target/ct/<target>/<profile>
 - A failed preparation or execution cannot reuse the measurements of an earlier run.
 - Historical runs stay on disk until you remove them.
   Full reports list only their current run.
+
+### Memcheck runs
+
+`ct-full` runs `ct/memcheck.py` on each target whose `ct.toml` row sets `memcheck = "required"`.
+It uses the binary that DudeCT prepared; a target with no DudeCT case prepares the same binary.
+[Memcheck evidence](../docs/constant-time.md#memcheck)
+
+- The installer builds the pinned Valgrind from `[ci-memcheck]` in `.config/tooling.toml` and exports it as
+  `RSCRYPTO_VALGRIND`. It stays off `PATH`, so Gungraun keeps the Ubuntu Valgrind.
+  A cross-run CT lane sets `RSCRYPTO_REQUIRE_MEMCHECK=1`; cross-run test lanes skip the build.
+- Each root runs in its own Memcheck process. The report is `memcheck/memcheck-report.json`, beside one XML
+  report and the output of each process.
+- A shard runs every Nth canary and root, so the RISC-V shards share the work.
+- Valgrind 3.28.1 fails a VEX assertion on large AArch64 blocks with origin tracking, so every lane uses
+  short unchased blocks.
 
 ### Replay
 

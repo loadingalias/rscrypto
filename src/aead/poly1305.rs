@@ -1,4 +1,7 @@
 //! AEAD framing, dispatch, and accelerated Poly1305 backends.
+//!
+//! Block arithmetic on the key and the accumulator wraps: the limb bounds exclude overflow,
+//! and a checked operation would branch on the secret values.
 
 use crate::{
   aead::targets::{AeadPrimitive, select_backend},
@@ -437,7 +440,7 @@ fn fivefold_limb(limb: u32) -> u32 {
   const MAX_UNSCALED: u32 = 858_993_459;
   debug_assert!(limb <= MAX_UNSCALED);
 
-  let product = u64::from(limb).strict_mul(5);
+  let product = u64::from(limb).wrapping_mul(5);
   let [b0, b1, b2, b3, _, _, _, _] = product.to_le_bytes();
   u32::from_le_bytes([b0, b1, b2, b3])
 }
@@ -495,9 +498,9 @@ unsafe fn compute_block_x86_avx2(state: &mut State, block: &[u8; 16], partial: b
     }
 
     let sum = u128::from(lanes[0])
-      .strict_add(u128::from(lanes[1]))
-      .strict_add(u128::from(lanes[2]))
-      .strict_add(u128::from(lanes[3]));
+      .wrapping_add(u128::from(lanes[1]))
+      .wrapping_add(u128::from(lanes[2]))
+      .wrapping_add(u128::from(lanes[3]));
     debug_assert!(sum <= u128::from(u64::MAX));
     let [b0, b1, b2, b3, b4, b5, b6, b7, _, _, _, _, _, _, _, _] = sum.to_le_bytes();
     u64::from_le_bytes([b0, b1, b2, b3, b4, b5, b6, b7])
@@ -507,8 +510,8 @@ unsafe fn compute_block_x86_avx2(state: &mut State, block: &[u8; 16], partial: b
   fn sum5_mul(lhs: [u32; 5], rhs: [u32; 5]) -> u64 {
     let [l0, l1, l2, l3, l4] = lhs;
     let [r0, r1, r2, r3, r4] = rhs;
-    let sum =
-      u128::from(sum4_mul([l0, l1, l2, l3], [r0, r1, r2, r3])).strict_add(u128::from(l4).strict_mul(u128::from(r4)));
+    let sum = u128::from(sum4_mul([l0, l1, l2, l3], [r0, r1, r2, r3]))
+      .wrapping_add(u128::from(l4).wrapping_mul(u128::from(r4)));
     debug_assert!(sum <= u128::from(u64::MAX));
 
     let [b0, b1, b2, b3, b4, b5, b6, b7, _, _, _, _, _, _, _, _] = sum.to_le_bytes();
@@ -548,19 +551,19 @@ unsafe fn compute_block_x86_avx2(state: &mut State, block: &[u8; 16], partial: b
 
   let mut c = d0 >> 26;
   h0 = narrow_limb(d0 & u64::from(LIMB_MASK));
-  d1 = d1.strict_add(c);
+  d1 = d1.wrapping_add(c);
 
   c = d1 >> 26;
   h1 = narrow_limb(d1 & u64::from(LIMB_MASK));
-  d2 = d2.strict_add(c);
+  d2 = d2.wrapping_add(c);
 
   c = d2 >> 26;
   h2 = narrow_limb(d2 & u64::from(LIMB_MASK));
-  d3 = d3.strict_add(c);
+  d3 = d3.wrapping_add(c);
 
   c = d3 >> 26;
   h3 = narrow_limb(d3 & u64::from(LIMB_MASK));
-  d4 = d4.strict_add(c);
+  d4 = d4.wrapping_add(c);
 
   c = d4 >> 26;
   h4 = narrow_limb(d4 & u64::from(LIMB_MASK));
@@ -641,13 +644,13 @@ unsafe fn compute_block_x86_avx512(state: &mut State, block: &[u8; 16], partial:
     }
 
     let low = u128::from(lanes[0])
-      .strict_add(u128::from(lanes[1]))
-      .strict_add(u128::from(lanes[2]))
-      .strict_add(u128::from(lanes[3]));
+      .wrapping_add(u128::from(lanes[1]))
+      .wrapping_add(u128::from(lanes[2]))
+      .wrapping_add(u128::from(lanes[3]));
     let high = u128::from(lanes[4])
-      .strict_add(u128::from(lanes[5]))
-      .strict_add(u128::from(lanes[6]))
-      .strict_add(u128::from(lanes[7]));
+      .wrapping_add(u128::from(lanes[5]))
+      .wrapping_add(u128::from(lanes[6]))
+      .wrapping_add(u128::from(lanes[7]));
     (narrow_sum(low), narrow_sum(high))
   }
 
@@ -658,7 +661,7 @@ unsafe fn compute_block_x86_avx512(state: &mut State, block: &[u8; 16], partial:
 
   #[inline(always)]
   fn add_product(base: u64, lhs: u32, rhs: u32) -> u64 {
-    let sum = u128::from(base).strict_add(u128::from(lhs).strict_mul(u128::from(rhs)));
+    let sum = u128::from(base).wrapping_add(u128::from(lhs).wrapping_mul(u128::from(rhs)));
     narrow_sum(sum)
   }
 
@@ -699,19 +702,19 @@ unsafe fn compute_block_x86_avx512(state: &mut State, block: &[u8; 16], partial:
 
   let mut c = d0 >> 26;
   h0 = narrow_limb(d0 & u64::from(LIMB_MASK));
-  d1 = d1.strict_add(c);
+  d1 = d1.wrapping_add(c);
 
   c = d1 >> 26;
   h1 = narrow_limb(d1 & u64::from(LIMB_MASK));
-  d2 = d2.strict_add(c);
+  d2 = d2.wrapping_add(c);
 
   c = d2 >> 26;
   h2 = narrow_limb(d2 & u64::from(LIMB_MASK));
-  d3 = d3.strict_add(c);
+  d3 = d3.wrapping_add(c);
 
   c = d3 >> 26;
   h3 = narrow_limb(d3 & u64::from(LIMB_MASK));
-  d4 = d4.strict_add(c);
+  d4 = d4.wrapping_add(c);
 
   c = d4 >> 26;
   h4 = narrow_limb(d4 & u64::from(LIMB_MASK));
@@ -755,8 +758,8 @@ unsafe fn compute_block_aarch64_neon(state: &mut State, block: &[u8; 16], partia
   fn sum5_mul(lhs: [u32; 5], rhs: [u32; 5]) -> u64 {
     let [l0, l1, l2, l3, l4] = lhs;
     let [r0, r1, r2, r3, r4] = rhs;
-    let sum =
-      u128::from(sum4_mul([l0, l1, l2, l3], [r0, r1, r2, r3])).strict_add(u128::from(l4).strict_mul(u128::from(r4)));
+    let sum = u128::from(sum4_mul([l0, l1, l2, l3], [r0, r1, r2, r3]))
+      .wrapping_add(u128::from(l4).wrapping_mul(u128::from(r4)));
     debug_assert!(sum <= u128::from(u64::MAX));
 
     let [b0, b1, b2, b3, b4, b5, b6, b7, _, _, _, _, _, _, _, _] = sum.to_le_bytes();
@@ -796,19 +799,19 @@ unsafe fn compute_block_aarch64_neon(state: &mut State, block: &[u8; 16], partia
 
   let mut c = d0 >> 26;
   h0 = narrow_limb(d0 & u64::from(LIMB_MASK));
-  d1 = d1.strict_add(c);
+  d1 = d1.wrapping_add(c);
 
   c = d1 >> 26;
   h1 = narrow_limb(d1 & u64::from(LIMB_MASK));
-  d2 = d2.strict_add(c);
+  d2 = d2.wrapping_add(c);
 
   c = d2 >> 26;
   h2 = narrow_limb(d2 & u64::from(LIMB_MASK));
-  d3 = d3.strict_add(c);
+  d3 = d3.wrapping_add(c);
 
   c = d3 >> 26;
   h3 = narrow_limb(d3 & u64::from(LIMB_MASK));
-  d4 = d4.strict_add(c);
+  d4 = d4.wrapping_add(c);
 
   c = d4 >> 26;
   h4 = narrow_limb(d4 & u64::from(LIMB_MASK));
@@ -1030,10 +1033,10 @@ impl Drop for Powers {
 #[inline(always)]
 fn mul_unreduced(a: [u32; 5], b: [u32; 5]) -> [u64; 5] {
   let [b0, b1, b2, b3, b4] = b.map(u64::from);
-  let [s1, s2, s3, s4] = [b1, b2, b3, b4].map(|limb| limb.strict_mul(5));
+  let [s1, s2, s3, s4] = [b1, b2, b3, b4].map(|limb| limb.wrapping_mul(5));
   let column = |terms: [u64; 5]| {
     let sum = a.into_iter().zip(terms).fold(0u128, |sum, (left, right)| {
-      sum.strict_add(u128::from(left).strict_mul(u128::from(right)))
+      sum.wrapping_add(u128::from(left).wrapping_mul(u128::from(right)))
     });
     debug_assert!(sum <= u128::from(u64::MAX));
     let [w0, w1, w2, w3, w4, w5, w6, w7, ..] = sum.to_le_bytes();
@@ -1061,7 +1064,7 @@ fn reduce_unreduced(d: [u64; 5]) -> [u32; 5] {
   let d2 = d2.wrapping_add(d1 >> 26);
   let d3 = d3.wrapping_add(d2 >> 26);
   let d4 = d4.wrapping_add(d3 >> 26);
-  let h0 = (d0 & mask).wrapping_add((d4 >> 26).strict_mul(5));
+  let h0 = (d0 & mask).wrapping_add((d4 >> 26).wrapping_mul(5));
   let h1 = (d1 & mask).wrapping_add(h0 >> 26);
   [h0 & mask, h1, d2 & mask, d3 & mask, d4 & mask].map(low_u32)
 }

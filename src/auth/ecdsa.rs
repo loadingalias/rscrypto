@@ -2977,12 +2977,16 @@ fn assemble_p384_signature(r: Uint<6>, s: Uint<6>) -> Result<EcdsaP384Signature,
   Ok(EcdsaP384Signature::from_scalars(r, s))
 }
 
+/// Check `0 < scalar < order` under DIT: raw imports and key generation reach this check outside
+/// any other DIT scope.
 fn secret_scalar_is_valid<const LIMBS: usize, const BYTES: usize>(
   bytes: &[u8; BYTES],
   scalar_modulus: Uint<LIMBS>,
 ) -> bool {
-  let scalar = SecretScalar::from_be_bytes(bytes);
-  scalar.value().is_in_range_ct(&scalar_modulus)
+  crate::traits::ct::with_data_independent_timing(|| {
+    let scalar = SecretScalar::from_be_bytes(bytes);
+    scalar.value().is_in_range_ct(&scalar_modulus)
+  })
 }
 
 fn scalar_mul_basepoint_blinded<const L: usize>(
