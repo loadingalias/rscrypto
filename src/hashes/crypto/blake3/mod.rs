@@ -2972,11 +2972,7 @@ impl Blake3 {
   #[inline]
   fn try_partial_forest_update(&mut self, input: &[u8]) -> Option<usize> {
     let full_chunks = input.len().strict_div(CHUNK_LEN);
-    if self.chunk_state.len() != 0
-      || !(1..16).contains(&full_chunks)
-      || input.len().is_multiple_of(CHUNK_LEN)
-      || !self.chunk_state.chunk_counter.is_multiple_of(16)
-    {
+    if self.chunk_state.len() != 0 || !(1..16).contains(&full_chunks) || input.len().is_multiple_of(CHUNK_LEN) {
       return None;
     }
     let (lanes, whole) = tail_lanes(self.bulk_kernel_id, full_chunks, input.len().strict_rem(CHUNK_LEN))?;
@@ -2997,11 +2993,10 @@ impl Blake3 {
     let flags = self.chunk_state.flags;
 
     // Secret modes clear every slot this shape can populate: the complete and
-    // partial leaves, the first level of parents, and one frontier node per level.
+    // partial leaves, and the parents of one level.
     struct Scratch {
       leaves: [[u32; 8]; 16],
       parents: [[u32; 8]; 8],
-      frontier: [[u32; 8]; 4],
       full_chunks: usize,
       secret: bool,
     }
@@ -3011,8 +3006,6 @@ impl Blake3 {
           let full_chunks = self.full_chunks;
           ct::zeroize_words_no_fence(self.leaves[..=full_chunks].as_flattened_mut());
           ct::zeroize_words_no_fence(self.parents[..full_chunks.strict_div(2)].as_flattened_mut());
-          let levels = usize::try_from(full_chunks.ilog2().strict_add(1)).expect("BLAKE3 forest levels fit in usize");
-          ct::zeroize_words_no_fence(self.frontier[..levels].as_flattened_mut());
           core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
         }
       }
@@ -3020,7 +3013,6 @@ impl Blake3 {
     let mut scratch = Scratch {
       leaves: [[0; 8]; 16],
       parents: [[0; 8]; 8],
-      frontier: [[0; 8]; 4],
       full_chunks,
       secret: flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) != 0,
     };
@@ -3052,37 +3044,51 @@ impl Blake3 {
       )
     };
 
-    let mut count = full_chunks;
-    let mut level = 0usize;
-    while count != 0 {
-      if count & 1 != 0 {
-        scratch.frontier[level] = scratch.leaves[count.strict_sub(1)];
-      }
-      let pairs = count.strict_div(2);
-      if pairs != 0 {
-        kernels::parent_cvs_many_from_cvs_inline(
-          self.bulk_kernel_id,
-          &scratch.leaves[..pairs.strict_mul(2)],
-          self.key_words,
-          flags,
-          &mut scratch.parents[..pairs],
-        );
-        scratch.leaves[..pairs].copy_from_slice(&scratch.parents[..pairs]);
-      }
-      count = pairs;
-      level = level.strict_add(1);
+    // The canonical subtrees from `counter`: each holds the largest power of two
+    // chunks that fits the rest and divides its first counter. Their sizes rise,
+    // then fall, so at each level the subtrees that still hold pairs are
+    // adjacent, and one batch compresses all their pairs. At most four sizes
+    // rise and four fall below 16 chunks.
+    let mut sizes = [0usize; 8];
+    let mut subtrees = 0usize;
+    let mut offset = 0usize;
+    while offset < full_chunks {
+      let first = counter.strict_add(u64::try_from(offset).expect("bounded BLAKE3 forest"));
+      sizes[subtrees] = aligned_subtree_chunks(full_chunks.strict_sub(offset), first);
+      offset = offset.strict_add(sizes[subtrees]);
+      subtrees = subtrees.strict_add(1);
     }
-    // Counter alignment makes every retained node canonical. Descending levels
-    // give left-to-right input order, and each merge sees the counter after its
-    // subtree. The chunk state stays empty until the partial chunk resumes, so
-    // advancing its counter in place matches a fresh state at that counter.
-    debug_assert_eq!(self.chunk_state.chaining_value, self.key_words);
-    for level in (0..4).rev() {
-      let chunks = 1u64 << level;
-      if full_chunks & (1 << level) != 0 {
-        self.chunk_state.chunk_counter = self.chunk_state.chunk_counter.strict_add(chunks);
-        self.merge_cv_into_stack(scratch.frontier[level], chunks);
+    // `leaves` holds the nodes of each subtree in order, and `counts` their number.
+    let mut counts = sizes;
+    while let Some(first) = counts[..subtrees].iter().position(|&nodes| nodes > 1) {
+      let run = counts[first..subtrees].iter().take_while(|&&nodes| nodes > 1).count();
+      let start: usize = counts[..first].iter().sum();
+      let len: usize = counts[first..first.strict_add(run)].iter().sum();
+      let total: usize = counts[..subtrees].iter().sum();
+      let pairs = len.strict_div(2);
+      kernels::parent_cvs_many_from_cvs_inline(
+        self.bulk_kernel_id,
+        &scratch.leaves[start..start.strict_add(len)],
+        self.key_words,
+        flags,
+        &mut scratch.parents[..pairs],
+      );
+      scratch.leaves[start..start.strict_add(pairs)].copy_from_slice(&scratch.parents[..pairs]);
+      scratch
+        .leaves
+        .copy_within(start.strict_add(len)..total, start.strict_add(pairs));
+      for nodes in &mut counts[first..first.strict_add(run)] {
+        *nodes = nodes.strict_div(2);
       }
+    }
+    // Each merge sees the counter after its subtree. The chunk state stays empty
+    // until the partial chunk resumes, so advancing its counter in place matches
+    // a fresh state at that counter.
+    debug_assert_eq!(self.chunk_state.chaining_value, self.key_words);
+    for (index, &size) in sizes[..subtrees].iter().enumerate() {
+      let chunks = u64::try_from(size).expect("bounded BLAKE3 forest");
+      self.chunk_state.chunk_counter = self.chunk_state.chunk_counter.strict_add(chunks);
+      self.merge_cv_into_stack(scratch.leaves[index], chunks);
     }
     debug_assert_eq!(self.chunk_state.chunk_counter, next_counter);
     self.chunk_state.chaining_value = scratch.leaves[full_chunks];

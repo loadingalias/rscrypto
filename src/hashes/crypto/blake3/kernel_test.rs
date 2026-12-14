@@ -732,6 +732,60 @@ mod tests {
     }
   }
 
+  /// A second update starts at the chunk counter that the first leaves. When the pass table takes
+  /// its tail, the forest follows the canonical subtrees of that counter. The hash of the whole
+  /// message must equal upstream's.
+  #[cfg(any(
+    all(target_arch = "aarch64", target_endian = "little", not(feature = "portable-only")),
+    all(target_arch = "x86_64", target_feature = "sse2")
+  ))]
+  #[test]
+  fn partial_forests_after_unaligned_leads_match_upstream() {
+    use blake3::hazmat::HasherExt as _;
+
+    use super::super::{CHUNK_LEN, tail_lanes};
+
+    #[cfg(target_arch = "aarch64")]
+    let id = Blake3KernelId::Aarch64Neon;
+    #[cfg(target_arch = "x86_64")]
+    let id = Blake3KernelId::X86Avx512;
+    if !crate::platform::caps().has(required_caps(id)) {
+      return;
+    }
+    let context_key = blake3::hazmat::hash_derive_key_context(CONTEXT);
+    let storage = pattern(33 * CHUNK_LEN + 1);
+    let mut passes = 0usize;
+    for lead in [1usize, 2, 3, 5, 6, 7, 9, 13, 17] {
+      for full in 1usize..16 {
+        for partial in [1usize, 64, 65, CHUNK_LEN - 1] {
+          let message = &storage[1..=(lead + full) * CHUNK_LEN + partial];
+          passes += usize::from(tail_lanes(id, full, partial).is_some());
+          let modes = [
+            (force_hasher_kernel(Blake3::new(), id), blake3::Hasher::new()),
+            (keyed_hasher_for_kernel(id, KEY), blake3::Hasher::new_keyed(KEY)),
+            (
+              derive_hasher_for_kernel(id, CONTEXT),
+              blake3::Hasher::new_from_context_key(&context_key),
+            ),
+          ];
+          for (mode, (mut hasher, mut reference)) in modes.into_iter().enumerate() {
+            hasher.update_with(&message[..lead * CHUNK_LEN], id, id);
+            hasher.update_with(&message[lead * CHUNK_LEN..], id, id);
+            let mut got = [0u8; 131];
+            hasher.finalize_xof().squeeze(&mut got);
+            let mut want = [0u8; 131];
+            reference.update(message).finalize_xof().fill(&mut want);
+            assert_eq!(got, want, "lead={lead} full={full} partial={partial} mode={mode}");
+          }
+        }
+      }
+    }
+    assert!(
+      passes > 0,
+      "the pass table of {id:?} takes no tail after an unaligned lead"
+    );
+  }
+
   #[cfg(any(
     all(target_arch = "aarch64", target_endian = "little", not(feature = "portable-only")),
     all(target_arch = "x86_64", target_feature = "sse2")
