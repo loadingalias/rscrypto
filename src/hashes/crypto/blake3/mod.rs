@@ -1059,11 +1059,12 @@ fn tail_lanes(kernel_id: kernels::Blake3KernelId, full: usize, partial_len: usiz
 
 /// Builds the pass table of this CPU from the cost of each route.
 ///
-/// Costs count one-lane block compressions; a lone chunk costs 16. Bench 49217829512 gives each
-/// figure. On AVX-512, a four-lane pass costs 17, and eight and sixteen lanes cost 33 and 45 on
-/// Intel but 20 and 22 on Zen 5. On AArch64, the NEON pass costs 35, and a group of four chunks 23
-/// with SVE2. A pass leaves the last block of the partial chunk, and the serial route compresses
-/// each of its blocks alone.
+/// Costs count one-lane block compressions; a lone chunk costs 16. Benches 49217829512 and
+/// 49226717760 give each figure. On Intel, the four-, eight- and sixteen-lane passes cost 29, 32
+/// and 56, and the assembly lane groups of `hash_many_contiguous` cost 17 for two or four lanes
+/// and 33 for eight. On Zen 5, the passes cost 18, 20 and 22, and an eight-lane group 20. On
+/// AArch64, the NEON pass costs 35, and a group of four chunks 23 with SVE2. A pass leaves the
+/// last block of the partial chunk, and the serial route compresses each of its blocks alone.
 #[cfg(any(
   all(target_arch = "aarch64", target_endian = "little", not(feature = "portable-only")),
   all(target_arch = "x86_64", target_feature = "sse2")
@@ -1076,24 +1077,24 @@ fn tail_passes() -> [Option<TailPass>; 16] {
       if !kernels::avx512_partial_lane_available() || !kernels::avx512vl_partial_lane_available() {
         return [None; 16];
       }
-      let (eight, sixteen) = if caps.has(crate::platform::caps::x86::AMD_ZEN5) {
-        (20, 22)
+      let (four, eight, sixteen, group8) = if caps.has(crate::platform::caps::x86::AMD_ZEN5) {
+        (18, 20, 22, 20)
       } else {
-        (33, 45)
+        (29, 32, 56, 33)
       };
       // The assembly splits fewer than 16 chunks into 8, 4, 2 and 1 lanes; two lanes cost a
-      // four-lane pass. Fifteen chunks take one sixteen-lane pass.
+      // four-lane group. Fifteen chunks take the owned sixteen-lane kernel, which costs a pass.
       let hash_many = |chunks: usize| {
         if chunks == 15 {
           return sixteen;
         }
-        [(8, eight), (4, 17), (2, 17), (1, 16)]
+        [(8, group8), (4, 17), (2, 17), (1, 16)]
           .into_iter()
           .filter(|&(lanes, _)| chunks & lanes != 0)
           .fold(0usize, |total, (_, cost)| total.strict_add(cost))
       };
       let passes: [(PartialLanes, usize, usize); 3] = [
-        (x86_64::avx512::hash_chunks_and_partial4_avx512vl, 4, 17),
+        (x86_64::avx512::hash_chunks_and_partial4_avx512vl, 4, four),
         (x86_64::avx512::hash_chunks_and_partial8_avx512vl, 8, eight),
         (x86_64::avx512::hash_chunks_and_partial16, 16, sixteen),
       ];
@@ -4297,16 +4298,6 @@ fn use_avx2_hash_many_one_chunk_fast_path() -> bool {
   dispatch::avx2_hash_many_one_chunk_fast_path()
 }
 
-#[cfg(all(
-  all(target_arch = "x86_64", target_feature = "sse2"),
-  any(target_os = "linux", target_os = "macos", target_os = "windows")
-))]
-#[inline]
-#[must_use]
-fn use_avx512_four_block_avx2_fast_path() -> bool {
-  dispatch::avx2_available() && dispatch::avx2_hash_many_one_chunk_fast_path()
-}
-
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[inline]
 #[must_use]
@@ -4534,19 +4525,6 @@ unsafe fn digest_one_chunk_root_hash_words_x86(
     let flags_start_u8 = u8::try_from(flags_start).expect("BLAKE3 start flags fit in u8");
     let flags_end_u8 = u8::try_from(flags_end).expect("BLAKE3 root flags fit in u8");
 
-    let force_avx512_exact_block_asm = false;
-    if blocks == 4 && !force_avx512_exact_block_asm && use_avx512_four_block_avx2_fast_path() {
-      // For the exact 4-block one-chunk case (256B input), the AVX2 path is a
-      // better fit than the AVX-512 4-lane sub-degree path. Keep this heuristic
-      // narrow so 64..1024B stay on the proven AVX-512 exact-block path.
-      // SAFETY: this branch is only enabled when AVX2 is available per dispatch,
-      // and input is one contiguous exact-block chunk.
-      let output = unsafe { avx2_owned_exact_block_chain(key_words, flags, input, CHUNK_END | ROOT) };
-      if flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) != 0 {
-        ct::zeroize_words(&mut key_words);
-      }
-      return output;
-    }
     let input_ptrs = [input.as_ptr()];
     let mut out = [0u8; OUT_LEN];
     // SAFETY: AVX-512 dispatch selected this kernel; input is one contiguous

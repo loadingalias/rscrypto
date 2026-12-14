@@ -55,8 +55,6 @@ static PARALLEL: OnceCache<ParallelDispatch> = OnceCache::new();
 struct X86Policy {
   avx2_hash_many_one_chunk_fast_path: bool,
   hash_many_wide_pipeline: bool,
-  #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-  avx2_available: bool,
 }
 
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
@@ -252,8 +250,6 @@ fn x86_policy() -> X86Policy {
     X86Policy {
       avx2_hash_many_one_chunk_fast_path: allow_avx2_hash_many_one_chunk_fast_path(caps),
       hash_many_wide_pipeline: is_wide_pipeline_for_hash_many(caps),
-      #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-      avx2_available: caps.has(required_caps(Blake3KernelId::X86Avx2)),
     }
   })
 }
@@ -333,16 +329,6 @@ pub(crate) fn avx2_hash_many_one_chunk_fast_path() -> bool {
 #[must_use]
 pub(crate) fn hash_many_wide_pipeline() -> bool {
   x86_policy().hash_many_wide_pipeline
-}
-
-#[cfg(all(
-  all(target_arch = "x86_64", target_feature = "sse2"),
-  any(target_os = "linux", target_os = "macos", target_os = "windows")
-))]
-#[inline]
-#[must_use]
-pub(crate) fn avx2_available() -> bool {
-  x86_policy().avx2_available
 }
 
 #[cfg(test)]
