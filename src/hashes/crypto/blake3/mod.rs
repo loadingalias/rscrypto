@@ -208,7 +208,6 @@ impl core::fmt::Debug for Blake3DeriveContext {
   }
 }
 
-#[cfg(any(feature = "parallel", not(target_endian = "little")))]
 type CvBytes = [u8; OUT_LEN];
 
 #[cfg(feature = "parallel")]
@@ -705,7 +704,7 @@ fn aligned_subtree_chunks(remaining: usize, counter: u64) -> usize {
   remaining.isolate_highest_one().min(aligned)
 }
 
-#[cfg(any(target_endian = "little", feature = "parallel"))]
+#[cfg(feature = "parallel")]
 #[inline]
 fn reduce_power_of_two_chunk_cvs(kernel: Kernel, key_words: [u32; 8], flags: u32, cvs: &[[u32; 8]]) -> [u32; 8] {
   debug_assert!(cvs.len().is_power_of_two());
@@ -996,122 +995,62 @@ unsafe fn hash_forest_lanes_neon(
   }
 }
 
-cfg_select! {
-  target_endian = "little" => {
-    #[inline]
-    fn add_chunk_cvs_batched(
-      kernel: Kernel,
-      stack: &mut [MaybeUninit<[u32; 8]>; CV_STACK_LEN],
-      stack_len: &mut usize,
-      base_counter: u64,
-      cvs: &[[u32; 8]],
-      key_words: [u32; 8],
-      flags: u32,
-    ) {
-      if cvs.is_empty() {
-        return;
-      }
-
-      debug_assert!(cvs.len() <= 16);
-
-      #[inline]
-      fn push_stack(stack: &mut [MaybeUninit<[u32; 8]>; CV_STACK_LEN], len: &mut usize, cv: [u32; 8]) {
-        stack[*len].write(cv);
-        *len = len.strict_add(1);
-      }
-
-      #[inline]
-      fn pop_stack(stack: &mut [MaybeUninit<[u32; 8]>; CV_STACK_LEN], len: &mut usize) -> [u32; 8] {
-        *len = len.strict_sub(1);
-        // SAFETY: `len` tracks the number of initialized entries.
-        unsafe { stack[*len].assume_init_read() }
-      }
-
-      let mut offset = 0usize;
-      let mut chunk_counter = base_counter;
-
-      while offset < cvs.len() {
-        let remaining = cvs.len().strict_sub(offset);
-        let size = aligned_subtree_chunks(remaining, chunk_counter);
-        debug_assert!(size.is_power_of_two());
-
-        let subtree_cv = reduce_power_of_two_chunk_cvs(kernel, key_words, flags, &cvs[offset..offset.strict_add(size)]);
-        chunk_counter = chunk_counter.wrapping_add(size as u64);
-
-        // Merge this subtree into the global stack. Because `size` is a power of two
-        // that divides `base_counter + offset`, there are no pending nodes below
-        // this subtree's level, and popping proceeds in correct level order.
-        let level = size.trailing_zeros();
-        let mut total = chunk_counter >> level;
-        let mut cv = subtree_cv;
-        while total & 1 == 0 {
-          cv = kernels::parent_cv_inline(kernel.id, pop_stack(stack, stack_len), cv, key_words, flags);
-          total >>= 1;
-        }
-        push_stack(stack, stack_len, cv);
-
-        offset = offset.strict_add(size);
-      }
-    }
+#[cfg(not(target_endian = "little"))]
+#[inline]
+fn add_chunk_cvs_batched_bytes(
+  kernel: Kernel,
+  stack: &mut [MaybeUninit<[u32; 8]>; CV_STACK_LEN],
+  stack_len: &mut usize,
+  base_counter: u64,
+  cvs: &[CvBytes],
+  key_words: [u32; 8],
+  flags: u32,
+) {
+  if cvs.is_empty() {
+    return;
   }
-  _ => {
-    #[inline]
-    fn add_chunk_cvs_batched_bytes(
-      kernel: Kernel,
-      stack: &mut [MaybeUninit<[u32; 8]>; CV_STACK_LEN],
-      stack_len: &mut usize,
-      base_counter: u64,
-      cvs: &[CvBytes],
-      key_words: [u32; 8],
-      flags: u32,
-    ) {
-      if cvs.is_empty() {
-        return;
-      }
 
-      debug_assert!(cvs.len() <= 16);
+  debug_assert!(cvs.len() <= 16);
 
-      #[inline]
-      fn push_stack(stack: &mut [MaybeUninit<[u32; 8]>; CV_STACK_LEN], len: &mut usize, cv: [u32; 8]) {
-        stack[*len].write(cv);
-        *len = len.strict_add(1);
-      }
+  #[inline]
+  fn push_stack(stack: &mut [MaybeUninit<[u32; 8]>; CV_STACK_LEN], len: &mut usize, cv: [u32; 8]) {
+    stack[*len].write(cv);
+    *len = len.strict_add(1);
+  }
 
-      #[inline]
-      fn pop_stack(stack: &mut [MaybeUninit<[u32; 8]>; CV_STACK_LEN], len: &mut usize) -> [u32; 8] {
-        *len = len.strict_sub(1);
-        // SAFETY: `len` tracks the number of initialized entries.
-        unsafe { stack[*len].assume_init_read() }
-      }
+  #[inline]
+  fn pop_stack(stack: &mut [MaybeUninit<[u32; 8]>; CV_STACK_LEN], len: &mut usize) -> [u32; 8] {
+    *len = len.strict_sub(1);
+    // SAFETY: `len` tracks the number of initialized entries.
+    unsafe { stack[*len].assume_init_read() }
+  }
 
-      let mut offset = 0usize;
-      let mut chunk_counter = base_counter;
+  let mut offset = 0usize;
+  let mut chunk_counter = base_counter;
 
-      while offset < cvs.len() {
-        let remaining = cvs.len().strict_sub(offset);
-        let size = aligned_subtree_chunks(remaining, chunk_counter);
-        debug_assert!(size.is_power_of_two());
+  while offset < cvs.len() {
+    let remaining = cvs.len().strict_sub(offset);
+    let size = aligned_subtree_chunks(remaining, chunk_counter);
+    debug_assert!(size.is_power_of_two());
 
-        let subtree_cv_bytes =
-          reduce_power_of_two_chunk_cvs_bytes(kernel, key_words, flags, &cvs[offset..offset.strict_add(size)]);
-        let subtree_cv = words8_from_le_bytes_32(&subtree_cv_bytes);
-        chunk_counter = chunk_counter.wrapping_add(size as u64);
+    let subtree_cv_bytes =
+      reduce_power_of_two_chunk_cvs_bytes(kernel, key_words, flags, &cvs[offset..offset.strict_add(size)]);
+    let subtree_cv = words8_from_le_bytes_32(&subtree_cv_bytes);
+    chunk_counter = chunk_counter.wrapping_add(size as u64);
 
-        // Merge this subtree into the global stack. Because `size` is a power of two
-        // that divides `base_counter + offset`, there are no pending nodes below
-        // this subtree's level, and popping proceeds in correct level order.
-        let level = size.trailing_zeros();
-        let mut total = chunk_counter >> level;
-        let mut cv = subtree_cv;
-        while total & 1 == 0 {
-          cv = kernels::parent_cv_inline(kernel.id, pop_stack(stack, stack_len), cv, key_words, flags);
-          total >>= 1;
-        }
-        push_stack(stack, stack_len, cv);
-
-        offset = offset.strict_add(size);
-      }
+    // Merge this subtree into the global stack. Because `size` is a power of two
+    // that divides `base_counter + offset`, there are no pending nodes below
+    // this subtree's level, and popping proceeds in correct level order.
+    let level = size.trailing_zeros();
+    let mut total = chunk_counter >> level;
+    let mut cv = subtree_cv;
+    while total & 1 == 0 {
+      cv = kernels::parent_cv_inline(kernel.id, pop_stack(stack, stack_len), cv, key_words, flags);
+      total >>= 1;
     }
+    push_stack(stack, stack_len, cv);
+
+    offset = offset.strict_add(size);
   }
 }
 
@@ -2013,6 +1952,277 @@ fn single_chunk_output(
   output
 }
 
+/// CVs that one leaf group adds to a [`OneshotTree`], and pairs that one full-width parent batch
+/// compresses.
+const TREE_GROUP: usize = 16;
+/// Buffered levels of a [`OneshotTree`]. A full top level closes a block of 1,024 chunks.
+const TREE_LEVELS: usize = 6;
+
+/// Reduces the chunk chaining values of one input to its BLAKE3 root with full-width parent batches.
+///
+/// Level `j` holds the CVs of complete, aligned subtrees of `2^j` chunks. When a level holds two
+/// groups, one call compresses its sixteen pairs into the next level. A full top level closes one
+/// block of 1,024 chunks onto `blocks`, a binary counter of block CVs.
+///
+/// At the end, each level compresses its adjacent pairs from the left and carries an odd last CV
+/// up unchanged. This reproduces the left-complete BLAKE3 tree: each level starts at an even
+/// subtree index, so its pairs are the pairs of the tree. Only the levels next to the root use
+/// narrow batches, as in a recursive split of the input.
+///
+/// A slot is initialized on its first use, so a short input does not fill 8 KiB of storage.
+struct OneshotTree {
+  kernel_id: kernels::Blake3KernelId,
+  key_words: [u32; 8],
+  flags: u32,
+  levels: [[MaybeUninit<CvBytes>; 2 * TREE_GROUP]; TREE_LEVELS],
+  lens: [usize; TREE_LEVELS],
+  /// The initialized prefix of each level. Secret modes clear it.
+  written: [usize; TREE_LEVELS],
+  blocks: [MaybeUninit<CvBytes>; CV_STACK_LEN],
+  blocks_len: usize,
+  /// The initialized prefix of `blocks`. Secret modes clear it.
+  blocks_written: usize,
+  closed_blocks: u64,
+}
+
+impl Drop for OneshotTree {
+  fn drop(&mut self) {
+    if !self.secret() {
+      return;
+    }
+    for (level, written) in self.levels.iter_mut().zip(self.written) {
+      // SAFETY: the first `written` slots of each level are initialized.
+      ct::zeroize_no_fence(unsafe { level[..written].assume_init_mut() }.as_flattened_mut());
+    }
+    // SAFETY: the first `blocks_written` block slots are initialized.
+    ct::zeroize_no_fence(unsafe { self.blocks[..self.blocks_written].assume_init_mut() }.as_flattened_mut());
+    ct::zeroize_words_no_fence(&mut self.key_words);
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+  }
+}
+
+impl OneshotTree {
+  #[inline]
+  fn new(kernel_id: kernels::Blake3KernelId, key_words: [u32; 8], flags: u32) -> Self {
+    Self {
+      kernel_id,
+      key_words,
+      flags,
+      levels: [const { [const { MaybeUninit::uninit() }; 2 * TREE_GROUP] }; TREE_LEVELS],
+      lens: [0; TREE_LEVELS],
+      written: [0; TREE_LEVELS],
+      blocks: [const { MaybeUninit::uninit() }; CV_STACK_LEN],
+      blocks_len: 0,
+      blocks_written: 0,
+      closed_blocks: 0,
+    }
+  }
+
+  /// Keyed and derive-key CVs depend on the key, so these modes clear each copy.
+  #[inline]
+  fn secret(&self) -> bool {
+    self.flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) != 0
+  }
+
+  /// Returns the CV in slot `index` of `level`, which must be below its length.
+  #[inline]
+  fn cv(&self, level: usize, index: usize) -> [u32; 8] {
+    assert!(index < self.lens[level]);
+    // SAFETY: each slot below the length of its level is initialized.
+    words8_from_le_bytes_32(unsafe { self.levels[level][index].assume_init_ref() })
+  }
+
+  /// Returns the root output of `input`, which holds more than one chunk.
+  fn root_output(&mut self, kernel: Kernel, input: &[u8]) -> OutputState {
+    debug_assert_eq!(kernel.id, self.kernel_id);
+    let chunks = input.len().div_ceil(CHUNK_LEN);
+    debug_assert!(chunks >= 2);
+    // Every group but the last ends before the last chunk, so its parents never form the root.
+    let groups = chunks.strict_sub(1).strict_div(TREE_GROUP);
+    let group_bytes = TREE_GROUP.strict_mul(CHUNK_LEN);
+    for (group, bytes) in input.chunks_exact(group_bytes).take(groups).enumerate() {
+      let counter = u64::try_from(group.strict_mul(TREE_GROUP)).expect("BLAKE3 chunk counter fits in u64");
+      self.hash_chunks(kernel, bytes, TREE_GROUP, counter);
+      self.carry_full_levels();
+    }
+
+    let first = groups.strict_mul(TREE_GROUP);
+    let tail = &input[first.strict_mul(CHUNK_LEN)..];
+    let full = tail.len().strict_div(CHUNK_LEN);
+    let counter = u64::try_from(first).expect("BLAKE3 chunk counter fits in u64");
+    if full != 0 {
+      self.hash_chunks(kernel, tail, full, counter);
+    }
+    let partial = &tail[full.strict_mul(CHUNK_LEN)..];
+    if !partial.is_empty() {
+      let counter = counter.strict_add(u64::try_from(full).expect("BLAKE3 chunk counter fits in u64"));
+      let mut cv = single_chunk_output(kernel, self.key_words, counter, self.flags, partial).chaining_value();
+      let len = self.lens[0];
+      self.levels[0][len].write(words8_to_le_bytes(&cv));
+      self.lens[0] = len.strict_add(1);
+      self.written[0] = self.written[0].max(self.lens[0]);
+      if self.secret() {
+        ct::zeroize_words(&mut cv);
+      }
+    }
+    self.finish()
+  }
+
+  /// Writes the CVs of `count` full chunks from `bytes`, the first at chunk `counter`, to level 0.
+  #[inline]
+  fn hash_chunks(&mut self, kernel: Kernel, bytes: &[u8], count: usize, counter: u64) {
+    let len = self.lens[0];
+    let end = len.strict_add(count);
+    assert!(bytes.len() >= count.strict_mul(CHUNK_LEN) && end <= 2 * TREE_GROUP);
+    // SAFETY: `bytes` holds `count` full chunks, and level 0 has `count` slots of `OUT_LEN` bytes
+    // at `len`. The kernel's CPU features were established when dispatch selected it. The kernel
+    // writes each slot, and `len` never exceeds the initialized prefix.
+    unsafe {
+      (kernel.hash_many_contiguous)(
+        bytes.as_ptr(),
+        count,
+        &self.key_words,
+        counter,
+        self.flags,
+        self.levels[0][len..end].as_mut_ptr().cast::<u8>(),
+      );
+    }
+    self.lens[0] = end;
+    self.written[0] = self.written[0].max(end);
+  }
+
+  /// Compresses the adjacent pairs of `level` and appends the parents, and an odd last CV, to
+  /// level `to`. Level `to` must hold an even number of CVs.
+  #[inline]
+  fn pair(&mut self, level: usize, to: usize) {
+    let len = self.lens[level];
+    let at = self.lens[to];
+    debug_assert!(at.is_multiple_of(2));
+    let pairs = len.strict_div(2);
+    let end = at.strict_add(len.div_ceil(2));
+    let initialized = self.written[to];
+    let [from, into] = self
+      .levels
+      .get_disjoint_mut([level, to])
+      .expect("BLAKE3 tree levels are distinct");
+    for slot in into.get_mut(initialized..end).unwrap_or_default() {
+      slot.write([0; OUT_LEN]);
+    }
+    // SAFETY: the first `len` slots of `from` are initialized, and the first `end` slots of `into`
+    // are initialized above or before.
+    let (from, into) = unsafe { (from[..len].assume_init_ref(), into[..end].assume_init_mut()) };
+    kernels::parent_cvs_many_from_bytes_inline(
+      self.kernel_id,
+      &from[..pairs.strict_mul(2)],
+      self.key_words,
+      self.flags,
+      &mut into[at..at.strict_add(pairs)],
+    );
+    if len % 2 != 0 {
+      into[end.strict_sub(1)] = from[len.strict_sub(1)];
+    }
+    self.lens[level] = 0;
+    self.lens[to] = end;
+    self.written[to] = initialized.max(end);
+  }
+
+  /// Moves each full level up while more input follows, and closes a full top level as a block.
+  #[inline]
+  fn carry_full_levels(&mut self) {
+    let mut level = 0usize;
+    while self.lens[level] == 2 * TREE_GROUP {
+      if level.strict_add(1) == TREE_LEVELS {
+        self.close_block();
+        return;
+      }
+      self.pair(level, level.strict_add(1));
+      level = level.strict_add(1);
+    }
+  }
+
+  /// Pairs `level` down to `target` CVs, alternating with the empty level `spare`, and returns the
+  /// level that holds them.
+  fn reduce(&mut self, mut level: usize, mut spare: usize, target: usize) -> usize {
+    debug_assert_eq!(self.lens[spare], 0);
+    while self.lens[level] > target {
+      self.pair(level, spare);
+      core::mem::swap(&mut level, &mut spare);
+    }
+    level
+  }
+
+  /// Returns the parent CV of `left` and `right`, and clears the caller's copies in secret modes.
+  #[inline]
+  fn parent_cv(&self, mut left: [u32; 8], right: &mut [u32; 8]) {
+    let parent = kernels::parent_cv_inline(self.kernel_id, left, *right, self.key_words, self.flags);
+    if self.secret() {
+      ct::zeroize_words(&mut left);
+    }
+    *right = parent;
+  }
+
+  /// Reduces the full top level to one block CV and merges it into the block counter. Input
+  /// follows, so the block is never the root.
+  #[cold]
+  fn close_block(&mut self) {
+    // The cascade that filled the top level emptied each level below it.
+    let at = self.reduce(TREE_LEVELS.strict_sub(1), 0, 1);
+    let mut cv = self.cv(at, 0);
+    self.lens[at] = 0;
+    self.closed_blocks = self.closed_blocks.strict_add(1);
+    let mut total = self.closed_blocks;
+    while total & 1 == 0 {
+      self.blocks_len = self.blocks_len.strict_sub(1);
+      // SAFETY: each block slot below `blocks_len` is initialized.
+      let left = words8_from_le_bytes_32(unsafe { self.blocks[self.blocks_len].assume_init_ref() });
+      self.parent_cv(left, &mut cv);
+      total >>= 1;
+    }
+    self.blocks[self.blocks_len].write(words8_to_le_bytes(&cv));
+    if self.secret() {
+      ct::zeroize_words(&mut cv);
+    }
+    self.blocks_len = self.blocks_len.strict_add(1);
+    self.blocks_written = self.blocks_written.max(self.blocks_len);
+  }
+
+  /// Carries each level up to the lowest level with nothing above it, reduces that level, and folds
+  /// in the closed blocks. The last parent is the root.
+  fn finish(&mut self) -> OutputState {
+    let mut level = 0usize;
+    while self.lens[level.strict_add(1)..].iter().any(|&len| len != 0) {
+      self.pair(level, level.strict_add(1));
+      level = level.strict_add(1);
+    }
+    // The level above is empty, and level 0 is empty once the top level holds the result.
+    let spare = if level.strict_add(1) < TREE_LEVELS {
+      level.strict_add(1)
+    } else {
+      0
+    };
+    let (mut left, mut right) = if self.blocks_len == 0 {
+      let at = self.reduce(level, spare, 2);
+      (self.cv(at, 0), self.cv(at, 1))
+    } else {
+      let at = self.reduce(level, spare, 1);
+      let mut right = self.cv(at, 0);
+      // SAFETY: each block slot below `blocks_len` is initialized.
+      let blocks = unsafe { self.blocks[..self.blocks_len].assume_init_ref() };
+      for block in blocks[1..].iter().rev() {
+        self.parent_cv(words8_from_le_bytes_32(block), &mut right);
+      }
+      (words8_from_le_bytes_32(&blocks[0]), right)
+    };
+    let output = parent_output(self.kernel_id, left, right, self.key_words, self.flags);
+    if self.secret() {
+      ct::zeroize_words_no_fence(&mut left);
+      ct::zeroize_words_no_fence(&mut right);
+      ct::zeroize_fence();
+    }
+    output
+  }
+}
+
 #[inline]
 fn root_output_oneshot(
   kernel: Kernel,
@@ -2030,13 +2240,10 @@ fn root_output_oneshot(
     return output;
   }
 
-  let full_chunks = input.len().strict_div(CHUNK_LEN);
-  let remainder = input.len().strict_rem(CHUNK_LEN);
-  const MAX_SIMD_DEGREE: usize = 16;
-  const FAST_TREE_MAX_CHUNKS: usize = 128;
-
   cfg_select! {
     feature = "parallel" => {{
+      let full_chunks = input.len().strict_div(CHUNK_LEN);
+      let remainder = input.len().strict_rem(CHUNK_LEN);
       // Large input throughput: compute full-chunk CVs in parallel, but keep the
       // tree-reduction logic identical (canonical BLAKE3 shape).
       //
@@ -2062,427 +2269,11 @@ fn root_output_oneshot(
     }
   }
 
-  // Small exact trees can bypass the generic CV-stack builder and reduce the
-  // leaves directly.
-  if remainder == 0 && full_chunks.is_power_of_two() {
-    if full_chunks <= MAX_SIMD_DEGREE {
-      cfg_select! {
-        target_endian = "little" => {{
-          let mut cur = [[0u32; 8]; MAX_SIMD_DEGREE];
-          let mut next = [[0u32; 8]; MAX_SIMD_DEGREE.strict_div(2)];
-
-          // SAFETY: input has exactly `full_chunks * CHUNK_LEN` bytes and `cur` has
-          // `full_chunks` CV slots (`full_chunks * OUT_LEN` bytes).
-          unsafe {
-            (kernel.hash_many_contiguous)(
-              input.as_ptr(),
-              full_chunks,
-              &key_words,
-              0,
-              flags,
-              cur.as_mut_ptr().cast::<u8>(),
-            )
-          };
-
-          let mut cur_len = full_chunks;
-          let mut cur_is_cur = true;
-          while cur_len > 2 {
-            let pairs = cur_len.strict_div(2);
-            if cur_is_cur {
-              kernels::parent_cvs_many_from_cvs_inline(
-                kernel.id,
-                &cur[..cur_len],
-                key_words,
-                flags,
-                &mut next[..pairs],
-              );
-            } else {
-              kernels::parent_cvs_many_from_cvs_inline(
-                kernel.id,
-                &next[..cur_len],
-                key_words,
-                flags,
-                &mut cur[..pairs],
-              );
-            }
-            cur_is_cur = !cur_is_cur;
-            cur_len = pairs;
-          }
-          let output = if cur_is_cur {
-            parent_output(kernel.id, cur[0], cur[1], key_words, flags)
-          } else {
-            parent_output(kernel.id, next[0], next[1], key_words, flags)
-          };
-          if flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) != 0 {
-            ct::zeroize_words_no_fence(cur.as_flattened_mut());
-            ct::zeroize_words_no_fence(next.as_flattened_mut());
-            ct::zeroize_words_no_fence(&mut key_words);
-            core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-          }
-          return output;
-        }}
-        _ => {{
-          let mut cur = [[0u8; OUT_LEN]; MAX_SIMD_DEGREE];
-          let mut next = [[0u8; OUT_LEN]; MAX_SIMD_DEGREE.strict_div(2)];
-
-          // SAFETY: input has exactly `full_chunks * CHUNK_LEN` bytes and `cur` has
-          // `full_chunks` CV slots (`full_chunks * OUT_LEN` bytes).
-          unsafe {
-            (kernel.hash_many_contiguous)(
-              input.as_ptr(),
-              full_chunks,
-              &key_words,
-              0,
-              flags,
-              cur.as_mut_ptr().cast::<u8>(),
-            )
-          };
-
-          let mut cur_len = full_chunks;
-          let mut cur_is_cur = true;
-          while cur_len > 2 {
-            let pairs = cur_len.strict_div(2);
-            if cur_is_cur {
-              kernels::parent_cvs_many_from_bytes_inline(
-                kernel.id,
-                &cur[..cur_len],
-                key_words,
-                flags,
-                &mut next[..pairs],
-              );
-            } else {
-              kernels::parent_cvs_many_from_bytes_inline(
-                kernel.id,
-                &next[..cur_len],
-                key_words,
-                flags,
-                &mut cur[..pairs],
-              );
-            }
-            cur_is_cur = !cur_is_cur;
-            cur_len = pairs;
-          }
-          let final_cvs: &[[u8; OUT_LEN]] = if cur_is_cur { &cur[..] } else { &next[..] };
-          let output = parent_output(
-            kernel.id,
-            words8_from_le_bytes_32(&final_cvs[0]),
-            words8_from_le_bytes_32(&final_cvs[1]),
-            key_words,
-            flags,
-          );
-          if flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) != 0 {
-            ct::zeroize_no_fence(cur.as_flattened_mut());
-            ct::zeroize_no_fence(next.as_flattened_mut());
-            ct::zeroize_words_no_fence(&mut key_words);
-            core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-          }
-          return output;
-        }}
-      }
-    }
-
-    if full_chunks <= FAST_TREE_MAX_CHUNKS {
-      cfg_select! {
-        target_endian = "little" => {{
-          let mut cur = [[0u32; 8]; FAST_TREE_MAX_CHUNKS];
-          let mut next = [[0u32; 8]; FAST_TREE_MAX_CHUNKS.strict_div(2)];
-
-          // SAFETY: input has exactly `full_chunks * CHUNK_LEN` bytes and `cur` has
-          // `full_chunks` CV slots (`full_chunks * OUT_LEN` bytes).
-          unsafe {
-            (kernel.hash_many_contiguous)(
-              input.as_ptr(),
-              full_chunks,
-              &key_words,
-              0,
-              flags,
-              cur.as_mut_ptr().cast::<u8>(),
-            )
-          };
-
-          let mut cur_len = full_chunks;
-          let mut cur_is_cur = true;
-          while cur_len > 2 {
-            let pairs = cur_len.strict_div(2);
-            if cur_is_cur {
-              kernels::parent_cvs_many_from_cvs_inline(
-                kernel.id,
-                &cur[..cur_len],
-                key_words,
-                flags,
-                &mut next[..pairs],
-              );
-            } else {
-              kernels::parent_cvs_many_from_cvs_inline(
-                kernel.id,
-                &next[..cur_len],
-                key_words,
-                flags,
-                &mut cur[..pairs],
-              );
-            }
-            cur_is_cur = !cur_is_cur;
-            cur_len = pairs;
-          }
-          let output = if cur_is_cur {
-            parent_output(kernel.id, cur[0], cur[1], key_words, flags)
-          } else {
-            parent_output(kernel.id, next[0], next[1], key_words, flags)
-          };
-          if flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) != 0 {
-            ct::zeroize_words_no_fence(cur.as_flattened_mut());
-            ct::zeroize_words_no_fence(next.as_flattened_mut());
-            ct::zeroize_words_no_fence(&mut key_words);
-            core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-          }
-          return output;
-        }}
-        _ => {{
-          let mut cur = [[0u8; OUT_LEN]; FAST_TREE_MAX_CHUNKS];
-          let mut next = [[0u8; OUT_LEN]; FAST_TREE_MAX_CHUNKS.strict_div(2)];
-
-          // SAFETY: input has exactly `full_chunks * CHUNK_LEN` bytes and `cur` has
-          // `full_chunks` CV slots (`full_chunks * OUT_LEN` bytes).
-          unsafe {
-            (kernel.hash_many_contiguous)(
-              input.as_ptr(),
-              full_chunks,
-              &key_words,
-              0,
-              flags,
-              cur.as_mut_ptr().cast::<u8>(),
-            )
-          };
-
-          let mut cur_len = full_chunks;
-          let mut cur_is_cur = true;
-          while cur_len > 2 {
-            let pairs = cur_len.strict_div(2);
-            if cur_is_cur {
-              kernels::parent_cvs_many_from_bytes_inline(
-                kernel.id,
-                &cur[..cur_len],
-                key_words,
-                flags,
-                &mut next[..pairs],
-              );
-            } else {
-              kernels::parent_cvs_many_from_bytes_inline(
-                kernel.id,
-                &next[..cur_len],
-                key_words,
-                flags,
-                &mut cur[..pairs],
-              );
-            }
-            cur_is_cur = !cur_is_cur;
-            cur_len = pairs;
-          }
-          let final_cvs: &[[u8; OUT_LEN]] = if cur_is_cur { &cur[..] } else { &next[..] };
-          let output = parent_output(
-            kernel.id,
-            words8_from_le_bytes_32(&final_cvs[0]),
-            words8_from_le_bytes_32(&final_cvs[1]),
-            key_words,
-            flags,
-          );
-          if flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) != 0 {
-            ct::zeroize_no_fence(cur.as_flattened_mut());
-            ct::zeroize_no_fence(next.as_flattened_mut());
-            ct::zeroize_words_no_fence(&mut key_words);
-            core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-          }
-          return output;
-        }}
-      }
-    }
-  }
-
-  // Local CV stack to avoid constructing a full streaming hasher.
-  let mut cv_stack = [MaybeUninit::uninit(); CV_STACK_LEN];
-  let mut cv_stack_len = 0usize;
-  let mut right_cv = {
-    cfg_select! {
-      target_endian = "little" => {{
-        let mut cvs = [[0u32; 8]; MAX_SIMD_DEGREE];
-        let mut last_full_chunk_cv: Option<[u32; 8]> = None;
-
-        let mut chunk_counter = 0u64;
-        let mut offset = 0usize;
-        while chunk_counter < full_chunks as u64 {
-          let remaining = full_chunks.strict_sub(offset.strict_div(CHUNK_LEN));
-          let batch = core::cmp::min(remaining, MAX_SIMD_DEGREE);
-          debug_assert!(batch != 0);
-
-          // SAFETY: `offset` is within `input`, and `cvs` has at least `batch`
-          // CV slots (`batch * OUT_LEN` bytes).
-          unsafe {
-            (kernel.hash_many_contiguous)(
-              input.as_ptr().add(offset),
-              batch,
-              &key_words,
-              chunk_counter,
-              flags,
-              cvs.as_mut_ptr().cast::<u8>(),
-            )
-          };
-
-          let mut commit = batch;
-          if remainder == 0 && chunk_counter.strict_add(batch as u64) == full_chunks as u64 {
-            last_full_chunk_cv = Some(cvs[batch.strict_sub(1)]);
-            commit = commit.strict_sub(1);
-          }
-
-          if commit != 0 {
-            add_chunk_cvs_batched(
-              kernel,
-              &mut cv_stack,
-              &mut cv_stack_len,
-              chunk_counter,
-              &cvs[..commit],
-              key_words,
-              flags,
-            );
-          }
-
-          chunk_counter = chunk_counter.strict_add(batch as u64);
-          offset = offset.strict_add(batch.strict_mul(CHUNK_LEN));
-        }
-
-        let right_cv = if remainder != 0 {
-          let chunk_bytes = &input[full_chunks.strict_mul(CHUNK_LEN)..];
-          single_chunk_output(kernel, key_words, full_chunks as u64, flags, chunk_bytes).chaining_value()
-        } else {
-          last_full_chunk_cv
-            .as_ref()
-            .copied()
-            .unwrap_or_else(|| recompute_last_full_chunk_cv(kernel, key_words, flags, full_chunks, input))
-        };
-        if flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) != 0 {
-          if let Some(cv) = last_full_chunk_cv.as_mut() {
-            ct::zeroize_words_no_fence(cv);
-          }
-          ct::zeroize_words_no_fence(cvs.as_flattened_mut());
-          core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-        }
-        right_cv
-      }}
-      _ => {{
-        let mut cvs = [[0u8; OUT_LEN]; MAX_SIMD_DEGREE];
-        let mut last_full_chunk_cv: Option<CvBytes> = None;
-
-        let mut chunk_counter = 0u64;
-        let mut offset = 0usize;
-        while chunk_counter < full_chunks as u64 {
-          let remaining = full_chunks.strict_sub(offset.strict_div(CHUNK_LEN));
-          let batch = core::cmp::min(remaining, MAX_SIMD_DEGREE);
-          debug_assert!(batch != 0);
-
-          // SAFETY: `offset` is within `input`, and `cvs` is large enough for `batch`.
-          unsafe {
-            (kernel.hash_many_contiguous)(
-              input.as_ptr().add(offset),
-              batch,
-              &key_words,
-              chunk_counter,
-              flags,
-              cvs.as_mut_ptr().cast::<u8>(),
-            )
-          };
-
-          let mut commit = batch;
-          if remainder == 0 && chunk_counter.strict_add(batch as u64) == full_chunks as u64 {
-            last_full_chunk_cv = Some(cvs[batch.strict_sub(1)]);
-            commit = commit.strict_sub(1);
-          }
-
-          if commit != 0 {
-            add_chunk_cvs_batched_bytes(
-              kernel,
-              &mut cv_stack,
-              &mut cv_stack_len,
-              chunk_counter,
-              &cvs[..commit],
-              key_words,
-              flags,
-            );
-          }
-
-          chunk_counter = chunk_counter.strict_add(batch as u64);
-          offset = offset.strict_add(batch.strict_mul(CHUNK_LEN));
-        }
-
-        let right_cv = if remainder != 0 {
-          let chunk_bytes = &input[full_chunks.strict_mul(CHUNK_LEN)..];
-          single_chunk_output(kernel, key_words, full_chunks as u64, flags, chunk_bytes).chaining_value()
-        } else if let Some(cv) = last_full_chunk_cv.as_ref() {
-          words8_from_le_bytes_32(cv)
-        } else {
-          recompute_last_full_chunk_cv(kernel, key_words, flags, full_chunks, input)
-        };
-        if flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) != 0 {
-          if let Some(cv) = last_full_chunk_cv.as_mut() {
-            ct::zeroize_no_fence(cv);
-          }
-          ct::zeroize_no_fence(cvs.as_flattened_mut());
-          core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-        }
-        right_cv
-      }}
-    }
-  };
-
-  let mut parent_nodes_remaining = cv_stack_len;
-  debug_assert!(parent_nodes_remaining > 0);
-  parent_nodes_remaining = parent_nodes_remaining.strict_sub(1);
-  // SAFETY: `cv_stack_len` tracks the number of initialized entries.
-  let mut left = unsafe { cv_stack[parent_nodes_remaining].assume_init_read() };
-  let mut output = parent_output(kernel.id, left, right_cv, key_words, flags);
-  if flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) != 0 {
-    ct::zeroize_words_no_fence(&mut left);
-    ct::zeroize_words_no_fence(&mut right_cv);
-  }
-  while parent_nodes_remaining > 0 {
-    parent_nodes_remaining = parent_nodes_remaining.strict_sub(1);
-    // SAFETY: `cv_stack_len` tracks the number of initialized entries.
-    let mut left = unsafe { cv_stack[parent_nodes_remaining].assume_init_read() };
-    let mut right = output.chaining_value();
-    output = parent_output(kernel.id, left, right, key_words, flags);
-    if flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) != 0 {
-      ct::zeroize_words_no_fence(&mut left);
-      ct::zeroize_words_no_fence(&mut right);
-    }
-  }
-
-  if flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) != 0 {
-    for slot in &mut cv_stack {
-      ct::zeroize_words_no_fence(slot.write([0u32; 8]));
-    }
-    ct::zeroize_words_no_fence(&mut key_words);
-    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-  }
-
-  output
-}
-
-#[inline]
-fn recompute_last_full_chunk_cv(
-  kernel: Kernel,
-  mut key_words: [u32; 8],
-  flags: u32,
-  full_chunks: usize,
-  input: &[u8],
-) -> [u32; 8] {
-  debug_assert!(full_chunks != 0);
-  debug_assert_eq!(input.len() % CHUNK_LEN, 0);
-
-  let last_chunk_index = full_chunks.strict_sub(1);
-  let offset = input.len().strict_sub(CHUNK_LEN);
-  let cv = single_chunk_output(kernel, key_words, last_chunk_index as u64, flags, &input[offset..]).chaining_value();
+  let output = OneshotTree::new(kernel.id, key_words, flags).root_output(kernel, input);
   if flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) != 0 {
     ct::zeroize_words(&mut key_words);
   }
-  cv
+  output
 }
 
 #[cfg(feature = "parallel")]

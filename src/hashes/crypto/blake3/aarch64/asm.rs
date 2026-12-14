@@ -3,18 +3,11 @@
 //! Each routine is a Rust naked function, so rustc mangles its symbol. It cannot collide with the
 //! `blake3` crate (a dev-dependency oracle in benches/tests) or with another rscrypto instance.
 //!
-//! Pointer contract:
-//! - one-chunk entrypoints assume 8-byte aligned inputs
-//! - the four-chunk SVE2 entrypoint takes a 16-byte aligned input
-//! - u32 outputs require 4-byte alignment
-//! - last-block byte outputs require 8-byte alignment
-//! - unaligned callers must use the NEON paths in `aarch64.rs`.
+//! Pointer contract: no pointer needs alignment. Each routine accesses memory only with plain `ldr`,
+//! `ldp`, `ld1r`, `str`, `stp`, and `st4` instructions. Linux and macOS run user code with
+//! alignment checks off, and these instructions then accept any address in normal memory.
 
 use core::arch::naked_asm;
-
-pub(crate) const ASM_ALIGN_INPUT: usize = 8;
-pub(crate) const ASM_ALIGN_U32_OUT: usize = 4;
-pub(crate) const ASM_ALIGN_LAST_BLOCK_OUT: usize = 8;
 
 /// Places a one-chunk body between the shared compression macros and their removal.
 ///
@@ -38,8 +31,8 @@ macro_rules! hash1_chunk_body {
 ///
 /// # Safety
 ///
-/// `input` is 8-byte aligned and readable for 1024 bytes. `key` points to eight readable words.
-/// `out` is 4-byte aligned, writable for 32 bytes, and disjoint from the inputs.
+/// `input` is readable for 1024 bytes. `key` points to eight readable words.
+/// `out` is writable for 32 bytes and disjoint from the inputs.
 #[cfg(target_os = "linux")]
 #[unsafe(naked)]
 pub(super) unsafe extern "C" fn rscrypto_blake3_hash1_chunk_root_aarch64_unix_linux(
@@ -58,8 +51,8 @@ pub(super) unsafe extern "C" fn rscrypto_blake3_hash1_chunk_root_aarch64_unix_li
 ///
 /// # Safety
 ///
-/// `input` is 8-byte aligned and readable for 1024 bytes. `key` points to eight readable words.
-/// `out` is 4-byte aligned, writable for 32 bytes, and disjoint from the inputs.
+/// `input` is readable for 1024 bytes. `key` points to eight readable words.
+/// `out` is writable for 32 bytes and disjoint from the inputs.
 #[cfg(target_os = "linux")]
 #[unsafe(naked)]
 pub(super) unsafe extern "C" fn rscrypto_blake3_hash1_chunk_cv_aarch64_unix_linux(
@@ -80,9 +73,9 @@ pub(super) unsafe extern "C" fn rscrypto_blake3_hash1_chunk_cv_aarch64_unix_linu
 ///
 /// # Safety
 ///
-/// `input` is 8-byte aligned and readable for 1024 bytes. `key` points to eight readable words.
-/// `out_cv` is 4-byte aligned and writable for eight words. `out_last_block` is 8-byte aligned and
-/// writable for 64 bytes. The outputs are disjoint from each other and from the inputs.
+/// `input` is readable for 1024 bytes. `key` points to eight readable words.
+/// `out_cv` is writable for eight words. `out_last_block` is writable for 64
+/// bytes. The outputs are disjoint from each other and from the inputs.
 #[cfg(target_os = "linux")]
 #[unsafe(naked)]
 pub(super) unsafe extern "C" fn rscrypto_blake3_hash1_chunk_state_aarch64_unix_linux(
@@ -104,8 +97,8 @@ pub(super) unsafe extern "C" fn rscrypto_blake3_hash1_chunk_state_aarch64_unix_l
 ///
 /// # Safety
 ///
-/// `blocks` is 8-byte aligned and readable for `num_blocks * 64` bytes. `chaining_value` is 4-byte
-/// aligned, readable, and writable for eight words. `blocks_compressed` is readable and writable
+/// `blocks` is readable for `num_blocks * 64` bytes. `chaining_value` is readable and writable for
+/// eight words. `blocks_compressed` is readable and writable
 /// for one byte. The writable ranges are disjoint from each other and from `blocks`.
 #[cfg(target_os = "linux")]
 #[unsafe(naked)]
@@ -127,8 +120,8 @@ pub(super) unsafe extern "C" fn rscrypto_blake3_chunk_compress_blocks_aarch64_un
 ///
 /// # Safety
 ///
-/// `input` is 8-byte aligned and readable for 1024 bytes. `key` points to eight readable words.
-/// `out` is 4-byte aligned, writable for 32 bytes, and disjoint from the inputs.
+/// `input` is readable for 1024 bytes. `key` points to eight readable words.
+/// `out` is writable for 32 bytes and disjoint from the inputs.
 #[cfg(target_os = "macos")]
 #[unsafe(naked)]
 pub(super) unsafe extern "C" fn rscrypto_blake3_hash1_chunk_root_aarch64_apple_darwin(
@@ -147,8 +140,8 @@ pub(super) unsafe extern "C" fn rscrypto_blake3_hash1_chunk_root_aarch64_apple_d
 ///
 /// # Safety
 ///
-/// `input` is 8-byte aligned and readable for 1024 bytes. `key` points to eight readable words.
-/// `out` is 4-byte aligned, writable for 32 bytes, and disjoint from the inputs.
+/// `input` is readable for 1024 bytes. `key` points to eight readable words.
+/// `out` is writable for 32 bytes and disjoint from the inputs.
 #[cfg(target_os = "macos")]
 #[unsafe(naked)]
 pub(super) unsafe extern "C" fn rscrypto_blake3_hash1_chunk_cv_aarch64_apple_darwin(
@@ -169,9 +162,9 @@ pub(super) unsafe extern "C" fn rscrypto_blake3_hash1_chunk_cv_aarch64_apple_dar
 ///
 /// # Safety
 ///
-/// `input` is 8-byte aligned and readable for 1024 bytes. `key` points to eight readable words.
-/// `out_cv` is 4-byte aligned and writable for eight words. `out_last_block` is 8-byte aligned and
-/// writable for 64 bytes. The outputs are disjoint from each other and from the inputs.
+/// `input` is readable for 1024 bytes. `key` points to eight readable words.
+/// `out_cv` is writable for eight words. `out_last_block` is writable for 64
+/// bytes. The outputs are disjoint from each other and from the inputs.
 #[cfg(target_os = "macos")]
 #[unsafe(naked)]
 pub(super) unsafe extern "C" fn rscrypto_blake3_hash1_chunk_state_aarch64_apple_darwin(
@@ -193,8 +186,8 @@ pub(super) unsafe extern "C" fn rscrypto_blake3_hash1_chunk_state_aarch64_apple_
 ///
 /// # Safety
 ///
-/// `blocks` is 8-byte aligned and readable for `num_blocks * 64` bytes. `chaining_value` is 4-byte
-/// aligned, readable, and writable for eight words. `blocks_compressed` is readable and writable
+/// `blocks` is readable for `num_blocks * 64` bytes. `chaining_value` is readable and writable for
+/// eight words. `blocks_compressed` is readable and writable
 /// for one byte. The writable ranges are disjoint from each other and from `blocks`.
 #[cfg(target_os = "macos")]
 #[unsafe(naked)]
@@ -216,9 +209,8 @@ pub(super) unsafe extern "C" fn rscrypto_blake3_chunk_compress_blocks_aarch64_ap
 ///
 /// # Safety
 ///
-/// The CPU supports SVE2. `input` is 16-byte aligned and readable for 4096 bytes. `key` points to
-/// eight readable words. `out` is 4-byte aligned, writable for 128 bytes, and disjoint from the
-/// inputs.
+/// The CPU supports SVE2. `input` is readable for 4096 bytes. `key` points to eight readable words.
+/// `out` is writable for 128 bytes and disjoint from the inputs.
 #[cfg(all(target_os = "linux", target_endian = "little"))]
 #[unsafe(naked)]
 pub(super) unsafe extern "C" fn rscrypto_blake3_hash4_chunks_aarch64_sve2(

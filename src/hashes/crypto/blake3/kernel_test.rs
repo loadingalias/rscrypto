@@ -567,6 +567,64 @@ mod tests {
     }
   }
 
+  /// The `parallel` feature sends large one-shot inputs to threads, so this drives the one-shot
+  /// tree directly. The chunk counts end a final group of one or sixteen chunks, fill level 0 at the
+  /// end, end at a block edge, close one block, merge two blocks, and fold a two-block stack.
+  #[cfg(not(miri))]
+  #[test]
+  fn oneshot_tree_matches_upstream_at_level_and_block_edges() {
+    use super::super::{Blake3XofReader, CHUNK_LEN, DERIVE_KEY_MATERIAL, IV, KEYED_HASH, OneshotTree};
+
+    let words = |bytes: &[u8; 32]| {
+      core::array::from_fn(|i| u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().expect("key word")))
+    };
+    let context_key = blake3::hazmat::hash_derive_key_context(CONTEXT);
+    let modes = [
+      (0, IV, blake3::Hasher::new()),
+      (KEYED_HASH, words(KEY), blake3::Hasher::new_keyed(KEY)),
+      (DERIVE_KEY_MATERIAL, words(&context_key), {
+        use blake3::hazmat::HasherExt as _;
+        blake3::Hasher::new_from_context_key(&context_key)
+      }),
+    ];
+    // (chunks, bytes in the last chunk)
+    let shapes = [
+      (2usize, 1usize),
+      (2, CHUNK_LEN),
+      (3, 1),
+      (16, CHUNK_LEN),
+      (17, 1),
+      (17, CHUNK_LEN),
+      (32, CHUNK_LEN),
+      (33, 1),
+      (48, CHUNK_LEN - 1),
+      (1024, CHUNK_LEN),
+      (1025, 1),
+      (1040, CHUNK_LEN),
+      (2048, CHUNK_LEN),
+      (2049, 1),
+      (3073, 1),
+    ];
+    // One leading byte keeps the input off any alignment boundary.
+    let storage = pattern(3073 * CHUNK_LEN + 1);
+    for &id in ALL {
+      if !crate::platform::caps().has(required_caps(id)) {
+        continue;
+      }
+      for (chunks, last) in shapes {
+        let data = &storage[1..=(chunks - 1) * CHUNK_LEN + last];
+        for (flags, key, reference) in &modes {
+          let output = OneshotTree::new(id, *key, *flags).root_output(kernel_for_id(id), data);
+          let mut got = [0u8; 131];
+          Blake3XofReader::from_output(output).squeeze(&mut got);
+          let mut want = [0u8; 131];
+          reference.clone().update(data).finalize_xof().fill(&mut want);
+          assert_eq!(got, want, "{id:?} chunks={chunks} last={last} flags={flags}");
+        }
+      }
+    }
+  }
+
   #[cfg(any(
     all(target_arch = "aarch64", target_endian = "little", not(feature = "portable-only")),
     all(target_arch = "x86_64", target_feature = "sse2")

@@ -19,8 +19,9 @@
 use core::arch::aarch64::*;
 
 // aarch64 assembly backends for the "exactly one chunk" cliff and tight
-// per-block compression loops. These are optional fast paths; all call sites
-// must conservatively validate pointer alignment before using them.
+// per-block compression loops. They accept any pointer alignment: Linux and
+// macOS run user code with alignment checks off, and the kernels use only plain
+// loads and stores.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod asm;
 
@@ -52,47 +53,12 @@ fn counter_lanes(counter: u64, deltas: [u64; 4]) -> ([u32; 4], [u32; 4]) {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[inline(always)]
-fn ptr_is_aligned(ptr: *const u8, align: usize) -> bool {
-  debug_assert!(align.is_power_of_two());
-  (ptr as usize) & align.strict_sub(1) == 0
-}
-
-// Strategy:
-// - If pointers satisfy the asm alignment contract, use assembly fast paths.
-// - Otherwise run NEON implementations, which accept unaligned pointers safely.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[inline(always)]
-fn can_use_asm_input(ptr: *const u8) -> bool {
-  ptr_is_aligned(ptr, asm::ASM_ALIGN_INPUT)
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[inline(always)]
-fn can_use_asm_u32_out(ptr: *const u8) -> bool {
-  ptr_is_aligned(ptr, asm::ASM_ALIGN_U32_OUT)
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[inline(always)]
-fn can_use_asm_last_block_out(ptr: *const u8) -> bool {
-  ptr_is_aligned(ptr, asm::ASM_ALIGN_LAST_BLOCK_OUT)
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[repr(C, align(8))]
-struct ChunkStateAsmScratch {
-  cv: [u32; 8],
-  last_block: [u8; BLOCK_LEN],
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[inline(always)]
 /// Dispatches full blocks to the platform assembly compressor.
 ///
 /// # Safety
 ///
-/// The current CPU must support NEON. `blocks` must be aligned as required by
-/// the assembly backend and readable for `num_blocks * BLOCK_LEN` bytes.
+/// The current CPU must support NEON. `blocks` must be readable for
+/// `num_blocks * BLOCK_LEN` bytes.
 /// `chaining_value` must reference eight writable `u32`s, and
 /// `blocks_compressed` must reference one writable byte.
 unsafe fn chunk_compress_blocks_asm(
@@ -986,11 +952,11 @@ pub(crate) unsafe fn hash4_roots_neon(
 ///
 /// # Safety
 ///
-/// The 16-byte-aligned input covers 4,096 bytes. The word-aligned, disjoint output covers 128 bytes.
-/// The caller must establish SVE2.
+/// The input covers 4,096 bytes. The disjoint output covers 128 bytes. The caller must establish
+/// SVE2.
 #[cfg(all(target_os = "linux", target_endian = "little"))]
 unsafe fn hash4_contiguous_sve2(input: *const u8, key: &[u32; 8], counter: u64, flags: u32, out: *mut u8) {
-  // SAFETY: The caller provides the required features, alignment, lengths, and disjoint ranges.
+  // SAFETY: The caller provides the required features, lengths, and disjoint ranges.
   unsafe { asm::rscrypto_blake3_hash4_chunks_aarch64_sve2(input, key.as_ptr(), counter, flags, out) }
 }
 
@@ -1114,35 +1080,22 @@ unsafe fn hash4_contiguous_full_chunks_neon_to_out(
 /// - `input` must point to exactly `CHUNK_LEN` readable bytes.
 #[inline]
 pub(crate) unsafe fn root_hash_one_chunk_root_aarch64(input: *const u8, key: &[u32; 8], flags: u32) -> [u8; OUT_LEN] {
-  // SAFETY: NEON intrinsics and pointer ops are sound: intrinsics require NEON via #[target_feature],
-  // pointers are within bounds of caller-provided slices.
+  // SAFETY: the caller provides `CHUNK_LEN` readable input bytes and establishes NEON. The kernel
+  // writes the 32 little-endian output bytes into `out`.
   unsafe {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-      if can_use_asm_input(input) {
-        // The asm backend stores 32-bit words (`str wN, [...]`). Some Linux
-        // aarch64 environments enable strict alignment checking, and `[u8; 32]`
-        // has alignment 1 (so a stack slot is not guaranteed 4-byte aligned).
-        // Store into an aligned `[u32; 8]` scratch buffer and convert to bytes.
-        let mut out_words = [0u32; OUT_LEN / 4];
-        let out_ptr = out_words.as_mut_ptr().cast::<u8>();
-        #[cfg(target_os = "linux")]
-        asm::rscrypto_blake3_hash1_chunk_root_aarch64_unix_linux(input, key.as_ptr(), flags, out_ptr);
-        #[cfg(target_os = "macos")]
-        asm::rscrypto_blake3_hash1_chunk_root_aarch64_apple_darwin(input, key.as_ptr(), flags, out_ptr);
-
+    cfg_select! {
+      target_os = "linux" => {
         let mut out = [0u8; OUT_LEN];
-        for (j, word) in out_words.iter().copied().enumerate() {
-          let start = j.strict_mul(4);
-          let end = start.strict_add(4);
-          out[start..end].copy_from_slice(&word.to_le_bytes());
-        }
-        return out;
+        asm::rscrypto_blake3_hash1_chunk_root_aarch64_unix_linux(input, key.as_ptr(), flags, out.as_mut_ptr());
+        out
       }
+      target_os = "macos" => {
+        let mut out = [0u8; OUT_LEN];
+        asm::rscrypto_blake3_hash1_chunk_root_aarch64_apple_darwin(input, key.as_ptr(), flags, out.as_mut_ptr());
+        out
+      }
+      _ => root_hash_one_chunk_neon(input, key, flags),
     }
-
-    // Fallback: reuse the 4-lane NEON chunk kernel (duplicates lanes).
-    root_hash_one_chunk_neon(input, key, flags)
   }
 }
 
@@ -1162,24 +1115,32 @@ pub(crate) unsafe fn chunk_cv_one_chunk_aarch64_out(
   flags: u32,
   out: *mut u8,
 ) {
-  // SAFETY: NEON intrinsics and pointer ops are sound: intrinsics require NEON via #[target_feature],
-  // pointers are within bounds of caller-provided slices.
+  // SAFETY: the caller provides `CHUNK_LEN` readable input bytes, `OUT_LEN` writable output bytes,
+  // and NEON.
   unsafe {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-      #[cfg(target_os = "linux")]
-      if can_use_asm_input(input) && can_use_asm_u32_out(out) {
+    cfg_select! {
+      target_os = "linux" => {
         asm::rscrypto_blake3_hash1_chunk_cv_aarch64_unix_linux(input, key.as_ptr(), counter, flags, out);
-        return;
       }
-      #[cfg(target_os = "macos")]
-      if can_use_asm_input(input) && can_use_asm_u32_out(out) {
+      target_os = "macos" => {
         asm::rscrypto_blake3_hash1_chunk_cv_aarch64_apple_darwin(input, key.as_ptr(), counter, flags, out);
-        return;
       }
+      _ => chunk_cv_one_chunk_neon_out(input, key, counter, flags, out),
     }
+  }
+}
 
-    // Fallback: per-block NEON compressor.
+/// Hash exactly one full chunk with the per-block NEON compressor and write its CV bytes.
+///
+/// # Safety
+///
+/// The CPU supports NEON. `input` is readable for `CHUNK_LEN` bytes, and `out` is writable for
+/// `OUT_LEN` bytes.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[target_feature(enable = "neon")]
+unsafe fn chunk_cv_one_chunk_neon_out(input: *const u8, key: &[u32; 8], counter: u64, flags: u32, out: *mut u8) {
+  // SAFETY: NEON is enabled, and the caller's bounds cover each block read and the output write.
+  unsafe {
     let mut cv = *key;
     for block_idx in 0..(CHUNK_LEN / BLOCK_LEN) {
       let block = input.add(block_idx.strict_mul(BLOCK_LEN));
@@ -1221,69 +1182,54 @@ pub(crate) unsafe fn chunk_state_one_chunk_aarch64_out(
   out_cv: *mut u32,
   out_last_block: *mut u8,
 ) {
-  // SAFETY: NEON intrinsics and pointer ops are sound: intrinsics require NEON via #[target_feature],
-  // pointers are within bounds of caller-provided slices.
+  // SAFETY: the caller provides `CHUNK_LEN` readable input bytes, eight writable CV words,
+  // `BLOCK_LEN` writable last-block bytes, and NEON.
   unsafe {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-      if can_use_asm_input(input) {
-        #[cfg(target_os = "linux")]
-        if can_use_asm_u32_out(out_cv.cast::<u8>()) && can_use_asm_last_block_out(out_last_block) {
-          asm::rscrypto_blake3_hash1_chunk_state_aarch64_unix_linux(
-            input,
-            key.as_ptr(),
-            counter,
-            flags,
-            out_cv,
-            out_last_block,
-          );
-          return;
-        }
-
-        #[cfg(target_os = "macos")]
-        if can_use_asm_u32_out(out_cv.cast::<u8>()) && can_use_asm_last_block_out(out_last_block) {
-          asm::rscrypto_blake3_hash1_chunk_state_aarch64_apple_darwin(
-            input,
-            key.as_ptr(),
-            counter,
-            flags,
-            out_cv,
-            out_last_block,
-          );
-          return;
-        }
-
-        let mut scratch = ChunkStateAsmScratch {
-          cv: [0u32; 8],
-          last_block: [0u8; BLOCK_LEN],
-        };
-
-        #[cfg(target_os = "linux")]
+    cfg_select! {
+      target_os = "linux" => {
         asm::rscrypto_blake3_hash1_chunk_state_aarch64_unix_linux(
           input,
           key.as_ptr(),
           counter,
           flags,
-          scratch.cv.as_mut_ptr(),
-          scratch.last_block.as_mut_ptr(),
+          out_cv,
+          out_last_block,
         );
-
-        #[cfg(target_os = "macos")]
+      }
+      target_os = "macos" => {
         asm::rscrypto_blake3_hash1_chunk_state_aarch64_apple_darwin(
           input,
           key.as_ptr(),
           counter,
           flags,
-          scratch.cv.as_mut_ptr(),
-          scratch.last_block.as_mut_ptr(),
+          out_cv,
+          out_last_block,
         );
-
-        core::ptr::copy_nonoverlapping(scratch.cv.as_ptr(), out_cv, scratch.cv.len());
-        core::ptr::copy_nonoverlapping(scratch.last_block.as_ptr(), out_last_block, scratch.last_block.len());
-        return;
       }
+      _ => chunk_state_one_chunk_neon_out(input, key, counter, flags, out_cv, out_last_block),
     }
+  }
+}
 
+/// Compress blocks 0 to 14 of one full chunk with the per-block NEON compressor, then write the CV
+/// and the bytes of block 15.
+///
+/// # Safety
+///
+/// The CPU supports NEON. `input` is readable for `CHUNK_LEN` bytes, `out_cv` is writable for eight
+/// words, and `out_last_block` is writable for `BLOCK_LEN` bytes.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[target_feature(enable = "neon")]
+unsafe fn chunk_state_one_chunk_neon_out(
+  input: *const u8,
+  key: &[u32; 8],
+  counter: u64,
+  flags: u32,
+  out_cv: *mut u32,
+  out_last_block: *mut u8,
+) {
+  // SAFETY: NEON is enabled, and the caller's bounds cover each block read and both output writes.
+  unsafe {
     // Fallback: per-block NEON compressor for blocks 0..14, then copy the final block bytes.
     let mut cv = *key;
     for block_idx in 0usize..15 {
@@ -1312,9 +1258,9 @@ pub(crate) unsafe fn chunk_state_one_chunk_aarch64_out(
 ///
 /// Caller must ensure NEON is available, and `input` is valid for `CHUNK_LEN`
 /// readable bytes.
-#[cfg(target_arch = "aarch64")]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 #[target_feature(enable = "neon")]
-pub(crate) unsafe fn root_hash_one_chunk_neon(input: *const u8, key: &[u32; 8], flags: u32) -> [u8; OUT_LEN] {
+unsafe fn root_hash_one_chunk_neon(input: *const u8, key: &[u32; 8], flags: u32) -> [u8; OUT_LEN] {
   // SAFETY: NEON intrinsics and pointer ops are sound: intrinsics require NEON via #[target_feature],
   // pointers are within bounds of caller-provided slices.
   unsafe {
@@ -1358,15 +1304,12 @@ pub(crate) unsafe fn hash_many_contiguous_neon(
 
   cfg_select! {
     all(target_os = "linux", target_endian = "little") => {
-      let hash4: unsafe fn(*const u8, &[u32; 8], u64, u32, *mut u8) = if num_chunks >= 4
-        && input.addr().is_multiple_of(core::mem::align_of::<u128>())
-        && out.addr().is_multiple_of(core::mem::align_of::<u32>())
-        && crate::platform::caps().has(crate::platform::caps::aarch64::SVE2)
-      {
-        hash4_contiguous_sve2
-      } else {
-        hash4_contiguous_full_chunks_neon_to_out
-      };
+      let hash4: unsafe fn(*const u8, &[u32; 8], u64, u32, *mut u8) =
+        if num_chunks >= 4 && crate::platform::caps().has(crate::platform::caps::aarch64::SVE2) {
+          hash4_contiguous_sve2
+        } else {
+          hash4_contiguous_full_chunks_neon_to_out
+        };
     }
     _ => {
       let hash4 = hash4_contiguous_full_chunks_neon_to_out;
@@ -1667,15 +1610,10 @@ pub(crate) unsafe fn chunk_compress_blocks_neon(
   // SAFETY: NEON intrinsics and pointer ops are sound: intrinsics require NEON via #[target_feature],
   // pointers are within bounds of caller-provided slices.
   unsafe {
-    // asm fast path for tight per-block compression loops.
-    //
-    // The asm kernel uses 64-bit loads, so direct calls require 8-byte aligned
-    // inputs. When `blocks` is unaligned, run the direct NEON loop below instead
-    // of staging through a copy buffer.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
       let num_blocks = blocks.len() / BLOCK_LEN;
-      if num_blocks != 0 && can_use_asm_input(blocks.as_ptr()) {
+      if num_blocks != 0 {
         // SAFETY: pointers/length satisfy asm contract.
         chunk_compress_blocks_asm(
           blocks.as_ptr(),
