@@ -174,10 +174,12 @@ impl Blake3Tree {
       len,
       flags: self.flags,
     };
-    ct::zeroize_words_no_fence(&mut left_words);
-    ct::zeroize_words_no_fence(&mut right_words);
-    ct::zeroize_words_no_fence(&mut words);
-    ct::zeroize_fence();
+    if self.flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) != 0 {
+      ct::zeroize_words_no_fence(&mut left_words);
+      ct::zeroize_words_no_fence(&mut right_words);
+      ct::zeroize_words_no_fence(&mut words);
+      ct::zeroize_fence();
+    }
     Ok(cv)
   }
 
@@ -237,6 +239,11 @@ impl Blake3Tree {
     }
     for pair in children.as_chunks::<2>().0 {
       self.check_merge(&pair[0], &pair[1])?;
+    }
+    if let [parent] = out {
+      // One parent is one compression; the batch would only add copies around it.
+      *parent = self.merge(&children[0], &children[1])?;
+      return Ok(());
     }
     if out.is_empty() {
       return Ok(());
@@ -360,9 +367,33 @@ impl Blake3Tree {
   #[cfg(feature = "std")]
   pub(crate) fn chunk_cv(&self, input_offset: u64, chunk: &[u8]) -> Blake3ChainingValue {
     assert!(input_offset.is_multiple_of(CHUNK_LEN_U64) && (1..=CHUNK_LEN).contains(&chunk.len()));
-    let kernel = dispatch::hasher_dispatch().stream_kernel();
-    let output = super::single_chunk_output(kernel, self.key_words, input_offset / CHUNK_LEN_U64, self.flags, chunk);
-    let mut words = output.chaining_value();
+    let counter = input_offset / CHUNK_LEN_U64;
+    let dispatch = dispatch::hasher_dispatch();
+    // On x86-64, a full chunk takes the one-lane assembly of `hash_many`. The streaming chunk
+    // kernel compresses one block for each call, and on AArch64 it is the faster portable one.
+    let mut words = if cfg!(target_arch = "x86_64") && chunk.len() == CHUNK_LEN {
+      let mut bytes = [0u8; OUT_LEN];
+      let kernel = dispatch.bulk_kernel_for_update(usize::MAX);
+      // SAFETY: `chunk` holds one full chunk, `bytes` holds one CV, and dispatch selected the
+      // kernel after it checked the CPU features.
+      unsafe {
+        (kernel.hash_many_contiguous)(
+          chunk.as_ptr(),
+          1,
+          &self.key_words,
+          counter,
+          self.flags,
+          bytes.as_mut_ptr(),
+        )
+      };
+      let words = words8_from_le_bytes_32(&bytes);
+      if self.flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) != 0 {
+        ct::zeroize(&mut bytes);
+      }
+      words
+    } else {
+      super::single_chunk_output(dispatch.stream_kernel(), self.key_words, counter, self.flags, chunk).chaining_value()
+    };
     let cv = Blake3ChainingValue {
       bytes: words8_to_le_bytes(&words),
       input_offset,
