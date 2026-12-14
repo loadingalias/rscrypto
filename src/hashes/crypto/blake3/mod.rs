@@ -943,75 +943,7 @@ fn reduce_power_of_two_chunk_cvs_any(
   all(target_arch = "aarch64", target_endian = "little", not(feature = "portable-only")),
   all(target_arch = "x86_64", target_feature = "sse2")
 ))]
-type PartialLanes = unsafe fn(&[u8], &[u32; 8], u64, u32, &mut [[u32; 8]; 16]) -> u8;
-
-/// NEON hashes all but the last three complete chunks normally, then shares
-/// one four-lane pass between those chunks and the partial chunk.
-///
-/// # Safety
-///
-/// NEON must be available. `input` must hold 3, 7, 11 or 15 complete chunks
-/// followed by 1..=1023 bytes, and `counter` must permit a successor per chunk.
-#[cfg(all(target_arch = "aarch64", target_endian = "little", not(feature = "portable-only")))]
-unsafe fn hash_forest_lanes_neon(
-  input: &[u8],
-  key: &[u32; 8],
-  counter: u64,
-  flags: u32,
-  leaves: &mut [[u32; 8]; 16],
-) -> u8 {
-  let full_chunks = input.len().strict_div(CHUNK_LEN);
-  let prefix_chunks = full_chunks.strict_sub(3);
-  let prefix_bytes = prefix_chunks.strict_mul(CHUNK_LEN);
-  if prefix_chunks != 0 {
-    // SAFETY: the caller establishes NEON and at least `prefix_chunks`
-    // complete chunks. `leaves` has more initialized, disjoint CV slots.
-    unsafe {
-      kernels::hash_many_contiguous_inline(
-        kernels::Blake3KernelId::Aarch64Neon,
-        input.as_ptr(),
-        prefix_chunks,
-        key,
-        counter,
-        flags,
-        leaves.as_mut_ptr().cast::<u8>(),
-      );
-    }
-  }
-  let tail: &mut [[u32; 8]; 4] = (&mut leaves[prefix_chunks..=full_chunks])
-    .try_into()
-    .expect("three complete leaves and one partial leaf");
-  // SAFETY: the remaining input contains exactly three full chunks and
-  // 1..=1023 bytes. The output borrow is disjoint, NEON is available, and the
-  // caller's counter bound covers the partial lane and its predecessors.
-  unsafe {
-    aarch64::hash_chunks_and_partial_neon(
-      &input[prefix_bytes..],
-      key,
-      counter.strict_add(u64::try_from(prefix_chunks).expect("bounded BLAKE3 prefix")),
-      flags,
-      tail,
-    )
-  }
-}
-
-/// The four-lane NEON pass over one to three complete chunks and their partial chunk.
-///
-/// # Safety
-///
-/// As for [`aarch64::hash_chunks_and_partial_neon`].
-#[cfg(all(target_arch = "aarch64", target_endian = "little", not(feature = "portable-only")))]
-unsafe fn hash_tail_lanes_neon(
-  input: &[u8],
-  key: &[u32; 8],
-  counter: u64,
-  flags: u32,
-  leaves: &mut [[u32; 8]; 16],
-) -> u8 {
-  let lanes: &mut [[u32; 8]; 4] = (&mut leaves[..4]).try_into().expect("four leading leaves");
-  // SAFETY: the caller upholds the kernel's contract, and `lanes` borrows only the output.
-  unsafe { aarch64::hash_chunks_and_partial_neon(input, key, counter, flags, lanes) }
-}
+type PartialLanes = unsafe fn(&[u8], &[u32; 8], u64, u32, &mut [[u32; 8]]) -> u8;
 
 /// One pass that hashes the trailing complete chunks of a final group with its partial chunk.
 #[cfg(any(
@@ -1112,7 +1044,7 @@ fn tail_passes() -> [Option<TailPass>; 16] {
           .strict_mul(group)
           .strict_add(chunks.strict_rem(4).strict_mul(16))
       };
-      let passes: [(PartialLanes, usize, usize); 1] = [(hash_tail_lanes_neon, 4, 35)];
+      let passes: [(PartialLanes, usize, usize); 1] = [(aarch64::hash_chunks_and_partial_neon, 4, 35)];
     }
   }
   core::array::from_fn(|full| {
@@ -3031,8 +2963,8 @@ impl Blake3 {
   ///
   /// Aligned subtrees would leave the last complete chunks and the partial
   /// chunk's blocks to serial compression. A later update or finalization then
-  /// resumes the partial chunk from its retained CV. NEON takes 3, 7, 11 or 15
-  /// complete chunks; AVX-512 takes 3 or 15, where a lane group fills exactly.
+  /// resumes the partial chunk from its retained CV. The pass table of the
+  /// one-shot tree chooses the pass and the complete chunks that share it.
   #[cfg(any(
     all(target_arch = "aarch64", target_endian = "little", not(feature = "portable-only")),
     all(target_arch = "x86_64", target_feature = "sse2")
@@ -3041,24 +2973,14 @@ impl Blake3 {
   fn try_partial_forest_update(&mut self, input: &[u8]) -> Option<usize> {
     let full_chunks = input.len().strict_div(CHUNK_LEN);
     if self.chunk_state.len() != 0
-      || !matches!(full_chunks, 3 | 7 | 11 | 15)
+      || !(1..16).contains(&full_chunks)
       || input.len().is_multiple_of(CHUNK_LEN)
       || !self.chunk_state.chunk_counter.is_multiple_of(16)
     {
       return None;
     }
-    let lanes: PartialLanes = match self.bulk_kernel_id {
-      #[cfg(target_arch = "aarch64")]
-      kernels::Blake3KernelId::Aarch64Neon => hash_forest_lanes_neon,
-      #[cfg(target_arch = "x86_64")]
-      kernels::Blake3KernelId::X86Avx512 => match full_chunks {
-        3 if kernels::avx512vl_partial_lane_available() => x86_64::avx512::hash_chunks_and_partial4_avx512vl,
-        15 if kernels::avx512_partial_lane_available() => x86_64::avx512::hash_chunks_and_partial16,
-        _ => return None,
-      },
-      _ => return None,
-    };
-    self.partial_forest_update(input, full_chunks, lanes);
+    let (lanes, whole) = tail_lanes(self.bulk_kernel_id, full_chunks, input.len().strict_rem(CHUNK_LEN))?;
+    self.partial_forest_update(input, full_chunks, lanes, whole);
     Some(input.len())
   }
 
@@ -3069,7 +2991,7 @@ impl Blake3 {
     all(target_arch = "x86_64", target_feature = "sse2")
   ))]
   #[inline(never)]
-  fn partial_forest_update(&mut self, input: &[u8], full_chunks: usize, lanes: PartialLanes) {
+  fn partial_forest_update(&mut self, input: &[u8], full_chunks: usize, lanes: PartialLanes, whole: usize) {
     let counter = self.chunk_state.chunk_counter;
     let next_counter = counter.strict_add(u64::try_from(full_chunks).expect("bounded BLAKE3 forest"));
     let flags = self.chunk_state.flags;
@@ -3102,11 +3024,33 @@ impl Blake3 {
       full_chunks,
       secret: flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) != 0,
     };
-    // SAFETY: the caller selected `lanes` for the dispatched kernel and this
-    // chunk count after checking its CPU features. `input` holds those complete
-    // chunks followed by a partial chunk, and the checked counter advance covers
-    // every lane. The local output is disjoint from the borrowed input.
-    let blocks = unsafe { lanes(input, &self.key_words, counter, flags, &mut scratch.leaves) };
+    let prefix = full_chunks.strict_sub(whole);
+    // SAFETY: the caller selected `lanes` for the dispatched kernel, and for the
+    // last `whole` complete chunks, after checking its CPU features. `input`
+    // holds the complete chunks followed by a partial chunk, and the checked
+    // counter advance covers every lane. The leading chunks take the dispatched
+    // kernel's `hash_many`. The local outputs are disjoint from the input and
+    // from each other.
+    let blocks = unsafe {
+      if prefix != 0 {
+        kernels::hash_many_contiguous_inline(
+          self.bulk_kernel_id,
+          input.as_ptr(),
+          prefix,
+          &self.key_words,
+          counter,
+          flags,
+          scratch.leaves.as_mut_ptr().cast::<u8>(),
+        );
+      }
+      lanes(
+        &input[prefix.strict_mul(CHUNK_LEN)..],
+        &self.key_words,
+        counter.strict_add(u64::try_from(prefix).expect("bounded BLAKE3 prefix")),
+        flags,
+        &mut scratch.leaves[prefix..],
+      )
+    };
 
     let mut count = full_chunks;
     let mut level = 0usize;

@@ -475,15 +475,16 @@ pub(crate) unsafe fn hash4_with_last_block_len(
 ///
 /// SSE4.1 and SSSE3 must be available. `input` must contain one to three full
 /// chunks followed by 1..=1023 bytes, and `counter` must permit `whole`
-/// successors. The input and output borrows must be disjoint. `key` and `flags`
-/// define the same mode as the caller's chunk state.
+/// successors. `out` must hold more than `whole` CVs. The input and output
+/// borrows must be disjoint. `key` and `flags` define the same mode as the
+/// caller's chunk state.
 #[inline(always)]
 pub(crate) unsafe fn hash_chunks_and_partial4(
   input: &[u8],
   key: &[u32; 8],
   counter: u64,
   flags: u32,
-  out: &mut [[u32; 8]; 16],
+  out: &mut [[u32; 8]],
 ) -> u8 {
   let whole = input.len().strict_div(CHUNK_LEN);
   debug_assert!((1..DEGREE).contains(&whole));

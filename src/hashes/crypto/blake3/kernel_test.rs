@@ -645,7 +645,8 @@ mod tests {
     };
 
     #[cfg(target_arch = "aarch64")]
-    let passes: Vec<(&str, PartialLanes, usize)> = vec![("neon4", super::super::hash_tail_lanes_neon, 3)];
+    let passes: Vec<(&str, PartialLanes, usize)> =
+      vec![("neon4", super::super::aarch64::hash_chunks_and_partial_neon, 3)];
     #[cfg(target_arch = "x86_64")]
     let passes = {
       let mut passes: Vec<(&str, PartialLanes, usize)> = Vec::new();
@@ -739,21 +740,20 @@ mod tests {
   fn partial_forests_match_portable_and_upstream() {
     use blake3::hazmat::HasherExt as _;
 
-    use super::super::{CHUNK_LEN, DERIVE_KEY_CONTEXT, DERIVE_KEY_MATERIAL, IV, KEYED_HASH, words8_to_le_bytes};
+    use super::super::{
+      CHUNK_LEN, DERIVE_KEY_CONTEXT, DERIVE_KEY_MATERIAL, IV, KEYED_HASH, tail_lanes, words8_to_le_bytes,
+    };
 
     #[cfg(target_arch = "aarch64")]
-    let kernels = [(Blake3KernelId::Aarch64Neon, vec![3usize, 7, 11, 15])];
+    let id = Blake3KernelId::Aarch64Neon;
     #[cfg(target_arch = "x86_64")]
-    let kernels = {
-      let mut shapes = Vec::new();
-      if super::super::kernels::avx512vl_partial_lane_available() {
-        shapes.push(3usize);
-      }
-      if super::super::kernels::avx512_partial_lane_available() {
-        shapes.push(15);
-      }
-      [(Blake3KernelId::X86Avx512, shapes)]
-    };
+    let id = Blake3KernelId::X86Avx512;
+    if !crate::platform::caps().has(required_caps(id)) {
+      return;
+    }
+    // Block edges of the partial chunk and both ends of its range. The pass table of the running
+    // CPU decides which shapes take a pass.
+    let partials = [1usize, 2, 63, 64, 65, 128, 129, 255, 256, 257, 511, 512, 513, 960, 1023];
     let portable = Blake3KernelId::Portable;
     let words = |bytes: &[u8; 32]| {
       core::array::from_fn(|i| u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().expect("key word")))
@@ -770,19 +770,9 @@ mod tests {
       (DERIVE_KEY_CONTEXT, IV, None),
     ];
     let storage = pattern(17 * CHUNK_LEN + 15);
-    for (id, shapes) in kernels {
-      if !crate::platform::caps().has(required_caps(id)) {
-        continue;
-      }
-      // Shapes outside a kernel's exact lane groups keep the existing route.
-      for full in [3usize, 7, 11, 15].into_iter().filter(|full| !shapes.contains(full)) {
-        let mut declined = force_hasher_kernel(Blake3::new(), id);
-        assert_eq!(
-          declined.try_partial_forest_update(&storage[..full * CHUNK_LEN + 1]),
-          None
-        );
-      }
-      for full in shapes {
+    let mut passes = 0usize;
+    {
+      for full in 1usize..16 {
         for offset in [0usize, 1, 7, 15] {
           let data = &storage[offset..];
           for counter in [0u64, 16, (1 << 32) - 16, (1 << 54) - 16] {
@@ -806,10 +796,16 @@ mod tests {
                   start += count;
                 }
               }
-              for partial in 1usize..CHUNK_LEN {
+              for partial in partials {
                 let end = full * CHUNK_LEN + partial;
                 let mut actual = force_hasher_kernel(seed.clone(), id);
-                assert_eq!(actual.try_partial_forest_update(&data[..end]), Some(end));
+                let taken = actual.try_partial_forest_update(&data[..end]);
+                assert_eq!(taken.is_some(), tail_lanes(id, full, partial).is_some());
+                let Some(consumed) = taken else {
+                  continue;
+                };
+                assert_eq!(consumed, end);
+                passes += 1;
                 let mut expected = expected_frontier.clone();
                 expected.update_with(&data[full * CHUNK_LEN + 1..end], portable, portable);
                 let context = alloc::format!("{id:?}/{full}/{offset}/{counter}/{flags}/{partial}");
@@ -864,5 +860,6 @@ mod tests {
         }
       }
     }
+    assert!(passes > 0, "the pass table of {id:?} takes no streaming shape");
   }
 }

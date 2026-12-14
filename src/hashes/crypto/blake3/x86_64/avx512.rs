@@ -606,15 +606,15 @@ unsafe fn chunk_block16(
 ///
 /// Caller must ensure AVX-512F + AVX-512VL + AVX-512DQ + AVX2 are available.
 /// `input` must contain 1..=15 complete chunks followed by 1..=1023 bytes, and
-/// `counter` must permit `whole` successors. The input and output borrows must
-/// be disjoint. `key` and `flags` define the same mode as the caller's chunk state.
+/// `counter` must permit `whole` successors. `out` must hold more than `whole`
+/// CVs. The input and output borrows must be disjoint. `key` and `flags` define the same mode as the caller's chunk state.
 #[target_feature(enable = "avx512f,avx512vl,avx512dq,avx2")]
 pub(crate) unsafe fn hash_chunks_and_partial16(
   input: &[u8],
   key: &[u32; 8],
   counter: u64,
   flags: u32,
-  out: &mut [[u32; 8]; DEGREE],
+  out: &mut [[u32; 8]],
 ) -> u8 {
   let whole = input.len().strict_div(CHUNK_LEN);
   let partial_len = input.len().strict_rem(CHUNK_LEN);
@@ -699,7 +699,7 @@ pub(crate) unsafe fn hash_chunks_and_partial8_avx512vl(
   key: &[u32; 8],
   counter: u64,
   flags: u32,
-  out: &mut [[u32; 8]; DEGREE],
+  out: &mut [[u32; 8]],
 ) -> u8 {
   // SAFETY: this function enables a superset of the body's AVX2 requirement,
   // and the caller upholds its input, counter and output contract.
@@ -721,7 +721,7 @@ pub(crate) unsafe fn hash_chunks_and_partial4_avx512vl(
   key: &[u32; 8],
   counter: u64,
   flags: u32,
-  out: &mut [[u32; 8]; DEGREE],
+  out: &mut [[u32; 8]],
 ) -> u8 {
   // SAFETY: this function enables a superset of the body's SSE4.1/SSSE3
   // requirement, and the caller upholds its input, counter and output contract.

@@ -1400,8 +1400,8 @@ pub(crate) unsafe fn hash_many_contiguous_neon(
 ///
 /// NEON must be available. `input` must contain one to three full chunks
 /// followed by one to 1023 bytes, and `counter` must permit `whole` successors.
-/// The input and output borrows must be disjoint. `key` and `flags` define the
-/// same mode as the caller's chunk state.
+/// `out` must hold more than `whole` CVs. The input and output borrows must be
+/// disjoint. `key` and `flags` define the same mode as the caller's chunk state.
 #[cfg(all(target_endian = "little", not(feature = "portable-only")))]
 #[target_feature(enable = "neon")]
 pub(crate) unsafe fn hash_chunks_and_partial_neon(
@@ -1409,7 +1409,7 @@ pub(crate) unsafe fn hash_chunks_and_partial_neon(
   key: &[u32; 8],
   counter: u64,
   flags: u32,
-  out: &mut [[u32; 8]; 4],
+  out: &mut [[u32; 8]],
 ) -> u8 {
   let whole = input.len().strict_div(CHUNK_LEN);
   debug_assert!((1..4).contains(&whole));
