@@ -959,6 +959,16 @@ struct TailPass {
   min_blocks: u8,
 }
 
+/// The dispatched kernel that the pass table serves.
+#[cfg(any(
+  all(target_arch = "aarch64", target_endian = "little", not(feature = "portable-only")),
+  all(target_arch = "x86_64", target_feature = "sse2")
+))]
+const TAIL_KERNEL: kernels::Blake3KernelId = cfg_select! {
+  target_arch = "x86_64" => kernels::Blake3KernelId::X86Avx512,
+  _ => kernels::Blake3KernelId::Aarch64Neon,
+};
+
 /// The pass for each count of complete chunks before a final partial chunk.
 #[cfg(any(
   all(target_arch = "aarch64", target_endian = "little", not(feature = "portable-only")),
@@ -978,11 +988,7 @@ static TAIL_PASSES: crate::backend::cache::OnceCache<[Option<TailPass>; 16]> = c
 ))]
 #[inline]
 fn tail_lanes(kernel_id: kernels::Blake3KernelId, full: usize, partial_len: usize) -> Option<(PartialLanes, usize)> {
-  let pass_kernel = cfg_select! {
-    target_arch = "x86_64" => kernels::Blake3KernelId::X86Avx512,
-    _ => kernels::Blake3KernelId::Aarch64Neon,
-  };
-  if kernel_id != pass_kernel {
+  if kernel_id != TAIL_KERNEL {
     return None;
   }
   let pass = TAIL_PASSES.get_or_init(tail_passes)[full]?;
@@ -2972,11 +2978,15 @@ impl Blake3 {
   #[inline]
   fn try_partial_forest_update(&mut self, input: &[u8]) -> Option<usize> {
     let full_chunks = input.len().strict_div(CHUNK_LEN);
-    if self.chunk_state.len() != 0 || !(1..16).contains(&full_chunks) || input.len().is_multiple_of(CHUNK_LEN) {
+    if self.bulk_kernel_id != TAIL_KERNEL
+      || self.chunk_state.len() != 0
+      || !(1..16).contains(&full_chunks)
+      || input.len().is_multiple_of(CHUNK_LEN)
+    {
       return None;
     }
-    let (lanes, whole) = tail_lanes(self.bulk_kernel_id, full_chunks, input.len().strict_rem(CHUNK_LEN))?;
-    self.partial_forest_update(input, full_chunks, lanes, whole);
+    let pass = tail_lanes(self.bulk_kernel_id, full_chunks, input.len().strict_rem(CHUNK_LEN));
+    self.partial_forest_update(input, full_chunks, pass);
     Some(input.len())
   }
 
@@ -2987,7 +2997,7 @@ impl Blake3 {
     all(target_arch = "x86_64", target_feature = "sse2")
   ))]
   #[inline(never)]
-  fn partial_forest_update(&mut self, input: &[u8], full_chunks: usize, lanes: PartialLanes, whole: usize) {
+  fn partial_forest_update(&mut self, input: &[u8], full_chunks: usize, pass: Option<(PartialLanes, usize)>) {
     let counter = self.chunk_state.chunk_counter;
     let next_counter = counter.strict_add(u64::try_from(full_chunks).expect("bounded BLAKE3 forest"));
     let flags = self.chunk_state.flags;
@@ -3016,13 +3026,14 @@ impl Blake3 {
       full_chunks,
       secret: flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) != 0,
     };
-    let prefix = full_chunks.strict_sub(whole);
-    // SAFETY: the caller selected `lanes` for the dispatched kernel, and for the
-    // last `whole` complete chunks, after checking its CPU features. `input`
+    // Without a pass, `hash_many` takes every complete chunk, and the chunk state
+    // compresses the partial chunk serially, as in the one-shot tree.
+    let prefix = full_chunks.strict_sub(pass.map_or(0, |(_, whole)| whole));
+    // SAFETY: the caller selected the dispatched kernel, and any pass for the
+    // last `whole` complete chunks, after the CPU features were checked. `input`
     // holds the complete chunks followed by a partial chunk, and the checked
-    // counter advance covers every lane. The leading chunks take the dispatched
-    // kernel's `hash_many`. The local outputs are disjoint from the input and
-    // from each other.
+    // counter advance covers every lane. The local outputs are disjoint from the
+    // input and from each other.
     let blocks = unsafe {
       if prefix != 0 {
         kernels::hash_many_contiguous_inline(
@@ -3035,13 +3046,15 @@ impl Blake3 {
           scratch.leaves.as_mut_ptr().cast::<u8>(),
         );
       }
-      lanes(
-        &input[prefix.strict_mul(CHUNK_LEN)..],
-        &self.key_words,
-        counter.strict_add(u64::try_from(prefix).expect("bounded BLAKE3 prefix")),
-        flags,
-        &mut scratch.leaves[prefix..],
-      )
+      pass.map_or(0, |(lanes, _)| {
+        lanes(
+          &input[prefix.strict_mul(CHUNK_LEN)..],
+          &self.key_words,
+          counter.strict_add(u64::try_from(prefix).expect("bounded BLAKE3 prefix")),
+          flags,
+          &mut scratch.leaves[prefix..],
+        )
+      })
     };
 
     // The canonical subtrees from `counter`: each holds the largest power of two
@@ -3091,8 +3104,10 @@ impl Blake3 {
       self.merge_cv_into_stack(scratch.leaves[index], chunks);
     }
     debug_assert_eq!(self.chunk_state.chunk_counter, next_counter);
-    self.chunk_state.chaining_value = scratch.leaves[full_chunks];
-    self.chunk_state.blocks_compressed = blocks;
+    if pass.is_some() {
+      self.chunk_state.chaining_value = scratch.leaves[full_chunks];
+      self.chunk_state.blocks_compressed = blocks;
+    }
     let buffered_start = full_chunks
       .strict_mul(CHUNK_LEN)
       .strict_add(usize::from(blocks).strict_mul(BLOCK_LEN));
