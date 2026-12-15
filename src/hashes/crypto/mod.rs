@@ -130,7 +130,7 @@ pub enum Blake2Error {
   InvalidKeyLength,
   /// A variable BLAKE2b output must contain 1 to 64 bytes.
   InvalidOutputLength,
-  /// The caller-provided output buffer does not match the configured length.
+  /// The output length must match the digest size or the number of batch inputs.
   OutputLengthMismatch,
 }
 

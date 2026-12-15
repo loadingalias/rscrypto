@@ -346,6 +346,7 @@
     "shake256": { "bench": "sha3", "filter": "shake256" },
     "cshake128": { "bench": "kmac_cshake", "filter": "cshake128" },
     "cshake256": { "bench": "kmac_cshake", "filter": "cshake256" },
+    "blake2b-batch": { "bench": "blake2", "filter": "^blake2/batch(-serial)?/" },
     "blake3-mixed": { "bench": "blake3", "filter": "^blake3/mixed-batch/" },
     "blake3-file-aware": { "bench": "blake3_file", "filter": "^blake3/file/(cold|warm)/(rscrypto-file|upstream-file-reader)/" },
     "ascon-hash256": { "bench": "ascon", "filter": "ascon-hash256" },
@@ -962,6 +963,13 @@
       "cases": "^blake2/(?P<implementation>[^/]+)/(?P<variant>blake2[bs][0-9]+)/(?P<input>[0-9]+)$",
       "headline": true,
       "task": "Hash one buffer in one call."
+    },
+    "blake2b-batch": {
+      "family": "BLAKE2",
+      "bench": "blake2",
+      "cases": "^blake2/batch/(?P<implementation>[^/]+)/(?P<variant>blake2b(256|512))/(?P<input>[0-9]+x([0-9]+|mixed))$",
+      "headline": false,
+      "task": "Hash the named number of independent messages in order, with fixed or mixed byte lengths."
     },
     "blake2-keyed": {
       "family": "BLAKE2",

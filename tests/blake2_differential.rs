@@ -52,6 +52,60 @@ fn patterned_input(seed: u8, len: usize) -> Vec<u8> {
 }
 
 #[cfg(feature = "blake2b")]
+#[test]
+fn blake2b_batch_matches_rustcrypto() {
+  fn check(inputs: &[&[u8]]) {
+    let mut short = vec![[0xa5; 32]; inputs.len()];
+    let mut long = vec![[0x5a; 64]; inputs.len()];
+    Blake2b256::digest_batch(inputs, &mut short).expect("one output per input");
+    Blake2b512::digest_batch(inputs, &mut long).expect("one output per input");
+    for (i, input) in inputs.iter().enumerate() {
+      assert_eq!(
+        short[i][..],
+        OracleBlake2b256::digest(input)[..],
+        "lane {i}, {} bytes",
+        input.len()
+      );
+      assert_eq!(
+        long[i][..],
+        OracleBlake2b512::digest(input)[..],
+        "lane {i}, {} bytes",
+        input.len()
+      );
+    }
+  }
+
+  let bytes = patterned_input(0x37, 8192);
+  for len in 0..=256 {
+    let inputs: [&[u8]; 8] = core::array::from_fn(|i| &bytes[i..][..len]);
+    check(&inputs);
+  }
+
+  // Keep long messages live across refills and the transition to narrower kernels.
+  let lengths = [
+    4097, 0, 129, 128, 1023, 4096, 513, 127, 1, 256, 257, 2049, 65, 0, 17, 384, 130, 511, 1024,
+  ];
+  let inputs: Vec<_> = lengths.iter().enumerate().map(|(i, &len)| &bytes[i..][..len]).collect();
+  for count in 0..=inputs.len() {
+    check(&inputs[..count]);
+  }
+}
+
+#[cfg(feature = "blake2b")]
+#[test]
+fn blake2b_batch_preserves_outputs_on_count_mismatch() {
+  let mut outputs = [[0xa5; 32]; 8];
+  for count in [7, 9] {
+    let inputs = [b"message".as_slice(); 9];
+    assert_eq!(
+      Blake2b256::digest_batch(&inputs[..count], &mut outputs),
+      Err(rscrypto::Blake2Error::OutputLengthMismatch)
+    );
+    assert_eq!(outputs, [[0xa5; 32]; 8]);
+  }
+}
+
+#[cfg(feature = "blake2b")]
 fn oracle_blake2b_unkeyed<const N: usize>(data: &[u8], salt: &[u8], personal: &[u8]) -> [u8; N] {
   let mut core = Blake2bVarCore::new_with_params(salt, personal, 0, N);
   let mut buffer = Buffer::<Blake2bVarCore>::default();

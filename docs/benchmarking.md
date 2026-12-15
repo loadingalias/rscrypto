@@ -631,8 +631,12 @@ for each exact workload.
 An added comparator is a candidate for measurement, not a claim that it wins on every CPU.
 
 - BLAKE2 includes [`blake2b_simd` and `blake2s_simd`](https://github.com/oconnor663/blake2_simd) with their default runtime CPU detection.
-  The rows call serial BLAKE2 with matching digest lengths, keys, salt and personalization;
-  BLAKE2bp/sp and parallel `many` APIs compute different workloads.
+  Serial rows match digest lengths, keys, salt and personalization.
+  `just bench blake2b-batch` compares independent BLAKE2b digests with `blake2b_simd::many::hash_many`.
+  The `batch-serial` rows call rscrypto once per input. All rows write the digests in input order.
+  Each timed batch includes setup and output writes. The comparator creates fresh jobs because completed jobs skip hashing.
+  For example, `8x64` means eight 64-byte inputs. The `31xmixed` case includes empty inputs and partial final blocks.
+  RustCrypto checks every output before timing. BLAKE2bp and BLAKE2sp use different hash functions.
   In the selected implementation, serial BLAKE2b can use AVX2, while serial BLAKE2s uses SSE4.1.
   BLAKE2s's AVX2 path processes multiple independent inputs.
 - XXH3 includes [`twox-hash`](https://github.com/shepmaster/twox-hash) with `std` runtime dispatch: AVX2 or SSE2 on x86, NEON on AArch64,

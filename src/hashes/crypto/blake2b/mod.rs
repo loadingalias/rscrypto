@@ -50,6 +50,11 @@
 
 pub(crate) mod kernels;
 
+#[cfg(any(
+  all(target_arch = "x86_64", target_feature = "sse2"),
+  all(target_arch = "aarch64", target_endian = "little")
+))]
+mod batch;
 mod dispatch;
 #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
 mod riscv64;
@@ -480,51 +485,44 @@ fn oneshot_hash_into_inner(
     None => init_state(nn, kk),
   };
   let mut buf = [0u8; BLOCK_SIZE];
-  let mut buf_len = if kk > 0 {
-    buf[..key.len()].copy_from_slice(key);
-    BLOCK_SIZE_U8
-  } else {
-    0
-  };
   let mut t = Blake2bCounter::zero();
-  let mut offset = 0usize;
-  let data_len = data.len();
-
-  if buf_len > 0 && (buf_len as usize).strict_add(data_len) > BLOCK_SIZE {
-    let fill = BLOCK_SIZE.strict_sub(buf_len as usize);
-    if fill > 0 {
-      buf[buf_len as usize..BLOCK_SIZE].copy_from_slice(&data[..fill]);
-    }
+  if kk > 0 {
+    buf[..key.len()].copy_from_slice(key);
     t.add_len(u64::from(BLOCK_SIZE_U8));
     compress(&mut h, &buf, t.as_u128(), false);
     ct::zeroize(&mut buf);
-    buf_len = 0;
-    offset = fill;
   }
 
-  let available = data_len.strict_sub(offset);
-  if available > BLOCK_SIZE {
-    let blocks_len = (available.strict_sub(1) / BLOCK_SIZE).strict_mul(BLOCK_SIZE);
-    let end = offset.strict_add(blocks_len);
-    let compress_blocks = dispatch::compress_blocks_dispatch();
-    compress_blocks(&mut h, &data[offset..end], &mut t);
-    offset = end;
-  }
-
-  let remaining = data_len.strict_sub(offset);
-  if remaining > 0 {
-    buf[..remaining].copy_from_slice(&data[offset..]);
-    buf_len = u8::try_from(remaining).expect("Blake2b buffer remainder fits in u8");
-  }
-
-  t.add_len(buf_len as u64);
-  compress(&mut h, &buf, t.as_u128(), true);
+  finish_nonempty(&mut h, t, data, &mut buf, compress);
   write_output(&h, nn, out);
 
   // A key always clears the state; unkeyed public hashing skips it.
   if kk > 0 || secret_input {
     ct::zeroize_words_no_fence(&mut h);
     ct::zeroize(&mut buf);
+  }
+}
+
+/// Finish a nonempty suffix after zero or more whole blocks. The caller supplies zeroed padding.
+#[inline(always)]
+fn finish_nonempty(
+  h: &mut [u64; 8],
+  mut t: Blake2bCounter,
+  data: &[u8],
+  buf: &mut [u8; BLOCK_SIZE],
+  compress: kernels::CompressFn,
+) {
+  let prefix = (data.len().strict_sub(1) / BLOCK_SIZE).strict_mul(BLOCK_SIZE);
+  let (blocks, last) = data.split_at(prefix);
+  if !blocks.is_empty() {
+    dispatch::compress_blocks_dispatch()(h, blocks, &mut t);
+  }
+  t.add_len(last.len() as u64);
+  if let Some(block) = last.first_chunk() {
+    compress(h, block, t.as_u128(), true);
+  } else {
+    buf[..last.len()].copy_from_slice(last);
+    compress(h, buf, t.as_u128(), true);
   }
 }
 
@@ -543,6 +541,24 @@ fn oneshot_hash_into_with_params(
 #[inline(always)]
 fn oneshot_hash_into(nn: u8, key: &[u8], data: &[u8], out: &mut [u8]) {
   oneshot_hash_into_inner(nn, key, None, data, out, false);
+}
+
+fn digest_batch<const N: usize>(inputs: &[&[u8]], outputs: &mut [[u8; N]]) -> Result<(), Blake2Error> {
+  if inputs.len() != outputs.len() {
+    return Err(Blake2Error::OutputLengthMismatch);
+  }
+  let nn = u8::try_from(N).expect("a fixed BLAKE2b output fits in u8");
+  let done = cfg_select! {
+    any(
+      all(target_arch = "x86_64", target_feature = "sse2"),
+      all(target_arch = "aarch64", target_endian = "little")
+    ) => batch::digest(inputs, outputs, nn),
+    _ => 0,
+  };
+  for (input, output) in inputs[done..].iter().zip(&mut outputs[done..]) {
+    oneshot_hash_into(nn, &[], input, output);
+  }
+  Ok(())
 }
 
 #[inline(always)]
@@ -724,6 +740,31 @@ pub struct Blake2b256(Core);
 
 impl_blake2_digest!(Blake2b256, Blake2bKey, 32);
 
+impl Blake2b256 {
+  /// Hash independent messages in order without allocating.
+  ///
+  /// Each `outputs[i]` receives [`Self::digest`] of `inputs[i]`. Messages can have different lengths.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`Blake2Error::OutputLengthMismatch`] without writing if the slice lengths differ.
+  ///
+  /// # Examples
+  ///
+  /// ```
+  /// use rscrypto::Blake2b256;
+  ///
+  /// let inputs: [&[u8]; 3] = [b"one", b"", b"three"];
+  /// let mut outputs = [[0; 32]; 3];
+  /// Blake2b256::digest_batch(&inputs, &mut outputs)?;
+  /// assert_eq!(outputs[2], Blake2b256::digest(b"three"));
+  /// # Ok::<(), rscrypto::Blake2Error>(())
+  /// ```
+  pub fn digest_batch(inputs: &[&[u8]], outputs: &mut [[u8; 32]]) -> Result<(), Blake2Error> {
+    digest_batch(inputs, outputs)
+  }
+}
+
 // ─── Blake2b512 ─────────────────────────────────────────────────────────────
 
 /// Blake2b-512 cryptographic hash (64-byte output).
@@ -746,10 +787,21 @@ pub struct Blake2b512(Core);
 
 impl_blake2_digest!(Blake2b512, Blake2bKey, 64);
 
-#[cfg(feature = "argon2")]
 impl Blake2b512 {
+  /// Hash independent messages in order without allocating.
+  ///
+  /// This works like [`Blake2b256::digest_batch`], with one 64-byte digest per message.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`Blake2Error::OutputLengthMismatch`] without writing if the slice lengths differ.
+  pub fn digest_batch(inputs: &[&[u8]], outputs: &mut [[u8; 64]]) -> Result<(), Blake2Error> {
+    digest_batch(inputs, outputs)
+  }
+
   /// Hash secret `data` in one shot into `out`, and clear the state and block buffer. Public one-shot
   /// hashing skips that clear.
+  #[cfg(feature = "argon2")]
   pub(crate) fn digest_secret_into(data: &[u8], out: &mut [u8; 64]) {
     oneshot_hash_into_inner(64, &[], None, data, out, true);
   }

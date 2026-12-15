@@ -124,6 +124,11 @@ at least 4, with a total of at most 19. It returns `None` for other lengths.
 `encrypt` and `decrypt_server_id` work in place on a 19-byte buffer, do not allocate, and do not fail.
 The module gives no general AES block encryption or decryption.
 
+With `blake2b`, use `Blake2b256::digest_batch` or `Blake2b512::digest_batch` to hash independent messages of any length.
+Supply one output array per input, in the same order. Each digest equals a separate call to `digest`.
+If the counts differ, both methods return `Blake2Error::OutputLengthMismatch` and leave the outputs unchanged.
+Neither method requires `alloc` or `std`.
+
 With `std` and `blake3`, `Blake3::update_reader` hashes through EOF with bounded
 input buffering. `Blake3::update_file` reads from a file's current position through
 actual EOF and uses regular-file size and position hints to choose buffer sizes.

@@ -202,6 +202,10 @@ def main() -> None:
   for name, split in (("slhdsa", "parameter-sets"), ("slhdsa", True), ("blake2", "algorithms"),
                       ("structural", "algorithms")):
     broken = copy.deepcopy(catalog)
+    if name == "blake2":
+      # Exercise a Criterion target with no algorithm selectors.
+      broken["algorithms"] = {key: row for key, row in broken["algorithms"].items() if row["bench"] != name}
+      validate_catalog(broken)
     broken["benches"][name]["split"] = split
     try:
       validate_catalog(broken)
