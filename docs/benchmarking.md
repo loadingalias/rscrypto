@@ -345,6 +345,8 @@ It takes one native Linux architecture and one curated primitive.
 - `auth/mlkem768-decapsulate-import` imports and checks ML-KEM-768 decapsulation-key bytes, then decapsulates one ciphertext.
 - `aead/aegis256-open` opens a 64 KiB AEGIS-256 record in place.
 - `auth/p256-verify-import` parses a SEC1 P-256 key and verifies one ES256 signature with it.
+- `hashes/blake3-chunk` hashes one 1,024-byte chunk. `hashes/blake3-bao` verifies and decodes a 64 KiB message.
+- `hashes/blake3-parallel` hashes 256 KiB with the `parallel` feature. The CPU policy selects the thread count.
 - The SLH-DSA presets are `auth/slhdsa-sha2-128s-sign`, `auth/slhdsa-shake-128s-sign`, and `auth/slhdsa-sha2-128s-verify`.
 
 The GitHub UI shows the same two inputs as the CLI:

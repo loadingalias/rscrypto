@@ -274,6 +274,11 @@ fn later_invalid_pairs_leave_every_output_unchanged() {
       .chaining_value([2; 32], right_offset, right_len)
       .expect("valid right CV");
     assert_eq!(
+      tree.merge_level(&children[32..34], &mut out[16..17]),
+      Err(Blake3SubtreeError::InvalidMerge)
+    );
+    assert_eq!(snapshot(&out), before);
+    assert_eq!(
       tree.merge_level(&children, &mut out),
       Err(Blake3SubtreeError::InvalidMerge)
     );

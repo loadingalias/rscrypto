@@ -128,7 +128,7 @@ impl Blake3 {
     let (halves, remainder) = parent.0.as_chunks::<OUT_LEN>();
     debug_assert!(remainder.is_empty());
     self.add_subtree_cv(super::words8_from_le_bytes_32(&halves[0]), HALF);
-    self.chunk_state = ChunkState::new(self.key_words, full_counter, 0, stream_kernel_id);
+    self.chunk_state = ChunkState::new(&self.key_words, full_counter, 0, stream_kernel_id);
     self.pending_chunk_cv = Some(super::words8_from_le_bytes_32(&halves[1]));
     self.pending_cv_chunks = HALF;
     true
@@ -289,7 +289,7 @@ impl Blake3 {
     let batch_chunks = u64::try_from(batch.batch_chunks).expect("a BLAKE3 batch size fits in u64");
     let new_counter = base_counter.strict_add(batch_chunks);
     self.chunk_state = ChunkState::new(
-      self.key_words,
+      &self.key_words,
       new_counter,
       self.chunk_state.flags,
       self.chunk_state.kernel_id,
@@ -443,7 +443,7 @@ fn compress_subtree_wide_bytes<J: join::Join>(
     if !rem.is_empty() {
       let mut cv_words = single_chunk_output(
         kernel,
-        key_words,
+        &key_words,
         chunk_counter.strict_add(u64::try_from(full_chunks).expect("a BLAKE3 chunk count fits in u64")),
         flags,
         rem,
@@ -632,7 +632,7 @@ mod reader_tests {
       let input = &storage[1..];
       for counter in [0, 1024, (1u64 << 32) - 1024, 1 << 32, 1 << 40, (1 << 54) - 2048] {
         let mut ours = Blake3::new();
-        ours.chunk_state = ChunkState::new(ours.key_words, counter, 0, ours.chunk_state.kernel_id);
+        ours.chunk_state = ChunkState::new(&ours.key_words, counter, 0, ours.chunk_state.kernel_id);
         assert!(ours.try_parallel_reader_update(input));
         assert_eq!(ours.pending_cv_chunks, 512);
         assert_eq!(ours.chunk_state.chunk_counter, counter + 1024);
@@ -644,7 +644,7 @@ mod reader_tests {
 
         let id = kernels::Blake3KernelId::Portable;
         let mut portable = Blake3::new();
-        portable.chunk_state = ChunkState::new(portable.key_words, counter, 0, id);
+        portable.chunk_state = ChunkState::new(&portable.key_words, counter, 0, id);
         portable.update_with(input, id, id);
         assert_eq!(
           actual,

@@ -279,7 +279,7 @@ pub(crate) fn xof(data: &[u8]) -> super::Blake3XofReader {
 
   let output = super::root_output_oneshot(
     kernel,
-    super::IV,
+    &super::IV,
     0,
     super::control::policy_kind_from_flags(0, true),
     data,

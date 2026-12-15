@@ -5,10 +5,9 @@
 //! preserve input order and use public input lengths for dispatch.
 
 use super::{
-  Blake3, Blake3DeriveContext, Blake3KeyedHash, DERIVE_KEY_MATERIAL, IV, KEY_LEN, KEYED_HASH, OUT_LEN,
-  digest_public_oneshot,
+  Blake3, Blake3DeriveContext, Blake3KeyedHash, IV, KEY_LEN, KEYED_HASH, OUT_LEN, SecretWords, digest_public_oneshot,
+  digest_with_borrowed_key,
 };
-use crate::traits::ct;
 
 impl Blake3 {
   /// Hash independent inputs under one key, preserving their order.
@@ -16,9 +15,9 @@ impl Blake3 {
   /// `outputs[i]` becomes [`Self::keyed_digest`] of `inputs[i]`, using the
   /// existing one-shot path. This method does not allocate.
   ///
-  /// Input lengths and the number of inputs are public. The batch-owned decoded
-  /// key and per-input key/digest scratch are cleared when their owners drop,
-  /// including during unwinding. Caller-owned inputs and output tags remain live.
+  /// Input lengths and the number of inputs are public. Each hash borrows the decoded batch key.
+  /// The batch clears that key and each temporary digest on drop, including during unwinding.
+  /// Caller-owned inputs and output tags remain live.
   ///
   /// # Panics
   ///
@@ -41,11 +40,13 @@ impl Blake3 {
       outputs.len(),
       "Blake3::keyed_digest_batch needs one output per input"
     );
-    let mut key_words = BatchKey([0; 8]);
+    let mut key_words = SecretWords([0; 8]);
     for (word, bytes) in key_words.0.iter_mut().zip(key.as_chunks::<4>().0) {
       *word = u32::from_le_bytes(*bytes);
     }
-    digest_with_key(&key_words.0, KEYED_HASH, inputs, &mut Outputs::Keyed(outputs));
+    for (input, output) in inputs.iter().zip(outputs) {
+      output.0 = digest_with_borrowed_key(&key_words.0, KEYED_HASH, input);
+    }
   }
 }
 
@@ -55,8 +56,8 @@ impl Blake3DeriveContext {
   /// `outputs[i]` equals [`Blake3::derive_key_with`] for `inputs[i]`, using the
   /// existing one-shot path. This method does not allocate.
   ///
-  /// Input lengths and the number of inputs are public. Per-input key/digest
-  /// scratch is cleared when its owner drops, including during unwinding.
+  /// Input lengths and the number of inputs are public. Each hash borrows the context key.
+  /// The batch clears each temporary digest on drop, including during unwinding.
   /// Caller-owned key material and derived outputs remain live and are the
   /// caller's cleanup responsibility.
   ///
@@ -81,67 +82,10 @@ impl Blake3DeriveContext {
       outputs.len(),
       "Blake3DeriveContext::derive_key_batch needs one output per input"
     );
-    digest_with_key(
-      &self.key_words,
-      DERIVE_KEY_MATERIAL,
-      inputs,
-      &mut Outputs::Bytes(outputs),
-    );
-  }
-}
-
-struct BatchKey([u32; 8]);
-
-impl Drop for BatchKey {
-  fn drop(&mut self) {
-    ct::zeroize_words(&mut self.0);
-  }
-}
-
-enum Outputs<'a> {
-  Bytes(&'a mut [[u8; OUT_LEN]]),
-  Keyed(&'a mut [Blake3KeyedHash]),
-}
-
-impl Outputs<'_> {
-  fn get_mut(&mut self, index: usize) -> &mut [u8; OUT_LEN] {
-    match self {
-      Self::Bytes(outputs) => &mut outputs[index],
-      Self::Keyed(outputs) => &mut outputs[index].0,
+    for (input, output) in inputs.iter().zip(outputs) {
+      *output = Blake3::derive_key_with(self, input);
     }
   }
-}
-
-fn digest_with_key(key: &[u32; 8], flags: u32, inputs: &[&[u8]], outputs: &mut Outputs<'_>) {
-  for (index, input) in inputs.iter().enumerate() {
-    digest_one(key, flags, input, outputs.get_mut(index));
-  }
-}
-
-/// Borrow the batch key; the existing one-shot route consumes a cleared copy.
-fn digest_one(key: &[u32; 8], flags: u32, input: &[u8], output: &mut [u8; OUT_LEN]) {
-  struct Scratch {
-    key: [u32; 8],
-    digest: [u8; OUT_LEN],
-    secret: bool,
-  }
-  impl Drop for Scratch {
-    fn drop(&mut self) {
-      if self.secret {
-        ct::zeroize_words_no_fence(&mut self.key);
-        ct::zeroize_no_fence(&mut self.digest);
-        ct::zeroize_fence();
-      }
-    }
-  }
-  let mut scratch = Scratch {
-    key: [0; 8],
-    digest: [0; OUT_LEN],
-    secret: flags != 0,
-  };
-  scratch.key.copy_from_slice(key);
-  scratch.digest = digest_public_oneshot(&mut scratch.key, flags, input);
-  *output = scratch.digest;
 }
 
 /// Hash `inputs[i]` into `outputs[i]` with the unkeyed hash.

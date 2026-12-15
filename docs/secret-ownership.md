@@ -428,6 +428,9 @@ caller-selected `Allocator` and returns `Box<XWingPreparedDecapsulationKey, A>`.
 ### BLAKE3 trees
 
 - A keyed tree holds its key.
+- `Blake3::derive_key_with` borrows the prepared context key and clears its temporary digest words.
+- The one-shot tree borrows the key. Streaming initialization copies it directly into the hasher and its chunk state.
+- Each parent output copies the child chaining values from borrowed storage into its own block.
 - In keyed or derive-key mode, subtrees and chaining values hold secret-derived state.
   A clone copies that state.
 - Drop clears the tree key and the chaining-value bytes.
@@ -447,10 +450,11 @@ cleanup limits.
 Keyed batching borrows the caller's key and outputs typed `Blake3KeyedHash`
 values. Derive-key batching borrows its reusable context and writes ordinary
 caller-owned arrays. Neither API clones or serializes its internal scratch.
-Keyed batching owns a cleared key guard. Each serial/tree call owns key and
-digest guards; secret-mode destruction clears both and then fences.
+Keyed batching decodes the key once and clears it on drop.
+Each hash borrows the decoded key or the context key.
+A guard clears the temporary digest words on drop, including during unwinding.
 Input indexes, lengths and flags are public.
-Returned outputs and unchanged fallback/outer-key copies are separate owners.
+Returned outputs and key copies inside the one-shot kernels remain separate owners.
 
 ### Bao decoder input
 

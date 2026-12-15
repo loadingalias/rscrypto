@@ -7,12 +7,24 @@
 use core::mem::MaybeUninit;
 
 use super::{
-  Blake3, Blake3DeriveContext, Blake3XofReader, CHUNK_LEN, ChunkState, DERIVE_KEY_MATERIAL, IV, KEYED_HASH, OUT_LEN,
-  RootEmitState, dispatch, kernels, parent_output, words8_from_le_bytes_32, words8_to_le_bytes,
+  Blake3, Blake3DeriveContext, Blake3XofReader, CHUNK_LEN, DERIVE_KEY_MATERIAL, IV, KEYED_HASH, OUT_LEN, RootEmitState,
+  dispatch, kernels, parent_output, words8_from_le_bytes_32, words8_to_le_bytes,
 };
 use crate::traits::{Digest as _, ct};
 
 const CHUNK_LEN_U64: u64 = CHUNK_LEN as u64;
+
+fn max_subtree_len(input_offset: u64) -> Result<u64, Blake3SubtreeError> {
+  if !input_offset.is_multiple_of(CHUNK_LEN_U64) {
+    return Err(Blake3SubtreeError::UnalignedOffset);
+  }
+  if input_offset == 0 {
+    return Ok(u64::MAX);
+  }
+  // The lowest set bit gives the largest aligned subtree at this offset.
+  // The last subtree must also fit within the u64 byte limit.
+  Ok(input_offset.isolate_lowest_one().min(u64::MAX.strict_sub(input_offset)))
+}
 
 /// Invalid subtree position, length, or merge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -131,19 +143,11 @@ impl Blake3Tree {
   /// Returns [`Blake3SubtreeError::UnalignedOffset`] unless `input_offset` is
   /// a multiple of 1,024 bytes.
   pub fn subtree(&self, input_offset: u64) -> Result<Blake3Subtree, Blake3SubtreeError> {
-    if !input_offset.is_multiple_of(CHUNK_LEN_U64) {
-      return Err(Blake3SubtreeError::UnalignedOffset);
-    }
+    let max_len = max_subtree_len(input_offset)?;
     let chunk_counter = input_offset / CHUNK_LEN_U64;
-    // A subtree that starts at chunk N > 0 spans at most the largest power of
-    // two dividing N; beyond that it would absorb chunks to its left.
-    let max_len = (chunk_counter != 0).then(|| CHUNK_LEN_U64 << chunk_counter.trailing_zeros());
-    // No input can reach past `u64::MAX` bytes.
-    let remaining = u64::MAX.strict_sub(input_offset);
-    let max_len = max_len.map_or(remaining, |max| max.min(remaining));
 
-    let mut hasher = Blake3::new_internal(self.key_words, self.flags);
-    hasher.chunk_state = ChunkState::new(self.key_words, chunk_counter, self.flags, hasher.chunk_state.kernel_id);
+    let mut hasher = Blake3::new_internal(&self.key_words, self.flags);
+    hasher.chunk_state.chunk_counter = chunk_counter;
     Ok(Blake3Subtree {
       hasher,
       input_offset,
@@ -191,10 +195,11 @@ impl Blake3Tree {
   /// must be carried to the next level by the caller. The final two children
   /// need [`Self::merge_root`] or [`Self::merge_root_xof`] to produce a root.
   ///
-  /// This method allocates nothing and uses bounded scratch, cleared before
-  /// return or unwind. Existing output values are replaced and cleared by
-  /// their destructors. Initialize reusable output slots by cloning existing
-  /// chaining values. Empty input and output slices succeed without work.
+  /// This method uses bounded scratch and allocates nothing.
+  /// In keyed and derive-key modes, it clears populated scratch slots on return or unwind.
+  /// The destructor clears each output value that the method replaces.
+  /// Initialize reusable output slots by cloning existing chaining values.
+  /// Empty input and output slices succeed without work.
   ///
   /// # Errors
   ///
@@ -237,16 +242,16 @@ impl Blake3Tree {
     if out.len() != children.len() / 2 {
       return Err(Blake3SubtreeError::OutputLengthMismatch);
     }
-    for pair in children.as_chunks::<2>().0 {
-      self.check_merge(&pair[0], &pair[1])?;
-    }
     if let [parent] = out {
-      // One parent is one compression; the batch would only add copies around it.
+      // `merge` validates the only pair before the assignment.
       *parent = self.merge(&children[0], &children[1])?;
       return Ok(());
     }
     if out.is_empty() {
       return Ok(());
+    }
+    for pair in children.as_chunks::<2>().0 {
+      self.check_merge(&pair[0], &pair[1])?;
     }
 
     let kernel = dispatch::hasher_dispatch().bulk_kernel_for_update(usize::MAX).id;
@@ -306,7 +311,14 @@ impl Blake3Tree {
     right: &Blake3ChainingValue,
   ) -> Result<[u8; OUT_LEN], Blake3SubtreeError> {
     self.check_root_merge(left, right)?;
-    Ok(parent_output(merge_kernel(), left.words(), right.words(), self.key_words, self.flags).root_hash_bytes())
+    let (mut left, mut right) = (left.words(), right.words());
+    let output = parent_output(merge_kernel(), &left, &right, &self.key_words, self.flags);
+    if self.flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) != 0 {
+      ct::zeroize_words_no_fence(&mut left);
+      ct::zeroize_words_no_fence(&mut right);
+      ct::zeroize_fence();
+    }
+    Ok(output.root_hash_bytes())
   }
 
   /// Merge the two children of the root into an extendable output reader.
@@ -346,7 +358,7 @@ impl Blake3Tree {
     input_offset: u64,
     len: u64,
   ) -> Result<Blake3ChainingValue, Blake3SubtreeError> {
-    let subtree_max = self.subtree(input_offset)?.max_len;
+    let subtree_max = max_subtree_len(input_offset)?;
     if len == 0 {
       return Err(Blake3SubtreeError::Empty);
     }
@@ -392,7 +404,7 @@ impl Blake3Tree {
       }
       words
     } else {
-      super::single_chunk_output(dispatch.stream_kernel(), self.key_words, counter, self.flags, chunk).chaining_value()
+      super::single_chunk_output(dispatch.stream_kernel(), &self.key_words, counter, self.flags, chunk).chaining_value()
     };
     let cv = Blake3ChainingValue {
       bytes: words8_to_le_bytes(&words),
@@ -415,16 +427,10 @@ impl Blake3Tree {
       .len
       .checked_add(right.len)
       .ok_or(Blake3SubtreeError::InvalidMerge)?;
-    // The children must be adjacent, `left` must be the complete left child of
-    // an input of `len` bytes, and the parent must start at a multiple of its
-    // complete size.
+    // A right child starts at an odd multiple of the full left child's length.
+    // This also checks parent alignment without doubling a possible 2^63 bytes.
     let adjacent = left.input_offset.checked_add(left.len) == Some(right.input_offset);
-    let left_is_left_child = Self::left_subtree_len(len) == Some(left.len);
-    let parent_aligned = left
-      .len
-      .checked_mul(2)
-      .is_none_or(|parent_span| left.input_offset.is_multiple_of(parent_span));
-    if adjacent && left_is_left_child && parent_aligned {
+    if adjacent && right.input_offset.isolate_lowest_one() == left.len && right.len <= left.len {
       Ok(len)
     } else {
       Err(Blake3SubtreeError::InvalidMerge)

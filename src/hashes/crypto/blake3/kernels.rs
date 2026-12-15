@@ -1595,31 +1595,15 @@ fn chunk_compress_blocks_portable(
   let (block_slices, remainder) = blocks.as_chunks::<BLOCK_LEN>();
   debug_assert!(remainder.is_empty());
 
-  // Hot path for streaming callers that feed one full block at a time.
-  if let [block_bytes] = block_slices {
+  for block in block_slices {
     let start = if *blocks_compressed == 0 { CHUNK_START } else { 0 };
-    let block_words = portable::block_words(block_bytes);
-    *chaining_value = first_8_words((super::compress_words)(
+    *chaining_value = super::compress_cv_portable(
       chaining_value,
-      &block_words,
+      &portable::block_words(block),
       chunk_counter,
       BLOCK_LEN_U32,
       flags | start,
-    ));
-    *blocks_compressed = (*blocks_compressed).strict_add(1);
-    return;
-  }
-
-  for block_bytes in block_slices {
-    let start = if *blocks_compressed == 0 { CHUNK_START } else { 0 };
-    let block_words = portable::block_words(block_bytes);
-    *chaining_value = first_8_words((super::compress_words)(
-      chaining_value,
-      &block_words,
-      chunk_counter,
-      BLOCK_LEN_U32,
-      flags | start,
-    ));
+    );
     *blocks_compressed = (*blocks_compressed).strict_add(1);
   }
 }
@@ -1629,13 +1613,7 @@ fn parent_cv_portable(left_child_cv: [u32; 8], right_child_cv: [u32; 8], key_wor
   let mut block_words = [0u32; 16];
   block_words[..8].copy_from_slice(&left_child_cv);
   block_words[8..].copy_from_slice(&right_child_cv);
-  first_8_words((super::compress_words)(
-    &key_words,
-    &block_words,
-    0,
-    BLOCK_LEN_U32,
-    PARENT | flags,
-  ))
+  super::compress_cv_portable(&key_words, &block_words, 0, BLOCK_LEN_U32, PARENT | flags)
 }
 
 /// Hashes contiguous chunks with the portable compression function.
@@ -1680,7 +1658,13 @@ unsafe fn hash_many_contiguous_portable(
         0
       };
       let block_flags = flags | start | end;
-      cv = first_8_words(super::compress(&cv, block, chunk_counter, BLOCK_LEN_U32, block_flags));
+      cv = super::compress_cv_portable(
+        &cv,
+        &portable::block_words(block),
+        chunk_counter,
+        BLOCK_LEN_U32,
+        block_flags,
+      );
     }
 
     for (j, &word) in cv.iter().enumerate() {

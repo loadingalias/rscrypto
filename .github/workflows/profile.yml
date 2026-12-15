@@ -44,6 +44,9 @@ on:
           - hashes/sha256
           - hashes/blake3
           - hashes/blake3-keyed
+          - hashes/blake3-parallel
+          - hashes/blake3-bao
+          - hashes/blake3-chunk
           - checksums/crc32c
 
 permissions:

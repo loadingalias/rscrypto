@@ -43,10 +43,8 @@ fn hasher_for_kernel(id: Blake3KernelId) -> Blake3 {
 }
 
 fn digest_with_kernel(id: Blake3KernelId, data: &[u8]) -> [u8; 32] {
-  let kernel = kernel_for_id(id);
-  let mut h = hasher_for_kernel(id);
-  h.update_with(data, kernel.id, kernel.id);
-  h.finalize()
+  let mut iv = super::IV;
+  super::digest_oneshot(kernel_for_id(id), &mut iv, 0, data)
 }
 
 #[must_use]
@@ -102,10 +100,14 @@ mod tests {
 
   #[test]
   fn all_kernels_match_official_crate_and_streaming_splits() {
+    use super::super::{KEYED_HASH, digest_oneshot, words8_from_le_bytes_32};
+
     let caps = crate::platform::caps();
     let lens = cfg_select! {
       miri => [0usize, 1, 63, 64, 65, 1023, 1024, 1025, 2048],
-      _ => [0usize, 1, 2, 3, 63, 64, 65, 1023, 1024, 1025, 2047, 2048, 2049, 10_000],
+      _ => [
+        0usize, 1, 2, 3, 63, 64, 65, 127, 128, 129, 255, 256, 257, 1023, 1024, 1025, 2047, 2048, 2049, 10_000,
+      ],
     };
     let chunks = cfg_select! {
       miri => [1usize, 31, 32, 63, 64, 65, 256],
@@ -119,53 +121,60 @@ mod tests {
 
       let kernel = kernel_for_id(id);
       for &len in &lens {
-        let msg = pattern(len);
+        let storage = pattern(len.strict_add(1));
+        for msg in [&storage[..len], &storage[1..]] {
+          // Hash mode.
+          let ours = digest_with_kernel(id, msg);
+          let expected = *blake3::hash(msg).as_bytes();
+          assert_eq!(ours, expected, "blake3 hash mismatch for kernel={}", id.as_str());
 
-        // Hash mode.
-        let ours = digest_with_kernel(id, &msg);
-        let expected = *blake3::hash(&msg).as_bytes();
-        assert_eq!(ours, expected, "blake3 hash mismatch for kernel={}", id.as_str());
-
-        // Streaming chunking patterns.
-        for &chunk in &chunks {
-          let mut h = hasher_for_kernel(id);
-          for part in msg.chunks(chunk) {
-            h.update_with(part, kernel.id, kernel.id);
+          // Streaming chunking patterns.
+          for &chunk in &chunks {
+            let mut h = hasher_for_kernel(id);
+            for part in msg.chunks(chunk) {
+              h.update_with(part, kernel.id, kernel.id);
+            }
+            assert_eq!(
+              h.finalize(),
+              ours,
+              "blake3 streaming mismatch kernel={} len={} chunk={}",
+              id.as_str(),
+              len,
+              chunk
+            );
           }
-          assert_eq!(
-            h.finalize(),
-            ours,
-            "blake3 streaming mismatch kernel={} len={} chunk={}",
-            id.as_str(),
-            len,
-            chunk
-          );
-        }
 
-        // Keyed hash mode.
-        {
-          let mut h = keyed_hasher_for_kernel(id, KEY);
-          for part in msg.chunks(63) {
-            h.update_with(part, kernel.id, kernel.id);
+          // Keyed hash mode.
+          {
+            let mut h = keyed_hasher_for_kernel(id, KEY);
+            for part in msg.chunks(63) {
+              h.update_with(part, kernel.id, kernel.id);
+            }
+            let ours = h.finalize();
+            let expected = *blake3::keyed_hash(KEY, msg).as_bytes();
+            let mut key = words8_from_le_bytes_32(KEY);
+            assert_eq!(
+              digest_oneshot(kernel, &mut key, KEYED_HASH, msg),
+              expected,
+              "{id:?} len={len}"
+            );
+            assert_eq!(ours, expected, "blake3 keyed mismatch kernel={}", id.as_str());
           }
-          let ours = h.finalize();
-          let expected = *blake3::keyed_hash(KEY, &msg).as_bytes();
-          assert_eq!(ours, expected, "blake3 keyed mismatch kernel={}", id.as_str());
-        }
 
-        // Derive-key mode.
-        {
-          let mut h = derive_hasher_for_kernel(id, CONTEXT);
-          for part in msg.chunks(65) {
-            h.update_with(part, kernel.id, kernel.id);
+          // Derive-key mode.
+          {
+            let mut h = derive_hasher_for_kernel(id, CONTEXT);
+            for part in msg.chunks(65) {
+              h.update_with(part, kernel.id, kernel.id);
+            }
+            let ours = h.finalize();
+            let expected = {
+              let mut hh = blake3::Hasher::new_derive_key(CONTEXT);
+              hh.update(msg);
+              *hh.finalize().as_bytes()
+            };
+            assert_eq!(ours, expected, "blake3 derive mismatch kernel={}", id.as_str());
           }
-          let ours = h.finalize();
-          let expected = {
-            let mut hh = blake3::Hasher::new_derive_key(CONTEXT);
-            hh.update(&msg);
-            *hh.finalize().as_bytes()
-          };
-          assert_eq!(ours, expected, "blake3 derive mismatch kernel={}", id.as_str());
         }
       }
     }
@@ -618,7 +627,7 @@ mod tests {
       for (chunks, last) in shapes.clone() {
         let data = &storage[1..=(chunks - 1) * CHUNK_LEN + last];
         for (flags, key, reference) in &modes {
-          let output = OneshotTree::new(id, *key, *flags).root_output(kernel_for_id(id), data);
+          let output = OneshotTree::new(id, key, *flags).root_output(kernel_for_id(id), data);
           let mut got = [0u8; 131];
           Blake3XofReader::from_output(output).squeeze(&mut got);
           let mut want = [0u8; 131];
@@ -831,7 +840,7 @@ mod tests {
           let data = &storage[offset..];
           for counter in [0u64, 16, (1 << 32) - 16, (1 << 54) - 16] {
             for (flags, key, initial) in &modes {
-              let mut seed = Blake3::new_internal(*key, *flags);
+              let mut seed = Blake3::new_internal(key, *flags);
               seed.chunk_state.chunk_counter = counter;
               let mut expected_frontier = seed.clone();
               expected_frontier.update_with(&data[..full * CHUNK_LEN + 1], portable, portable);

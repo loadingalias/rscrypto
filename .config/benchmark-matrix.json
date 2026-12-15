@@ -656,6 +656,18 @@
       "bench": "blake3_serial",
       "case": "blake3/serial/keyed/rscrypto/64"
     },
+    "hashes/blake3-parallel": {
+      "bench": "blake3",
+      "case": "blake3/parallel/hash/rscrypto/262144"
+    },
+    "hashes/blake3-bao": {
+      "bench": "blake3_serial",
+      "case": "blake3/serial/bao-decode/rscrypto/65536"
+    },
+    "hashes/blake3-chunk": {
+      "bench": "blake3_serial",
+      "case": "blake3/serial/hash/rscrypto/1024"
+    },
     "checksums/crc32c": {
       "bench": "crc",
       "case": "crc32c/rscrypto/4096"

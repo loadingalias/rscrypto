@@ -25,10 +25,10 @@ The claim does not cover:
 
 ## Cleanup boundaries
 
-Keyed and derive-key BLAKE3 batches clear their named key and fallback digest
-owners. `merge_level` clears its bounded
-child/parent scratch in every mode. RAII covers normal return and ordinary
-unwinding after population; no whole-route erasure follows. The
+Keyed BLAKE3 batches clear the decoded key on drop. Derive-key batches borrow the context key.
+Both clear the temporary digest words for each input.
+In keyed and derive-key modes, `merge_level` clears the child and parent slots it uses.
+These guards cover normal return and ordinary unwinding after population. The
 delivery evidence (`benchmark_results/blake3-delivery-20261008T185226Z/report.md`, local)
 records the reviewed compiler/target scope. Existing Portable state, outer
 by-value keys, native fallbacks, plain-array unwind, returned outputs and
