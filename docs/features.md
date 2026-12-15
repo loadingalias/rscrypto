@@ -10,10 +10,10 @@ For `no_std`, disable the default features, then name each primitive you need:
 
 ```toml
 # no_std SHA-2
-rscrypto = { version = "0.14", default-features = false, features = ["sha2"] }
+rscrypto = { version = "0.15", default-features = false, features = ["sha2"] }
 
 # All primitives, with operating-system randomness
-rscrypto = { version = "0.14", features = ["full", "os-entropy"] }
+rscrypto = { version = "0.15", features = ["full", "os-entropy"] }
 ```
 
 Umbrella features are convenient, but they make the build larger:
@@ -132,16 +132,16 @@ larger files may reserve one bounded heap window. `Blake3Subtree::update_reader`
 remaining capacity, allowing callers to schedule independent readers and merge
 their results through `hashes::expert::blake3_tree`. All three methods preserve
 successfully read input on an I/O error and clear their owned input buffer.
-None requires `parallel`. On little-endian Linux AArch64, `parallel`
-allows the plain hasher to process complete aligned buffers in the current Rayon
-pool, initializing the global pool if needed. Keyed and derive-key readers use
-ordinary updates. The subtree reader creates no threads; callers own its scheduling.
+If a reader panics, `Blake3::update_reader` can leave the current batch out of the hash.
+None of these methods requires `parallel`. With `parallel`, eligible hashers collect full 1 MiB batches.
+On little-endian Linux AArch64, the plain hasher can process those batches in the current Rayon pool.
+The subtree reader creates no threads. Callers schedule its work.
 
 With the `blake3` leaf feature, `digest_batch`, `keyed_digest_batch`, and
 `Blake3DeriveContext::derive_key_batch` accept independent mixed-length inputs
-and caller-provided output storage. Plain equal-length runs can use SIMD;
-other plain inputs and keyed/derive-key batches use individual calls. Larger messages use
-the existing tree path. These APIs and
+and caller-provided output storage. AVX-512 can process different lengths together in all three modes
+for inputs of up to 1,024 bytes. Other SIMD kernels can group equal-length unkeyed inputs.
+Larger messages use the one-shot tree. These APIs and
 `Blake3Tree::merge_level` require neither allocation nor `std`. A merge level
 validates every child pair before writing any output.
 

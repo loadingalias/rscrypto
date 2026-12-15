@@ -27,14 +27,14 @@ Minimal `no_std` build with SHA-2 only:
 
 ```toml
 [dependencies]
-rscrypto = { version = "0.14", default-features = false, features = ["sha2"] }
+rscrypto = { version = "0.15", default-features = false, features = ["sha2"] }
 ```
 
 All primitives, with operating-system randomness:
 
 ```toml
 [dependencies]
-rscrypto = { version = "0.14", features = ["full", "os-entropy"] }
+rscrypto = { version = "0.15", features = ["full", "os-entropy"] }
 ```
 
 The default feature is `std`.
@@ -51,7 +51,7 @@ The [feature guide](docs/features.md) explains how to select features.
 
 ```toml
 [dependencies]
-rscrypto = { version = "0.14", features = ["xchacha20poly1305", "os-entropy"] }
+rscrypto = { version = "0.15", features = ["xchacha20poly1305", "os-entropy"] }
 ```
 
 ```rust
@@ -110,6 +110,8 @@ X25519, ML-KEM, password hashing, and backend introspection.
 Signature and KEM keys import and export standard DER (PKCS #8 and SubjectPublicKeyInfo)
 for ECDSA, Ed25519, RSA, ML-DSA, composite ML-DSA, ML-KEM, and SLH-DSA.
 
+AEGIS-256 and XChaCha20-Poly1305 can read an immutable input and write directly to a separate buffer.
+Use `AeadDirect` to open a message and `aead::expert::AeadWithNonce` to seal it with a unique protocol nonce.
 `AeadGather` encrypts multiple plaintext slices into one ciphertext, and decrypts one ciphertext in place across
 ordered segments, for AES-GCM and ChaCha20-Poly1305.
 With `aes-gcm`, `aead::expert::quic_lb` encrypts QUIC-LB connection IDs (draft-ietf-quic-load-balancers-22).
@@ -139,7 +141,7 @@ The `rscrypto-rustls` companion connects these primitives to rustls:
 The provider supports mutual authentication, session resumption, stateless tickets, and caller-supplied entropy.
 rustls owns the TLS protocol and rustls-webpki validates certificate paths. The QUIC transport belongs to the application.
 
-The companion requires `std`.
+Use `rscrypto-rustls` 0.3 with `rscrypto` 0.15. The companion requires `std`.
 Its [manifest](rscrypto-rustls/Cargo.toml) pins rustls to the crates.io development release `=0.24.0-dev.3`.
 A later companion release moves the pin to rustls 0.24.0. Consumers must depend on the same rustls version.
 See the [provider guide](rscrypto-rustls/README.md) for configuration, feature requirements, and limits.
@@ -200,32 +202,15 @@ or constant time as a whole crate.
 
 ## Performance
 
-The [benchmark overview](benchmark_results/OVERVIEW.md) measures the v0.14 release source on eight CI lanes.
-[Bench run 47548118733](https://github.com/loadingalias/rscrypto/actions/runs/47548118733) and
-[Bench run 47548120975](https://github.com/loadingalias/rscrypto/actions/runs/47548120975) (RISC-V) measured every primitive.
-The results cover checksums, hashes, MACs, KDFs, password hashing, AEADs, signatures, key exchange,
-ML-KEM, X-Wing, HPKE, ML-DSA, SLH-DSA, RSA, and the TLS and QUIC provider.
+The [v0.15 benchmark run](https://github.com/loadingalias/rscrypto/actions/runs/49602534486) covered Intel and AMD on Linux and Windows, and Graviton5 on Linux.
+Across 5,160 [primary comparisons](benchmark_results/OVERVIEW.md#primary-operations), `rscrypto` was faster in 3,585, tied in 1,224 and slower in 351.
+The ratio divides the fastest external median time by the `rscrypto` median for [equivalent work](docs/benchmarking.md#comparison-rules).
+Ratios from 0.95 through 1.05 count as ties.
 
-Each point divides the fastest external median time by the `rscrypto` median for [equivalent work](docs/benchmarking.md#comparison-rules).
-Above 1.00x favors `rscrypto`; the fixed tie band is 0.95x through 1.05x.
-The table counts the headline points, which hold each primitive's primary operations.
-Over the eight lanes, `rscrypto` is faster at 65.2% of these points, ties at 25.2%, and is slower at 9.7%.
-
-| Platform              | Points | Faster | Tie | Slower | Median | Geomean |
-| --------------------- | -----: | -----: | --: | -----: | -----: | ------: |
-| Intel Linux (`c8i`)   |   1032 |    670 | 262 |    100 |  1.10x |   1.37x |
-| AMD Linux (`c8a`)     |   1032 |    678 | 288 |     66 |  1.12x |   1.38x |
-| Intel Windows (`c8i`) |   1032 |    730 | 201 |    101 |  1.19x |   1.46x |
-| AMD Windows (`c8a`)   |   1032 |    765 | 166 |    101 |  1.15x |   1.47x |
-| ARM64 Linux (`c9g`)   |   1032 |    626 | 312 |     94 |  1.10x |   1.35x |
-| POWER10 Linux         |   1032 |    522 | 397 |    113 |  1.05x |   1.46x |
-| IBM Z Linux           |   1029 |    791 | 168 |     70 |  2.11x |   2.89x |
-| RISC-V Linux          |   1032 |    595 | 284 |    153 |  1.08x |   1.15x |
-
-Each point comes from one run with 10 samples, 50 ms warm-up, and 200 ms measurement, using `nightly-2026-10-24`,
-on a host with no load or thermal checks. These classifications describe point estimates, not statistical significance.
-The overview gives the results by family, the losses, and what the record leaves out:
-the Apple M1 Pro lane and the OpenSSL peers.
+The [full survey](benchmark_results/OVERVIEW.md#v015-release-measurements) covered 11,186 comparisons.
+The [operation tables](benchmark_results/OVERVIEW.md#ratios-by-operation) list all 1,165 medians that missed the stricter 3% target.
+In 1,113 cases, the full ratio interval fell below 0.97.
+During v0.15 development, BLAKE3 losses fell from 825 to 75. TLS 1.3 handshake losses rose from 39 to 55.
 
 ## Project
 
