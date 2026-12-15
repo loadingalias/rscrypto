@@ -310,7 +310,7 @@ impl ChaCha20Rng {
   fn next_bytes<const N: usize>(&mut self) -> [u8; N] {
     if let Some(unread) = self.chunk[self.position..OUTPUT_SIZE].first_chunk_mut::<N>() {
       let bytes = *unread;
-      ct::zeroize_array(unread);
+      ct::zeroize(unread);
       self.position = self.position.strict_add(N);
       return bytes;
     }

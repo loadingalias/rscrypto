@@ -28,10 +28,10 @@ impl<const N: usize> NiRoundKeys<N> {
     &self.rk
   }
 
-  /// Zeroize all round keys via volatile writes.
+  /// Clear all round keys with `ct::zeroize`.
   pub(super) fn zeroize(&mut self) {
     // SAFETY: `self.rk` is a valid, aligned, fully-initialized [__m128i; N].
-    // Reinterpreting as a byte slice for volatile zeroization is sound.
+    // Reinterpreting as a byte slice for zeroization is sound.
     let bytes = unsafe { core::slice::from_raw_parts_mut(self.rk.as_mut_ptr().cast::<u8>(), N.strict_mul(16)) };
     crate::traits::ct::zeroize(bytes);
   }

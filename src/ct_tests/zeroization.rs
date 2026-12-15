@@ -2,9 +2,8 @@
 
 /// Consume a production owner without observing its storage after destruction.
 ///
-/// The returned byte keeps secret initialization live. The caller never reads
-/// cleared storage, so dead-store elimination remains free to expose a missing
-/// volatile wipe. This covers this concrete drop path, not all secret owners.
+/// The returned byte keeps initialization live. No read after drop can hide a missing cleanup barrier.
+/// This check covers only this owner and alignment.
 #[unsafe(no_mangle)]
 #[inline(never)]
 pub(crate) fn zeroize_entry_secret_bytes_32(input: &[u8; 32]) -> u8 {

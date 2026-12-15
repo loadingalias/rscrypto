@@ -471,56 +471,61 @@ pub(crate) fn public_len_eq(left: &[u8], right: &[u8]) -> CtDecision {
   CtDecision::from_difference(opaque(byte_difference(left, right)))
 }
 
-/// Volatile-zero a byte slice without emitting a compiler fence.
+/// Clear storage without reading it or emitting the caller's final compiler fence.
 ///
-/// Use when batching multiple zeroizations under a single fence.
-/// Call `compiler_fence(SeqCst)` once after all buffers are zeroed.
+/// # Safety
+///
+/// The pointer must be valid for an exclusive slice of `len` bytes, even for an empty slice.
+/// Zero must be a valid representation for the entire range.
+#[inline(always)]
+unsafe fn clear(ptr: *mut u8, len: usize) {
+  cfg_select! {
+    all(
+      not(miri),
+      any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "arm",
+        target_arch = "riscv32",
+        target_arch = "riscv64",
+        target_arch = "powerpc64",
+        target_arch = "s390x"
+      )
+    ) => {{
+      // SAFETY: The caller supplies the writable range. Byte stores need no extra alignment.
+      // The assembly names the pointer in a comment and changes no memory, flags or stack.
+      // The compiler must keep the stores because the assembly can read through the pointer.
+      unsafe {
+        core::ptr::write_bytes(ptr, 0, len);
+        core::arch::asm!("/* {0} */", in(reg) ptr, options(readonly, nostack, preserves_flags));
+      }
+    }}
+    _ => {
+      use core::mem::MaybeUninit;
+      // SAFETY: The range is exclusive. MaybeUninit accepts any prior contents.
+      // The split gives disjoint end bytes and aligned whole words within that range.
+      let (prefix, words, suffix) = unsafe {
+        core::slice::from_raw_parts_mut(ptr.cast::<MaybeUninit<u8>>(), len).align_to_mut::<MaybeUninit<u64>>()
+      };
+      for byte in prefix.iter_mut().chain(suffix) {
+        // SAFETY: The slot is writable and a volatile store reads no prior contents.
+        unsafe { core::ptr::write_volatile(byte.as_mut_ptr(), 0) };
+      }
+      for word in words {
+        // SAFETY: Each slot holds one aligned, writable word.
+        unsafe { core::ptr::write_volatile(word.as_mut_ptr(), 0) };
+      }
+    }
+  }
+}
+
+/// Clear a byte slice. The caller fences once after clearing all related buffers.
 #[inline(always)]
 pub(crate) fn zeroize_no_fence(buf: &mut [u8]) {
-  #[cfg(all(target_arch = "aarch64", target_os = "linux", target_env = "gnu"))]
-  if buf.len() == 64 && buf.as_ptr().addr().is_multiple_of(core::mem::align_of::<u128>()) {
-    // SAFETY: u128 accepts every initialized byte pattern. The public alignment
-    // check and length establish four disjoint aligned words in this allocation.
-    let (_, words, _) = unsafe { buf.align_to_mut::<u128>() };
-    for word in words {
-      // SAFETY: each word is initialized, aligned, and exclusively borrowed.
-      unsafe { core::ptr::write_volatile(word, 0) };
-    }
-    return;
-  }
-  // SAFETY: u64 accepts every initialized byte pattern; these disjoint regions
-  // remain within the same initialized, exclusively borrowed allocation.
-  let (prefix, words, suffix) = unsafe { buf.align_to_mut::<u64>() };
-  for byte in prefix.iter_mut() {
-    // SAFETY: byte is a valid, aligned, dereferenceable pointer to initialized memory.
-    unsafe { core::ptr::write_volatile(byte, 0) };
-  }
-  for word in words.iter_mut() {
-    // SAFETY: word is a valid, aligned, dereferenceable pointer to initialized memory.
-    unsafe { core::ptr::write_volatile(word, 0) };
-  }
-  for byte in suffix.iter_mut() {
-    // SAFETY: byte is a valid, aligned, dereferenceable pointer to initialized memory.
-    unsafe { core::ptr::write_volatile(byte, 0) };
-  }
+  // SAFETY: The slice owns the range and every byte can hold zero.
+  unsafe { clear(buf.as_mut_ptr(), buf.len()) };
 }
 
-/// Volatile-zero a few bytes one by one, then emit a compiler fence.
-///
-/// For a short array at an unknown alignment, `N` fixed byte stores cost less
-/// than the alignment split of [`zeroize`].
-#[cfg(feature = "chacha20-rng")]
-#[inline(always)]
-pub(crate) fn zeroize_array<const N: usize>(buf: &mut [u8; N]) {
-  for byte in buf {
-    // SAFETY: `byte` is a valid, aligned, exclusively borrowed `u8`.
-    unsafe { core::ptr::write_volatile(byte, 0) };
-  }
-  core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-}
-
-/// Volatile-zero bytes that need not be initialized, then emit a compiler fence.
-///
 /// Clears storage that a value has moved out of, or an output slot, without reading it.
 #[cfg(any(
   all(target_arch = "aarch64", not(miri)),
@@ -534,24 +539,16 @@ pub(crate) fn zeroize_array<const N: usize>(buf: &mut [u8; N]) {
 ))]
 #[inline]
 pub(crate) fn zeroize_uninit(buf: &mut [core::mem::MaybeUninit<u8>]) {
-  // SAFETY: `MaybeUninit<u64>` accepts every byte pattern, including uninitialized bytes.
-  // The three regions are disjoint parts of the same exclusively borrowed slice.
-  let (prefix, words, suffix) = unsafe { buf.align_to_mut::<core::mem::MaybeUninit<u64>>() };
-  for byte in prefix.iter_mut().chain(suffix) {
-    // SAFETY: an exclusive `MaybeUninit` slot is writable in any prior state; the store reads nothing.
-    unsafe { core::ptr::write_volatile(byte.as_mut_ptr(), 0) };
-  }
-  for word in words {
-    // SAFETY: as for the bytes, and `align_to_mut` aligned the word.
-    unsafe { core::ptr::write_volatile(word.as_mut_ptr(), 0) };
-  }
+  // SAFETY: Each exclusive slot can hold a zero byte regardless of its prior state.
+  unsafe { clear(buf.as_mut_ptr().cast(), buf.len()) };
   core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
 }
 
-/// Overwrite a byte slice with zeros using volatile writes.
+/// Overwrite a byte slice with zeros and emit a compiler fence.
 ///
-/// The compiler cannot elide these writes, ensuring sensitive data
-/// is cleared from memory even if the buffer is not read afterward.
+/// On supported native targets, a compiler barrier can read the cleared bytes.
+/// Other targets and Miri use volatile stores. Both prevent dead-store elimination.
+/// This clears the given slice. It cannot clear copies elsewhere.
 ///
 /// # Examples
 ///
@@ -587,34 +584,25 @@ pub fn zeroize(buf: &mut [u8]) {
   feature = "xchacha20poly1305"
 ))]
 mod word_zero_sealed {
-  /// Marker for primitive integer types whose zero representation is
-  /// `0` and whose `write_volatile` of zero is a sound clear.
+  /// An integer scratch word that can be cleared one byte at a time.
   ///
-  /// Sealed: only the integer types listed here are accepted as scratch
-  /// types for [`zeroize_words_no_fence`] / [`zeroize_words`]. New
-  /// implementors must be reviewed for soundness (no padding, no Drop).
-  pub(crate) trait WordZero: Copy {
-    const ZERO: Self;
-  }
+  /// # Safety
+  ///
+  /// All-zero bytes must represent zero. The type must have no padding.
+  pub(crate) unsafe trait WordZero: Copy {}
 
-  impl WordZero for u8 {
-    const ZERO: Self = 0;
-  }
-  impl WordZero for u16 {
-    const ZERO: Self = 0;
-  }
-  impl WordZero for u32 {
-    const ZERO: Self = 0;
-  }
-  impl WordZero for u64 {
-    const ZERO: Self = 0;
-  }
-  impl WordZero for u128 {
-    const ZERO: Self = 0;
-  }
-  impl WordZero for usize {
-    const ZERO: Self = 0;
-  }
+  // SAFETY: Unsigned primitives have no padding and all-zero bytes represent zero.
+  unsafe impl WordZero for u8 {}
+  // SAFETY: As for u8.
+  unsafe impl WordZero for u16 {}
+  // SAFETY: As for u8.
+  unsafe impl WordZero for u32 {}
+  // SAFETY: As for u8.
+  unsafe impl WordZero for u64 {}
+  // SAFETY: As for u8.
+  unsafe impl WordZero for u128 {}
+  // SAFETY: As for u8.
+  unsafe impl WordZero for usize {}
 }
 
 #[cfg(any(
@@ -637,13 +625,7 @@ mod word_zero_sealed {
 ))]
 pub(crate) use word_zero_sealed::WordZero;
 
-/// Volatile-zero a slice of `WordZero` integers without a compiler fence.
-///
-/// Use for word-shaped scratch buffers (compression states, Argon2 working
-/// blocks, HMAC accumulators) that hand-rolled `for word in words { ... }`
-/// loops over `core::ptr::write_volatile` patterns. Caller is responsible
-/// for emitting a single `compiler_fence(SeqCst)` after all related
-/// zeroizations.
+/// Clear integer scratch. The caller fences after clearing all related buffers.
 #[cfg(any(
   feature = "aes-gcm",
   feature = "aes-gcm-siv",
@@ -664,12 +646,8 @@ pub(crate) use word_zero_sealed::WordZero;
 ))]
 #[inline(always)]
 pub(crate) fn zeroize_words_no_fence<T: WordZero>(words: &mut [T]) {
-  for word in words {
-    // SAFETY: `word` is a valid, aligned, dereferenceable pointer to `T`.
-    // `T: WordZero` guarantees `T` is a primitive integer with no padding
-    // or Drop, so `write_volatile(word, T::ZERO)` is a sound clear.
-    unsafe { core::ptr::write_volatile(word, T::ZERO) };
-  }
+  // SAFETY: The slice supplies the whole writable range. WordZero permits a zero byte fill.
+  unsafe { clear(words.as_mut_ptr().cast(), core::mem::size_of_val(words)) };
 }
 
 /// Prevent the compiler from moving memory operations across a cleanup boundary.
@@ -691,7 +669,7 @@ pub(crate) fn zeroize_fence() {
   }
 }
 
-/// Volatile-zero a slice of `WordZero` integers and emit a compiler fence.
+/// Clear integer scratch and emit a compiler fence.
 #[cfg(any(
   feature = "aes-gcm",
   feature = "aes-gcm-siv",

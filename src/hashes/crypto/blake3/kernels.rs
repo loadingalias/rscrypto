@@ -1584,7 +1584,8 @@ pub(crate) const fn required_caps(id: Blake3KernelId) -> Caps {
 
 // Portable implementations
 
-#[inline]
+// Keep one copy of the rounds in the loop. A call per block spills the message and CV on Arm.
+#[inline(never)]
 fn chunk_compress_blocks_portable(
   chaining_value: &mut [u32; 8],
   chunk_counter: u64,
@@ -1595,16 +1596,22 @@ fn chunk_compress_blocks_portable(
   let (block_slices, remainder) = blocks.as_chunks::<BLOCK_LEN>();
   debug_assert!(remainder.is_empty());
 
+  let count = u8::try_from(block_slices.len()).expect("a BLAKE3 chunk holds at most 16 blocks");
+  let mut block_flags = if *blocks_compressed == 0 {
+    flags | CHUNK_START
+  } else {
+    flags
+  };
+  *blocks_compressed = blocks_compressed.strict_add(count);
   for block in block_slices {
-    let start = if *blocks_compressed == 0 { CHUNK_START } else { 0 };
-    *chaining_value = super::compress_cv_portable(
+    *chaining_value = portable::compress_cv(
       chaining_value,
       &portable::block_words(block),
       chunk_counter,
       BLOCK_LEN_U32,
-      flags | start,
+      block_flags,
     );
-    *blocks_compressed = (*blocks_compressed).strict_add(1);
+    block_flags = flags;
   }
 }
 
@@ -1658,7 +1665,7 @@ unsafe fn hash_many_contiguous_portable(
         0
       };
       let block_flags = flags | start | end;
-      cv = super::compress_cv_portable(
+      cv = portable::compress_cv(
         &cv,
         &portable::block_words(block),
         chunk_counter,

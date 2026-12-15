@@ -15,7 +15,7 @@ pub(in crate::aead) type Ppc128RoundKeys = PpcRoundKeys<11>;
 pub(in crate::aead) type Ppc256RoundKeys = PpcRoundKeys<15>;
 
 impl<const N: usize> PpcRoundKeys<N> {
-  /// Zeroize all round keys via volatile writes.
+  /// Clear all round keys with `ct::zeroize`.
   pub(super) fn zeroize(&mut self) {
     // SAFETY: [i64x2; N] is layout-compatible with [u8; N * 16].
     let bytes = unsafe { core::slice::from_raw_parts_mut(self.rk.as_mut_ptr().cast::<u8>(), N.strict_mul(16)) };

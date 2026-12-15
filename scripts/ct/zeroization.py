@@ -26,46 +26,32 @@ def inspect_ir(ir: str) -> dict[str, object]:
     # shape change needs review, rather than a guessed loop/control-flow proof.
     if re.search(r"^\s*(?:br|switch|invoke|callbr|indirectbr)\b", body, re.M):
         raise ValueError("cleanup sentinel is not straight-line; review new compiler output")
-    for line in body.splitlines():
-        if re.search(r"\bcall\b", line) and not any(token in line for token in
-                ("@llvm.lifetime.", "@llvm.memcpy.", 'asm sideeffect "",')):
-            raise ValueError("unreviewed call in cleanup sentinel")
-    owners = re.findall(r"(%[-\w.]+) = alloca \[32 x i8\]", body)
+    owners = re.findall(r"(%[-\w.]+) = alloca \[32 x i8\], align 8\b", body)
     if len(owners) != 1:
-        raise ValueError("expected exactly one 32-byte owner allocation")
-    offsets = {owners[0]: 0}
-    covered: set[int] = set()
-    fence_after_wipe = False
-    returned = False
-    for line in body.splitlines():
-        if covered and re.search(r"\bcall\b", line) and "@llvm.lifetime.end." not in line:
-            raise ValueError("unreviewed call after cleanup began")
-        if covered and re.search(r"\bload\b", line):
-            raise ValueError("post-wipe read could keep ordinary cleanup live")
-        gep = re.search(r"(%[-\w.]+) = getelementptr(?: inbounds)?(?: nuw)? i(8|16|32|64), ptr (%[-\w.]+), i(?:32|64) (\d+)", line)
-        if gep and gep[3] in offsets:
-            offsets[gep[1]] = offsets[gep[3]] + int(gep[2]) // 8 * int(gep[4])
-        array_gep = re.search(r"(%[-\w.]+) = getelementptr(?: inbounds)?(?: nuw)? \[32 x i8\], ptr (%[-\w.]+), i(?:32|64) 0, i(?:32|64) (\d+)", line)
-        if array_gep and array_gep[2] in offsets:
-            offsets[array_gep[1]] = offsets[array_gep[2]] + int(array_gep[3])
-        store = re.search(r"store volatile i(8|16|32|64|128) 0, ptr (%[-\w.]+)", line)
-        if store and store[2] in offsets:
-            start = offsets[store[2]]
-            covered.update(range(start, start + int(store[1]) // 8))
-            fence_after_wipe = False
-        elif re.search(r"\bstore\b", line) and any(re.search(r"ptr " + re.escape(pointer) + r"(?:,|$)", line) for pointer in offsets):
-            if covered:
-                raise ValueError("owner overwritten after cleanup began")
-        if 'fence syncscope("singlethread") seq_cst' in line and covered == set(range(32)):
-            fence_after_wipe = True
-        if re.search(r"^\s*ret\b", line):
-            if not fence_after_wipe:
-                raise ValueError("return lacks a complete volatile wipe followed by compiler fence")
-            returned = True
-    if not returned:
-        raise ValueError("missing checked return")
-    return {"symbol": SYMBOL, "cleared_bytes": sorted(covered), "compiler_fence": True,
-            "control_flow": "straight-line", "evidence": "final-release-LTO-IR"}
+        raise ValueError("expected one aligned 32-byte owner allocation")
+    owner = re.escape(owners[0])
+    pointer = rf"ptr (?:noundef |nonnull |align 8 |dereferenceable\(32\) )*{owner}"
+    # Bind both the full zero fill and the compiler barrier to the alloca itself.
+    # Any intervening read, overwrite, call or early return invalidates the proof.
+    wipe = re.search(
+        rf'^  call void @llvm\.memset\.p0\.i64\({pointer}, i8 0, i64 32, i1 false\)[^\n]*\n'
+        rf'  call void asm sideeffect (?:inteldialect )?"/\* \$\{{0(?::q)?\}} \*/", "r,~\{{memory\}}"\({pointer}\) (#\d+)\n'
+        r'  fence syncscope\("singlethread"\) seq_cst\n'
+        rf'  call void @llvm\.lifetime\.end\.p0\({pointer}\)\n'
+        r'  ret i8 %[-\w.]+\n\Z', body, re.M)
+    if wipe is None:
+        raise ValueError("expected the owner zero fill, read barrier, compiler fence, lifetime end and return")
+    if not re.search(rf"^attributes {wipe[1]} = \{{ nounwind memory\(read, inaccessiblemem: readwrite\) \}}$", ir, re.M):
+        raise ValueError("cleanup barrier must be able to read the cleared bytes")
+    for line in body[:wipe.start()].splitlines():
+        if re.search(r"\bret\b", line):
+            raise ValueError("return before cleanup")
+        if re.search(r"\bcall\b", line) and not any(token in line for token in
+                ("@llvm.lifetime.start.", "@llvm.memcpy.", 'asm sideeffect "",')):
+            raise ValueError("unreviewed call in cleanup sentinel")
+    return {"symbol": SYMBOL, "cleared_bytes": list(range(32)), "compiler_fence": True,
+            "mechanism": "memset-and-read-barrier", "control_flow": "straight-line",
+            "evidence": "final-release-LTO-IR"}
 
 
 def digest(path: Path) -> str:

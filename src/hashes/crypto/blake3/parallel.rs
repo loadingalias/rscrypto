@@ -578,9 +578,9 @@ pub(super) fn root_output_oneshot_join_parallel(
   debug_assert!(input.len() > CHUNK_LEN);
   debug_assert!(threads > 1);
 
-  // Cap Rayon recursion depth to approximately match `threads` leaves.
-  let depth = usize::try_from(threads.ilog2()).expect("parallel recursion depth fits in usize");
-  let budget = depth.max(1);
+  // Give every admitted worker a subtree. Rounding down leaves workers stealing from empty queues.
+  // The thread count is bounded by the number of complete 1 KiB chunks.
+  let budget = usize::try_from(threads.next_power_of_two().ilog2()).expect("parallel recursion depth fits in usize");
 
   let mut parent_block =
     compress_subtree_to_parent_node_bytes::<join::RayonJoin>(kernel, key_words, 0, flags, input, budget);

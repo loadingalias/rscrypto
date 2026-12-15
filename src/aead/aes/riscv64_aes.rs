@@ -15,7 +15,7 @@ pub(super) type Rv128RoundKeys = RvRoundKeys<11>;
 pub(super) type Rv256RoundKeys = RvRoundKeys<15>;
 
 impl<const N: usize> RvRoundKeys<N> {
-  /// Zeroize all round keys via volatile writes.
+  /// Clear all round keys with `ct::zeroize`.
   pub(super) fn zeroize(&mut self) {
     // SAFETY: [[u8; 16]; N] is layout-compatible with [u8; N * 16].
     let bytes = unsafe { core::slice::from_raw_parts_mut(self.rk.as_mut_ptr().cast::<u8>(), N.strict_mul(16)) };

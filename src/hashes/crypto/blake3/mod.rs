@@ -40,7 +40,7 @@ use self::{
   kernels::Kernel,
   portable::{
     CHUNK_END, CHUNK_START, DERIVE_KEY_CONTEXT, DERIVE_KEY_MATERIAL, IV, KEYED_HASH, PARENT, ROOT, compress,
-    compress_pre, compress_words,
+    compress_words,
   },
 };
 
@@ -1152,17 +1152,7 @@ const fn compress_cv_portable(
   block_len: u32,
   flags: u32,
 ) -> [u32; 8] {
-  let state = compress_pre(chaining_value, block_words, counter, block_len, flags);
-  [
-    state[0] ^ state[8],
-    state[1] ^ state[9],
-    state[2] ^ state[10],
-    state[3] ^ state[11],
-    state[4] ^ state[12],
-    state[5] ^ state[13],
-    state[6] ^ state[14],
-    state[7] ^ state[15],
-  ]
+  portable::compress_cv(chaining_value, block_words, counter, block_len, flags)
 }
 
 #[inline(always)]
@@ -1185,8 +1175,7 @@ const fn words8_to_le_bytes(words: &[u32; 8]) -> [u8; OUT_LEN] {
 /// Caller-owned intermediates of [`chunk_words_portable`], so keyed
 /// runtime callers can clear them after use.
 ///
-/// `final_block` comes first in a 16-byte-aligned layout, so its clearing loop
-/// has a compile-time alignment: no byte-count derived from the stack address.
+/// The aligned first field lets the compiler use aligned stores for the final block.
 #[repr(C, align(16))]
 struct OneChunkScratch {
   final_block: [u8; BLOCK_LEN],
@@ -1893,17 +1882,19 @@ fn parent_output(
   key_words: &[u32; 8],
   flags: u32,
 ) -> OutputState {
-  let mut output = OutputState {
+  // Construct the complete parent in its return place. Moving a partially filled
+  // output left a second key and block on the RV32 and Thumb stacks.
+  OutputState {
     kernel_id,
     input_chaining_value: *key_words,
-    block_words: [0; 16],
+    block_words: [
+      left[0], left[1], left[2], left[3], left[4], left[5], left[6], left[7], right[0], right[1], right[2], right[3],
+      right[4], right[5], right[6], right[7],
+    ],
     counter: 0,
     block_len: BLOCK_LEN_U32,
     flags: PARENT | flags,
-  };
-  output.block_words[..8].copy_from_slice(left);
-  output.block_words[8..].copy_from_slice(right);
-  output
+  }
 }
 
 /// Keep one final block even at an exact block boundary. Empty input has one empty final block.
@@ -3911,7 +3902,7 @@ impl_xof_read!(Blake3XofReader);
 /// # Returns
 /// The root hash as 8 u32 words (little-endian).
 ///
-/// In keyed modes, this helper volatile-clears scratch without fencing. Both
+/// In keyed modes, this helper clears scratch without fencing. Both
 /// call paths clear their remaining key-derived state and emit one final
 /// compiler fence after the returned words have been consumed.
 #[inline]
@@ -4009,7 +4000,18 @@ fn chunk_tail_root_words(kernel: Kernel, cv: &[u32; 8], flags: u32, input: &[u8]
 fn digest_chunk_bytes(kernel: Kernel, key_words: &[u32; 8], flags: u32, input: &[u8]) -> [u32; 8] {
   let (prefix, tail) = split_chunk(input);
   let mut cv = *key_words;
-  (kernel.chunk_compress_blocks)(&mut cv, 0, flags, &mut 0, prefix);
+  cfg_select! {
+    all(target_arch = "x86_64", target_feature = "sse2") => {
+      if prefix.len() == BLOCK_LEN {
+        // SAFETY: Dispatch checked the kernel. The prefix contains one readable, possibly unaligned block.
+        cv =
+          unsafe { (kernel.x86_compress_cv_bytes)(key_words, prefix.as_ptr(), 0, BLOCK_LEN_U32, flags | CHUNK_START) };
+      } else {
+        (kernel.chunk_compress_blocks)(&mut cv, 0, flags, &mut 0, prefix);
+      }
+    }
+    _ => (kernel.chunk_compress_blocks)(&mut cv, 0, flags, &mut 0, prefix),
+  }
   let output = chunk_tail_root_words(kernel, &cv, flags, tail, false);
   if flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) != 0 {
     ct::zeroize_words(&mut cv);

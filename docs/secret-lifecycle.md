@@ -2,7 +2,11 @@
 
 `rscrypto` clears its named secret owners and its explicit secret temporaries on success, failure,
 early return, reuse, and drop.
-Cleanup uses volatile writes and a compiler fence.
+The shared cleanup functions overwrite the full range and use a compiler fence.
+On x86-64, AArch64, Arm, RISC-V, POWER64 and IBM Z, they fill the range with zero bytes.
+An empty assembly block takes the start pointer and permits reads of memory.
+The compiler must keep the writes because the block can observe them.
+Miri and other targets use volatile stores. The clear depends only on the public address and length.
 
 ## Scope
 
@@ -36,7 +40,7 @@ compiler/register/spill copies remain separate limitations.
 
 On AArch64, `with_data_independent_timing` passes the result of each scope through a compiler
 barrier, so the result gets its own stack slot inside the call. The scope reads the result into its
-return place, then clears the slot with volatile stores before it restores DIT. ML-KEM key
+return place, then clears the slot before it restores DIT. ML-KEM key
 generation, preparation, encapsulation, and decapsulation, X-Wing encapsulation, and the HPKE
 `*_in`, single-shot `seal`, and single-shot `open` forms write their results in place, so their
 scopes return no secret and the slot costs no stack. A by-value result, such as the context of the
@@ -130,8 +134,8 @@ the [WASM SIMD128 record](https://github.com/loadingalias/rscrypto/blob/50c708b2
   every return, and the inverse on failure. A rejected candidate clears the factor and the
   inverse before the next draw. The allocating path inverts through a temporary scratch and
   clears it before it returns.
-- AArch64 Montgomery reduction clears its local ten-word parameter array with typed
-  volatile stores and a compiler fence before returning. The array can hold copied CRT
+- AArch64 Montgomery reduction clears its local ten-word parameter array with
+  `ct::zeroize_words` before returning. The array can hold copied CRT
   inverse words and transient reduction multipliers. Caller scratch cleanup does not own
   this stack copy. This covers both the Linux and shared non-Linux schedules.
   The Linux 16-limb path uses a register window instead of this array; caller scratch still owns
@@ -441,7 +445,7 @@ erasure of every compiler-created copy, register, or spill.
 
 AES-GCM's scalar, batched and fused native tail paths keep their named 16-byte or
 64-byte CTR keystream scratch in `ZeroizingBytes`. Its drop clears the complete
-scratch with volatile writes and a compiler fence on normal return or unwind.
+scratch and emits a compiler fence on normal return or unwind.
 This source boundary does not establish clearing of every register or compiler-made copy.
 The generic CTR functions also isolate block dispatch in borrowed-only workers
 and scrub a 2 KiB dead-stack region on return or ordinary unwind. The linked
@@ -719,7 +723,8 @@ Source cleanup and passing tests do not prove that secret stores survive optimiz
 Machine-code evidence applies only to the compiler, target, features, and operation inspected.
 
 `just ct-full` also checks a destructor sentinel in the linked release harness: an 8-byte-aligned `SecretBytes<32>`.
-The check needs complete volatile clearing and a compiler fence in the emitted release-LTO IR.
+The release-LTO IR must show a 32-byte zero fill and a read barrier on the same owner.
+A compiler fence must follow the barrier before the owner expires.
 It keeps the linked symbol, the disassembly, and the artifact hashes.
 Missing or partial cleanup fails the gate.
 The sentinel does not qualify other alignments, owners, heap storage, error paths,

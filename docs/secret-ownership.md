@@ -167,7 +167,7 @@ one block uses the stream path's zeroizing keystream owner and reaches the kerne
 ciphertext.
 The integrated kernel reads seams into registers and writes ciphertext directly. Its aligned
 `SealData` copies the key, as in the existing in-place path: the tag replaces the first 16 key
-bytes and the remaining 16 bytes are volatile-zeroed before return. The Rust GCM ABI state
+bytes and `ct::zeroize` clears the remaining 16 bytes before return. The Rust GCM ABI state
 owns its copied GHASH accumulator and clears both halves on drop.
 Linux x86-64 kernels clear their explicit GHASH power workspaces before restoring the stack;
 native GCM kernels and AArch64 ChaCha20 seal restore saved registers before clearing their saved slots.

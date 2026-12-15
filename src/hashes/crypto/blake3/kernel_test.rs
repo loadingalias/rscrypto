@@ -539,7 +539,13 @@ mod tests {
     // This is sized to reliably cross the std-only parallelization thresholds.
     // If the test runner only exposes 1 CPU, we still validate correctness,
     // but the parallel path may not execute.
-    let lens = [512 * 1024 + 123, 4 * 1024 * 1024 + 17];
+    let lens = [
+      256 * 1024 - 1,
+      256 * 1024,
+      256 * 1024 + 1,
+      512 * 1024 + 123,
+      4 * 1024 * 1024 + 17,
+    ];
 
     for &len in &lens {
       let msg = pattern(len);

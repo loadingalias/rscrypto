@@ -21,6 +21,10 @@ Release evidence combines:
 - BINSEC proofs for declared fixed-shape kernels;
 - DudeCT timing tests for declared end-to-end cases.
 
+The [cleanup check](secret-lifecycle.md#optimized-evidence) examines one aligned `SecretBytes<32>` destructor in the linked release IR.
+It requires a zero fill, an assembly barrier that can read that owner, and a compiler fence.
+The check covers retention of the stores. Timing evidence remains specific to each operation and target.
+
 Standalone Poly1305 has a retained `authenticate_once` entry point and required native timing cases
 for 64-byte and 16 KiB messages. They compare zero with random one-time keys through the production
 dispatch, including the short scalar and selected bulk kernels. The entry point is checked against

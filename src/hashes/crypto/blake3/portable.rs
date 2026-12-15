@@ -69,13 +69,7 @@ pub(crate) const fn block_words(block: &[u8; 64]) -> [u32; 16] {
 /// the 16-word XOF output step. Inlining the round state lets LLVM omit the unused
 /// second output half from a chaining-value caller.
 #[inline(always)]
-pub(crate) const fn compress_pre(
-  cv: &[u32; 8],
-  block_words: &[u32; 16],
-  counter: u64,
-  block_len: u32,
-  flags: u32,
-) -> [u32; 16] {
+const fn compress_pre(cv: &[u32; 8], block_words: &[u32; 16], counter: u64, block_len: u32, flags: u32) -> [u32; 16] {
   let m = *block_words;
   let [c0, c1, c2, c3, c4, c5, c6, c7] = counter.to_le_bytes();
   let mut v0 = cv[0];
@@ -134,6 +128,28 @@ pub(crate) const fn compress_pre(
   round!(6);
 
   [v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15]
+}
+
+/// Compute only the chaining value. Inline the rounds into loops that process many blocks.
+#[inline(always)]
+pub(super) const fn compress_cv(
+  chaining_value: &[u32; 8],
+  block_words: &[u32; 16],
+  counter: u64,
+  block_len: u32,
+  flags: u32,
+) -> [u32; 8] {
+  let state = compress_pre(chaining_value, block_words, counter, block_len, flags);
+  [
+    state[0] ^ state[8],
+    state[1] ^ state[9],
+    state[2] ^ state[10],
+    state[3] ^ state[11],
+    state[4] ^ state[12],
+    state[5] ^ state[13],
+    state[6] ^ state[14],
+    state[7] ^ state[15],
+  ]
 }
 
 /// The compression function of a block that is already decoded into message words.

@@ -189,7 +189,7 @@ pub(super) unsafe fn seal_in_place(key: &[u8; KEY_SIZE], nonce: &[u8; 12], aad: 
   //    allocation's provenance and exclusive writability for the call, which initializes all 16 tag bytes before
   //    the union output is read.
   // 6. The tag replaces the first 16 copied key bytes; the second half remains initialized key material and is
-  //    volatile-zeroed before the stack allocation expires.
+  //    cleared before the stack allocation expires.
   unsafe {
     rscrypto_chacha20_poly1305_seal_x86_64(
       buffer.as_mut_ptr(),
@@ -249,7 +249,7 @@ pub(super) unsafe fn seal_with_extra<'out>(
   //    allocation's provenance and exclusive writability for the call, which initializes all 16 tag bytes before
   //    the union output is read.
   // 6. The tag replaces the first 16 copied key bytes; the second half remains initialized key material and is
-  //    volatile-zeroed before the stack allocation expires.
+  //    cleared before the stack allocation expires.
   unsafe {
     rscrypto_chacha20_poly1305_seal_x86_64(
       out.as_mut_ptr().cast::<u8>(),
@@ -296,7 +296,7 @@ pub(super) unsafe fn open_in_place(key: &[u8; KEY_SIZE], nonce: &[u8; 12], aad: 
   //    allocation's provenance and exclusive writability for the call, which initializes all 16 tag bytes before
   //    the union output is read.
   // 5. The tag replaces the first 16 copied key bytes; the second half remains initialized key material and is
-  //    volatile-zeroed before the stack allocation expires.
+  //    cleared before the stack allocation expires.
   unsafe {
     rscrypto_chacha20_poly1305_open_x86_64(
       buffer.as_mut_ptr(),

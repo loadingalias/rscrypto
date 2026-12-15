@@ -74,7 +74,7 @@ impl Poly {
     Self([0; N])
   }
 
-  /// Clear the coefficients with the same volatile wipe as `Drop`.
+  /// Clear the coefficients as in `Drop`.
   pub(super) fn clear(&mut self) {
     ct::zeroize_words(&mut self.0);
   }

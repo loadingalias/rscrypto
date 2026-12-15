@@ -182,7 +182,7 @@ pub(super) fn seal_in_place(key: &[u8; KEY_SIZE], nonce: &[u8; 12], aad: &[u8], 
   // 5. `data` is 16-byte aligned and matches the assembly input/output union layout; the assembly initializes all
   //    16 bytes of `data.out.tag` before the union field is read.
   // 6. After that write, the tag replaces the first 16 copied key bytes; the second half remains initialized key
-  //    material and is volatile-zeroed before the stack allocation expires.
+  //    material and is cleared before the stack allocation expires.
   unsafe {
     rscrypto_chacha20_poly1305_seal_aarch64(
       buffer.as_mut_ptr(),
@@ -287,7 +287,7 @@ pub(super) fn open_in_place(key: &[u8; KEY_SIZE], nonce: &[u8; 12], aad: &[u8], 
   // 4. `data` is 16-byte aligned and matches the assembly input/output union layout; the assembly initializes all
   //    16 bytes of `data.out.tag` before the union field is read.
   // 5. After that write, the tag replaces the first 16 copied key bytes; the second half remains initialized key
-  //    material and is volatile-zeroed before the stack allocation expires.
+  //    material and is cleared before the stack allocation expires.
   unsafe {
     rscrypto_chacha20_poly1305_open_aarch64(
       buffer.as_mut_ptr(),

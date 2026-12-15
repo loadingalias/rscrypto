@@ -12,12 +12,18 @@ from zeroization import inspect_ir
 
 
 def fixture():
-    lines = ['define i8 @zeroize_entry_secret_bytes_32(ptr %input) {',
-             '%secret = alloca [32 x i8], align 8']
-    for offset in range(0, 32, 8):
-        lines += [f'%p{offset} = getelementptr inbounds nuw i8, ptr %secret, i64 {offset}',
-                  f'store volatile i64 0, ptr %p{offset}, align 8']
-    return '\n'.join(lines + ['fence syncscope("singlethread") seq_cst', 'ret i8 0', '}'])
+    return """define i8 @zeroize_entry_secret_bytes_32(ptr %input) {
+  %secret = alloca [32 x i8], align 8
+  call void @llvm.memcpy.p0.p0.i64(ptr %secret, ptr %input, i64 32, i1 false)
+  %byte = load i8, ptr %secret, align 8
+  call void @llvm.memset.p0.i64(ptr nonnull align 8 %secret, i8 0, i64 32, i1 false)
+  call void asm sideeffect "/* ${0} */", "r,~{memory}"(ptr nonnull %secret) #7
+  fence syncscope("singlethread") seq_cst
+  call void @llvm.lifetime.end.p0(ptr nonnull %secret)
+  ret i8 %byte
+}
+attributes #7 = { nounwind memory(read, inaccessiblemem: readwrite) }
+"""
 
 
 class ZeroizationTest(unittest.TestCase):
@@ -54,29 +60,27 @@ class ZeroizationTest(unittest.TestCase):
     def test_complete(self):
         self.assertEqual(inspect_ir(fixture())['cleared_bytes'], list(range(32)))
 
-    def test_removed_or_nonvolatile_wipes(self):
-        for replacement in ('', 'store'):
-            text = fixture().replace('store volatile', replacement)
-            with self.assertRaises(ValueError):
-                inspect_ir(text)
+    def test_wrong_clear_or_missing_observer(self):
+        for old, new in (("i8 0, i64 32", "i8 1, i64 32"),
+                         ("i8 0, i64 32", "i8 0, i64 31"),
+                         ("%secret, i8 0", "%other, i8 0"),
+                         ("%secret) #7", "%other) #7"),
+                         ("asm sideeffect", "asm"),
+                         ("r,~{memory}", "r"),
+                         ("memory(read, inaccessiblemem: readwrite)", "memory(none)"),
+                         ("align 8", "align 1")):
+            with self.subTest(change=new), self.assertRaises(ValueError):
+                inspect_ir(fixture().replace(old, new))
 
-    def test_partial_or_wrong_allocation(self):
-        for text in (fixture().replace('store volatile i64 0, ptr %p24, align 8', ''),
-                     fixture().replace('ptr %secret, i64 24', 'ptr %other, i64 24')):
-            with self.assertRaises(ValueError):
-                inspect_ir(text)
-
-    def test_fence_return_and_control_flow(self):
-        for text in (fixture().replace('fence syncscope("singlethread") seq_cst', ''),
-                     fixture().replace('store volatile i64 0, ptr %p24', 'ret i8 0\nstore volatile i64 0, ptr %p24'),
-                     fixture().replace('ret i8 0', 'br i1 %secret_bit, label %a, label %b\nret i8 0')):
-            with self.assertRaises(ValueError):
-                inspect_ir(text)
-
-    def test_post_wipe_observation_or_unreviewed_call(self):
-        for operation in ('%read = load i8, ptr %p0, align 1', 'call void @unknown(ptr %secret)'):
-            with self.assertRaises(ValueError):
-                inspect_ir(fixture().replace('ret i8 0', operation + '\nret i8 0'))
+    def test_missing_step_or_intervening_effect(self):
+        lines = fixture().splitlines()
+        for i in (4, 5, 6, 7, 8):
+            with self.subTest(missing=lines[i]), self.assertRaises(ValueError):
+                inspect_ir('\n'.join(lines[:i] + lines[i + 1:]))
+        for operation in ('%read = load i8, ptr %secret', 'call void @unknown(ptr %secret)',
+                          'store i8 1, ptr %secret', 'ret i8 %byte', 'br i1 %bit, label %a, label %b'):
+            with self.subTest(operation=operation), self.assertRaises(ValueError):
+                inspect_ir(fixture().replace('  call void asm', f'  {operation}\n  call void asm'))
 
     def test_missing_symbol(self):
         with self.assertRaises(ValueError):
