@@ -703,7 +703,7 @@ fn root_output_tail_block_mut(out: &mut [u8]) -> &mut [u8; 2 * OUT_LEN] {
 }
 
 #[inline(always)]
-pub(crate) fn root_output_blocks_bytes_into_inline(
+fn root_output_blocks_bytes_into_inline(
   id: Blake3KernelId,
   chaining_value: &[u32; 8],
   block_words: &[u32; 16],
@@ -718,27 +718,6 @@ pub(crate) fn root_output_blocks_bytes_into_inline(
     let blocks_remaining = out.len() / (2 * OUT_LEN);
     cfg_select! {
       all(target_arch = "x86_64", target_feature = "sse2") => {
-        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-        if id == Blake3KernelId::X86Avx512 {
-          // SAFETY: AVX-512 dispatch proves the assembly feature preconditions because:
-          // 1. `id == X86Avx512` is selected only after `required_caps(X86Avx512)`.
-          // 2. `out` length is a multiple of 64 and has `blocks_remaining` blocks.
-          // 3. `chaining_value` and `block_words` are fixed-size readable arrays.
-          // 4. `root_output_blocks` debug-checks `block_len` and `flags` for the ABI.
-          unsafe {
-            super::x86_64::avx512::root_output_blocks(
-              chaining_value,
-              block_words,
-              output_block_counter,
-              block_len,
-              flags,
-              out.as_mut_ptr(),
-              blocks_remaining,
-            );
-          }
-          return;
-        }
-
         match id {
           Blake3KernelId::X86Avx512 if blocks_remaining >= 16 => {
             // SAFETY: dispatch only selects this kernel when the required CPU
@@ -987,18 +966,25 @@ pub(crate) fn root_output_blocks_from_block_bytes_into_inline(
 ) {
   debug_assert!(out.len().is_multiple_of(2 * OUT_LEN));
 
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  if id == Blake3KernelId::X86Avx512 {
-    let block_words = super::portable::block_words(block_bytes);
-    root_output_blocks_bytes_into_inline(
-      id,
-      chaining_value,
-      &block_words,
-      output_block_counter,
-      block_len,
-      flags,
-      out,
-    );
+  #[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "sse2",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+  ))]
+  if id == Blake3KernelId::X86Avx512 && !out.is_empty() {
+    // SAFETY: Dispatch checked AVX-512. The assembly reads one unaligned block directly.
+    // The output is disjoint and holds exactly the requested number of complete blocks.
+    unsafe {
+      super::x86_64::avx512::root_output_blocks(
+        chaining_value,
+        block_bytes,
+        output_block_counter,
+        block_len,
+        flags,
+        out.as_mut_ptr(),
+        out.len() / BLOCK_LEN,
+      );
+    }
     return;
   }
 

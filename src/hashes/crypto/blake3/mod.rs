@@ -2655,10 +2655,8 @@ impl Blake3 {
 
   /// Hash many independent inputs: `outputs[i]` becomes `Blake3::digest(inputs[i])`.
   ///
-  /// Supported SIMD backends share lanes across runs of equal-length inputs
-  /// of at most 1,024 bytes. Other inputs use individual calls. Inputs above one
-  /// chunk use the one-shot tree
-  /// path. Other targets retain their available batch or portable paths.
+  /// SIMD kernels can share lanes across inputs of at most 1,024 bytes.
+  /// AVX-512 also supports different lengths in one group. Larger inputs use the one-shot tree.
   ///
   /// # Panics
   ///
@@ -3612,7 +3610,9 @@ fn xof_oneshot_single_chunk(kernel: Kernel, mut key_words: [u32; 8], flags: u32,
 
   // Tiny input (≤ 64B): zero-pad into the final block bytes, no compression needed.
   if input.len() <= BLOCK_LEN {
-    let mut block_bytes = {
+    let mut block_bytes = if let Some(block) = input.first_chunk::<BLOCK_LEN>() {
+      *block
+    } else {
       let mut out = [0u8; BLOCK_LEN];
       if !input.is_empty() {
         out[..input.len()].copy_from_slice(input);
@@ -3859,17 +3859,10 @@ impl Xof for Blake3XofReader {
       return;
     }
 
-    if out.len() == OUTPUT_BLOCK_LEN && self.position_within_block == 0 {
-      // Exact one-block reads can write directly into the caller buffer.
-      {
-        let (blocks, remainder) = out.as_chunks_mut::<OUTPUT_BLOCK_LEN>();
-        debug_assert!(remainder.is_empty());
-        if let Some(block) = blocks.first_mut() {
-          self.fill_full_block_direct(block);
-          return;
-        }
-      }
-      self.fill_one_block(&mut out);
+    if self.position_within_block == 0
+      && let Ok(block) = <&mut [u8; OUTPUT_BLOCK_LEN]>::try_from(&mut *out)
+    {
+      self.fill_full_block_direct(block);
       return;
     }
 
@@ -3982,6 +3975,9 @@ fn compress_chunk_tail_to_root_words(
 #[inline]
 #[must_use]
 fn chunk_tail_root_words(kernel: Kernel, cv: &[u32; 8], flags: u32, input: &[u8], start: bool) -> [u32; 8] {
+  if input.is_empty() {
+    return compress_chunk_tail_to_root_words(kernel, cv, &[0; BLOCK_LEN], 0, flags, start);
+  }
   if let Ok(block) = <&[u8; BLOCK_LEN]>::try_from(input) {
     return compress_chunk_tail_to_root_words(kernel, cv, block, BLOCK_LEN, flags, start);
   }

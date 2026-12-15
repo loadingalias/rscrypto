@@ -3,7 +3,9 @@
 use core::arch::x86_64::*;
 
 use super::{
-  super::{BLOCK_LEN, BLOCK_LEN_U32, CHUNK_LEN, IV, OUT_LEN, portable::MSG_SCHEDULE},
+  super::{
+    BLOCK_LEN, BLOCK_LEN_U32, CHUNK_END, CHUNK_LEN, CHUNK_START, IV, OUT_LEN, ROOT, portable::MSG_SCHEDULE, split_chunk,
+  },
   HashManyRequest,
   avx2::transpose8x8,
   counter_high, counter_low,
@@ -395,22 +397,7 @@ pub(crate) unsafe fn hash16_owned_with_last_block_len(
   unsafe {
     let full_block_len_vec = set1(BLOCK_LEN_U32);
     let last_block_len_vec = set1(last_block_len);
-    let iv0 = set1(IV[0]);
-    let iv1 = set1(IV[1]);
-    let iv2 = set1(IV[2]);
-    let iv3 = set1(IV[3]);
-
-    let mut h_vecs = [
-      set1(key[0]),
-      set1(key[1]),
-      set1(key[2]),
-      set1(key[3]),
-      set1(key[4]),
-      set1(key[5]),
-      set1(key[6]),
-      set1(key[7]),
-    ];
-
+    let mut h_vecs = core::array::from_fn(|i| set1(key[i]));
     let (counter_low_vec, counter_high_vec) = counter_vec(counter, increment_counter);
 
     for block in 0..blocks {
@@ -429,45 +416,27 @@ pub(crate) unsafe fn hash16_owned_with_last_block_len(
         full_block_len_vec
       };
 
-      let m = transpose_msg_vecs16(inputs, block.strict_mul(BLOCK_LEN));
-
-      let mut v = [
-        h_vecs[0],
-        h_vecs[1],
-        h_vecs[2],
-        h_vecs[3],
-        h_vecs[4],
-        h_vecs[5],
-        h_vecs[6],
-        h_vecs[7],
-        iv0,
-        iv1,
-        iv2,
-        iv3,
-        counter_low_vec,
-        counter_high_vec,
-        block_len_vec,
-        block_flags_vec,
-      ];
-
-      round(&mut v, &m, 0);
-      round(&mut v, &m, 1);
-      round(&mut v, &m, 2);
-      round(&mut v, &m, 3);
-      round(&mut v, &m, 4);
-      round(&mut v, &m, 5);
-      round(&mut v, &m, 6);
-
-      h_vecs[0] = xor(v[0], v[8]);
-      h_vecs[1] = xor(v[1], v[9]);
-      h_vecs[2] = xor(v[2], v[10]);
-      h_vecs[3] = xor(v[3], v[11]);
-      h_vecs[4] = xor(v[4], v[12]);
-      h_vecs[5] = xor(v[5], v[13]);
-      h_vecs[6] = xor(v[6], v[14]);
-      h_vecs[7] = xor(v[7], v[15]);
+      compress16(
+        &mut h_vecs,
+        inputs,
+        block.strict_mul(BLOCK_LEN),
+        [counter_low_vec, counter_high_vec, block_len_vec, block_flags_vec],
+        u16::MAX,
+      );
     }
+    store16(&h_vecs, out);
+  }
+}
 
+/// Store sixteen lanes in input order.
+///
+/// # Safety
+///
+/// The caller supplies AVX-512F, AVX-512DQ and AVX2 and space for sixteen disjoint digests.
+#[inline(always)]
+unsafe fn store16(h_vecs: &[__m512i; 8], out: *mut u8) {
+  // SAFETY: Each half writes eight consecutive 32-byte outputs. Stores allow unaligned destinations.
+  unsafe {
     // Convert word-major vectors into `[chunk][word]` order without scatter.
     let mut lo = [_mm256_setzero_si256(); 8];
     let mut hi = [_mm256_setzero_si256(); 8];
@@ -563,7 +532,38 @@ unsafe fn chunk_block16(
     if block.strict_add(1) == CHUNK_LEN / BLOCK_LEN {
       block_flags |= super::super::CHUNK_END;
     }
-    let m = transpose_msg_vecs16(inputs, block.strict_mul(BLOCK_LEN));
+    compress16(
+      h_vecs,
+      inputs,
+      block.strict_mul(BLOCK_LEN),
+      [
+        counter_low_vec,
+        counter_high_vec,
+        set1(BLOCK_LEN_U32),
+        set1(block_flags),
+      ],
+      u16::MAX,
+    );
+  }
+}
+
+/// Compress one block per lane. Retain completed lanes when the inputs have different lengths.
+///
+/// # Safety
+///
+/// The caller supplies AVX-512F, AVX-512DQ and AVX2. Each pointer must address a complete
+/// readable block at `offset`, including inactive lanes.
+#[inline(always)]
+unsafe fn compress16(
+  h_vecs: &mut [__m512i; 8],
+  inputs: &[*const u8; DEGREE],
+  offset: usize,
+  [counter_low_vec, counter_high_vec, length, flags]: [__m512i; 4],
+  active: u16,
+) {
+  // SAFETY: The caller establishes the target features and readable blocks.
+  unsafe {
+    let m = transpose_msg_vecs16(inputs, offset);
     let mut v = [
       h_vecs[0],
       h_vecs[1],
@@ -579,8 +579,8 @@ unsafe fn chunk_block16(
       set1(IV[3]),
       counter_low_vec,
       counter_high_vec,
-      set1(BLOCK_LEN_U32),
-      set1(block_flags),
+      length,
+      flags,
     ];
     round(&mut v, &m, 0);
     round(&mut v, &m, 1);
@@ -590,8 +590,62 @@ unsafe fn chunk_block16(
     round(&mut v, &m, 5);
     round(&mut v, &m, 6);
     for word in 0..8 {
-      h_vecs[word] = xor(v[word], v[word.strict_add(8)]);
+      h_vecs[word] = _mm512_mask_mov_epi32(h_vecs[word], active, xor(v[word], v[word.strict_add(8)]));
     }
+  }
+}
+
+/// Hash sixteen independent inputs of up to one chunk each. Each lane has its own final block.
+///
+/// # Safety
+///
+/// The caller must establish AVX-512F, AVX-512VL, AVX-512DQ and AVX2.
+#[target_feature(enable = "avx512f,avx512vl,avx512dq,avx2")]
+pub(crate) unsafe fn hash16_roots(
+  inputs: &[&[u8]; DEGREE],
+  key: &[u32; 8],
+  flags: u32,
+  out: &mut [u8; DEGREE * OUT_LEN],
+) {
+  let mut tails = crate::secret::ZeroizingBytes::<{ DEGREE * BLOCK_LEN }>::zeroed();
+  let mut offsets = [0u32; DEGREE];
+  let mut lengths = [0u32; DEGREE];
+  let mut last = 0;
+  for (i, (input, tail)) in inputs
+    .iter()
+    .zip(tails.as_mut_array().as_chunks_mut::<BLOCK_LEN>().0)
+    .enumerate()
+  {
+    let (prefix, end) = split_chunk(input);
+    tail[..end.len()].copy_from_slice(end);
+    offsets[i] = u32::try_from(prefix.len()).expect("one chunk offset fits u32");
+    lengths[i] = u32::try_from(end.len()).expect("one block length fits u32");
+    last = last.max(offsets[i]);
+  }
+  let tails = tails.as_array().as_chunks::<BLOCK_LEN>().0;
+  // SAFETY: The caller establishes the features. The two unaligned loads read exactly sixteen u32s.
+  // Before a lane's final offset its input has a full block remaining. From that offset on,
+  // the lane reads its own padded block. The output holds exactly sixteen digests.
+  unsafe {
+    let ends = _mm512_loadu_si512(offsets.as_ptr().cast());
+    let sizes = _mm512_loadu_si512(lengths.as_ptr().cast());
+    let mut h = core::array::from_fn(|i| set1(key[i]));
+    for offset in (0..=last).step_by(BLOCK_LEN) {
+      let inputs = core::array::from_fn(|i| {
+        if offset < offsets[i] {
+          inputs[i].as_ptr().add(offset as usize)
+        } else {
+          tails[i].as_ptr()
+        }
+      });
+      let active = _mm512_cmpge_epu32_mask(ends, set1(offset));
+      let final_lanes = _mm512_cmpeq_epi32_mask(ends, set1(offset));
+      let length = _mm512_mask_mov_epi32(set1(BLOCK_LEN_U32), final_lanes, sizes);
+      let base = if offset == 0 { flags | CHUNK_START } else { flags };
+      let block_flags = _mm512_mask_mov_epi32(set1(base), final_lanes, set1(base | CHUNK_END | ROOT));
+      compress16(&mut h, &inputs, 0, [set1(0), set1(0), length, block_flags], active);
+    }
+    store16(&h, out.as_mut_ptr());
   }
 }
 
@@ -915,7 +969,7 @@ pub(crate) unsafe fn root_output_blocks16(
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub(crate) unsafe fn root_output_blocks(
   chaining_value: &[u32; 8],
-  block_words: &[u32; 16],
+  block_bytes: &[u8; BLOCK_LEN],
   counter: u64,
   block_len: u32,
   flags: u32,
@@ -928,13 +982,13 @@ pub(crate) unsafe fn root_output_blocks(
   // SAFETY: AVX-512 XOF assembly call because:
   // 1. Dispatch only selects this function for the AVX-512 kernel.
   // 2. The caller guarantees `out` is writable for `blocks * 64` bytes.
-  // 3. `block_words` is a readable 64-byte block and `chaining_value` has 8 words.
+  // 3. `block_bytes` is a readable 64-byte block and `chaining_value` has 8 words.
   // 4. `block_len` and `flags` were converted without loss to the assembly ABI types.
   // 5. Counters, block length, flags, and output block count are public values.
   unsafe {
     super::asm::xof_many_avx512(
       chaining_value.as_ptr(),
-      block_words.as_ptr().cast(),
+      block_bytes.as_ptr(),
       block_len,
       counter,
       flags,

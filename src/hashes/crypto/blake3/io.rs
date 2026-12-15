@@ -9,11 +9,9 @@
 //! is zeroed, moved to the heap, or allocated. Inputs that fit the stack buffer
 //! never allocate, and the heap buffer is reserved once and never reallocated.
 //!
-//! A serial generic reader receives one update per full buffer. Its buffer starts at
-//! 16 KiB and is reused; it doubles only after eight times its size has been
-//! read, up to 1 MiB. Short inputs stay in the level-1 data cache, while long
-//! inputs and files reach 1 MiB reads and the zeroed bytes stay a small fraction
-//! of the input. A hasher that may use threads receives whole 1 MiB buffers.
+//! Serial updates start at 64 KiB on AMD x86-64 and 16 KiB elsewhere.
+//! The batch doubles after eight times the new size has been read, up to 1 MiB.
+//! A hasher that may use threads receives whole 1 MiB buffers.
 //! Every update ends at a multiple of the current buffer size within this
 //! call's input, so a reader panic leaves at most one buffer unabsorbed.
 //!
@@ -33,8 +31,7 @@ use crate::traits::{Digest, ct};
 
 /// The largest read, and the buffer a hasher that may use threads receives whole.
 pub(super) const BUFFER_LEN: usize = 1024 * 1024;
-/// The first serial buffer size. It stays within a 32 KiB level-1 data cache
-/// with room for the source, so copying, zeroing, and clearing it stay cheap.
+/// The default serial batch leaves room for the source in the level-1 data cache.
 const SERIAL_BATCH: usize = 16 * 1024;
 /// Stack storage, the same size as upstream's reader buffer. Inputs up to this
 /// size never allocate, and serial reads stay here through 1 MiB of input, which
@@ -176,8 +173,7 @@ fn absorb(update: &mut impl FnMut(&[u8]), input: &[u8]) {
 
 /// Read through EOF or `remaining` bytes, updating once per full buffer.
 ///
-/// Reads coalesce until the buffer holds `batch` bytes, which is
-/// [`SERIAL_BATCH`] or [`BUFFER_LEN`]; serial buffers may then grow. Each
+/// Reads coalesce until the buffer holds `batch` bytes. Serial buffers may then grow. Each
 /// update receives one whole buffer, or the pending input at the end.
 pub(super) fn read_into(
   reader: &mut (impl Read + ?Sized),
@@ -185,7 +181,7 @@ pub(super) fn read_into(
   batch: usize,
   update: impl FnMut(&[u8]),
 ) -> io::Result<u64> {
-  debug_assert!(batch == SERIAL_BATCH || batch == BUFFER_LEN);
+  debug_assert!(matches!(batch, SERIAL_BATCH | STACK_LEN | BUFFER_LEN));
   read_into_with_hint::<false>(reader, remaining, batch, 0, update)
 }
 
@@ -326,6 +322,11 @@ impl Blake3 {
         let _ = reader_path;
       }
     }
+    // A full stack window reduces four 16-chunk trees together on AMD.
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(feature = "portable-only")))]
+    if crate::platform::caps().has(crate::platform::caps::x86::AMD) {
+      return STACK_LEN;
+    }
     SERIAL_BATCH
   }
 
@@ -338,8 +339,10 @@ impl Blake3 {
   /// Every byte passed to the reader is cleared before its storage is released,
   /// in every mode, including bytes written by a reader that then fails.
   ///
-  /// Each full buffer is one [`Digest::update`]. Serial buffers start at 16 KiB
-  /// and grow with the input. With `parallel`, a plain hasher at a 1 MiB
+  /// Each full buffer is one [`Digest::update`]. Serial batches start at 64 KiB on
+  /// native AMD x86-64 and 16 KiB elsewhere. They grow with the input.
+  /// A reader panic can leave the current batch unabsorbed.
+  /// With `parallel`, a plain hasher at a 1 MiB
   /// boundary on Linux AArch64, and any hasher whose CPU profile can admit
   /// threads in [`Digest::update`], instead coalesces whole 1 MiB buffers;
   /// Linux AArch64 may hash them in the current Rayon pool. Requires `std`; it
@@ -505,7 +508,7 @@ mod tests {
         STACK_LEN + 65,
       ]
       .into_iter()
-      .flat_map(|len| [(len, S), (len, B)])
+      .flat_map(|len| [(len, S), (len, STACK_LEN), (len, B)])
       .collect()
     };
     for (len, batch) in cases {

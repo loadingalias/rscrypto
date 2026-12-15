@@ -279,6 +279,7 @@ struct Exact<'a> {
   input: &'a [u8],
   position: usize,
   max: usize,
+  first_offer: Option<usize>,
   interrupts: bool,
   interrupt_next: bool,
   fail_at: Option<usize>,
@@ -290,6 +291,7 @@ impl<'a> Exact<'a> {
       input,
       position: 0,
       max,
+      first_offer: None,
       interrupts: false,
       interrupt_next: false,
       fail_at: None,
@@ -299,6 +301,7 @@ impl<'a> Exact<'a> {
 
 impl Read for Exact<'_> {
   fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+    self.first_offer.get_or_insert(buffer.len());
     if self.interrupts {
       self.interrupt_next = !self.interrupt_next;
       if self.interrupt_next {
@@ -324,9 +327,9 @@ impl Read for Exact<'_> {
 
 const KIB: usize = 1024;
 
-/// Lengths around each internal read size: the buffer doubling to 16 KiB
-/// (serial) or 1 MiB (threaded), serial growth to 32 and 64 KiB after 256 and
-/// 512 KiB, the 64-byte end-of-input check past the 64 KiB stack buffer, the
+/// Lengths around each internal read size. Serial batches start at 16 or 64 KiB.
+/// The 16 KiB path reaches 32 and 64 KiB after 256 and 512 KiB.
+/// Include the 64-byte end-of-input check past the 64 KiB stack buffer, the
 /// move to the heap after 1 MiB of serial input, and whole 1 MiB buffers.
 fn threshold_lengths() -> Vec<usize> {
   let mut lengths = Vec::new();
@@ -383,6 +386,7 @@ fn reader_exact_reads_around_internal_sizes_match_upstream() {
               "mode={mode} len={len} prefix={prefix} max={max}"
             );
             assert_eq!(reader.position, len);
+            assert_eq!(reader.first_offer, Some(KIB));
             reference.update(input);
             assert_eq!(
               ours.clone().finalize(),

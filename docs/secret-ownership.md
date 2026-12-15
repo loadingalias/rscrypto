@@ -452,9 +452,13 @@ values. Derive-key batching borrows its reusable context and writes ordinary
 caller-owned arrays. Neither API clones or serializes its internal scratch.
 Keyed batching decodes the key once and clears it on drop.
 Each hash borrows the decoded key or the context key.
-A guard clears the temporary digest words on drop, including during unwinding.
+The single-input path clears the temporary digest words on drop, including during unwinding.
+For sixteen independent inputs of at most one chunk each, AVX-512 can process all inputs together.
+It borrows the complete prefix blocks and pads each final block in 1,024 bytes of scratch.
+The sixteen temporary outputs occupy another 512 bytes.
+Both scratch buffers use `ZeroizingBytes`, which clears their full storage on return or unwind.
 Input indexes, lengths and flags are public.
-Returned outputs and key copies inside the one-shot kernels remain separate owners.
+Caller outputs and copies inside the SIMD kernels have separate cleanup boundaries.
 
 ### Bao decoder input
 

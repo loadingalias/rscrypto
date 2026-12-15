@@ -1,8 +1,7 @@
 //! Batched hashing of independent inputs.
 //!
-//! Runs of equal-length unkeyed inputs retain their whole-input SIMD kernel.
-//! Keyed and derive-key inputs use the existing one-shot path. All modes
-//! preserve input order and use public input lengths for dispatch.
+//! AVX-512 batches independent chunks with different lengths. Other SIMD kernels
+//! handle equal-length unkeyed runs. Dispatch uses public lengths and preserves input order.
 
 use super::{
   Blake3, Blake3DeriveContext, Blake3KeyedHash, IV, KEY_LEN, KEYED_HASH, OUT_LEN, SecretWords, digest_public_oneshot,
@@ -12,8 +11,7 @@ use super::{
 impl Blake3 {
   /// Hash independent inputs under one key, preserving their order.
   ///
-  /// `outputs[i]` becomes [`Self::keyed_digest`] of `inputs[i]`, using the
-  /// existing one-shot path. This method does not allocate.
+  /// `outputs[i]` becomes [`Self::keyed_digest`] of `inputs[i]`. This method does not allocate.
   ///
   /// Input lengths and the number of inputs are public. Each hash borrows the decoded batch key.
   /// The batch clears that key and each temporary digest on drop, including during unwinding.
@@ -44,17 +42,14 @@ impl Blake3 {
     for (word, bytes) in key_words.0.iter_mut().zip(key.as_chunks::<4>().0) {
       *word = u32::from_le_bytes(*bytes);
     }
-    for (input, output) in inputs.iter().zip(outputs) {
-      output.0 = digest_with_borrowed_key(&key_words.0, KEYED_HASH, input);
-    }
+    digest_secret_batch(&key_words.0, KEYED_HASH, inputs, outputs);
   }
 }
 
 impl Blake3DeriveContext {
   /// Derive one key from each input under this prehashed context.
   ///
-  /// `outputs[i]` equals [`Blake3::derive_key_with`] for `inputs[i]`, using the
-  /// existing one-shot path. This method does not allocate.
+  /// `outputs[i]` equals [`Blake3::derive_key_with`] for `inputs[i]`. This method does not allocate.
   ///
   /// Input lengths and the number of inputs are public. Each hash borrows the context key.
   /// The batch clears each temporary digest on drop, including during unwinding.
@@ -82,9 +77,20 @@ impl Blake3DeriveContext {
       outputs.len(),
       "Blake3DeriveContext::derive_key_batch needs one output per input"
     );
-    for (input, output) in inputs.iter().zip(outputs) {
-      *output = Blake3::derive_key_with(self, input);
+    digest_secret_batch(&self.key_words, super::DERIVE_KEY_MATERIAL, inputs, outputs);
+  }
+}
+
+fn digest_secret_batch<T: From<[u8; OUT_LEN]>>(key: &[u32; 8], flags: u32, inputs: &[&[u8]], outputs: &mut [T]) {
+  let mut i = 0;
+  while i < inputs.len() {
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    if lanes::try_hash16(key, flags, &inputs[i..], &mut outputs[i..]) {
+      i = i.strict_add(super::x86_64::avx512::DEGREE);
+      continue;
     }
+    outputs[i] = digest_with_borrowed_key(key, flags, inputs[i]).into();
+    i = i.strict_add(1);
   }
 }
 
@@ -201,6 +207,31 @@ mod lanes {
     }
   }
 
+  /// A completed lane keeps its root through all later blocks of the group.
+  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+  pub(super) fn try_hash16<T: From<[u8; OUT_LEN]>>(
+    key: &[u32; 8],
+    flags: u32,
+    inputs: &[&[u8]],
+    outputs: &mut [T],
+  ) -> bool {
+    use x86_64::avx512::DEGREE;
+    let Some(group) = inputs.first_chunk::<DEGREE>() else {
+      return false;
+    };
+    if group.iter().any(|input| input.len() > CHUNK_LEN) || Lanes::select() != Some(Lanes::Avx512) {
+      return false;
+    }
+    let mut roots = crate::secret::ZeroizingBytes::<{ DEGREE * OUT_LEN }>::zeroed();
+    // SAFETY: Lanes::select checked AVX-512F, VL, DQ and AVX2.
+    // Each input fits one chunk. The scratch holds sixteen outputs and aliases no input.
+    unsafe { x86_64::avx512::hash16_roots(group, key, flags, roots.as_mut_array()) };
+    for (output, root) in outputs.iter_mut().zip(roots.as_array().as_chunks::<OUT_LEN>().0) {
+      *output = (*root).into();
+    }
+    true
+  }
+
   pub(super) fn digest_batch(lanes: Lanes, inputs: &[&[u8]], outputs: &mut [[u8; OUT_LEN]]) {
     let degree = lanes.degree();
     let mut rest = inputs;
@@ -209,6 +240,12 @@ mod lanes {
       let len = first.len();
       // The run of inputs that share this length, capped at one lane group.
       let group = rest.iter().take(degree).take_while(|input| input.len() == len).count();
+      #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+      if lanes == Lanes::Avx512 && group < degree && try_hash16(&IV, 0, rest, rest_out) {
+        rest = &rest[degree..];
+        rest_out = &mut rest_out[degree..];
+        continue;
+      }
       let (group_inputs, next) = rest.split_at(group);
       let (group_outputs, next_out) = rest_out.split_at_mut(group);
       if group >= 2 && (1..=CHUNK_LEN).contains(&len) {

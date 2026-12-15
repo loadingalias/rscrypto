@@ -30,11 +30,12 @@ The claim does not cover:
 ## Cleanup boundaries
 
 Keyed BLAKE3 batches clear the decoded key on drop. Derive-key batches borrow the context key.
-Both clear the temporary digest words for each input.
+Both clear temporary digests. The AVX-512 path also clears the padded final blocks of each group of sixteen inputs.
+The [batch inventory](secret-ownership.md#blake3-mixed-batches) describes these buffers.
 In keyed and derive-key modes, `merge_level` clears the child and parent slots it uses.
 These guards cover normal return and ordinary unwinding after population. The
 delivery evidence (`benchmark_results/blake3-delivery-20261008T185226Z/report.md`, local)
-records the reviewed compiler/target scope. Existing Portable state, outer
+predates the AVX-512 mixed-length path. Existing Portable state, outer
 by-value keys, native fallbacks, plain-array unwind, returned outputs and
 compiler/register/spill copies remain separate limitations.
 

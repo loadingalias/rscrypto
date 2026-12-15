@@ -76,6 +76,11 @@ fn batch_all_modes_every_two_chunk_length() {
     })
     .collect();
   check_batch(&inputs);
+  // Each lane finishes at a different block. Later rounds must preserve earlier outputs.
+  for tail in 0..=64 {
+    let spread: [&[u8]; 16] = core::array::from_fn(|lane| inputs[lane.strict_mul(64).strict_add(tail)]);
+    check_batch(&spread);
+  }
   inputs.reverse();
   check_batch(&inputs);
 }

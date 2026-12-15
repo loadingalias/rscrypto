@@ -164,6 +164,7 @@ impl Blake3Tree {
   /// tree with another mode, and [`Blake3SubtreeError::InvalidMerge`] unless
   /// `left` is the complete left child and `right` the right child of one
   /// parent node.
+  #[inline]
   pub fn merge(
     &self,
     left: &Blake3ChainingValue,
@@ -231,6 +232,7 @@ impl Blake3Tree {
   /// assert_eq!(tree.merge_root(&parents[0], &parents[1])?, Blake3::digest(&input));
   /// # Ok::<(), rscrypto::hashes::expert::blake3_tree::Blake3SubtreeError>(())
   /// ```
+  #[inline]
   pub fn merge_level(
     &self,
     children: &[Blake3ChainingValue],
@@ -250,6 +252,16 @@ impl Blake3Tree {
     if out.is_empty() {
       return Ok(());
     }
+    self.merge_many(children, out)
+  }
+
+  // Keep the 1,536-byte scratch frame off the single-pair path.
+  #[inline(never)]
+  fn merge_many(
+    &self,
+    children: &[Blake3ChainingValue],
+    out: &mut [Blake3ChainingValue],
+  ) -> Result<(), Blake3SubtreeError> {
     for pair in children.as_chunks::<2>().0 {
       self.check_merge(&pair[0], &pair[1])?;
     }
