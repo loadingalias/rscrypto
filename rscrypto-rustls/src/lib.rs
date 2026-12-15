@@ -116,7 +116,7 @@ pub fn default_provider() -> rustls::crypto::CryptoProvider {
   DEFAULT_PROVIDER
 }
 
-/// TLS 1.3 cryptography requiring hybrid key establishment.
+/// TLS 1.3 cryptography that requires `X25519MLKEM768` for key establishment.
 ///
 /// Classical-only peers fail negotiation. This selects key exchange; it does
 /// not require a post-quantum certificate chain or add fresh entropy at KeyUpdate.
@@ -136,12 +136,10 @@ pub fn default_provider() -> rustls::crypto::CryptoProvider {
 ))]
 #[must_use]
 pub fn post_quantum_required_provider() -> rustls::crypto::CryptoProvider {
-  let mut provider = default_provider();
-  provider
-    .kx_groups
-    .to_mut()
-    .retain(|group| group.name() == rustls::crypto::kx::NamedGroup::X25519MLKEM768);
-  provider
+  rustls::crypto::CryptoProvider {
+    kx_groups: alloc::borrow::Cow::Borrowed(core::slice::from_ref(&kx_group::X25519MLKEM768)),
+    ..DEFAULT_PROVIDER
+  }
 }
 
 /// TLS 1.3 cryptography restricted to the CNSA 2.0 profile for TLS 1.3

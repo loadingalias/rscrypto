@@ -11,7 +11,7 @@ QUIC v1 and v2 endpoint cryptography.
 - **Hybrid key exchange preferred.** See [Quick start](#quick-start) to require it.
 - **Measured primitives.** rscrypto selects SIMD and assembly kernels for the CPU, with portable
   Rust as the reference. Its [benchmark record](https://github.com/loadingalias/rscrypto/blob/main/benchmark_results/OVERVIEW.md)
-  compares each primitive with the fastest external library on nine platforms.
+  compares operations with external libraries on the listed platforms.
 - **QUIC endpoint keys.** The `quic` module adds what rustls leaves to a QUIC transport: Initial
   keys, Retry tags, QUIC-LB connection IDs, stateless reset tokens, and address tokens.
 - **Your own entropy.** Each part can take its randomness from your `SecureRandom`. With
@@ -27,12 +27,12 @@ third-party security audit. See [Limits](#limits).
 
 ```toml
 [dependencies]
-rscrypto-rustls = "0.2"
+rscrypto-rustls = "0.3"
 rustls = "=0.24.0-dev.3"
 ```
 
-Use the same rustls version as the provider, so that the configuration types match. The crate needs
-`std` and Rust 1.100.0 or later.
+The provider uses rscrypto 0.15. Use the same rustls version as the provider so that the configuration types match.
+The crate needs `std` and Rust 1.100.0 or later.
 
 ## Quick start
 
@@ -53,7 +53,8 @@ let config = rustls::ClientConfig::builder(provider)
 ```
 
 To require hybrid key exchange, replace `default_provider()` with `post_quantum_required_provider()`.
-The handshake fails if the peer cannot use `X25519MLKEM768`. Both providers use the same certificate checks.
+The provider borrows a static list with one group, `X25519MLKEM768`.
+The handshake fails if the peer cannot use that group. Both providers use the same certificate checks.
 
 ## Require post-quantum key exchange and authentication
 
