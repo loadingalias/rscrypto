@@ -109,8 +109,7 @@ impl Blake3 {
 
     let counter = self.chunk_state.chunk_counter;
     let full_counter = counter.strict_add(CHUNKS as u64);
-    let stream_kernel_id = self.chunk_state.kernel_id;
-    let kernel = self.dispatch.bulk_kernel_for_update(input.len());
+    let kernel = kernels::kernel(self.dispatch.bulk_kernel_id_for_update(input.len()));
     let budget = usize::try_from(threads.ilog2()).expect("parallel recursion depth fits in usize");
     let parent = ParentBlock(compress_subtree_to_parent_node_bytes::<join::RayonJoin>(
       kernel,
@@ -127,8 +126,9 @@ impl Blake3 {
     self.commit_pending_chunk_cv();
     let (halves, remainder) = parent.0.as_chunks::<OUT_LEN>();
     debug_assert!(remainder.is_empty());
-    self.add_subtree_cv(super::words8_from_le_bytes_32(&halves[0]), HALF);
-    self.chunk_state = ChunkState::new(&self.key_words, full_counter, 0, stream_kernel_id);
+    self.chunk_state.chunk_counter = counter.strict_add(HALF);
+    self.merge_cv_into_stack(super::words8_from_le_bytes_32(&halves[0]), HALF);
+    self.chunk_state.chunk_counter = full_counter;
     self.pending_chunk_cv = Some(super::words8_from_le_bytes_32(&halves[1]));
     self.pending_cv_chunks = HALF;
     true
@@ -581,6 +581,17 @@ pub(super) fn root_output_oneshot_join_parallel(
   // Give every admitted worker a subtree. Rounding down leaves workers stealing from empty queues.
   // The thread count is bounded by the number of complete 1 KiB chunks.
   let budget = usize::try_from(threads.next_power_of_two().ilog2()).expect("parallel recursion depth fits in usize");
+  // Eight leaves still take about 30 µs at 256 KiB on Intel Windows (Bench 49445035138).
+  // Leave a second group per worker available to steal. Recursion stops at one SIMD group.
+  #[cfg(all(target_os = "windows", target_arch = "x86_64", target_feature = "sse2"))]
+  let budget = if threads > 4
+    && kernel.id == kernels::Blake3KernelId::X86Avx512
+    && !crate::platform::caps().has(crate::platform::caps::x86::AMD)
+  {
+    budget.strict_add(1)
+  } else {
+    budget
+  };
 
   let mut parent_block =
     compress_subtree_to_parent_node_bytes::<join::RayonJoin>(kernel, key_words, 0, flags, input, budget);

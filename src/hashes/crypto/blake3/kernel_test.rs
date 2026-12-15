@@ -540,6 +540,9 @@ mod tests {
     // If the test runner only exposes 1 CPU, we still validate correctness,
     // but the parallel path may not execute.
     let lens = [
+      64 * 1024 - 1,
+      64 * 1024,
+      64 * 1024 + 1,
       256 * 1024 - 1,
       256 * 1024,
       256 * 1024 + 1,
@@ -548,22 +551,23 @@ mod tests {
     ];
 
     for &len in &lens {
-      let msg = pattern(len);
+      let storage = pattern(len + 1);
+      let msg = &storage[..len];
 
       // One-shot hashing (may take the parallel path).
-      let ours = Blake3::digest(&msg);
-      let expected = *blake3::hash(&msg).as_bytes();
+      let ours = Blake3::digest(msg);
+      let expected = *blake3::hash(msg).as_bytes();
       assert_eq!(ours, expected, "blake3 oneshot mismatch len={}", len);
 
       // Streaming hashing with a single large update (may take the parallel path).
       let mut h = Blake3::new();
-      h.update(&msg);
+      h.update(msg);
       let ours_stream = h.finalize();
       assert_eq!(ours_stream, expected, "blake3 streaming mismatch len={}", len);
 
       // Keyed hash one-shot.
-      let ours_keyed = Blake3::keyed_digest(KEY, &msg);
-      let expected_keyed = *blake3::keyed_hash(KEY, &msg).as_bytes();
+      let ours_keyed = Blake3::keyed_digest(KEY, msg);
+      let expected_keyed = *blake3::keyed_hash(KEY, msg).as_bytes();
       assert_eq!(
         ours_keyed.as_bytes(),
         &expected_keyed,
@@ -572,13 +576,22 @@ mod tests {
       );
 
       // Derive-key one-shot.
-      let ours_derived = Blake3::derive_key(CONTEXT, &msg);
+      let ours_derived = Blake3::derive_key(CONTEXT, msg);
       let expected_derived = {
         let mut hh = blake3::Hasher::new_derive_key(CONTEXT);
-        hh.update(&msg);
+        hh.update(msg);
         *hh.finalize().as_bytes()
       };
       assert_eq!(ours_derived, expected_derived, "blake3 derive-key mismatch len={}", len);
+      // Unaligned input and an output that crosses the first XOF block.
+      let mut actual = [0; 65];
+      let mut reference = [0; 65];
+      Blake3::xof(&storage[1..]).squeeze(&mut actual);
+      blake3::Hasher::new()
+        .update(&storage[1..])
+        .finalize_xof()
+        .fill(&mut reference);
+      assert_eq!(actual, reference, "blake3 XOF mismatch len={len}");
     }
   }
 

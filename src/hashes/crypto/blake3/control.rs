@@ -111,15 +111,10 @@ pub(super) fn streaming_policy_kind_from_flags(flags: u32) -> ParallelPolicyKind
 pub(super) fn resolved_parallel_policy(mode: ParallelPolicyKind) -> dispatch_tables::ParallelTable {
   let dispatch_policy = dispatch::parallel_dispatch();
   match mode {
-    ParallelPolicyKind::Oneshot => dispatch_policy.oneshot,
-    ParallelPolicyKind::KeyedOneshot => dispatch_policy.keyed_oneshot,
-    ParallelPolicyKind::DeriveOneshot => dispatch_policy.derive_oneshot,
-    ParallelPolicyKind::Xof => dispatch_policy.xof,
-    ParallelPolicyKind::KeyedXof => dispatch_policy.keyed_xof,
-    ParallelPolicyKind::DeriveXof => dispatch_policy.derive_xof,
-    ParallelPolicyKind::Update => dispatch_policy.streaming,
-    ParallelPolicyKind::KeyedUpdate => dispatch_policy.keyed_streaming,
-    ParallelPolicyKind::DeriveUpdate => dispatch_policy.derive_streaming,
+    ParallelPolicyKind::Update | ParallelPolicyKind::KeyedUpdate | ParallelPolicyKind::DeriveUpdate => {
+      *dispatch_policy.streaming
+    }
+    _ => *dispatch_policy.oneshot,
   }
 }
 

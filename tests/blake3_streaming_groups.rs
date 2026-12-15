@@ -87,8 +87,8 @@ fn bulk_then_suffix_matches_one_update_in_all_modes() {
   let storage = pattern(50 * 1024);
   for offset in [0usize, 1] {
     let data = &storage[offset..];
-    for chunks in [3usize, 7, 11, 15, 19, 31, 47] {
-      for partial in [1usize, 63, 64, 65, 500, 960, 963, 964, 965, 980, 1023] {
+    for chunks in [2usize, 3, 4, 7, 8, 11, 15, 19, 31, 47] {
+      for partial in [0usize, 1, 63, 64, 65, 500, 960, 963, 964, 965, 980, 1023] {
         for suffix in [1usize, 60, 1024 + 17] {
           let split = chunks * 1024 + partial;
           let end = split + suffix;

@@ -430,6 +430,10 @@ caller-selected `Allocator` and returns `Box<XWingPreparedDecapsulationKey, A>`.
 - A keyed tree holds its key.
 - `Blake3::derive_key_with` borrows the prepared context key and clears its temporary digest words.
 - The one-shot tree borrows the key. Streaming initialization copies it directly into the hasher and its chunk state.
+- An aligned streaming subtree uses one scratch buffer for up to 128 leaves and 64 parents.
+  In keyed and derive-key modes, its destructor clears the reserved slots, including on unwind during a kernel call.
+- Streaming finalization borrows the left siblings from the stack.
+  It clears the temporary right chaining value after each merge in keyed and derive-key modes.
 - Each parent output copies the child chaining values from borrowed storage into its own block.
 - In keyed or derive-key mode, subtrees and chaining values hold secret-derived state.
   A clone copies that state.
@@ -462,9 +466,10 @@ Caller outputs and copies inside the SIMD kernels have separate cleanup boundari
 
 ### Bao decoder input
 
-The unkeyed Bao decoder owns a fixed 1,024-byte input buffer and a bounded
-stack of subtree chaining values. Returned errors clear the input buffer;
-drop clears it in all states. A caught reader panic makes the decoder terminal
+The unkeyed Bao decoder owns a fixed 1,024-byte input buffer and a stack of up to 54 right siblings.
+Each push initializes one slot. Each pop transfers its chaining value to the decoder.
+On error or drop, the decoder drops all remaining siblings and clears the input buffer.
+A caught reader panic makes the decoder terminal
 but retains its internal buffer until drop. It exposes no content or unverified
 length through `Debug`, and has no clone or serialization path. Previously
 returned verified bytes and the underlying reader remain caller-owned.

@@ -266,7 +266,7 @@ impl Blake3Tree {
       self.check_merge(&pair[0], &pair[1])?;
     }
 
-    let kernel = dispatch::hasher_dispatch().bulk_kernel_for_update(usize::MAX).id;
+    let kernel = dispatch::hasher_dispatch().bulk_kernel_id_for_update(usize::MAX);
     let mut scratch = MergeLevelScratch {
       children: [const { MaybeUninit::uninit() }; MERGE_LEVEL_PARENTS * 2],
       parents: [const { MaybeUninit::uninit() }; MERGE_LEVEL_PARENTS],
@@ -397,7 +397,7 @@ impl Blake3Tree {
     // kernel compresses one block for each call, and on AArch64 it is the faster portable one.
     let mut words = if cfg!(target_arch = "x86_64") && chunk.len() == CHUNK_LEN {
       let mut bytes = [0u8; OUT_LEN];
-      let kernel = dispatch.bulk_kernel_for_update(usize::MAX);
+      let kernel = kernels::kernel(dispatch.bulk_kernel_id_for_update(usize::MAX));
       // SAFETY: `chunk` holds one full chunk, `bytes` holds one CV, and dispatch selected the
       // kernel after it checked the CPU features.
       unsafe {
@@ -416,7 +416,14 @@ impl Blake3Tree {
       }
       words
     } else {
-      super::single_chunk_output(dispatch.stream_kernel(), &self.key_words, counter, self.flags, chunk).chaining_value()
+      super::single_chunk_output(
+        kernels::kernel(dispatch.stream_kernel_id()),
+        &self.key_words,
+        counter,
+        self.flags,
+        chunk,
+      )
+      .chaining_value()
     };
     let cv = Blake3ChainingValue {
       bytes: words8_to_le_bytes(&words),
@@ -716,7 +723,7 @@ impl Drop for MergeLevelScratch {
 }
 
 fn merge_kernel() -> kernels::Blake3KernelId {
-  dispatch::hasher_dispatch().stream_kernel().id
+  dispatch::hasher_dispatch().stream_kernel_id()
 }
 
 const fn mode_name(flags: u32) -> &'static str {

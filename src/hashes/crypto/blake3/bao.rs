@@ -2,7 +2,7 @@
 //!
 //! Format: <https://github.com/oconnor663/bao/blob/0.13.1/docs/spec.md>.
 
-use core::{fmt, ops::Range};
+use core::{fmt, mem::MaybeUninit, ops::Range};
 use std::io::{self, Read};
 
 use super::{
@@ -14,6 +14,42 @@ use crate::traits::ct;
 // A u64 byte length contains at most 2^54 BLAKE3 chunks. The traversal keeps
 // only the right sibling at each depth; its left child stays in a local value.
 const MAX_DEPTH: usize = 54;
+
+// Only the live right siblings need initialization or cleanup. A one-chunk
+// encoding never touches this stack.
+struct RightSiblings {
+  slots: [MaybeUninit<Blake3ChainingValue>; MAX_DEPTH],
+  len: usize,
+}
+
+impl RightSiblings {
+  fn push(&mut self, right: Blake3ChainingValue) -> io::Result<()> {
+    self.slots.get_mut(self.len).ok_or_else(invalid_data)?.write(right);
+    self.len = self.len.strict_add(1);
+    Ok(())
+  }
+
+  fn pop(&mut self) -> io::Result<Blake3ChainingValue> {
+    self.len = self.len.checked_sub(1).ok_or_else(invalid_data)?;
+    // SAFETY: Each push initializes the slot before increasing the length.
+    // Removing the slot transfers ownership to the caller exactly once.
+    Ok(unsafe { self.slots[self.len].assume_init_read() })
+  }
+
+  fn clear(&mut self) {
+    while self.len != 0 {
+      self.len = self.len.strict_sub(1);
+      // SAFETY: Only slots below the old length hold live chaining values.
+      unsafe { self.slots[self.len].assume_init_drop() };
+    }
+  }
+}
+
+impl Drop for RightSiblings {
+  fn drop(&mut self) {
+    self.clear();
+  }
+}
 
 struct ChunkBuffer([u8; CHUNK_LEN]);
 
@@ -73,8 +109,7 @@ pub struct Decoder<R> {
   inner: R,
   tree: Blake3Tree,
   root: [u8; 32],
-  pending: [Option<Blake3ChainingValue>; MAX_DEPTH],
-  pending_len: usize,
+  pending: RightSiblings,
   chunk: ChunkBuffer,
   available: Range<usize>,
   state: State,
@@ -90,8 +125,10 @@ impl<R> Decoder<R> {
       inner,
       tree: Blake3Tree::new(),
       root: *root,
-      pending: [const { None }; MAX_DEPTH],
-      pending_len: 0,
+      pending: RightSiblings {
+        slots: [const { MaybeUninit::uninit() }; MAX_DEPTH],
+        len: 0,
+      },
       chunk: ChunkBuffer([0; CHUNK_LEN]),
       available: 0..0,
       state: State::Header,
@@ -133,13 +170,6 @@ impl<R: Read> Decoder<R> {
     Ok((left, right))
   }
 
-  fn push_right(&mut self, right: Blake3ChainingValue) -> io::Result<()> {
-    let slot = self.pending.get_mut(self.pending_len).ok_or_else(invalid_data)?;
-    *slot = Some(right);
-    self.pending_len = self.pending_len.strict_add(1);
-    Ok(())
-  }
-
   fn read_chunk(&mut self, mut node: Blake3ChainingValue) -> io::Result<()> {
     while node.len() > CHUNK_LEN as u64 {
       let (left, right) = self.read_parent(node.input_offset(), node.len())?;
@@ -147,7 +177,7 @@ impl<R: Read> Decoder<R> {
       if !ct::fixed_eq(actual.as_bytes(), node.as_bytes()).declassify() {
         return Err(invalid_data());
       }
-      self.push_right(right)?;
+      self.pending.push(right)?;
       node = left;
     }
     let len = usize::try_from(node.len()).expect("one chunk fits usize");
@@ -180,7 +210,7 @@ impl<R: Read> Decoder<R> {
     if !ct::fixed_eq(&actual, &self.root).declassify() {
       return Err(invalid_data());
     }
-    self.push_right(right)?;
+    self.pending.push(right)?;
     self.read_chunk(left)
   }
 
@@ -192,17 +222,14 @@ impl<R: Read> Decoder<R> {
     let result = if previous == State::Header {
       self.start()
     } else {
-      self.pending_len = self.pending_len.strict_sub(1);
-      let node = self.pending[self.pending_len].take().ok_or_else(invalid_data)?;
-      self.read_chunk(node)
+      self.pending.pop().and_then(|node| self.read_chunk(node))
     };
     if let Err(error) = result {
       ct::zeroize(&mut self.chunk.0);
-      self.pending.fill_with(|| None);
-      self.pending_len = 0;
+      self.pending.clear();
       return Err(error);
     }
-    self.state = if self.pending_len == 0 {
+    self.state = if self.pending.len == 0 {
       State::Complete
     } else {
       State::Reading

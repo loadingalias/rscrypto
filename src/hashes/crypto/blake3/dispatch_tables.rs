@@ -883,6 +883,17 @@ pub(crate) fn select_streaming_table_for_caps(caps: Caps) -> &'static StreamingT
 #[inline]
 #[must_use]
 pub(crate) fn select_parallel_table_for_caps(caps: Caps) -> &'static ParallelTable {
+  #[cfg(all(target_arch = "x86_64", target_feature = "sse2", target_os = "linux"))]
+  if caps.has(x86::AMD_ZEN5 | x86::AVX512_READY) {
+    // Bench 49438422448 takes 6.6 µs for eight leaves at 256 KiB on Zen 5.
+    // Allow four 16-chunk leaves at 64 KiB, where serial hashing takes 6.2 µs.
+    static ZEN5: ParallelTable = ParallelTable {
+      spawn_cost_bytes: 6 * 1024,
+      bytes_per_core_small: 16 * 1024,
+      ..PROFILE_X86_AVX512.parallel
+    };
+    return &ZEN5;
+  }
   &select_profile_for_caps(caps).parallel
 }
 
@@ -902,6 +913,31 @@ mod tests {
     .union(x86::AMX_INT8)
     .union(x86::AMX_FP16)
     .union(x86::AMX_COMPLEX);
+
+  #[cfg(all(feature = "parallel", target_os = "linux"))]
+  #[test]
+  fn zen5_admits_parallel_hashing_at_64_kib_with_avx512() {
+    use super::super::control::{ParallelPolicyKind, parallel_admission_decision};
+
+    let admits = |caps, len: usize| {
+      let policy = *select_parallel_table_for_caps(caps);
+      parallel_admission_decision(
+        ParallelPolicyKind::Oneshot,
+        policy,
+        len,
+        len / 1024,
+        len.strict_sub(1) / 1024,
+      )
+      .would_parallelize
+    };
+    let zen5 = x86::AMD_ZEN5 | x86::AVX512_READY;
+    assert!(!admits(zen5, 65535));
+    assert!(!admits(x86::AVX512_READY, 65536));
+    assert!(!admits(x86::AMD_ZEN5, 65536));
+    if rayon::current_num_threads() > 1 {
+      assert!(admits(zen5, 65536));
+    }
+  }
 
   #[test]
   fn profile_selection_uses_processor_identity_not_amx_permission() {

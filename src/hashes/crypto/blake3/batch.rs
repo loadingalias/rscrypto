@@ -150,7 +150,7 @@ mod lanes {
   impl Lanes {
     /// The lane kernel for the bulk backend that dispatch selected, if it has lanes.
     pub(super) fn select() -> Option<Self> {
-      let bulk = dispatch::hasher_dispatch().bulk_kernel_for_update(usize::MAX).id;
+      let bulk = dispatch::hasher_dispatch().bulk_kernel_id_for_update(usize::MAX);
       #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
       {
         [Self::Avx512, Self::Avx2, Self::Sse41].into_iter().find(|lanes| {

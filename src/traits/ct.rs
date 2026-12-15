@@ -529,6 +529,7 @@ pub(crate) fn zeroize_no_fence(buf: &mut [u8]) {
 /// Clears storage that a value has moved out of, or an output slot, without reading it.
 #[cfg(any(
   all(target_arch = "aarch64", not(miri)),
+  all(feature = "blake3", target_endian = "little"),
   feature = "aes-gcm",
   feature = "aes-gcm-siv",
   feature = "aes-siv",

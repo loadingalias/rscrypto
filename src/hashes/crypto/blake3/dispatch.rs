@@ -63,43 +63,29 @@ static X86_POLICY: OnceCache<X86Policy> = OnceCache::new();
 #[derive(Clone, Copy)]
 #[cfg(feature = "parallel")]
 pub(crate) struct ParallelDispatch {
-  pub(crate) oneshot: ParallelTable,
-  pub(crate) keyed_oneshot: ParallelTable,
-  pub(crate) derive_oneshot: ParallelTable,
-  pub(crate) xof: ParallelTable,
-  pub(crate) keyed_xof: ParallelTable,
-  pub(crate) derive_xof: ParallelTable,
-  pub(crate) streaming: ParallelTable,
-  pub(crate) keyed_streaming: ParallelTable,
-  pub(crate) derive_streaming: ParallelTable,
+  pub(crate) oneshot: &'static ParallelTable,
+  pub(crate) streaming: &'static ParallelTable,
 }
 
-// Note: STREAMING_BULK_SIZECLASS_MIN_LEN is now table-driven per profile.
-// See StreamingTable::bulk_sizeclass_threshold in dispatch_tables.rs
-
-/// Immutable per-hasher dispatch snapshot.
-///
-/// This is resolved once from platform caps and dispatch tables and can be copied into each
-/// hasher, avoiding repeated global dispatch lookups in hot update/finalize
-/// paths.
+/// Copy only the resolved kernel IDs and thresholds into each hasher.
 #[derive(Clone, Copy)]
 pub(crate) struct HasherDispatch {
-  size_classes: SizeClassDispatch<Kernel>,
-  stream_kernel: Kernel,
-  table_bulk_kernel: Kernel,
+  size_classes: SizeClassDispatch<Blake3KernelId>,
+  stream_kernel: Blake3KernelId,
+  table_bulk_kernel: Blake3KernelId,
   bulk_sizeclass_threshold: usize,
 }
 
 impl HasherDispatch {
   #[inline]
   #[must_use]
-  pub(crate) fn stream_kernel(&self) -> Kernel {
+  pub(crate) fn stream_kernel_id(&self) -> Blake3KernelId {
     self.stream_kernel
   }
 
   #[inline]
   #[must_use]
-  pub(crate) fn bulk_kernel_for_update(&self, input_len: usize) -> Kernel {
+  pub(crate) fn bulk_kernel_id_for_update(&self, input_len: usize) -> Blake3KernelId {
     if input_len >= self.bulk_sizeclass_threshold {
       self.size_classes.select(input_len)
     } else {
@@ -110,7 +96,7 @@ impl HasherDispatch {
   #[inline]
   #[must_use]
   pub(crate) fn size_class_kernel(&self, len: usize) -> Kernel {
-    self.size_classes.select(len)
+    kernel(self.size_classes.select(len))
   }
 }
 
@@ -222,21 +208,12 @@ fn active() -> ActiveDispatch {
 #[cfg(feature = "parallel")]
 #[inline]
 #[must_use]
-fn active_parallel() -> ParallelDispatch {
+pub(crate) fn parallel_dispatch() -> ParallelDispatch {
   PARALLEL.get_or_init(|| {
     let caps = crate::platform::caps();
-    let oneshot = *super::dispatch_tables::select_parallel_table_for_caps(caps);
-    let streaming = *super::dispatch_tables::select_streaming_parallel_table_for_caps(caps);
     ParallelDispatch {
-      oneshot,
-      keyed_oneshot: oneshot,
-      derive_oneshot: oneshot,
-      xof: oneshot,
-      keyed_xof: oneshot,
-      derive_xof: oneshot,
-      streaming,
-      keyed_streaming: streaming,
-      derive_streaming: streaming,
+      oneshot: super::dispatch_tables::select_parallel_table_for_caps(caps),
+      streaming: super::dispatch_tables::select_streaming_parallel_table_for_caps(caps),
     }
   })
 }
@@ -294,27 +271,13 @@ pub(crate) fn hasher_dispatch() -> HasherDispatch {
     let caps = crate::platform::caps();
     let active = active();
     let stream_table: &'static StreamingTable = super::dispatch_tables::select_streaming_table_for_caps(caps);
-    let ids = active.size_classes;
     HasherDispatch {
-      size_classes: SizeClassDispatch {
-        boundaries: ids.boundaries,
-        xs: kernel(ids.xs),
-        s: kernel(ids.s),
-        m: kernel(ids.m),
-        l: kernel(ids.l),
-      },
-      stream_kernel: kernel(resolve(stream_table.stream, caps)),
-      table_bulk_kernel: kernel(resolve(stream_table.bulk, caps)),
+      size_classes: active.size_classes,
+      stream_kernel: resolve(stream_table.stream, caps),
+      table_bulk_kernel: resolve(stream_table.bulk, caps),
       bulk_sizeclass_threshold: stream_table.bulk_sizeclass_threshold,
     }
   })
-}
-
-#[cfg(feature = "parallel")]
-#[inline]
-#[must_use]
-pub(crate) fn parallel_dispatch() -> ParallelDispatch {
-  active_parallel()
 }
 
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]

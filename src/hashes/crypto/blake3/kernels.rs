@@ -74,10 +74,6 @@ pub(crate) type HashManyContiguousFn =
 /// Compress one or more full 64-byte blocks into a chaining value.
 pub(crate) type ChunkCompressBlocksFn = fn(&mut [u32; 8], u64, u32, &mut u8, &[u8]);
 
-/// x86-only final-block compressor from a raw 64-byte pointer.
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-pub(crate) type X86CompressCvBytesFn = unsafe fn(&[u32; 8], *const u8, u64, u32, u32) -> [u32; 8];
-
 // Kernel struct
 
 #[derive(Clone, Copy)]
@@ -89,9 +85,6 @@ pub(crate) struct Kernel {
   pub(crate) chunk_compress_blocks: ChunkCompressBlocksFn,
   /// Hash many contiguous full chunks (for throughput, no pointer chasing).
   pub(crate) hash_many_contiguous: HashManyContiguousFn,
-  /// x86-only final-block compressor from bytes.
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  pub(crate) x86_compress_cv_bytes: X86CompressCvBytesFn,
 }
 
 // Kernel IDs
@@ -185,8 +178,6 @@ pub(crate) fn kernel(id: Blake3KernelId) -> Kernel {
       compress: super::compress_words,
       chunk_compress_blocks: chunk_compress_blocks_portable,
       hash_many_contiguous: hash_many_contiguous_portable,
-      #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-      x86_compress_cv_bytes: x86_compress_cv_portable_wrapper,
     },
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     Blake3KernelId::X86Sse41 => Kernel {
@@ -197,7 +188,6 @@ pub(crate) fn kernel(id: Blake3KernelId) -> Kernel {
       compress: compress_sse41_wrapper,
       chunk_compress_blocks: chunk_compress_blocks_sse41_wrapper,
       hash_many_contiguous: hash_many_contiguous_sse41_wrapper,
-      x86_compress_cv_bytes: x86_compress_cv_sse41_wrapper,
     },
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     Blake3KernelId::X86Avx2 => Kernel {
@@ -208,7 +198,6 @@ pub(crate) fn kernel(id: Blake3KernelId) -> Kernel {
       compress: compress_avx2_wrapper,
       chunk_compress_blocks: chunk_compress_blocks_avx2_wrapper,
       hash_many_contiguous: hash_many_contiguous_avx2_wrapper,
-      x86_compress_cv_bytes: x86_compress_cv_avx2_wrapper,
     },
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     Blake3KernelId::X86Avx512 => Kernel {
@@ -219,7 +208,6 @@ pub(crate) fn kernel(id: Blake3KernelId) -> Kernel {
       compress: compress_avx512_wrapper,
       chunk_compress_blocks: chunk_compress_blocks_avx512_wrapper,
       hash_many_contiguous: hash_many_contiguous_avx512_wrapper,
-      x86_compress_cv_bytes: x86_compress_cv_avx512_wrapper,
     },
     #[cfg(target_arch = "aarch64")]
     Blake3KernelId::Aarch64Neon => Kernel {
@@ -2981,90 +2969,6 @@ unsafe fn hash_many_contiguous_riscv_v_wrapper(
 ) {
   // SAFETY: dispatch requires `riscv::V` before selecting this kernel.
   unsafe { hash_many_contiguous_riscv_v(input, num_chunks, key, counter, flags, out) }
-}
-
-// x86_64 SSSE3 wrappers
-
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-/// Compress one block with the portable kernel.
-///
-/// # Safety
-///
-/// `block` must be readable for 64 bytes.
-unsafe fn x86_compress_cv_portable_wrapper(
-  cv: &[u32; 8],
-  block: *const u8,
-  counter: u64,
-  block_len: u32,
-  flags: u32,
-) -> [u32; 8] {
-  // SAFETY: caller guarantees `block` points to a readable 64-byte block.
-  let block = unsafe { &*block.cast::<[u8; BLOCK_LEN]>() };
-  first_8_words(super::compress(cv, block, counter, block_len, flags))
-}
-
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-/// Compress one block with the SSE4.1 kernel.
-///
-/// # Safety
-///
-/// SSE4.1 must be available and `block` must be readable for 64 bytes.
-unsafe fn x86_compress_cv_sse41_wrapper(
-  cv: &[u32; 8],
-  block: *const u8,
-  counter: u64,
-  block_len: u32,
-  flags: u32,
-) -> [u32; 8] {
-  // SAFETY: dispatch guarantees SSE4.1 availability; caller guarantees `block` is readable for 64
-  // bytes.
-  unsafe { super::x86_64::compress_cv_sse41_bytes(cv, block, counter, block_len, flags) }
-}
-
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-/// Compress one block with the AVX2 kernel.
-///
-/// # Safety
-///
-/// AVX2 must be available and `block` must be readable for 64 bytes.
-unsafe fn x86_compress_cv_avx2_wrapper(
-  cv: &[u32; 8],
-  block: *const u8,
-  counter: u64,
-  block_len: u32,
-  flags: u32,
-) -> [u32; 8] {
-  // SAFETY: dispatch guarantees AVX2 availability; caller guarantees `block` is readable for 64
-  // bytes.
-  unsafe { super::x86_64::compress_cv_avx2_bytes(cv, block, counter, block_len, flags) }
-}
-
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-/// Compress one block with the AVX-512 kernel.
-///
-/// # Safety
-///
-/// The AVX-512 dispatch requirements must hold and `block` must be readable
-/// for 64 bytes.
-unsafe fn x86_compress_cv_avx512_wrapper(
-  cv: &[u32; 8],
-  block: *const u8,
-  counter: u64,
-  block_len: u32,
-  flags: u32,
-) -> [u32; 8] {
-  cfg_select! {
-    any(target_os = "linux", target_os = "macos", target_os = "windows") => {{
-      // SAFETY: dispatch guarantees AVX-512 availability; caller guarantees `block` is readable for 64
-      // bytes.
-      unsafe { super::x86_64::asm::compress_in_place_avx512(cv, block, counter, block_len, flags) }
-    }}
-    _ => {{
-      // SAFETY: dispatch guarantees AVX-512 availability; caller guarantees `block` is readable for 64
-      // bytes.
-      unsafe { super::x86_64::compress_cv_avx512_bytes(cv, block, counter, block_len, flags) }
-    }}
-  }
 }
 
 // x86_64 AVX2 wrappers (single-block / streaming hot paths)
