@@ -39,6 +39,7 @@ from linked_image import (
   Section,
   Slot,
   assembly_merge_units,
+  ir_functions,
   load_elf,
   merge_unit_members,
   msvc_link_map_starts,
@@ -406,6 +407,39 @@ def exrl_template_regressions() -> None:
   assert fixture_hash(target, build(0x148, mvc, mvc)) == original
   # A different template is a different instruction.
   assert fixture_hash(target, build(0x142, xc, xc)) != original
+
+
+def repeated_page_load_regressions() -> None:
+  """RSA-PSS reads the SHA-256 dispatch byte again after a conditional branch."""
+  def identity(offset: int, name: str, skipped: str = "d503201f\tnop", call: str = "") -> str:
+    load = f"{0x39400303 | (offset << 10):08x}\tldrb\tw3, [x24, #0x{offset:x}]"
+    body, _ = linked_fixture(0x1000, [
+      "1000: f0000018\tadrp\tx24, 0x4000",
+      f"1004: {load}",
+      "1008: b4000060\tcbz\tx0, 0x1014 <rscrypto::fixture+0x14>",
+      f"100c: {skipped}",
+      "1010: 940003fc\tbl\t0x2000 <callee>" if call else "1010: d503201f\tnop",
+      f"1014: {load}",
+      "1018: d65f03c0\tret",
+    ], {})
+    start = 0x4000 + offset - 16
+    image = LinkedImage(b"", [Section(".bss", 0x4000, 4096, None, False, True)],
+                        starts={start: name}, extents=[(start, start + 32, None)])
+    if call:
+      image.set_functions([(0x2000, 0x2010, "callee")])
+      with TemporaryDirectory() as directory:
+        path = Path(directory)
+        (path / "test.ll").write_text(f"define void @callee() #1 {{\n  unreachable\n}}\nattributes #1 = {{ {call} }}\n")
+        image.parameters, image.noreturn = ir_functions(path)
+    return fixture_hash("aarch64-unknown-linux-gnu", (body, image))
+
+  assert identity(0xcc8, "sha256::ACTIVE") == identity(0xce0, "sha256::ACTIVE")
+  assert identity(0xcc8, "sha256::ACTIVE") != identity(0xcc8, "sha512::ACTIVE")
+  # One path instead takes the second load's base from an argument. Keep its exact offset.
+  change = "aa0103f8\tmov\tx24, x1"
+  assert identity(0xcc8, "sha256::ACTIVE", change) != identity(0xce0, "sha256::ACTIVE", change)
+  assert identity(0xcc8, "sha256::ACTIVE", change, "cold") != identity(0xce0, "sha256::ACTIVE", change, "cold")
+  assert identity(0xcc8, "sha256::ACTIVE", change, "noreturn") == identity(0xce0, "sha256::ACTIVE", change, "noreturn")
 
 
 def data_reference_regressions() -> None:
@@ -1192,23 +1226,33 @@ def merge_table_regressions() -> None:
 
   # The evidence binary is the `rscrypto` library test, so its object takes the crate's name, not the binary's.
   # Its unit splits into the objects of the assembly's codegen unit; a unit of another object stays whole.
-  names, contents = b"\0.shstrtab\0.rodata\0", b"abcdabcd"
+  names, contents = b"\0.shstrtab\0.rodata\0.bss\0.symtab\0first\0active\0", b"abcdabcd"
+  symbols = bytes(24) + struct.pack("<IBBHQQ", names.index(b"first"), 1, 0, 3, 0x2000, 2)
+  symbols += struct.pack("<IBBHQQ", names.index(b"active"), 1, 0, 3, 0x2004, 4)
+  symbol_start = 64 + len(names) + len(contents)
   header = bytearray(64)
   header[:6] = b"\x7fELF\x02\x01"
-  struct.pack_into("<Q", header, 0x28, 64 + len(names) + len(contents))
-  struct.pack_into("<HHHHH", header, 0x36, 56, 0, 64, 3, 1)
+  struct.pack_into("<Q", header, 0x28, symbol_start + len(symbols))
+  struct.pack_into("<HHHHH", header, 0x36, 56, 0, 64, 5, 1)
   headers = [bytes(64), struct.pack("<IIQQQQIIQQ", 1, 3, 0, 0, 64, len(names), 0, 0, 1, 0),
-             struct.pack("<IIQQQQIIQQ", 11, 1, 0x2, 0x1000, 64 + len(names), len(contents), 0, 0, 1, 0)]
+             struct.pack("<IIQQQQIIQQ", 11, 1, 0x2, 0x1000, 64 + len(names), len(contents), 0, 0, 1, 0),
+             struct.pack("<IIQQQQIIQQ", names.index(b".bss"), 8, 3, 0x2000, 0, 8, 0, 0, 4, 0),
+             struct.pack("<IIQQQQIIQQ", names.index(b".symtab"), 2, 0, 0, symbol_start, len(symbols), 1, 3, 8, 24)]
   with TemporaryDirectory() as directory:
     artifacts = Path(directory)
     (artifacts / "rscrypto_ct_evidence.s").write_text('\t.file\t"rscrypto.1f-cgu.0"\n' + merged_assembly(4, objects))
     (artifacts / "rscrypto-ct-evidence.link-map.txt").write_text(
       " .rodata..L_MergedGlobals.1 0x0000000000001000 0x4 /build/rscrypto-0a.rscrypto.1f-cgu.0.rcgu.o\n"
-      " .rodata..L_MergedGlobals 0x0000000000001004 0x4 /usr/lib/libunwind.a(UnwindLevel1.o)\n")
-    linked = load_elf(bytes(header) + names + contents + b"".join(headers), artifacts,
+      " .rodata..L_MergedGlobals 0x0000000000001004 0x4 /usr/lib/libunwind.a(UnwindLevel1.o)\n"
+      " .bss..L_MergedGlobals 0x0000000000002000 0x8 /build/rscrypto-0a.rscrypto.1f-cgu.0.rcgu.o\n")
+    (artifacts / "rscrypto-ct-evidence.binary.nm-symbols.txt").write_text("2000 b first\n2004 b sha256::ACTIVE\n")
+    linked = load_elf(bytes(header) + names + contents + symbols + b"".join(headers), artifacts,
                       artifacts / "rscrypto-ct-evidence")
   assert linked.region(0x1001) == (0x1000, 0x1002, None)
   assert linked.region(0x1005) == (0x1004, 0x1008, None)
+  assert linked.describe(0x2005) == "data:sha256::ACTIVE+0x1"
+  assert linked.describe(0x2002) is None
+  assert linked.describe(0x2001, minimum_end=0x2005) is None
 
 
 def riscv_live_high_part_regression() -> None:
@@ -1517,6 +1561,7 @@ def main() -> None:
   public_input_regressions()
   constant_condition_regressions()
   data_reference_regressions()
+  repeated_page_load_regressions()
   exrl_template_regressions()
   placement_regressions()
   alignment_fill_regressions()

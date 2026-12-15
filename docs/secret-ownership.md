@@ -549,6 +549,9 @@ outside this claim. Keyed and derive-key readers do not enter this path.
 
 ### ML-DSA internal helpers
 
+- Signing reuses the first transformed mask polynomial for the high bits after the matrix product.
+  After the response consumes the mask, its first polynomial holds products and low bits.
+  Both vectors clear their coefficients on drop, including on sampler failure.
 - The private SHAKE256 helper borrows its output buffer.
   It copies the absorbed state into a zeroizing reader that already exists,
   then finalizes and squeezes inside that owner.

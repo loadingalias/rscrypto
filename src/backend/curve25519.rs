@@ -254,7 +254,7 @@ impl FieldElement {
 
   /// Return `true` when the canonical field element is zero.
   #[must_use]
-  #[cfg(any(feature = "ed25519", feature = "x25519"))]
+  #[cfg(feature = "ed25519")]
   pub(crate) fn is_zero(&self) -> bool {
     // SECURITY: Inspect all limbs; `Iterator::all` can return after the first
     // nonzero secret limb even when the complete field element is nonzero.

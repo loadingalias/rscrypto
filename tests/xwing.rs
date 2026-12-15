@@ -133,16 +133,15 @@ fn vectors_match_on_every_path() {
     }
 
     let ciphertext = XWingCiphertext::try_from_slice(&vector.ciphertext).expect("vector ciphertext");
-    let mut decapsulated = vec![
+    for (path, shared_secret) in [
       ("Kem", XWing::decapsulate(&decapsulation_key, &ciphertext)),
       ("prepared", prepared.decapsulate(&ciphertext)),
-    ];
-    #[cfg(feature = "alloc")]
-    decapsulated.push((
-      "allocated",
-      decapsulation_key.prepare_in(Global).decapsulate(&ciphertext),
-    ));
-    for (path, shared_secret) in decapsulated {
+      #[cfg(feature = "alloc")]
+      (
+        "allocated",
+        decapsulation_key.prepare_in(Global).decapsulate(&ciphertext),
+      ),
+    ] {
       assert_eq!(
         shared_secret.expect("decapsulation").as_bytes().as_slice(),
         vector.shared_secret,

@@ -1912,6 +1912,58 @@ def aarch64_access_width(row: DecodedLine) -> int:
   return width * (2 if row.mnemonic.startswith(("ldp", "stp", "ldnp", "stnp")) and len(data) >= 2 else 1)
 
 
+def aarch64_repeated_loads(
+  target: str, rows: list[DecodedLine], body: FunctionBody, image: LinkedImage, identities: dict[int, str],
+) -> None:
+  """Reuse a resolved writable load only if every path preserves its page register."""
+  from condition_slice import aarch64_effects
+
+  resolved = {}
+  predecessors = None
+  for index, row in enumerate(rows):
+    if not row.mnemonic.startswith("ldr") or not (memory := AARCH64_MEMORY.search(row.operands)):
+      continue
+    if row.number in identities:
+      if "<data:" in identities[row.number]:
+        resolved[row.encoded] = index
+      continue
+    if row.encoded not in resolved:
+      continue
+    if predecessors is None:
+      predecessors = [[] for _ in rows]
+      for source, edges in enumerate(row_successors(target, body, rows)):
+        if edges is None:
+          return
+        # LLVM can place a branch target immediately after a call that never returns.
+        call = rows[source]
+        if call.mnemonic == "bl" and (dest := re.fullmatch(r"(0x[0-9a-f]+) <(.+)>", call.operands)):
+          address = int(dest[1], 16)
+          function = image.function_at(address)
+          if function and function[0] == address and function[2] == dest[2] and dest[2] in image.noreturn:
+            continue
+        for dest in edges:
+          if dest < len(rows):
+            predecessors[dest].append(source)
+    prior = resolved[row.encoded]
+    register = memory.group("base")
+    pending, seen = list(predecessors[index]), set()
+    while pending:
+      pos = pending.pop()
+      if pos in seen:
+        continue
+      seen.add(pos)
+      effect = aarch64_effects(rows[pos], "")
+      if effect.unknown or register in effect.defs:
+        break
+      if pos != prior:
+        if not pos or not predecessors[pos]:
+          break
+        pending.extend(predecessors[pos])
+    else:
+      if prior in seen and index:
+        identities[row.number] = f"{row.offset:x}:" + identities[rows[prior].number].split(":", 1)[1]
+
+
 def aarch64_reference_identities(
   target: str, rows: list[DecodedLine], body: FunctionBody, image: LinkedImage, extents: dict[int, int],
 ) -> dict[int, str]:
@@ -1978,6 +2030,7 @@ def aarch64_reference_identities(
 
   identities.update(page_pair_identities(target, rows, body, image, base=base,
                                          consumer=consumer, classify=classify, page_name="page", extents=extents))
+  aarch64_repeated_loads(target, rows, body, image, identities)
   return identities
 
 

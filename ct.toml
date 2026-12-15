@@ -9552,7 +9552,7 @@ target = "aarch64-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::pss::encode_pss_with_mask::<rscrypto::hashes::crypto::sha256::Sha256>"
 kind = "select_branch"
-slice_sha256 = "8140e874d5678bc9668c14d8dcc581aab8d91288da7be4031c598589c2983642"
+slice_sha256 = "36c2655656e8f6e464e53d1cb41e7781010a8b09e17fafb7795beaf47e205835"
 source = "src/auth/rsa/pss.rs encode_pss_with_mask"
 classification = "public"
 rationale = "At +0x2c, x26 takes the public output length x6 times eight. The store at +0x7c saves the public em_bits argument x4 at sp. At +0x260 or +0x26c, x8 reloads it. The comparison at +0x328 skips the mask when no bits are unused."
@@ -9636,7 +9636,7 @@ target = "aarch64-unknown-linux-musl"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::pss::encode_pss_with_mask::<rscrypto::hashes::crypto::sha256::Sha256>"
 kind = "select_branch"
-slice_sha256 = "d338286457f16d8d3fb657560edd553c11342ee08d0733c313f68c61a5bcf449"
+slice_sha256 = "cf356dad79b1c2c76b67c502c02a955195d821474fc889368090710ad51e666c"
 source = "src/auth/rsa/pss.rs encode_pss_with_mask"
 classification = "public"
 rationale = "At +0x2c, x26 takes the public output length x6 times eight. The store at +0x7c saves the public em_bits argument x4 at sp. At +0x260 or +0x26c, x8 reloads it. The comparison at +0x328 skips the mask when no bits are unused."
@@ -9708,12 +9708,12 @@ target = "riscv64gc-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "<rscrypto::auth::rsa::RsaPublicKey>::prepared_public_operation_with_scratch"
 kind = "select_branch"
-slice_sha256 = "09eb8867ea04a840b2c48e8af511b025e77baaa4803910529924b226854c47ae"
+slice_sha256 = "698ae09b88b295131ac8bf984714b40ffb8a2f0567abe7452865fc649737d856"
 source = "src/auth/rsa_public_division.rs prepared_public_operation_with_scratch"
 classification = "public"
-rationale = "At +0x24, s0 loads the public exponent at a0+0x40. The store at +0x56 saves it at sp+0x10. No call receives that slot. Loads at +0x1ce and +0x2fe supply s11 to the zero tests at +0x52e and +0x5b6."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 9a4900065074f378"
-reviewed_at = "2026-12-14"
+rationale = "At +0x24, s0 loads the public exponent from a0+0x40. The sole store at +0x56 saves it at sp+0x10. Loads at +0x1d8 and +0x308 feed the zero tests of s11 at +0x538 and +0x5c0. No call receives that slot."
+reviewer = "rscrypto linked assembly review, CT 49460165448, disassembly 3647bf9d18c000f0"
+reviewed_at = "2026-12-15"
 
 [[asm_waiver]]
 target = "riscv64gc-unknown-linux-gnu"
@@ -9780,12 +9780,12 @@ target = "s390x-unknown-linux-gnu"
 primitive = "kx.p256_ecdh"
 symbol = "ct_entry_p256_ecdh_public_key"
 kind = "select_branch"
-slice_sha256 = "55e4fa81823188c490cce59afbc8dc5ca61a8bf6e2d07f2f2ae122530ddee1f6"
+slice_sha256 = "ecf9fee02864ea25bcad17c52f3c5800befc7b5a3ac5b59091e9c9563d9b84cc"
 source = "src/ct_tests/operations.rs ct_entry_p256_ecdh_public_key"
 classification = "public"
-rationale = "Stores at +0xfe and +0x41a save the public output pointer from r2 at frame offset 4568. The PCC area starts at 280 and ends before that slot. LTG at +0x274 reloads the pointer. JE at +0x27a guards the SEC1 output."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 1b687b145b597a8d"
-reviewed_at = "2026-12-14"
+rationale = "Stores at +0x190 and +0x482 save the public output pointer from r2 at frame offset 4568. The detection call preserves it in r12. The PCC query uses 16 bytes at 280. The last 32-byte field ends at 4568, exclusive. LTG at +0x306 tests the pointer. JE at +0x30c skips the SEC1 stores for null."
+reviewer = "rscrypto linked assembly review, CT 49460165448, disassembly a726150850997da2"
+reviewed_at = "2026-12-15"
 
 [[asm_waiver]]
 target = "s390x-unknown-linux-gnu"
@@ -10047,24 +10047,24 @@ target = "x86_64-pc-windows-msvc"
 primitive = "kx.p256_ecdh"
 symbol = "ct_entry_p256_ecdh_agree"
 kind = "select_branch"
-slice_sha256 = "59e85d358db638d1c338a1f424141345d0765fd4af301829c8c1bc6a83d33660"
+slice_sha256 = "d4a706a2bb88c772e07dde17a2a5cb295ea42ba9e50d661456b234c86f25dfca"
 source = "src/ct_tests/operations.rs ct_entry_p256_ecdh_agree, write_array"
 classification = "public"
-rationale = "At +0x39, rsi takes the incoming output pointer in rcx. Calls preserve rsi. The test at +0x229 checks for a null output pointer before the stores at +0x238 and +0x23c."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 3d1b08b97eb5ecdf"
-reviewed_at = "2026-12-14"
+rationale = "At +0x39, rcx saves the public output pointer at rsp+0x68. The point and agreement results at rsp+0x20 end before that slot. At +0x245, rsi reloads it. The test at +0x24a guards the 32-byte output stores at +0x259 and +0x25d."
+reviewer = "rscrypto linked assembly review, CT 49460165448, disassembly bcfb7b9c09db7b41"
+reviewed_at = "2026-12-15"
 
 [[asm_waiver]]
 target = "x86_64-pc-windows-msvc"
 primitive = "kx.p256_ecdh"
 symbol = "ct_entry_p256_ecdh_public_key"
 kind = "select_branch"
-slice_sha256 = "b2d4ef37ef88899cd93a6d730a6475d60813c77e60c0b2bb2414b1653b77bbe4"
+slice_sha256 = "e157135e0a80561396a4ce4febeaea445c0cc8fc786a0fb392e51430077bcc6b"
 source = "src/ct_tests/operations.rs ct_entry_p256_ecdh_public_key, write_array"
 classification = "public"
-rationale = "At +0x109, rdi takes the incoming output pointer in rcx. The public-key call preserves rdi. The test at +0x114 checks for a null output pointer before the stores."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 3d1b08b97eb5ecdf"
-reviewed_at = "2026-12-14"
+rationale = "At +0x1c, rcx saves the public output pointer at rsp+0x48. The public key call uses rsp+0x50 and rsp+0x70. At +0x12b, rax reloads the pointer. The test at +0x130 guards the 65-byte SEC1 output."
+reviewer = "rscrypto linked assembly review, CT 49460165448, disassembly bcfb7b9c09db7b41"
+reviewed_at = "2026-12-15"
 
 [[asm_waiver]]
 target = "x86_64-pc-windows-msvc"
@@ -10095,24 +10095,24 @@ target = "x86_64-unknown-linux-gnu"
 primitive = "kx.p256_ecdh"
 symbol = "ct_entry_p256_ecdh_agree"
 kind = "select_branch"
-slice_sha256 = "f454161ca037ceefc5a0b0924d348c7a8830fc5e7b95e8b38f6e0725c63ce4ad"
+slice_sha256 = "73c8fa4d85980f0d383b444bf4a486f57600c19fab9ef5cf8c4a7ccab86a862b"
 source = "src/ct_tests/operations.rs ct_entry_p256_ecdh_agree, write_array"
 classification = "public"
-rationale = "At +0x34, rbx takes the incoming output pointer in rdi. Calls preserve rbx. The test at +0x1ff checks for a null output pointer before the stores at +0x20d and +0x211."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 276eb8133a01e4aa"
-reviewed_at = "2026-12-14"
+rationale = "At +0x34, rdi saves the public output pointer at rsp+0x48. Neither the point nor the agreement result at rsp reaches this slot. At +0x21c, rbx reloads the pointer. The test at +0x221 guards the output stores at +0x22f and +0x233."
+reviewer = "rscrypto linked assembly review, CT 49460165448, disassembly d40c71f0e82c3335"
+reviewed_at = "2026-12-15"
 
 [[asm_waiver]]
 target = "x86_64-unknown-linux-gnu"
 primitive = "kx.p256_ecdh"
 symbol = "ct_entry_p256_ecdh_public_key"
 kind = "select_branch"
-slice_sha256 = "f92fe9e6a4824bd6f9acc6ccdc4c375339c23c66bef6f1cb85a88435b796c674"
+slice_sha256 = "e139cbb5532f4e418b63a1eb59a6daece980ccc1d51b9c25abad50baba571554"
 source = "src/ct_tests/operations.rs ct_entry_p256_ecdh_public_key, write_array"
 classification = "public"
-rationale = "At +0xf5, r14 takes the incoming output pointer in rdi. The call at +0xfb preserves r14. The test at +0x100 checks for a null output pointer before the stores."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 276eb8133a01e4aa"
-reviewed_at = "2026-12-14"
+rationale = "At +0x1a, rdi saves the public output pointer at rsp+0x28. The public key call uses rsp+0x30 and rsp+0x50. At +0x127, rax reloads the pointer. The test at +0x12c guards the 65-byte SEC1 output."
+reviewer = "rscrypto linked assembly review, CT 49460165448, disassembly d40c71f0e82c3335"
+reviewed_at = "2026-12-15"
 
 [[asm_waiver]]
 target = "x86_64-unknown-linux-gnu"
@@ -10187,6 +10187,14 @@ sites = [
   { symbol = "<rscrypto::aead::xchacha20poly1305::XChaCha20Poly1305 as rscrypto::traits::aead::Aead>::decrypt_in_place", kind = "UninitCondition", origin = "uninitialized", max_count = 1 },
   { symbol = "<rscrypto::aead::xchacha20poly1305::XChaCha20Poly1305>::decrypt_in_place", kind = "UninitCondition", max_count = 1 },
   { symbol = "ct_entry_aegis256_open", kind = "UninitCondition", max_count = 1 },
+  # CT 49460165448. Inlining moves the final 16-byte tag decision into these callers.
+  { symbol = "ct_entry_aes128gcm_open", kind = "UninitCondition", max_count = 1 },
+  { symbol = "ct_entry_aes256gcm_open", kind = "UninitCondition", max_count = 1 },
+  { symbol = "ct_entry_aes_siv_cmac256_open", kind = "UninitCondition", max_count = 1 },
+  { symbol = "rscrypto::aead::aes_siv_cmac256::ct_tests::diag_aes_siv_cmac256_open_portable", kind = "UninitCondition", max_count = 1 },
+  { symbol = "ct_entry_chacha20poly1305_open", kind = "UninitCondition", max_count = 1 },
+  { symbol = "ct_entry_xchacha20poly1305_open", kind = "UninitCondition", max_count = 1 },
+  { symbol = "ct_entry_hpke_xwing_open", kind = "UninitCondition", max_count = 1 },
 ]
 
 [memcheck.declassified.pbkdf2_verify]
@@ -10201,6 +10209,8 @@ reason = "X25519 rejects an all-zero shared secret (RFC 7748, section 6.1). With
 sites = [
   { symbol = "<rscrypto::auth::hpke::HpkeReceiver<rscrypto::auth::hpke::x25519_aes128gcm::HpkeX25519HkdfSha256Aes128Gcm>>::set_up", kind = "UninitCondition", max_count = 1 },
   { symbol = "<rscrypto::auth::xwing::XWingPreparedDecapsulationKey>::decapsulate_into", kind = "UninitCondition", max_count = 1 },
+  # CT 49460165448. The receiver tests the result of X25519SharedSecret::diffie_hellman_into.
+  { symbol = "ct_entry_hpke_x25519_open", kind = "UninitCondition", max_count = 1 },
   { symbol = "ct_entry_hpke_x25519_seal", kind = "UninitCondition", max_count = 1 },
   { symbol = "ct_entry_hpke_xwing_seal", kind = "UninitCondition", max_count = 1 },
   { symbol = "ct_entry_x25519", kind = "UninitCondition", max_count = 1 },
@@ -10291,6 +10301,8 @@ sites = [
   { symbol = "rscrypto::auth::slhdsa::scheme::sign::<rscrypto::auth::slhdsa::hash::Sha2Category1<16>, 16>", kind = "UninitCondition", max_count = 3 },
   { symbol = "rscrypto::auth::slhdsa::scheme::tree_hash::<rscrypto::auth::slhdsa::hash::Sha2Category1<16>, 16, rscrypto::auth::slhdsa::scheme::xmss_tree<rscrypto::auth::slhdsa::hash::Sha2Category1<16>, 16>::{closure#0}>", kind = "UninitCondition", max_count = 1 },
   { symbol = "rscrypto::auth::slhdsa::scheme::wots_digits::<16>", kind = "UninitCondition", max_count = 2 },
+  # CT 49460165448. The inlined WOTS chain skips a zero digit and stops at its digit count.
+  { symbol = "rscrypto::auth::slhdsa::scheme::xmss_sign::<rscrypto::auth::slhdsa::hash::Sha2Category1<16>, 16>", kind = "UninitCondition", max_count = 2 },
 ]
 
 [memcheck.declassified.slhdsa_tree_index]
@@ -10322,8 +10334,10 @@ sites = [
   { symbol = "is_overlap", kind = "UninitCondition", max_count = 3 },
   { symbol = "memcpy", kind = "UninitCondition", max_count = 8 },
   { symbol = "memcpy", kind = "UninitValue", max_count = 3 },
-  { symbol = "memmove", kind = "UninitCondition", max_count = 7 },
-  { symbol = "memmove", kind = "UninitValue", max_count = 1 },
+  # CT 49460165448. Only the final copy at decode_oaep_with_masks+0x231 uses the returned length.
+  # The amd64 Memcheck replacement executes eight distinct conditions for that copy.
+  { symbol = "memmove", kind = "UninitCondition", caller = "rscrypto::auth::rsa::oaep::decode_oaep_with_masks::<rscrypto::hashes::crypto::sha256::Sha256>", max_count = 7, max_count_by_object = { "vgpreload_memcheck-amd64-linux.so" = 8 } },
+  { symbol = "memmove", kind = "UninitValue", caller = "rscrypto::auth::rsa::oaep::decode_oaep_with_masks::<rscrypto::hashes::crypto::sha256::Sha256>", max_count = 1 },
   { symbol = "rscrypto::auth::rsa::oaep::decode_oaep_with_masks::<rscrypto::hashes::crypto::sha256::Sha256>", kind = "UninitCondition", max_count = 7 },
   { symbol = "rscrypto::auth::rsa::oaep::decode_oaep_with_masks::<rscrypto::hashes::crypto::sha256::Sha256>", kind = "UninitValue", max_count = 1 },
 ]
@@ -10338,12 +10352,17 @@ sites = [
   { symbol = "<rscrypto::aead::aes_gcm::Gcm<11>>::init", kind = "SyscallParam", max_count = 1 },
   { symbol = "<rscrypto::aead::aes_gcm::Gcm<15>>::init", kind = "SyscallParam", max_count = 1 },
   { symbol = "<rscrypto::aead::aes_gcm_siv::Aes128GcmSiv as rscrypto::traits::aead::Aead>::decrypt_in_place", kind = "SyscallParam", max_count = 1 },
-  { symbol = "<rscrypto::aead::aes_siv_cmac256::AesSivCmac256>::cmac", kind = "SyscallParam", max_count = 1 },
-  { symbol = "<rscrypto::aead::aes_siv_cmac256::AesSivCmac256>::s2v", kind = "SyscallParam", max_count = 1 },
+  { symbol = "<rscrypto::aead::aes_gcm_siv::Aes256GcmSiv as rscrypto::traits::aead::Aead>::decrypt_in_place", kind = "SyscallParam", operand = "KM(parms)", max_count = 1 },
+  # CT 49460165448. KM encrypts a 16-byte block at cmac+0x192/+0x296 and s2v+0x436/+0xba4.
+  { symbol = "<rscrypto::aead::aes_siv_cmac256::AesSivCmac256>::cmac", kind = "SyscallParam", operand = "KM(parms)", max_count = 2 },
+  { symbol = "<rscrypto::aead::aes_siv_cmac256::AesSivCmac256>::s2v", kind = "SyscallParam", operand = "KM(parms)", max_count = 2 },
   { symbol = "<rscrypto::auth::p256_ecdh::P256EphemeralSecret>::diffie_hellman", kind = "SyscallParam", max_count = 1 },
   { symbol = "<rscrypto::auth::p384_ecdh::P384EphemeralSecret>::diffie_hellman", kind = "SyscallParam", max_count = 1 },
   { symbol = "<rscrypto::auth::p384_ecdh::P384EphemeralSecret>::public_key", kind = "SyscallParam", max_count = 1 },
+  { symbol = "ct_entry_aes128gcm_open", kind = "SyscallParam", operand = "KM(parms)", max_count = 1 },
+  { symbol = "ct_entry_aes256gcm_open", kind = "SyscallParam", operand = "KM(parms)", max_count = 1 },
   { symbol = "ct_entry_aes_siv_cmac256_open", kind = "SyscallParam", max_count = 1 },
+  { symbol = "ct_entry_p256_ecdh_agree", kind = "SyscallParam", operand = "PCC(parms)", max_count = 1 },
   { symbol = "ct_entry_p256_ecdh_public_key", kind = "SyscallParam", max_count = 1 },
   { symbol = "rscrypto::aead::aes::aes128_serial_worker::<rscrypto::aead::quic_lb::Feistel>", kind = "SyscallParam", max_count = 2 },
   { symbol = "rscrypto::aead::aes::aes128_xor_encrypt_blocks", kind = "SyscallParam", max_count = 1 },
@@ -10355,6 +10374,12 @@ sites = [
   { symbol = "rscrypto::hashes::crypto::keccak::s390x::absorb_blocks_kimd", kind = "SyscallParam", max_count = 1 },
   { symbol = "rscrypto::hashes::crypto::sha256::kernels::compress_blocks_s390x_kimd", kind = "SyscallParam", max_count = 1 },
   { symbol = "rscrypto::hashes::crypto::sha512::kernels::compress_blocks_s390x_kimd", kind = "SyscallParam", max_count = 1 },
+]
+
+[memcheck.declassified.s390x_xwing_hmac]
+reason = "The X-Wing shared secret enters both initialized HMAC pads. Memcheck traces the KIMD message operand to the ML-KEM comparison frame. The instruction hashes each full pad as data."
+sites = [
+  { symbol = "rscrypto::hashes::crypto::sha256::kernels::compress_blocks_s390x_kimd", kind = "SyscallParam", origin = "uninitialized", operand = "KIMD(op2)", caller = "<rscrypto::hashes::crypto::sha256::Sha256>::update_with_fn::<<rscrypto::hashes::crypto::sha256::Sha256>::update_with::{closure#0}>", max_count = 1 },
 ]
 
 [memcheck.declassified.s390x_vperm]
@@ -10765,7 +10790,7 @@ declassified = ["s390x_cpacf", "x25519_all_zero"]
 root = "ct_entry_hpke_xwing_open"
 secret = ["private_key"]
 public = ["status"]
-declassified = ["aead_open", "mlkem_sample_ntt", "s390x_cpacf", "x25519_all_zero"]
+declassified = ["aead_open", "mlkem_sample_ntt", "s390x_cpacf", "s390x_xwing_hmac", "x25519_all_zero"]
 
 [[memcheck_root]]
 root = "ct_entry_ed25519_sign"

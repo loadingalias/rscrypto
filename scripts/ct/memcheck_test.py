@@ -37,6 +37,30 @@ class Accepted(unittest.TestCase):
     secret = report("UninitCondition", "decrypt_in_place", "0x10")
     self.assertEqual(memcheck.accepted([plain, secret], [uninitialized]), ([plain], [secret]))
 
+  def test_s390x_message_does_not_cover_a_parameter_block(self):
+    site = {"kind": "SyscallParam", "symbol": "compress", "operand": "KIMD(op2)", "max_count": 1}
+    message = report("SyscallParam", "compress", "0x20")
+    message["what"] = "Syscall param KIMD(op2) points to uninitialised byte(s)"
+    state = {**message, "what": "Syscall param KIMD(parms) points to uninitialised byte(s)"}
+    self.assertEqual(memcheck.accepted([message, state], [site]), ([message], [state]))
+
+  def test_a_copy_count_belongs_to_one_caller_and_object(self):
+    site = {"kind": "UninitCondition", "symbol": "memmove", "caller": "decode", "max_count": 1,
+            "max_count_by_object": {"copy.so": 2}}
+    first, second, third = [report("UninitCondition", "memmove", ip) for ip in ("0x10", "0x20", "0x30")]
+    self.assertEqual(memcheck.accepted([first], [site]), ([], [first]))
+    for row in (first, second, third):
+      row["frames"].append({"fn": "decode", "ip": "0x40"})
+    self.assertEqual(memcheck.accepted([first, second], [site]), ([], [first, second]))
+    for row in (first, second, third):
+      row["frames"][0]["obj"] = "/lib/copy.so"
+    self.assertEqual(memcheck.accepted([first, second], [site]), ([first, second], []))
+    self.assertEqual(memcheck.accepted([first, second, third], [site]), ([], [first, second, third]))
+    second["frames"][1]["ip"] = "0x50"
+    self.assertEqual(memcheck.accepted([first, second], [site]), ([], [first, second]))
+    first["frames"][1]["fn"] = "elsewhere"
+    self.assertEqual(memcheck.accepted([first], [site]), ([], [first]))
+
 
 class Errors(unittest.TestCase):
   def test_leaks_are_not_reports_and_frames_keep_their_order(self):

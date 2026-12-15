@@ -50,7 +50,8 @@ fn residue_poly(attempt: usize, stage: u32, index: usize, value: &Poly) {
 def instrument(text: str) -> str:
   replacements = [
     ("fn index_byte(index: usize)", CAPTURE_HELPERS + "\nfn index_byte(index: usize)"),
-    ("    for (z, y) in z.iter_mut().zip(&y) {\n      z.copy_from(y);\n      z.ntt();\n    }\n    let mut hash", "    for (i, (z, y)) in z.iter_mut().zip(&y).enumerate() {\n      z.copy_from(y);\n      z.ntt();\n      residue_poly(attempt, 1, i, y);\n      residue_poly(attempt, 2, i, z);\n    }\n    let mut hash"),
+    ("for (z, y) in z.iter_mut().zip(&y) {", "for (i, (z, y)) in z.iter_mut().zip(&y).enumerate() {"),
+    ("z.copy_from(y);\n        z.ntt();", "z.copy_from(y);\n        z.ntt();\n        residue_poly(attempt, 1, i, y);\n        residue_poly(attempt, 2, i, z);"),
     ("    sampling::challenge(&commitment.as_array()[..p.challenge_bytes], p.tau, &mut challenge)?;", "    residue_observe(attempt, 3, 0, &commitment.as_array()[..p.challenge_bytes]);\n    sampling::challenge(&commitment.as_array()[..p.challenge_bytes], p.tau, &mut challenge)?;"),
     ("    // This is the scheme's aggregate rejection decision, never an error oracle.", "    for (i, response) in z.iter().enumerate() { residue_poly(attempt, 4, i, response); }\n    residue_observe(attempt, 5, 0, &[u8::from(invalid != 0)]);\n    // This is the scheme's aggregate rejection decision, never an error oracle."),
     ("    if invalid != 0 || count > p.omega {", "    for (i, hints) in w.iter().enumerate() { residue_poly(attempt, 6, i, hints); }\n    residue_observe(attempt, 7, 0, &[u8::from(invalid != 0 || count > p.omega)]);\n    if invalid != 0 || count > p.omega {"),
@@ -277,7 +278,8 @@ def main(argv: list[str] | None = None) -> int:
     capture_root = Path(temporary)
     for name in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"]:
       shutil.copy2(ROOT / name, capture_root / name)
-    for name in ["src", "examples", "benches", ".cargo", ".config", "rscrypto-rustls", str(CRATE)]:
+    # The harness uses the tools workspace's lockfile and release-symbols profile.
+    for name in ["src", "examples", "benches", ".cargo", ".config", "rscrypto-rustls", "tools"]:
       shutil.copytree(ROOT / name, capture_root / name, ignore=shutil.ignore_patterns("target", ".DS_Store"))
     (capture_root / SOURCE).write_text(patched)
     for backend in args.backend or ["native", "portable"]:

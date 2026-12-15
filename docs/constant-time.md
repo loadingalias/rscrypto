@@ -199,6 +199,9 @@ such as the `len << 1 | 1` that a `fmt::Arguments` literal passes, so the refere
 Each reference uses only its own extent, so other functions cannot change its identity.
 A reference without a known extent, such as an address passed with a length in a register, binds the whole unit.
 The bound never cuts a pointer slot or a location.
+For writable LLVM global-merge units, the ELF symbol and its size identify each named object.
+On AArch64, an identical load after a branch retains this identity only if every path preserves the page register.
+
 A read-only LLVM global-merge unit (`_MergedGlobals`, on POWER) holds many objects.
 The assembly that the same compilation emits gives each object as an alias with a size:
 `.Lanon.1 = .L_MergedGlobals.2+411` and `.size .Lanon.1, 7`.
@@ -318,6 +321,9 @@ its pinned source. The `[[memcheck_root]]` rows of `ct.toml` cover each root of 
   reaches. A report fails the lane, unless the root declares its site: the linked function, the report
   kind, the origin, and the largest count of distinct instructions. A new secret branch in that function
   exceeds the count.
+  A site with `caller` requires one call instruction in that function and one binary object.
+  A site with `operand` accepts only the specified IBM Z instruction and operand.
+  The `max_count_by_object` table gives the limit for a named library. Other libraries use `max_count`.
 - A root names its sites through groups in `[memcheck.declassified]`. Each group gives one reason for
   its sites, for example the accept or reject decision of an AEAD open, or SampleNTT on the public `rho`.
 - On IBM Z, Valgrind checks the memory operands of KM, KMA, KIMD, and PCC as it checks system-call

@@ -548,8 +548,6 @@ pub(super) fn sign_with_state<const K: usize, const L: usize>(
     let mut z = vector::<L>();
     let mut w = vector::<K>();
     let mut challenge = Poly::zero();
-    let mut work = Poly::zero();
-    let mut high = Poly::zero();
     let mut packed_high = ZeroizingBytes::<192>::zeroed();
     let w1_len = p.w1_bits.strict_mul(32);
     let z_len = p.z_bits.strict_mul(32);
@@ -587,7 +585,7 @@ pub(super) fn sign_with_state<const K: usize, const L: usize>(
       let mut hash = crate::hashes::crypto::keccak::KeccakCore::<136>::default();
       hash.update(mu);
       // An encoded key expands rows in pairs, as verification does; K is even for every parameter set.
-      const { assert!(K.is_multiple_of(2)) };
+      const { assert!(K.is_multiple_of(2) && L > 0) };
       for (first, [row_a, row_b]) in (0usize..).step_by(2).zip(w.as_chunks_mut::<2>().0) {
         if let Some(matrix) = matrix {
           matrix.row_ntt(first, &z, row_a);
@@ -596,10 +594,12 @@ pub(super) fn sign_with_state<const K: usize, const L: usize>(
           matrix_rows_ntt(&secret[..32], first, &z, [row_a, row_b])?;
         }
       }
+      // The matrix product consumed NTT(y). The response overwrites all of z below.
+      let high = &mut z[0];
       for row in &mut w {
         row.inverse_ntt();
-        row.high_bits_into(p.gamma2, &mut high);
-        encoding::pack(&high, p.w1_bits, None, &mut packed_high.as_mut_array()[..w1_len]);
+        row.high_bits_into(p.gamma2, high);
+        encoding::pack(high, p.w1_bits, None, &mut packed_high.as_mut_array()[..w1_len]);
         hash.update(&packed_high.as_array()[..w1_len]);
       }
       hash
@@ -614,12 +614,14 @@ pub(super) fn sign_with_state<const K: usize, const L: usize>(
         z.add_assign(y);
         invalid |= z.exceeds_bound(p.gamma1.strict_sub(p.beta));
       }
+      // The response consumed y. Each product is dead after subtraction.
+      let work = &mut y[0];
       for (row, s2) in w.iter_mut().zip(&state.s2) {
         work.product(&challenge, &s2.0);
         work.inverse_ntt();
-        row.sub_assign(&work);
-        row.low_bits_into(p.gamma2, &mut high);
-        invalid |= high.exceeds_bound(p.gamma2.strict_sub(p.beta));
+        row.sub_assign(work);
+        row.low_bits_into(p.gamma2, work);
+        invalid |= work.exceeds_bound(p.gamma2.strict_sub(p.beta));
       }
       // This is the scheme's aggregate rejection decision, never an error oracle.
       if invalid != 0 {
@@ -632,7 +634,7 @@ pub(super) fn sign_with_state<const K: usize, const L: usize>(
         invalid |= work.exceeds_bound(p.gamma2);
         // Candidate hints remain in the zeroizing polynomial owner until every
         // rejection check passes. The candidate controls no output addresses.
-        count = count.strict_add(row.make_hints(&work, p.gamma2));
+        count = count.strict_add(row.make_hints(work, p.gamma2));
       }
       if invalid != 0 || count > p.omega {
         continue;

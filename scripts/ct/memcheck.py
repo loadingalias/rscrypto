@@ -70,8 +70,24 @@ def accepted(errors: list[dict], sites: list[dict]) -> tuple[list[dict], list[di
   passed, failed = [], []
   for site in sites:
     rows = [error for error in errors if error["kind"] == site["kind"] and error["frames"][0]["fn"] == site["symbol"]
-            and error["origin"] == site.get("origin", "secret")]
-    (passed if len({row["frames"][0]["ip"] for row in rows}) <= site["max_count"] else failed).extend(rows)
+            and error["origin"] == site.get("origin", "secret")
+            and ("operand" not in site or error["what"] == f"Syscall param {site['operand']} points to uninitialised byte(s)")]
+    if not rows:
+      continue
+    limit = site["max_count"]
+    if "caller" in site:
+      # Bind a shared operation to one reviewed call.
+      stacks = [row["frames"] for row in rows]
+      if any(len(s) < 2 or s[1]["fn"] != site["caller"] or not s[1]["ip"] or not s[0]["obj"] for s in stacks):
+        failed.extend(rows)
+        continue
+      calls = {(s[1]["ip"], s[0]["obj"]) for s in stacks}
+      if len(calls) != 1:
+        failed.extend(rows)
+        continue
+      (_, obj), = calls
+      limit = site.get("max_count_by_object", {}).get(Path(obj).name, limit)
+    (passed if len({row["frames"][0]["ip"] for row in rows}) <= limit else failed).extend(rows)
   failed += [error for error in errors if error not in passed and error not in failed]
   return passed, failed
 

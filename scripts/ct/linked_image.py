@@ -120,8 +120,9 @@ class LinkedImage:
   # The argument registers that each function can read before it writes them (`condition_slice.argument_reads`),
   # which `asm_heuristics.prepare_linked_image` sets.
   argument_reads: dict[str, frozenset[str]] = field(default_factory=dict)
-  # The LLVM IR parameter lists of each function, by demangled name (`ir_parameters`).
+  # LLVM IR parameter lists and functions whose definitions never return, by demangled name.
   parameters: dict[str, frozenset[tuple[str, ...]]] = field(default_factory=dict)
+  noreturn: set[str] = field(default_factory=set)
 
   def __post_init__(self) -> None:
     self.sections.sort(key=lambda section: section.address)
@@ -299,7 +300,7 @@ class LinkedImage:
     start, end, name = region
     offset = address - start
     if section.writable:
-      return f"data:{name}+0x{offset:x}" if name else None
+      return f"data:{name}+0x{offset:x}" if name and minimum_end <= end else None
     digest = self.digest(start, end, depth)
     return f"const:{name or '-'}+0x{offset:x}/{end - start}:{digest}"
 
@@ -645,6 +646,7 @@ def load_elf(data: bytes, artifact_dir: Path, binary: Path) -> LinkedImage:
   demangled = nm_names(artifact_dir / f"{binary.name}.binary.nm-symbols.txt")
   starts: dict[int, str | None] = {}
   extents: list[tuple[int, int, int | None]] = []
+  writable_objects: set[tuple[int, int]] = set()
   toc_base = None
   for index, header in enumerate(headers):
     if header[1] != 2:
@@ -658,6 +660,8 @@ def load_elf(data: bytes, artifact_dir: Path, binary: Path) -> LinkedImage:
         continue
       name = stable_name(demangled.get(value, [])) if not is_anonymous(raw) else None
       starts[value] = starts.get(value) or name
+      if kind == 1 and size and name and by_index[shndx].writable:  # STT_OBJECT
+        writable_objects.add((value, value + size))
   assembly = evidence_assembly(artifact_dir, binary)
   evidence_object = f".{codegen_unit(assembly)}.rcgu.o"
   for start, size, input_section, input_file in link_map_extents(artifact_dir / f"{binary.name}.link-map.txt"):
@@ -670,11 +674,14 @@ def load_elf(data: bytes, artifact_dir: Path, binary: Path) -> LinkedImage:
       continue
     starts.setdefault(start, None)
     element = merged_element(input_section)
-    # Writable data binds its symbol, not its contents, so only read-only merge units split into members. Only the
-    # object of the evidence assembly's codegen unit has member tables: a unit of another object, such as the
-    # libunwind that zig links for POWER, is one allocation.
+    # Each named writable member has an ELF symbol and size. The first member's name
+    # cannot identify later members or the padding between them.
+    if element == MERGED and section.writable:
+      extents.extend((lo, hi, None) for lo, hi in writable_objects if start <= lo and hi <= start + size)
+      continue
+    # Only the evidence assembly has tables for its read-only members.
     owned = Path(input_file).name.endswith(evidence_object)
-    extents.append((start, start + size, None if element == MERGED and (section.writable or not owned) else element))
+    extents.append((start, start + size, None if element == MERGED and not owned else element))
 
   slots: dict[int, Slot] = {}
   for header in headers:
@@ -946,7 +953,7 @@ def load_linked_image(artifact_dir: Path) -> LinkedImage | None:
     image = load_macho(data, artifact_dir, binary)
   else:
     return None
-  image.parameters = ir_parameters(artifact_dir)
+  image.parameters, image.noreturn = ir_functions(artifact_dir)
   return image
 
 
@@ -954,8 +961,8 @@ def load_linked_image(artifact_dir: Path) -> LinkedImage | None:
 IR_FUNCTION = re.compile(r'(?:define|declare)\b[^@]*@("[^"]*"|[-\w.$]+)\(')
 
 
-def ir_parameters(artifact_dir: Path) -> dict[str, frozenset[tuple[str, ...]]]:
-  """The LLVM IR parameter lists, with their attributes, of each function in the compilation's `.ll` files.
+def ir_functions(artifact_dir: Path) -> tuple[dict[str, frozenset[tuple[str, ...]]], set[str]]:
+  """Read parameter lists and the noreturn attribute from the compilation's `.ll` files.
 
   The key is the demangled name that the linked disassembly prints. Mach-O symbols add a leading underscore.
   A function that one module defines and another declares has one list for each form.
@@ -964,14 +971,20 @@ def ir_parameters(artifact_dir: Path) -> dict[str, frozenset[tuple[str, ...]]]:
 
   names = demangle_table(artifact_dir)
   found: dict[str, set[tuple[str, ...]]] = {}
+  definitions: dict[str, bool] = {}
   for path in sorted(artifact_dir.glob("*.ll")):
-    for line in path.read_text(errors="replace").splitlines():
+    lines = path.read_text(errors="replace").splitlines()
+    noreturn = {line.split()[1] for line in lines if line.startswith("attributes #") and " noreturn " in line}
+    for line in lines:
       if not line.startswith(("define", "declare")) or (match := IR_FUNCTION.match(line)) is None:
         continue
       name = match.group(1).strip('"')
       demangled = names.get(name) or names.get(f"_{name}") or name
       found.setdefault(demangled, set()).add(split_ir_parameters(line, match.end()))
-  return {name: frozenset(signatures) for name, signatures in found.items()}
+      if line.startswith("define"):
+        group = re.search(r" (#\d+) ", line[match.end():])
+        definitions[demangled] = definitions.get(demangled, True) and group is not None and group[1] in noreturn
+  return {name: frozenset(signatures) for name, signatures in found.items()}, {n for n, flag in definitions.items() if flag}
 
 
 def split_ir_parameters(line: str, start: int) -> tuple[str, ...]:
