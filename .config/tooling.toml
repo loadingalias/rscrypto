@@ -86,6 +86,10 @@ compiler = "ocaml-base-compiler.5.4.1"
 opam = ["binsec.0.11.1", "bitwuzla.1.0.6", "unisim_archisec.0.0.14"]
 packages = ["opam", "pkg-config", "libgmp-dev", "autoconf", "bison", "flex", "m4", "unzip", "bubblewrap"]
 
+# The CT Memcheck lane builds this Valgrind release on its native host; the archive Valgrind stays for gungraun.
+[ci-memcheck]
+valgrind = { "version" = "3.28.1", "url" = "https://sourceware.org/pub/valgrind/valgrind-3.28.1.tar.bz2", "sha256" = "7e3b7a78a2a98bb66152568307c6ada34fa792f5a284d4b684b8dabae508edcb", "packages" = ["build-essential", "bzip2", "libc6-dbg"] }
+
 [ci-bench]
 cargo = ["just"]
 components = []

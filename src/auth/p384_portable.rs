@@ -122,7 +122,7 @@ impl Uint {
     }
   }
 
-  /// Variable-time comparison for public values and rejection sampling.
+  /// Variable-time comparison for public values.
   #[cfg(feature = "p384-ecdh")]
   fn cmp_vartime(&self, other: &Self) -> Ordering {
     for (&left, &right) in self.0.iter().zip(other.0.iter()).rev() {
@@ -251,7 +251,9 @@ impl Scalar {
       if shift > 64 - WINDOW_BITS {
         window |= self.0.0.get(limb.strict_add(1)).copied().unwrap_or(0) << (64usize.strict_sub(shift));
       }
-      let value = (window & 0x1f).strict_add(carry);
+      // The window is at most 31 and the carry at most 1, so the secret sum wraps: a checked add
+      // would branch on it.
+      let value = (window & 0x1f).wrapping_add(carry);
       let negative = 16u64.wrapping_sub(value) >> 63;
       *digit = value.wrapping_sub(negative << WINDOW_BITS).to_le_bytes()[0];
       carry = negative;
@@ -904,7 +906,10 @@ impl PublicPoint {
 #[cfg(feature = "p384-ecdh")]
 pub(super) fn scalar_is_canonical_nonzero(bytes: &[u8; FIELD_BYTES]) -> bool {
   let candidate = Uint::from_be_bytes(bytes);
-  candidate.zero_mask() == 0 && candidate.cmp_vartime(&SCALAR_MODULUS).is_lt()
+  // An accepted candidate is the secret scalar, so the check reads every limb and branches only on
+  // the accept or reject decision.
+  let (_, below_order) = candidate.sub_raw(SCALAR_MODULUS);
+  !candidate.zero_mask() & below_order.wrapping_neg() != 0
 }
 
 /// The affine `k·G` for a canonical nonzero scalar `k` in little-endian limbs, as canonical

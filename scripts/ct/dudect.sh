@@ -224,7 +224,9 @@ if [[ "$TARGET" == *-windows-* ]]; then
   "$LLVM_NM" --defined-only --demangle "$BINARY_OBJECT_PATH" > "$BINARY_SYMBOLS_PATH"
   BINARY_OBJECT_ARGS=(--binary-object "$BINARY_OBJECT_PATH")
 else
-  "$LLVM_OBJDUMP" "${objdump_args[@]}" --dynamic-reloc "$BINARY_PATH" > "$BINARY_DISASM_PATH"
+  # MUSL links the harness statically, so it has no dynamic relocations to print.
+  [[ "$TARGET" == *-musl ]] || objdump_args+=(--dynamic-reloc)
+  "$LLVM_OBJDUMP" "${objdump_args[@]}" "$BINARY_PATH" > "$BINARY_DISASM_PATH"
   "$LLVM_NM" --defined-only --demangle "$BINARY_PATH" > "$BINARY_SYMBOLS_PATH"
 fi
 

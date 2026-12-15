@@ -113,6 +113,7 @@ jobs:
         env:
           DIAGNOSTIC_CASE: ${{ inputs.diagnostic_case }}
           SHARD: ${{ inputs.shard }}
+          RSCRYPTO_REQUIRE_MEMCHECK: ${{ !inputs.diagnostic_case && '1' || '0' }}
         run: |
           scripts/tooling/"$PLATFORM.sh" --ci-cross-run "target/cross-download/$TARGET-tools.tar.gz"
           source "$HOME/.local/share/rscrypto-tooling/environment.sh"

@@ -147,6 +147,7 @@ publish_environment() {
     fi
     printf "export PATH=%q:\"\$PATH\"\n" "$path_prefix"
     if [[ -n "${LIBCLANG_PATH:-}" ]]; then printf 'export LIBCLANG_PATH=%q\n' "$LIBCLANG_PATH"; fi
+    if [[ -n "$valgrind" ]]; then printf 'export RSCRYPTO_VALGRIND=%q\n' "$valgrind"; fi
   } > "$environment"
   if [[ "$ci" == false ]]; then
     for startup in "$HOME/.profile" "$HOME/.bashrc"; do
@@ -156,6 +157,15 @@ publish_environment() {
     done
   fi
 }
+# Development hosts and the CT evidence lanes run Memcheck with this Valgrind. A cross-run CT lane
+# asks for it, so test lanes skip the build. It stays off PATH, so gungraun keeps the archive
+# Valgrind. The build configures its final prefix, and a receipt marks a complete installation.
+valgrind=""
+if [[ "$ci" == false || "$profile" == ci-ct ||
+      ( "$profile" == ci-cross-run && "${RSCRYPTO_REQUIRE_MEMCHECK:-0}" == 1 ) ]]; then
+  valgrind_prefix="$prefix/valgrind/$(catalog_get ci-memcheck valgrind sha256 | cut -c1-16)"
+  valgrind="$valgrind_prefix/bin/valgrind"
+fi
 # A complete run records the fingerprint of its inputs. While it matches, a converged
 # host or image republishes its environment for this operation and probes the pins.
 fingerprint=""
@@ -166,7 +176,8 @@ if [[ -n "$fingerprint" && -f "$prefix/fingerprint.$operation" && "$(<"$prefix/f
   install_archives
   publish_environment
   if RUSTUP_AUTO_INSTALL=0 rustc +"$channel" -vV >/dev/null 2>&1 \
-    && RUSTUP_TOOLCHAIN="$channel" "$python" "$SCRIPT_DIR/catalog.py" require rustup "${cargo_tools[@]}"; then
+    && RUSTUP_TOOLCHAIN="$channel" "$python" "$SCRIPT_DIR/catalog.py" require rustup "${cargo_tools[@]}" \
+    && [[ -z "$valgrind" || -f "$valgrind_prefix/.rscrypto-installed" ]]; then
     printf 'Tooling fingerprint %s matches; published %s.\n' "$fingerprint" "$environment"
     exit 0
   fi
@@ -199,6 +210,10 @@ fi
 if [[ "$proof" == true && ( "$platform" == x86_64-linux || "$platform" == aarch64-linux ) ]]; then
   mapfile -t proof_packages < <(catalog_get ci-ct-proof packages)
   packages+=("${proof_packages[@]}")
+fi
+if [[ -n "$valgrind" ]]; then
+  mapfile -t memcheck_packages < <(catalog_get ci-memcheck valgrind packages)
+  packages+=("${memcheck_packages[@]}")
 fi
 install_options=()
 [[ "$ci" == false ]] || install_options+=(--no-install-recommends)
@@ -279,6 +294,15 @@ install_riscv_perf() {
   install -m 0755 "$build/perf" "$kernel_tools_dir/perf"
   "$kernel_tools_dir/perf" --version
 }
+
+if [[ -n "$valgrind" && ! -f "$valgrind_prefix/.rscrypto-installed" ]]; then
+  rm -rf -- "$valgrind_prefix"
+  "$python" "$SCRIPT_DIR/catalog.py" download-entry ci-memcheck valgrind "$temporary/valgrind.tar.bz2"
+  mkdir "$temporary/valgrind"
+  tar -xjf "$temporary/valgrind.tar.bz2" -C "$temporary/valgrind" --strip-components=1
+  (cd "$temporary/valgrind" && ./configure --prefix="$valgrind_prefix" && make -j "$(nproc)" && make install)
+  catalog_get ci-memcheck valgrind sha256 > "$valgrind_prefix/.rscrypto-installed"
+fi
 
 if [[ "$profile" == ci-cross-run && "${RSCRYPTO_REQUIRE_PERF:-0}" == 1 ]]; then
   ensure_kernel_perf

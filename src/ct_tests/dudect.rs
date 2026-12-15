@@ -194,7 +194,7 @@ fn hex_to_vec(hex: &str) -> Vec<u8> {
     .collect()
 }
 
-fn rsa_pkcs8_der(index: usize) -> Vec<u8> {
+pub(super) fn rsa_pkcs8_der(index: usize) -> Vec<u8> {
   hex_to_vec(json_string_value_n(RSA_PKCS1_2048, "privateKeyPkcs8", index))
 }
 
@@ -204,7 +204,7 @@ fn rsa_ct_fixture_key(index: usize) -> RsaPrivateKey {
     .expect("bundled RSA fixture must contain a valid private key")
 }
 
-fn rsa_blinding_pair(key: &RsaPrivateKey) -> (Vec<u8>, Vec<u8>) {
+pub(super) fn rsa_blinding_pair(key: &RsaPrivateKey) -> (Vec<u8>, Vec<u8>) {
   let modulus = key.public_key().modulus();
   let mut factor = vec![0u8; modulus.len()];
   factor[modulus.len().strict_sub(1)] = 2;

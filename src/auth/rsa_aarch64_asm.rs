@@ -96,6 +96,7 @@ pub(super) fn mont_reduce_cios_32(out: &mut [u64], value: &[u64], modulus: &[u64
   //    read/write ranges. The assembly does not retain pointers after returning.
   // 4. `t` is dedicated caller-owned scratch. Current callers pass distinct `out` and `value` slices
   //    through the RSA arithmetic scratch layout.
+  // 5. The final conditional subtraction selects with a mask, not data-dependent branches.
   unsafe {
     rscrypto_rsa_mont_reduce_cios_32_aarch64(out.as_mut_ptr(), value.as_ptr(), modulus.as_ptr(), n0, t.as_mut_ptr())
   };

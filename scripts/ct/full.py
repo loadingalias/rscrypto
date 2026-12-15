@@ -68,6 +68,21 @@ def configure_target_environment(target: str, environment: dict[str, str]) -> No
     )
 
 
+def cpu_identity() -> dict[str, str]:
+  """The core that measured the timing. Linux names it in /proc/cpuinfo; RISC-V lists its ISA and microarchitecture."""
+  try:
+    lines = Path("/proc/cpuinfo").read_text().splitlines()
+  except OSError:
+    return {}
+  fields = {}
+  for line in lines:
+    key, _, value = line.partition(":")
+    key = key.strip()
+    if key in ("model name", "uarch", "isa", "cpu", "vendor_id", "CPU implementer", "CPU part") and key not in fields:
+      fields[key] = value.strip()
+  return fields
+
+
 def now_utc() -> str:
   return datetime.now(UTC).isoformat()
 
@@ -1438,6 +1453,7 @@ def main() -> int:
         "release": platform.release(),
         "machine": platform.machine(),
         "processor": platform.processor(),
+        "cpu": cpu_identity(),
       },
       "steps": steps,
       "dudect": {
@@ -1615,6 +1631,31 @@ def main() -> int:
   else:
     steps.append(skipped_step("ct-dudect", "proof gate failed; timing was not started"))
 
+  memcheck_policy = target_record(ct, target) or {}
+  if memcheck_policy.get("memcheck") != "required":
+    steps.append(skipped_step("ct-memcheck", memcheck_policy.get("memcheck_reason", "no Memcheck policy")))
+  elif filtered_dudect or args.dudect_gate != "required":
+    steps.append(skipped_step("ct-memcheck", "diagnostic timing selections run no Memcheck"))
+  elif not proof_passed:
+    steps.append(skipped_step("ct-memcheck", "proof gate failed; Memcheck was not started"))
+  else:
+    prepared = transferred or (dudect_run / "shared" / "prepared.json" if dudect_run else None)
+    if prepared is None:
+      # This target times no DudeCT case, so Memcheck prepares the same evidence binary.
+      prepared = Path(tempfile.mkdtemp(prefix="memcheck-", dir=out_dir)) / "shared" / "prepared.json"
+      steps.append(result_record(run_command(root, logs_dir, "ct-memcheck-prepare", [
+        *shell_script(root, "scripts/ct/dudect.sh"), "--prepare-only",
+        "--shared-dir", str(prepared.parent), "--target", target, "--profile", profile,
+      ])))
+    if prepared.is_file():
+      steps.append(result_record(run_command(
+        root, logs_dir, "ct-memcheck",
+        python_script(root, "scripts/ct/memcheck.py", "--prepared", str(prepared), "--manifest",
+                      str(root / "ct.toml"), "--target", target, "--out", str(out_dir / "memcheck"),
+                      *(["--shard", shard] if shard else [])),
+        timeout=None, findings_exit=FINDINGS_EXIT,
+      )))
+
   executed_dudect = {case["primitive"] for case in dudect_cases}
   executed_required_dudect = {case["primitive"] for case in dudect_cases if case.get("gate") != "diagnostic"}
   passing_dudect = {case["primitive"] for case in dudect_cases if case["status"] == "pass"}
@@ -1670,6 +1711,7 @@ def main() -> int:
       "release": platform.release(),
       "machine": platform.machine(),
       "processor": platform.processor(),
+      "cpu": cpu_identity(),
     },
     "steps": steps,
     "dudect": {

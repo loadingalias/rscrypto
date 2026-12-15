@@ -276,7 +276,9 @@ impl Scalar {
         let bit = (self.0.bit_mask(bit) & 1).to_le_bytes()[0];
         value |= u32::from(bit) << offset;
       }
-      value = value.strict_add(carry);
+      // The window is at most 31 and the carry at most 1, so the secret sum wraps: a checked add
+      // branched on it on POWER, where LLVM cannot bound the opaque carry.
+      value = value.wrapping_add(carry);
       // SECURITY: IBM Z LLVM lowered the digit correction to a branch on the
       // secret window value. Keep the borrow bit opaque so it stays arithmetic.
       let negative = ct::opaque(16u32.wrapping_sub(value) >> 31);
@@ -1076,7 +1078,10 @@ pub(super) fn scalar_is_canonical_nonzero(bytes: &[u8; FIELD_BYTES]) -> bool {
   let Some(candidate) = Uint::from_be_slice(bytes) else {
     return false;
   };
-  candidate.zero_mask() == 0 && candidate.cmp(&SCALAR_MODULUS).is_lt()
+  // An accepted candidate is the secret scalar, so the check reads every limb and branches only on
+  // the accept or reject decision.
+  let (_, below_order) = candidate.sub_raw(SCALAR_MODULUS);
+  !candidate.zero_mask() & below_order.wrapping_neg() != 0
 }
 
 #[cfg(feature = "p256-ecdh")]

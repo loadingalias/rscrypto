@@ -19,7 +19,9 @@ Release evidence combines:
 - differential tests that bind accelerated paths to portable Rust behavior;
 - inspection of optimized linked binaries for the retained entry points;
 - BINSEC proofs for declared fixed-shape kernels;
-- DudeCT timing tests for declared end-to-end cases.
+- DudeCT timing tests for declared end-to-end cases;
+- Valgrind Memcheck runs of each claimed root with its secret inputs marked undefined
+  ([Memcheck](#memcheck)).
 
 The [cleanup check](secret-lifecycle.md#optimized-evidence) examines one aligned `SecretBytes<32>` destructor in the linked release IR.
 It requires a zero fill, an assembly barrier that can read that owner, and a compiler fence.
@@ -302,6 +304,49 @@ The portable-only BINSEC harness calls `HmacSha256::verify` after updating the M
 Its truncated case calls `HmacSha256::verify_truncated_tag_64` with the same message.
 The PBKDF2 cases call `verify_password_primitive` with one iteration and the four-byte salt `salt`.
 These inputs exercise key derivation and comparison. The password-policy verifier rejects these parameters before comparison.
+
+### Memcheck
+
+Memcheck follows the secret through the linked evidence binary, so it finds a branch that the scanner
+cannot attribute to a secret. Each Linux CT lane runs Valgrind 3.28.1, which the installer builds from
+its pinned source. The `[[memcheck_root]]` rows of `ct.toml` cover each root of a `ct-intended` primitive.
+
+- A case in `src/ct_tests/memcheck.rs` marks the secret inputs undefined, calls the linked root through
+  an opaque pointer, and marks the declared public outputs defined. Setup runs before the marks, or with
+  error reporting off.
+- Memcheck reports each conditional branch, memory address, and system-call argument that a marked bit
+  reaches. A report fails the lane, unless the root declares its site: the linked function, the report
+  kind, the origin, and the largest count of distinct instructions. A new secret branch in that function
+  exceeds the count.
+- A root names its sites through groups in `[memcheck.declassified]`. Each group gives one reason for
+  its sites, for example the accept or reject decision of an AEAD open, or SampleNTT on the public `rho`.
+- On IBM Z, Valgrind checks the memory operands of KM, KMA, KIMD, and PCC as it checks system-call
+  arguments. The `s390x_cpacf` group declares each place where a secret enters one of them.
+- Origin tracking names the source of each report. A client request is a secret mark. A stack or heap
+  allocation is memory that no code wrote; such a site declares `origin = "uninitialized"`. Memcheck
+  keeps one origin for each value, so an unknown origin counts as a secret.
+- The runner fails when a case marks other names than `ct.toml`, or when a claimed root has no row.
+- A root that Valgrind cannot execute on a target names the target and the reason in `unexecuted`.
+  The report lists it. On RISC-V, Valgrind 3.28.1 does not decode MULHSU, so P-384 ECDH agreement
+  has no Memcheck run there.
+- Three canaries plant a secret branch, a secret table index, and a secret `write` argument.
+  A lane that misses one has no evidence, so it fails.
+
+A checked `strict_*` operation on a secret-derived value is a secret branch here, because its overflow
+test reads the value. Memcheck found such operations in the P-384 inversion, the ML-DSA field
+arithmetic, the portable ML-KEM base-case multiplication, and the Poly1305 block functions, so those use
+`wrapping_*` with the bounds stated.
+Its first runs also found variable-time compares and final subtractions on secret representatives in
+the RSA public-exponent steps of private operations and on candidate scalars in P-256 and P-384 key
+generation, and checked digit arithmetic in the Ed25519, X25519, and portable P-256 scalar recoding.
+The portable X25519 public-key map also branched on the secret-derived `Z - Y`. Those are now branch-free.
+
+Memcheck reads control flow and addresses only. It does not see the operands of variable-latency
+instructions, so the instruction scans and DudeCT stay. Valgrind's virtual CPU hides some features,
+so dispatch selects other kernels. Each report lists those features as `unexecuted_caps`: on x86-64
+they include AVX-512, VAES, VPCLMULQDQ, SHA, GFNI, and ADX, and on AArch64 SHA-3 and SVE. The scans
+and DudeCT remain the evidence for those kernels. `ct.toml` states why each other target has no
+Memcheck lane.
 
 ### Linked-artifact review, 2026-10-18
 
@@ -2046,10 +2091,11 @@ Each release still needs passing native results for the exact source on every se
 Cross-compilation is not timing proof, and neither is a result from a different microarchitecture.
 
 The AArch64 Linux job also runs `ct-full` for `aarch64-unknown-linux-musl`.
-Five GNU-only gates select other AES-GCM and clearing code there, so the job scans those artifacts.
+One GNU-only gate, the 64-byte clearing path of `ct::zeroize_no_fence`, changes the code there, so the job scans those artifacts.
 `ct.toml` marks the target `physical_timing = "unsupported"`, and `ct-full` times no case for such a target.
 The run's verdict reads every target report in each platform archive.
-On x86-64, the pre-link code of MUSL and GNU builds is the same, so no MUSL lane runs.
+On x86-64, the pre-link code of MUSL and GNU builds is the same, except `Blake3::update_file`, which reads files through libc, so no MUSL lane runs.
+A change to a `target_env` gate needs this comparison again; the last one followed `8e6bdfec`.
 
 For RISC-V, POWER, and IBM Z, CI prepares the CT artifacts on x86-64,
 then measures the transferred executables on matching native hardware.
@@ -2064,6 +2110,16 @@ RISC-V measurement runs on a donated runner pool, in a separate `RISC-V` run.
 In a manual run, if no runner starts it within 30 minutes, the job passes with a skip notice,
 and that run gives no RISC-V timing evidence.
 Release qualification sets `require_riscv` and waits for a runner.
+The pool can assign another core, and RISC-V arguments here depend on the core: the C910 multiplier
+has a fixed latency. Each CT report records the core under `host.cpu`, and its timing evidence covers
+that core only.
+
+These targets have no CT evidence, and their `ct.toml` rows state why.
+Windows Arm64 builds are not scanned or timed, and the x86-64 Windows lane does not qualify them.
+The scanner reads native instruction sets only, so `wasm32-unknown-unknown` and `wasm32-wasip1` are not scanned,
+and their timing needs a WASM runtime policy.
+The harness needs `std`, `full`, `parallel`, and `os-entropy`, so the four bare-metal targets are not built.
+Memcheck runs on the six Linux evidence targets only.
 
 The [Constant-Time workflow](../.github/workflows/ct.yml) runs on manual dispatch and in release qualification.
 It does not run on each pull request or push.
@@ -2088,9 +2144,16 @@ Short symmetric operations do not toggle DIT on each call: MACs and tag verifica
 keyed hashes, HKDF, HPKE context seal, open, and export, and fixed-size `ct_eq`.
 For them, a toggle would cost between 14% and 15×.
 To use DIT there, wrap the work, or a whole worker loop, in `rscrypto::traits::ct::with_data_independent_timing`.
-A unit test checks that every covered operation enters the guard.
+A unit test checks that the guard sets DIT and restores the caller's state, also when scopes nest or a panic unwinds.
 Every guarded operation runs as a closure between two compiler barriers.
 Thus the compiler cannot move its work out of the DIT scope.
+
+A review of the AArch64 GNU evidence binary followed the control flow of each of the 249 functions that write DIT.
+It modeled the FEAT_DIT test, the saved restore flag, and nested scopes, which find DIT set and skip their restore.
+No call that a scope holds in source runs outside it.
+The calls outside a scope copy or clear key bytes, check or hash a public key, or encode a public key.
+Loads and stores have no data-dependent timing, so copies need no scope.
+The review found one gap: raw ECDSA secret-key import checked the scalar range outside DIT. That check now has its own scope.
 Without `std`, Linux and Android read `FEAT_DIT` from `getauxval`, and Apple targets read it from `sysctlbyname`.
 Other targets without `std` set DIT only when the build enables the `dit` target feature.
 DIT is hardening.

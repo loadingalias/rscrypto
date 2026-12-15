@@ -70,11 +70,13 @@ fn scalar_radix_16(bytes: &[u8; 32]) -> [i8; 64] {
     digits[high] = i8::from_ne_bytes([(byte >> 4) & 0x0F]);
   }
 
+  // Each digit stays in [-8, 16], so the secret digit arithmetic wraps: a checked operation would
+  // branch on the scalar.
   for index in 0usize..63 {
     let next = index.strict_add(1);
-    let carry = digits[index].strict_add(8) >> 4;
-    digits[index] = digits[index].strict_sub(carry << 4);
-    digits[next] = digits[next].strict_add(carry);
+    let carry = digits[index].wrapping_add(8) >> 4;
+    digits[index] = digits[index].wrapping_sub(carry << 4);
+    digits[next] = digits[next].wrapping_add(carry);
   }
 
   digits

@@ -158,7 +158,7 @@ in `src/**/*_assembly_provenance.tsv` manifests, which `just check` verifies aga
 | Property                                         | Evidence |
 | ------------------------------------------------ | -------- |
 | Primitive correctness and hostile-input handling | Official vectors, independent implementations, negative tests, fuzzing, Miri, and backend differential tests. See [`docs/test-vector-coverage.md`](docs/test-vector-coverage.md). |
-| Constant-time behavior                           | The operation inventory, target policy, generated-code review, binary checks, and native timing evidence that [`ct.toml`](ct.toml) and [`docs/constant-time.md`](docs/constant-time.md) define. |
+| Constant-time behavior                           | The operation inventory, target policy, generated-code review, binary checks, Memcheck secret tracking, and native timing evidence that [`ct.toml`](ct.toml) and [`docs/constant-time.md`](docs/constant-time.md) define. |
 | Secret ownership and cleanup                     | The type inventory, source audit, optimized cleanup checks, and redaction tests in [`docs/secret-ownership.md`](docs/secret-ownership.md) and [`docs/secret-lifecycle.md`](docs/secret-lifecycle.md). |
 
 Published assurance is evidence with a stated scope.
