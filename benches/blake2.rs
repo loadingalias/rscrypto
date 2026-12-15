@@ -668,6 +668,105 @@ fn params(c: &mut Criterion) {
   g.finish();
 }
 
+type BatchFn<const N: usize> = fn(&[&[u8]], &mut [[u8; N]]) -> Result<(), rscrypto::Blake2Error>;
+
+/// Hash independent messages in order. Time dispatch, job setup and writes
+/// into reused output arrays. Only the serial baseline calls digest per input.
+fn batch_case<const COUNT: usize, const N: usize>(
+  c: &mut Criterion,
+  lengths: [usize; COUNT],
+  shape: &str,
+  hash_batch: BatchFn<N>,
+  hash: fn(&[u8]) -> [u8; N],
+  oracle: fn(&[u8]) -> [u8; N],
+) {
+  let bytes = lengths.iter().sum();
+  let data = common::random_bytes(bytes);
+  let mut rest = data.as_slice();
+  let inputs = lengths.map(|len| rest.split_off(..len).expect("the fixture covers every input"));
+  let expected = inputs.map(oracle);
+  let name = format!("blake2b{}/{COUNT}x{shape}", N.strict_mul(8));
+  let mut group = c.benchmark_group("blake2/batch");
+  common::set_throughput(&mut group, bytes);
+  group.bench_function(
+    BenchmarkId::new("rscrypto", &name),
+    checked_with(
+      [[0; N]; COUNT],
+      |out| hash_batch(black_box(&inputs), black_box(out)).expect("one output per input"),
+      |(), out| assert_eq!(*out, expected),
+    ),
+  );
+  group.bench_function(
+    BenchmarkId::new("blake2b_simd", &name),
+    checked_with(
+      [[0; N]; COUNT],
+      |out| {
+        // Completed jobs ignore further calls. Charge fresh jobs to every batch.
+        let mut params = blake2b_simd::Params::new();
+        params.hash_length(N);
+        let mut jobs = black_box(&inputs)
+          .each_ref()
+          .map(|input| blake2b_simd::many::HashManyJob::new(&params, input));
+        blake2b_simd::many::hash_many(&mut jobs);
+        for (dst, job) in black_box(out).iter_mut().zip(&jobs) {
+          dst.copy_from_slice(job.to_hash().as_bytes());
+        }
+      },
+      |(), out| assert_eq!(*out, expected),
+    ),
+  );
+  group.finish();
+  let mut serial = c.benchmark_group("blake2/batch-serial");
+  common::set_throughput(&mut serial, bytes);
+  serial.bench_function(
+    BenchmarkId::new("rscrypto", &name),
+    checked_with(
+      [[0; N]; COUNT],
+      |out| {
+        for (dst, input) in black_box(out).iter_mut().zip(black_box(&inputs)) {
+          *dst = hash(input);
+        }
+      },
+      |(), out| assert_eq!(*out, expected),
+    ),
+  );
+  serial.finish();
+}
+
+fn batch(c: &mut Criterion) {
+  if !bench_config::selected("blake2/batch") {
+    return;
+  }
+  fn both<const COUNT: usize>(c: &mut Criterion, lengths: [usize; COUNT], shape: &str) {
+    batch_case(
+      c,
+      lengths,
+      shape,
+      Blake2b256::digest_batch,
+      Blake2b256::digest,
+      |data| RustCryptoBlake2b256::digest(data).into(),
+    );
+    batch_case(
+      c,
+      lengths,
+      shape,
+      Blake2b512::digest_batch,
+      Blake2b512::digest,
+      |data| RustCryptoBlake2b512::digest(data).into(),
+    );
+  }
+  both(c, [64; 2], "64");
+  both(c, [64; 3], "64");
+  both(c, [64; 4], "64");
+  both(c, [64; 7], "64");
+  both(c, [64; 8], "64");
+  for len in [32, 128, 129, 1024, 16384] {
+    both(c, [len; 64], &len.to_string());
+  }
+  let mixed: [usize; 31] = core::array::from_fn(|i| [1024, 31, 0, 129, 64, 511, 128, 257][i % 8]);
+  both(c, mixed, "mixed");
+}
+
 fn main() {
-  bench_config::run(&[oneshot, short_messages, keyed, streaming, params]);
+  bench_config::run(&[oneshot, short_messages, keyed, streaming, params, batch]);
 }

@@ -24,7 +24,7 @@ use core::arch::x86_64::*;
 use super::kernels::{Blake2bCounter, IV, SIGMA, split_counter};
 
 /// Message construction and row rotations for one instruction set.
-trait Rotate {
+pub(super) trait Rotate {
   /// Message words in the form `message` reads.
   type Message: Copy;
 
@@ -70,7 +70,7 @@ trait Rotate {
 }
 
 /// AVX2 rotations: dword and byte shuffles, and add/shift for 63.
-struct Avx2;
+pub(super) struct Avx2;
 
 impl Rotate for Avx2 {
   /// The words are read from the block where they are needed.
