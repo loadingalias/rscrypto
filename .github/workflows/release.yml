@@ -4,12 +4,15 @@ run-name: Release (${{ inputs.bump }}${{ inputs.dry-run && ', dry run' || '' }})
 on:
   workflow_dispatch:
     inputs:
+      source:
+        description: Expected main commit (the Just recipe supplies this)
+        type: string
       bump:
         description: auto, patch, minor, major, or an exact version
         type: string
         default: auto
       dry-run:
-        description: Run every release check without any effect
+        description: Preview an untagged candidate after qualification
         type: boolean
         default: false
 
@@ -28,25 +31,7 @@ env:
   CARGO_RAIL_CACHE: "off"
 
 jobs:
-  # The push CI of the source commit supplies CI. CT and Fuzz start at once; the release job waits for both.
-  # Releases wait for RISC-V instead of skipping it; its dispatching jobs need actions: write.
-  ct:
-    permissions:
-      contents: read
-      actions: write
-    uses: ./.github/workflows/ct.yml
-    with:
-      architectures: all
-      require_riscv: true
-
-  fuzz:
-    uses: ./.github/workflows/fuzz.yml
-
-  # The preflight waits for the push CI and requires its RISC-V tests and the Mac qualification. cargo-rail
-  # then requires every check on the source commit to pass, writes the release commit, tags each crate that
-  # it releases, pushes them atomically, publishes to crates.io, and creates the GitHub Release.
   release:
-    needs: [ct, fuzz]
     runs-on: runs-on=${{ github.run_id }}/runner=package/env=production
     timeout-minutes: 120
     environment: release
@@ -67,9 +52,11 @@ jobs:
           scripts/tooling/x86_64-linux.sh --ci-package
           source "$HOME/.local/share/rscrypto-tooling/environment.sh"
           printf 'PATH=%s\n' "$PATH" >>"$GITHUB_ENV"
-      - name: Require the push CI, its RISC-V tests, and the Mac qualification
+      - name: Verify the source, full qualification, push CI and Mac status
         env:
           GH_TOKEN: ${{ github.token }}
+          EXPECTED_SOURCE: ${{ inputs.source }}
+          PREVIEW: ${{ inputs.dry-run }}
         run: scripts/lib/python.sh scripts/release/release.py preflight
       # A dry run also needs the credential: cargo-rail checks it before any effect.
       - name: Authenticate to crates.io

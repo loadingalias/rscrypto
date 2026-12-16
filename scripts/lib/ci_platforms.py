@@ -10,6 +10,21 @@ PLATFORMS = {
     'riscv64-linux': ('ubuntu-24.04-riscv', 180),
 }
 
+RISCV_CT_SHARDS = ('1/4', '2/4', '3/4', '4/4')
+
+
+def ct_target(platform):
+    if platform == 'riscv64-linux':
+        return 'riscv64gc-unknown-linux-gnu'
+    if platform == 'x86_64-win':
+        return 'x86_64-pc-windows-msvc'
+    return platform.removesuffix('-linux') + '-unknown-linux-gnu'
+
+
+def ct_lane(platform, shard):
+    """Name each native evidence job and its artifacts without a slash."""
+    return platform + ('-' + shard.replace('/', '-of-') if shard else '')
+
 
 def platforms(value: str, run_id: str, *, runner_prefix: str = 'measure') -> dict:
     names = list(PLATFORMS) if value.strip() == 'all' else list(dict.fromkeys(value.replace(',', ' ').split()))

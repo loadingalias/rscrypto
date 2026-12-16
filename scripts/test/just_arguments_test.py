@@ -105,10 +105,10 @@ if os.environ.get('ENV_LOG'):
     run('ssh-collect-bench', words[:3], [['just', 'rscrypto', words[0], 'bench-export', 'benchmark_results/criterion/' + words[1]],
                                       ['collect-results', 'rscrypto', words[0], 'criterion', *words[1:3]]])
     run('bench-export', [words[2]], [['scripts/bench/runner.py', 'export', words[2]]])
-    release_check = ['rail', 'release', 'rscrypto', 'rscrypto-rustls', '--bump', words[0], '--dry-run']
-    run('release-check', [words[0]], [release_check])
-    run('release', [words[0]], [release_check,
-                              ['workflow', 'run', 'release.yml', '--ref', 'main', '-f', f'bump={words[0]}']])
+    release = ['scripts/release/release.py']
+    run('qualify-release', [], [[*release, 'qualify']])
+    run('release-check', [words[0]], [[*release, 'preview', words[0]]])
+    run('release', [words[0]], [[*release, 'publish', words[0]]])
     # Benchmark and profile runners print Criterion change lines (U+2212). Windows consoles
     # default to a legacy code page, so these recipes run every Python process in UTF-8 mode.
     env_log = root / 'env.jsonl'

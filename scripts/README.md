@@ -257,9 +257,8 @@ CI, CT, Bench, and Profile share two preparation actions:
 - [cross-build/setup](../.github/actions/cross-build/setup/action.yml) runs the pinned cross-build installer and adds its Cargo tools to `PATH`.
   CI selects compiler-cache authority afterward.
   The other workflows keep compiler caching disabled.
-- [cross-build/upload](../.github/actions/cross-build/upload/action.yml) requires both the prepared suite and its runner-tools archive,
-  then uploads them together for two days,
-  under the target's artifact name or the name that the caller passes.
+- [cross-build/upload](../.github/actions/cross-build/upload/action.yml) requires the prepared suite and its runner tools.
+  It keeps them together for seven days for CT and two days for other suites.
   A Bench suite is a directory with one sealed archive per catalog target, and it must hold at least one.
   Diagnostic logs retain their separate failure handling and retention periods.
 
@@ -273,21 +272,21 @@ in `introspect.txt` and in `detection` of `summary.json`. The RISC-V run also pr
 Then it runs the painted-stack measurements, and then the suites. A failed measurement fails the run at once. The run
 does not judge the measurements: the CI `stack` job does that ([Painted stacks](#painted-stacks)).
 
-RISC-V is the exception to the shared matrix.
-GitHub cannot time out a queued job or cancel one job of a run,
-so CI and CT dispatch RISC-V execution as a [RISC-V](../.github/workflows/riscv.yml) run.
-That run checks out the caller's commit and downloads the caller's prepared archives.
-`lib/dispatched_run.py` reports its result to the calling job:
+Release qualification runs all four required RISC-V CT shards in the same matrix as the other native platforms.
+Each shard downloads the same sealed build. Each shard has its own six-hour execution budget.
+GitHub can rerun one failed shard and its verdict without another workflow dispatch.
 
-- If no runner starts the run within 30 minutes, it cancels the run and passes with a skip notice.
-- A started run must pass within its budget: 120 minutes for CI tests, 360 for each of the two CT shards.
-  Each CT shard has its own dispatching job; the RISC-V result passes only when both pass.
-- If another job of the calling run fails, it cancels the run and fails.
-- `require_riscv`, which releases set, removes the 30-minute limit.
-  The dispatching job still stops after six hours, including the queue wait.
-- Fork pull requests skip RISC-V, because their read-only token cannot dispatch a run.
-- It sets the step output `run-id` when it dispatches the run, and `skipped=true` only for the 30-minute skip.
-  The CI `stack` job uses them to download and judge the run's stack measurements.
+Push CI and optional CT use a separate [RISC-V](../.github/workflows/riscv.yml) run to limit queue time.
+The runner checks out the caller's commit and downloads the caller's prepared archives.
+`lib/dispatched_run.py` reports the result to the caller.
+
+- If no runner starts within 30 minutes, the dispatcher cancels the run and reports a skip.
+- A started run must pass within 180 minutes for CI tests or 360 minutes for each CT shard.
+- A failure in another job leaves the other jobs running.
+- For CI, `require_riscv` removes the queue limit. For CT, it puts RISC-V in the native matrix.
+- Fork pull requests skip the dispatch because their token has read access only.
+- The dispatcher sets `run-id` at dispatch and `skipped=true` only for a queue timeout.
+  The CI `stack` job uses those outputs to find and judge the stack measurements.
 
 Initial reads of the dispatched run and its jobs may return 404 before GitHub exposes them.
 The dispatcher retries those responses within its existing polling-error budget, only until a runner starts.
@@ -462,8 +461,10 @@ because callees may change the upper bits of `xmm6`-`xmm15`.
 evidence is complete and its findings fail the verdict. Other nonzero statuses mean missing or inconsistent evidence.
 The Constant-Time `evidence` matrix jobs fail only for missing evidence, so a finding on one platform never cancels
 another platform's timing. A green evidence job is not a passing report.
-After the whole matrix, one `PLATFORM verdict` job per platform runs `ct/ci.py verdict` on that platform's report,
-so each platform's status shows its findings. The `verdict` job decides the run from every report, including RISC-V.
+Each job uploads its JSON reports first. The `verdict` job downloads only those reports and runs `ct/ci.py verdict`.
+It checks the source commit, target, coverage, and findings, including both GNU and MUSL reports on ARM64.
+Required RISC-V shards must share one build and cover every required timing case exactly once.
+Optional RISC-V dispatches supply their own results. A diagnostic run cannot qualify a release.
 
 ### Transferred CT
 
@@ -475,13 +476,15 @@ RISC-V, POWER, and IBM Z use `just ct-full --target TARGET --prepare-archive ARC
 - The consumer verifies the source and the artifacts.
   It then runs the full manifest campaign, with the same sampling, threshold, and per-case timeouts.
 - `--dudect-shard K/N` times only shard K of N disjoint sets of the required cases.
-  Longest `timeout_seconds` first, each case joins the shard with the smallest total budget.
-  A shard checks its own cases for results and the manifest for primitive coverage.
-  The lane passes only when every shard passes.
-  The CT workflow runs RISC-V as shards `1/2` and `2/2`: there, the SLH-DSA cases alone take about 334 minutes.
-- No target code is rebuilt during measurement.
-- Reports separate the build host from the measurement host,
-  and keep the original preparation bundle.
+  RISC-V uses four shards. The scheduler assigns the slowest cases first using measured RISC-V durations.
+  Each of the two long SLH-DSA signing cases runs separately.
+  Other targets use the timeouts to estimate cost. Scheduling changes no test, sample count, or timeout.
+- The native runner measures the prepared binary without rebuilding it.
+- The preparation job retains one sealed build per target.
+  [cross-build/measurements](../.github/actions/cross-build/measurements/action.yml) sends the JSON verdict and the measurement archive as separate files.
+  The archive contains reports, logs, raw samples, Memcheck data, and the preparation identity.
+  Its `shared/prepared.json` records the SHA-256 of the source archive under `metadata.transfer.archive_sha256`.
+  To inspect the binary, use the matching `<target>-ct-prepared` artifact from the preparation run.
 - Only the three targets in `lib/cross_build.py` can use this transfer mode.
   It cannot bypass native BINSEC on targets that need it.
 
@@ -1156,8 +1159,8 @@ No package is published.
 - `--ci-miri` installs the pinned interpreter for an independent focused Miri row,
   including the RSA unsafe-boundary tests.
 - No row cancels another: each architecture and Miri is its own signal.
-- `release.yml` calls the workflow with its `workflow_call` defaults: both architectures, every target,
-  and a smoke campaign of 120 seconds per target. The release job runs only after every row passes.
+- `qualify.yml` calls the workflow with both architectures, every target, and the default smoke campaign of 120 seconds per target.
+  Publication requires all three jobs to pass.
 
 **`ct.yml`** runs full CT evidence, only through manual dispatch or a reusable workflow call.
 It does not run on pull requests or pushes.
@@ -1166,8 +1169,7 @@ see [Diagnostic CT runs](#diagnostic-ct-runs).
 
 - Manual runs select one, several, or all six native platforms.
   The default is all.
-- The release workflow calls it for all platforms,
-  and needs it to pass on the same candidate before it publishes.
+- `qualify.yml` requires all platforms on the release candidate, including native RISC-V.
 - Linux uses `--ci-ct-full`, and Windows uses `-CiCt`.
 - On a native GNU Linux x86-64 or ARM64 development host,
   `scripts/tooling/x86_64-linux.sh --ct-proof` or `scripts/tooling/aarch64-linux.sh --ct-proof` adds the same pinned proof tools to the native tool catalog.
@@ -1187,9 +1189,8 @@ see [Diagnostic CT runs](#diagnostic-ct-runs).
 - Local `just ct-dudect --smoke` is a diagnostic shortcut outside this workflow.
 - Full CT evidence does not establish the complete secret-lifecycle claim by itself.
 
-The CT workflow keeps final evidence for seven days and runs without caches.
-Fuzzing caches only its corpora; it retains evidence for 30 days.
-CT preparation archives are kept for two days.
+The CT workflow keeps preparation and measurement evidence for seven days and runs without caches.
+Fuzzing caches only its corpora and retains evidence for 30 days.
 The CT, benchmark, and profile selection jobs validate requests
 and emit only the requested runner rows.
 They do not install Rust, build code, or call Cargo Rail.
@@ -1300,35 +1301,52 @@ The campaign records the exact binary, flags, features, and target for each resu
 
 ## Release orchestration
 
-`.github/workflows/release.yml` starts full CT, with RISC-V, and the full smoke Fuzz campaign at once.
-The push CI of the source commit supplies CI, so the release does not run CI again.
-When CT and Fuzz pass, the release job installs and verifies the `ci-package` tooling profile.
-`scripts/release/release.py preflight` first requires the newest `rscrypto/macos` commit status of the source commit to pass.
-Its description binds the Git tree and a SHA-256 digest of `rustc -vV`,
-excluding only the host line so the Linux release runner can compare the same compiler distribution.
-An older successful status cannot override a newer failure or compiler mismatch.
-The preflight then waits up to 90 minutes until each check of another run on the commit finishes.
-It requires a passing `riscv64-linux (tests)` check, because push CI skips RISC-V when no runner starts in 30 minutes.
-The preflight can read statuses and check runs but cannot write them.
-Its refusal tests run through `just test-scripts`.
-The job then runs `cargo rail release` through `cargo-rail-action/release`. It requires each check on the source
-commit to pass, then commits, tags, pushes, publishes to crates.io, and creates the GitHub Release.
-To release:
+[Release qualification](../.github/workflows/qualify.yml) tests one commit.
+[Release](../.github/workflows/release.yml) verifies that evidence and publishes the crates.
+Only Release uses the GitHub `release` environment and crates.io Trusted Publishing.
 
-1. Push the reviewed commits to `main`, and run `just qualify-macos` on the physical Mac.
-2. Run `just release` (or `just release minor`) at once. Its `just release-check` needs a clean checkout at the tip of
-   `origin/main` and a crates.io credential, and accepts checks that still run. Then it starts `release.yml`.
-3. After an interruption, run `just release` again with the same bump; it finishes only the missing steps.
-   To retry only the release job, rerun its failed jobs: CT and Fuzz keep their results.
+1. Push the reviewed candidate to `main`. Use a clean checkout at that commit.
+2. Run `just qualify-release` and `just qualify-macos` on the physical Mac.
+   Push CI, Mac qualification, full CT, fuzzing, and Miri can run concurrently.
+   Repeating `just qualify-release` shows the existing run for this commit.
+3. Wait for the checks to pass. Use `just macos-status` to inspect the Mac result.
+4. Run `just release` for the automatic bump or specify a bump with `just release minor`.
+   The command checks readiness before dispatch. It needs GitHub access and no local crates.io token.
 
-One-time setup: a GitHub environment `release` restricted to `main`, and a crates.io Trusted Publisher for
-`loadingalias/rscrypto`, workflow `release.yml`, environment `release`.
-Trusted Publishing cannot create a crate. So the owner releases the first version of a new crate with a local
-`cargo rail release` and a personal crates.io token, then adds the crate's Trusted Publisher and adds the crate to the
-`crates` input of `release.yml`.
-A local release packages `rscrypto-rustls` against the `rscrypto` that it published seconds before, so a
-machine-wide Cargo minimum publish age stops it. Resume that one command with
-`CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow`.
+`scripts/release/release.py` checks the requested commit against the current tip of `main` locally and again in Release.
+The latest `rscrypto/macos` status must match the Git tree and compiler.
+The compiler digest excludes only the host line of `rustc -vV`.
+The latest push CI must pass, including the actual RISC-V test run for that CI run.
+The latest qualification must pass every required job and retain its evidence.
+A pending check stops publication immediately.
+Cargo Rail keeps its own check gate. It commits the versions, pushes the commit and tags together,
+publishes the crates in dependency order, and creates the GitHub releases.
+
+### Recovery and previews
+
+- For an infrastructure failure, run `gh run rerun RUN_ID --failed` on the qualification run.
+  A failed verdict can read the retained reports again. A lost measurement archive requires its own job to run again.
+  A failed test still blocks the release. Qualify the new commit after a fix.
+- If push CI skipped native RISC-V, rerun its `riscv64-linux` job.
+- If evidence expired, rerun the complete qualification for that commit.
+- After a publication interruption, fetch the release commit and tags with `git pull --ff-only --tags`.
+  Run `just release` again with the same bump. It never starts qualification.
+  For a tagged release, the verifier checks the Cargo Rail trailer, tags, versions, and changes against the single parent.
+  Only release metadata can change. The parent supplies the qualification.
+- For an optional local preview, run `just release-check` before tagging. Cargo Rail requires a crates.io credential for this check.
+  Both local and workflow previews reject tagged releases because Cargo Rail 0.32.0 can resume publication during a dry run.
+
+### Publisher setup
+
+Restrict the GitHub `release` environment to `main`.
+Register a Trusted Publisher for each crate, `rscrypto` and `rscrypto-rustls`, on crates.io.
+Use repository `loadingalias/rscrypto`, workflow `release.yml`, and environment `release`.
+Trusted Publishing requires an existing crate. The owner publishes the first version of a new crate with a personal token.
+Then register its Trusted Publisher and add the crate to the release configuration.
+For an authorized local recovery, one crates.io token can cover both crates.
+If Cargo rejects a new dependency because of its age, scope `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow` to that recovery command.
+
+### Mac qualification
 
 `scripts/check/macos.sh` owns `just check-macos`, which replaces hosted macOS checks and tests with local Apple Silicon validation.
 Run `just qualify-macos` before a push or a release when the maintainer asks for it. A release needs its
@@ -1357,26 +1375,3 @@ Jobs share the repository's common Git directory at `rscrypto-macos/`:
 
 The status uses the maintainer's existing repository write authority, not a separate signing or attestation service.
 The [GitHub status API](https://docs.github.com/en/rest/commits/statuses) owns permission and response semantics.
-
-### Exact-commit CI reuse decision, 2026-10-05
-
-Keep the release's full call to `ci.yml`.
-Reusing an earlier successful run by commit SHA alone does not preserve the current release
-qualification contract.
-`check/dependencies.sh` runs `cargo deny` and `cargo audit`; advisory and registry state can change
-after the push run without changing the source commit.
-Release CI currently checks that state again.
-
-A separate run verifier would also have to bind the repository, workflow, source,
-compiler and tooling to a complete successful attempt,
-reject missing or skipped required matrix jobs and later failed attempts,
-and retain the required execution evidence.
-Source identity alone does not establish those facts.
-The current workflow graph already requires CI, full CT,
-and fuzz/Miri qualification before publication,
-and the separate Mac gate binds its latest status to the source tree and compiler.
-
-Retaining the existing graph is the smallest complete choice.
-Reuse with a full qualification receipt
-and a fresh dependency-policy check remains a possible future design;
-this review does not introduce another implementation obligation or weaken any current gate.

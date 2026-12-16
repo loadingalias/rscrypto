@@ -44,4 +44,5 @@ runs:
           ${{ steps.bundle.outputs.archive }}
           target/${{ inputs.target }}-tools.tar.gz
         if-no-files-found: error
-        retention-days: 2
+        # The CT measurements refer to these exact binaries throughout their retention period.
+        retention-days: ${{ inputs.suite == 'ct' && 7 || 2 }}

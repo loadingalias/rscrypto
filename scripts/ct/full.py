@@ -331,19 +331,31 @@ def dudect_shard(value: str) -> tuple[int, int]:
   return int(index), int(count)
 
 
-def shard_dudect_cases(cases: list[dict[str, Any]], shard: tuple[int, int], fallback: int) -> list[dict[str, Any]]:
-  """Return one shard of `cases`, in manifest order.
+# Release run 49653765767, rounded native RISC-V seconds. The other 177 cases averaged 20 s.
+# These costs affect placement only. Each case keeps its manifest timeout and sample count.
+RISCV_SECONDS = {
+  "slhdsa_sha2_128s_sign_fixed_vs_random_secret": 7140,
+  "slhdsa_sha2_128s_sign_hedged_fixed_vs_random_secret": 7164,
+  "slhdsa_sha2_128s_pkcs8_import_in_fixed_vs_random_secret": 2479,
+  "slhdsa_sha2_128s_keygen_fixed_vs_random_secret": 1750,
+  "slhdsa_sha2_128s_keygen_in_fixed_vs_random_secret": 1733,
+}
 
-  Longest time budget first, each case joins the shard with the least budget, so the
-  shards partition `cases` and keep the longest cases apart.
-  """
+
+def shard_dudect_cases(cases: list[dict[str, Any]], shard: tuple[int, int], fallback: int, target: str) -> list[dict[str, Any]]:
+  """Assign expensive cases first and keep manifest order within each shard."""
   index, count = shard
   budgets = [0] * count
   owner = {}
-  for case in sorted(cases, key=lambda case: (-case_timeout_seconds(case, fallback), case["name"])):
+  costs = {
+    case["name"]: RISCV_SECONDS.get(case["name"], 20) if target == "riscv64gc-unknown-linux-gnu"
+    else case_timeout_seconds(case, fallback)
+    for case in cases
+  }
+  for name in sorted(costs, key=lambda name: (-costs[name], name)):
     lightest = budgets.index(min(budgets))
-    budgets[lightest] += case_timeout_seconds(case, fallback)
-    owner[case["name"]] = lightest
+    budgets[lightest] += costs[name]
+    owner[name] = lightest
   return [case for case in cases if owner[case["name"]] == index - 1]
 
 
@@ -1380,7 +1392,7 @@ def main() -> int:
   gate_manifest_cases = filter_dudect_cases_by_target(ct, all_gate_manifest_cases, target)
   manifest_cases = filter_dudect_cases_by_target(ct, filtered_gate_manifest_cases, target)
   if args.dudect_shard:
-    manifest_cases = shard_dudect_cases(manifest_cases, args.dudect_shard, args.dudect_timeout)
+    manifest_cases = shard_dudect_cases(manifest_cases, args.dudect_shard, args.dudect_timeout, target)
   filtered_dudect = bool(dudect_filter)
   shard = "{}/{}".format(*args.dudect_shard) if args.dudect_shard else None
   coverage_mode = "filtered" if filtered_dudect else f"{args.dudect_gate} shard {shard}" if shard else args.dudect_gate

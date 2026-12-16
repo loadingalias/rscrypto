@@ -66,7 +66,7 @@ class CrossWorkflow(unittest.TestCase):
         self.assertEqual(upload['with'], {
             'name': '${{ steps.bundle.outputs.artifact }}',
             'path': '${{ steps.bundle.outputs.archive }}\ntarget/${{ inputs.target }}-tools.tar.gz\n',
-            'if-no-files-found': 'error', 'retention-days': '2',
+            'if-no-files-found': 'error', 'retention-days': "${{ inputs.suite == 'ct' && 7 || 2 }}",
         })
         target = 'riscv64gc-unknown-linux-gnu'
         # Benchmark preparation transfers a directory with one sealed archive per catalog target.
@@ -147,6 +147,33 @@ class CrossWorkflow(unittest.TestCase):
                     self.assertEqual(native['strategy']['fail-fast'], 'false')
                 if suite in ('tests', 'ct'):
                     self.assertIn('just test-transfer', prepare['run'])
+
+    def test_ct_shards_send_the_report_first_and_keep_only_native_measurements(self):
+        identify, report, package, archive = read_yaml(ACTION + 'measurements/action.yml')['runs']['steps']
+        root = self.root / 'target/ct/riscv64gc-unknown-linux-gnu/release'
+        keep = ['ct-report.json', 'ct-report.md', 'full/logs/command.log', 'memcheck/result.json',
+                'dudect/runs/transferred-1/cases/test/dudect-raw.csv', 'dudect/runs/transferred-1/shared/prepared.json']
+        for name in [*keep, 'import-1/original/shared/binary', 'artifacts/kernel', 'dudect/runs/transferred-1/shared/binary']:
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name)
+        for shard in (1, 2):
+            lane = f'riscv64-linux-{shard}-of-4'
+            for step, upload in ((identify, report), (package, archive)):
+                # Match Linux tar on macOS, where tar also stores Finder metadata by default.
+                result = self.execute(step, LANE=lane, COPYFILE_DISABLE='1')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(upload['with']['archive'], 'false')
+                self.assertEqual(upload['with']['if-no-files-found'], 'error')
+                path = self.root / upload['with']['path'].replace('${{ inputs.lane }}', lane)
+                if step is identify:
+                    self.assertEqual(path.name, f'ct-{lane}-reports.json')
+                    self.assertEqual(path.read_text(), 'ct-report.json')
+                else:
+                    self.assertEqual(path.name, f'ct-{lane}-measurements.tar.gz')
+                    with tarfile.open(path) as bundle:
+                        files = {row.name for row in bundle if row.isfile()}
+                    self.assertEqual(files, {f'ct/riscv64gc-unknown-linux-gnu/release/{name}' for name in keep})
 
     def test_cross_execution_evidence_has_distinct_target_filenames(self):
         ci = read_yaml('.github/workflows/ci.yml')
@@ -364,15 +391,15 @@ class CrossWorkflow(unittest.TestCase):
 
     def test_every_release_aws_runner_is_explicitly_on_demand(self):
         runners = yaml.safe_load((ROOT / '.github/runs-on.yml').read_text())['runners']
-        release = read_yaml('.github/workflows/release.yml')
+        release = read_yaml('.github/workflows/qualify.yml')
         # Execute CT's production planner: its matrix is not written in workflow YAML.
         subprocess.run([sys.executable, str(ROOT / 'scripts/ct/ci.py'), 'plan'], check=True,
                        env={**self.env, 'INPUT_ARCHITECTURES': release['jobs']['ct']['with']['architectures'],
-                            'DIAGNOSTIC_CASE': '', 'GITHUB_RUN_ID': '42'}, capture_output=True, text=True)
+                            'DIAGNOSTIC_CASE': '', 'REQUIRE_RISCV': 'true', 'GITHUB_RUN_ID': '42'}, capture_output=True, text=True)
         outputs = dict(line.split('=', 1) for line in self.output.read_text().splitlines())
         ct_rows = json.loads(outputs['matrix'])['include']
         # RISC-V is dispatched by CI and CT rather than called as a reusable workflow.
-        pending = ['.github/workflows/release.yml', '.github/workflows/riscv.yml']
+        pending = ['.github/workflows/release.yml', '.github/workflows/qualify.yml', '.github/workflows/riscv.yml']
         visited, labels = set(), set()
         while pending:
             path = pending.pop()
@@ -467,11 +494,12 @@ class CrossWorkflow(unittest.TestCase):
                 self.assertNotIn('env', install)
                 self.assertIn('scripts/lib/dispatched_run.py run --workflow riscv.yml', start['run'])
                 self.assertIn(f'--input suite={suite}', start['run'])
-                self.assertEqual(start['env']['QUEUE_MINUTES'], "${{ inputs.require_riscv && '0' || '30' }}")
+                self.assertEqual(start['env']['QUEUE_MINUTES'],
+                                 "${{ inputs.require_riscv && '0' || '30' }}" if suite == 'tests' else '30')
                 self.assertEqual(stop['if'], 'always()')
                 self.assertIn('scripts/lib/dispatched_run.py cancel', stop['run'])
                 self.assertEqual(workflow['on']['workflow_dispatch']['inputs']['require_riscv']['default'], 'false')
-        ct = read_yaml('.github/workflows/release.yml')['jobs']['ct']
+        ct = read_yaml('.github/workflows/qualify.yml')['jobs']['ct']
         self.assertEqual(ct['with']['require_riscv'], 'true')
         self.assertEqual(ct['permissions'], {'contents': 'read', 'actions': 'write'})
 

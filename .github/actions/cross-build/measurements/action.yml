@@ -1,0 +1,38 @@
+name: Retain native CT measurements
+description: Keep the records from the native runner. The calling run already holds the sealed build.
+inputs:
+  lane:
+    description: Unique platform and shard name
+    required: true
+runs:
+  using: composite
+  steps:
+    # The ZIP stream crashed on RISC-V. Send each file directly, with the verdict first.
+    - name: Identify the report by platform and shard
+      shell: bash
+      env:
+        LANE: ${{ inputs.lane }}
+      run: cp target/ct/*/release/ct-report.json "target/ct-$LANE-reports.json"
+    - uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
+      with:
+        path: target/ct-${{ inputs.lane }}-reports.json
+        archive: false
+        if-no-files-found: error
+        retention-days: 7
+    - name: Package the measurements and available failure logs
+      if: ${{ !cancelled() }}
+      shell: bash
+      env:
+        LANE: ${{ inputs.lane }}
+      run: |
+        cd target
+        shopt -s nullglob
+        tar -czf "ct-$LANE-measurements.tar.gz" ct/*/release/ct-report.* ct/*/release/full/logs \
+          ct/*/release/memcheck ct/*/release/dudect/runs/*/cases ct/*/release/dudect/runs/*/shared/prepared.json
+    - uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
+      if: ${{ !cancelled() }}
+      with:
+        path: target/ct-${{ inputs.lane }}-measurements.tar.gz
+        archive: false
+        if-no-files-found: error
+        retention-days: 7

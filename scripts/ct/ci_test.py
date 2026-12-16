@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import sys
-import tarfile
 import tempfile
 import tomllib
 import unittest
@@ -18,63 +17,75 @@ spec.loader.exec_module(ci)
 
 
 class Verdict(unittest.TestCase):
-    def archive(self, root, platform, report, *more):
-        directory = root / f'ct-{platform}-full'
-        directory.mkdir()
-        for target_report in (report, *more):
-            target = target_report.setdefault('target', platform)
-            source = root / f'source-{platform}' / 'ct' / target / 'release'
-            source.mkdir(parents=True)
-            (source / 'ct-report.json').write_text(json.dumps(target_report))
-        with tarfile.open(directory / f'ct-{platform}-full.tar.gz', 'w:gz') as bundle:
-            bundle.add(root / f'source-{platform}' / 'ct', arcname='ct')
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.lane = {'platform': 'aarch64-linux', 'lane': 'aarch64-linux'}
+        self.gnu = 'aarch64-unknown-linux-gnu'
+        self.musl = 'aarch64-unknown-linux-musl'
 
-    def test_every_report_decides_and_missing_evidence_fails(self):
-        passed = {'status': 'pass', 'failure_count': 0, 'evidence_complete': True}
-        findings = {'status': 'fail', 'failure_count': 2, 'evidence_complete': True}
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            self.archive(root, 'x86_64-linux', passed)
-            self.archive(root, 's390x-linux', passed)
-            self.assertEqual(ci.verdict(root, ['x86_64-linux', 's390x-linux'], 'skipped'), 0)
-            self.assertEqual(ci.verdict(root, ['x86_64-linux', 's390x-linux'], 'failure'), 1)
-            # A platform without retained evidence fails the run.
-            self.assertEqual(ci.verdict(root, ['x86_64-linux', 'aarch64-linux'], ''), 1)
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            self.archive(root, 'x86_64-linux', passed)
-            self.archive(root, 'powerpc64le-linux', findings)
-            # A report with findings completed its evidence, and still fails the verdict.
-            self.assertEqual(ci.verdict(root, ['x86_64-linux', 'powerpc64le-linux'], ''), 1)
+    def report(self, lane, target, *, flat=False, **fields):
+        path = self.root if flat else self.root / f"ct-{lane['lane']}-reports"
+        path = (path / f"ct-{lane['lane']}-reports.json" if lane.get('target')
+                else path / target / 'release' / 'ct-report.json')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        report = {'kind': 'rscrypto.ct.full-report', 'profile': 'release', 'target': target,
+                  'git_commit': 'commit', 'git_dirty': False, 'evidence_complete': True,
+                  'status': 'pass', 'failure_count': 0, 'provenance_sha256': 'build',
+                  'dudect': {'gate': 'required', 'filter': None, 'filter_tokens': [],
+                             'smoke': False, 'shard': lane.get('shard')}}
+        path.write_text(json.dumps({**report, **fields}))
 
-    def test_every_target_report_of_a_platform_decides(self):
-        gnu = {'target': 'aarch64-unknown-linux-gnu', 'status': 'pass', 'failure_count': 0, 'evidence_complete': True}
-        for musl_status, failures, expected in (('pass', 0, 0), ('fail', 3, 1)):
-            with self.subTest(musl=musl_status), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
-                musl = {'target': 'aarch64-unknown-linux-musl', 'status': musl_status, 'failure_count': failures,
-                        'evidence_complete': True}
-                self.archive(root, 'aarch64-linux', dict(gnu), musl)
-                self.assertEqual(ci.verdict(root, ['aarch64-linux'], ''), expected)
+    def test_both_arm_targets_must_pass_on_the_exact_clean_commit(self):
+        self.report(self.lane, self.gnu)
+        self.assertEqual(ci.verdict(self.root, [self.lane], '', 'commit'), 1)
+        for fields in ({'status': 'fail', 'failure_count': 2}, {'failure_count': 1}, {'git_commit': 'other'},
+                       {'git_dirty': True}, {'evidence_complete': False}, {'profile': 'debug'}):
+            with self.subTest(fields=fields):
+                self.report(self.lane, self.musl, **fields)
+                self.assertEqual(ci.verdict(self.root, [self.lane], '', 'commit'), 1)
+        self.report(self.lane, self.musl)
+        self.assertEqual(ci.verdict(self.root, [self.lane], 'skipped', 'commit'), 0)
+        self.assertEqual(ci.verdict(self.root, [self.lane], 'failure', 'commit'), 1)
+        self.report(self.lane, self.gnu, flat=True)
+        self.assertEqual(ci.verdict(self.root, [self.lane], '', 'commit'), 1)
 
-    def test_single_flat_download_preserves_the_report_verdict(self):
-        for status, failures, expected in (('pass', 0, 0), ('fail', 2, 1)):
-            with self.subTest(status=status), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
-                name = 'ct-aarch64-linux-full.tar.gz'
-                self.archive(root, 'aarch64-linux',
-                             {'status': status, 'failure_count': failures, 'evidence_complete': True})
-                (root / 'ct-aarch64-linux-full' / name).rename(root / name)
-                self.assertEqual(ci.verdict(root, ['aarch64-linux'], ''), expected)
+    def test_flat_single_download_and_missing_second_lane(self):
+        for target in (self.gnu, self.musl):
+            self.report(self.lane, target, flat=True)
+        self.assertEqual(ci.verdict(self.root, [self.lane], '', 'commit'), 0)
+        second = {'platform': 'x86_64-linux', 'lane': 'x86_64-linux'}
+        self.assertEqual(ci.verdict(self.root, [self.lane, second], '', 'commit'), 1)
+        self.assertEqual(ci.verdict(self.root, [], '', 'commit'), 1)
 
-    def test_duplicate_archive_locations_fail_the_verdict(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            name = 'ct-aarch64-linux-full.tar.gz'
-            self.archive(root, 'aarch64-linux',
-                         {'status': 'pass', 'failure_count': 0, 'evidence_complete': True})
-            (root / name).write_bytes((root / 'ct-aarch64-linux-full' / name).read_bytes())
-            self.assertEqual(ci.verdict(root, ['aarch64-linux'], ''), 1)
+    def test_required_riscv_keeps_all_shards_in_the_run_and_checks_exact_coverage(self):
+        output = self.root / 'output'
+        with patch.dict(os.environ, INPUT_ARCHITECTURES='riscv64-linux', REQUIRE_RISCV='true',
+                        DIAGNOSTIC_CASE='', GITHUB_RUN_ID='42', GITHUB_OUTPUT=str(output)), \
+             patch.object(sys, 'argv', ['ci.py', 'plan']):
+            ci.main()
+        values = dict(line.split('=', 1) for line in output.read_text().splitlines())
+        self.assertEqual(values['riscv'], '')  # No second retry owner.
+        lanes = json.loads(values['matrix'])['include']
+        self.assertEqual([row['shard'] for row in lanes], ['1/4', '2/4', '3/4', '4/4'])
+        self.assertEqual(len({row['lane'] for row in lanes}), 4)
+        self.assertEqual(len(json.loads(values['builds'])['include']), 1)
+        target = 'riscv64gc-unknown-linux-gnu'
+        manifest = tomllib.loads((Path(__file__).resolve().parents[2] / 'ct.toml').read_text())
+        cases = [{'name': case['name'], 'status': 'pass'} for case in required_dudect_cases(manifest, target)]
+        for index, lane in enumerate(lanes):
+            timing = {'gate': 'required', 'filter': None, 'filter_tokens': [], 'smoke': False,
+                      'shard': lane['shard'], 'cases': cases[index::4]}
+            self.report(lane, target, dudect=timing)
+        self.assertEqual(ci.verdict(self.root, lanes, '', 'commit'), 0)
+        for mismatch in ({'provenance_sha256': 'other'}, {'dudect': {**timing, 'shard': '1/4'}},
+                         {'dudect': {**timing, 'gate': 'diagnostic'}},
+                         {'dudect': {**timing, 'filter_tokens': ['mldsa']}},
+                         {'dudect': {**timing, 'smoke': True}},
+                         {'dudect': {**timing, 'cases': cases[:-4:4] + cases[:1]}}):
+            self.report(lane, target, **{'dudect': timing, **mismatch})
+            self.assertEqual(ci.verdict(self.root, lanes, '', 'commit'), 1)
 
 
 class Selection(unittest.TestCase):

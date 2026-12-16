@@ -122,17 +122,22 @@ jobs:
           else
             just ct-full --target "$TARGET" --run-archive "target/cross-download/$TARGET-ct.tar.gz" ${SHARD:+--dudect-shard "$SHARD"}
           fi
-      - name: Package CT evidence
-        if: ${{ !cancelled() && inputs.suite == 'ct' }}
+      - name: Retain the native measurements with their preparation identity
+        if: ${{ !cancelled() && inputs.suite == 'ct' && !inputs.diagnostic_case }}
+        uses: ./.github/actions/cross-build/measurements
+        with:
+          lane: riscv64-linux
+      - name: Package diagnostic CT evidence
+        if: ${{ !cancelled() && inputs.suite == 'ct' && inputs.diagnostic_case }}
         run: |
           if [[ -d target/ct ]]; then
             tar -czf "target/ct-${PLATFORM}-full.tar.gz" -C target ct
           fi
-      - name: Retain CT evidence
-        if: ${{ !cancelled() && inputs.suite == 'ct' }}
+      - name: Retain diagnostic CT evidence
+        if: ${{ !cancelled() && inputs.suite == 'ct' && inputs.diagnostic_case }}
         uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
         with:
-          name: ct-${{ env.PLATFORM }}-full
           path: target/ct-${{ env.PLATFORM }}-full.tar.gz
+          archive: false
           if-no-files-found: warn
           retention-days: 7

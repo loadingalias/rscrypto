@@ -337,11 +337,18 @@ def test_shard_partition():
   budgets = (10800, 10800, 7200, 3600, 3600, 1800, None, None, None)
   cases = [{"name": f"case{index}", **({} if budget is None else {"timeout_seconds": budget})}
            for index, budget in enumerate(budgets)]
-  shards = [[case["name"] for case in full.shard_dudect_cases(cases, (index, 2), 300)] for index in (1, 2)]
+  shards = [[case["name"] for case in full.shard_dudect_cases(cases, (index, 2), 300, "fixture")] for index in (1, 2)]
   # Every case runs in exactly one shard, and the two longest cases run in parallel.
   assert sorted(shards[0] + shards[1]) == sorted(case["name"] for case in cases)
   assert not set(shards[0]) & set(shards[1])
   assert {"case0", "case1"} - set(shards[0]) and {"case0", "case1"} - set(shards[1])
+  target = "riscv64gc-unknown-linux-gnu"
+  cases = full.required_dudect_cases(full.load_toml(Path(__file__).resolve().parents[2] / "ct.toml"), target)
+  shards = [full.shard_dudect_cases(cases, (index, 4), 300, target) for index in range(1, 5)]
+  assert sorted(c["name"] for shard in shards for c in shard) == sorted(c["name"] for c in cases)
+  # Each signing case took two hours. The 41-minute import must run in parallel with both.
+  signing = [shard for shard in shards if any(c["name"].startswith("slhdsa_sha2_128s_sign_") for c in shard)]
+  assert len(signing) == 2 and all(len(shard) == 1 for shard in signing)
   # A shard outside 1..N would time nothing and pass.
   for value in ("0/2", "3/2", "2", "a/b"):
     try:

@@ -1,0 +1,31 @@
+name: Release qualification
+run-name: Qualify ${{ github.sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: Expected main commit (the Just recipe supplies this)
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: qualify-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  ct:
+    if: github.ref == 'refs/heads/main' && (!inputs.source || inputs.source == github.sha)
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/ct.yml
+    with:
+      architectures: all
+      require_riscv: true
+
+  fuzz:
+    if: github.ref == 'refs/heads/main' && (!inputs.source || inputs.source == github.sha)
+    uses: ./.github/workflows/fuzz.yml

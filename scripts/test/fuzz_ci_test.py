@@ -189,11 +189,11 @@ elif sys.argv[1:3] == ['fuzz', 'coverage']:
         workflow = yaml.load((ci.ROOT / '.github/workflows/fuzz.yml').read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(set(workflow['on']), {'workflow_dispatch', 'schedule', 'workflow_call'})
         self.assertEqual(len(workflow['on']['schedule']), 1)
-        # Only the manually dispatched release calls it; push and pull-request CI never fuzz.
+        # Only manual release qualification calls it; push and pull-request CI never fuzz.
         callers = sorted(path.name for path in (ci.ROOT / '.github/workflows').glob('*.yml')
                          if any(job.get('uses') == './.github/workflows/fuzz.yml'
                                 for job in yaml.load(path.read_text(), Loader=yaml.BaseLoader)['jobs'].values()))
-        self.assertEqual(callers, ['release.yml'])
+        self.assertEqual(callers, ['qualify.yml'])
         self.assertEqual(workflow['on']['workflow_dispatch']['inputs']['campaign']['options'], ['smoke', 'daily'])
         job = workflow['jobs']['fuzz']
         # Each architecture and Miri is its own signal: one failure must not cancel the others.

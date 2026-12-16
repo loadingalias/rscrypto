@@ -97,16 +97,17 @@ plan *args:
 release-surface:
     @cargo rail surface --check --explain
 
-# Preview the next release and run every release check without any effect; exit 1 means checks are pending.
+# Start full CT, fuzzing and Miri once on the pushed main commit.
+qualify-release:
+    @scripts/lib/python.sh scripts/release/release.py qualify
+
+# Preview a fresh release. Cargo Rail cannot safely preview a tagged release.
 release-check bump="auto":
-    @status=0; cargo rail release rscrypto rscrypto-rustls --bump "$1" --dry-run || status=$?; [ "$status" -le 1 ] || exit "$status"
+    @scripts/lib/python.sh scripts/release/release.py preview "$1"
 
-# Surface is paused: restore `release-surface` as the first dependency when its target preflight passes.
-# release bump="auto": release-surface (release-check bump)
-
-# Run the Release workflow on main; cargo-rail commits, tags, publishes, and creates the GitHub Release.
-release bump="auto": (release-check bump)
-    @gh workflow run release.yml --ref main -f bump="$1"
+# Publish a qualified candidate or resume its tagged release with Trusted Publishing.
+release bump="auto":
+    @scripts/lib/python.sh scripts/release/release.py publish "$1"
 
 # Repair (rustfmt and Clippy fixes), validate this Mac, and run the CI tooling checks. CI validates the other targets.
 check: && test-scripts ct-test
