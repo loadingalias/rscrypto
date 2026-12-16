@@ -1,20 +1,18 @@
-#!/usr/bin/env -S uv run python
 """Bound a whole benchmark/profile process tree, reserving time for shutdown."""
 
 from __future__ import annotations
 
 import contextlib
 import os
-from pathlib import Path
 import signal
 import subprocess
 import sys
+from pathlib import Path
 
 # Embedded Windows Python omits the script directory from its import path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from settings import MAX_RUN_SECONDS, load
-
 
 _child: subprocess.Popen | None = None
 _received: list[int] = []
@@ -37,8 +35,7 @@ def stop(process: subprocess.Popen, sig: int) -> None:
     if os.name == "posix":
       os.killpg(process.pid, sig)
     elif process.poll() is None:
-      subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], check=False,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+      subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
   except ProcessLookupError:
     pass
   except PermissionError:
@@ -47,8 +44,7 @@ def stop(process: subprocess.Popen, sig: int) -> None:
     if sys.platform != "darwin":
       raise
     members = subprocess.check_output(["ps", "-axo", "pgid=,stat="], text=True)
-    if any(int(group) == process.pid and not state.startswith("Z")
-           for group, state in (line.split() for line in members.splitlines())):
+    if any(int(group) == process.pid and not state.startswith("Z") for group, state in (line.split() for line in members.splitlines())):
       raise
 
 
@@ -82,6 +78,7 @@ def run(command: list[str], seconds: float, *, maximum: int = MAX_RUN_SECONDS) -
 def main(arguments: list[str]) -> int:
   if arguments[:1] == ["--bench"]:
     import runner
+
     args = runner.parse(["bench", *arguments[1:]])
     catalog = runner.load_catalog()
     command = [sys.executable, str(Path(runner.__file__)), "bench", *arguments[1:]]
@@ -111,8 +108,7 @@ def main(arguments: list[str]) -> int:
         label = selectors[0] if len(selectors) == 1 else bench
         budget = runner.run_budget(selected, catalog)
         print(f"Measurement {index}/{len(runs)}: {', '.join(selectors)} ({budget}s budget)", flush=True)
-        status = run([*command, *options, *(["--run-label", label] if len(runs) > 1 else [])],
-                     budget, maximum=build)
+        status = run([*command, *options, *(["--run-label", label] if len(runs) > 1 else [])], budget, maximum=build)
         if status:
           return status
       return 0

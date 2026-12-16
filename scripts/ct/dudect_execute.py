@@ -1,12 +1,11 @@
-#!/usr/bin/env -S uv run python
 """Execute a prepared DudeCT binary without rebuilding or copying its artifacts."""
 
 import argparse
-import sys
 import copy
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 # Embedded Windows Python omits the script directory.
@@ -18,18 +17,19 @@ from provenance import sha256_file
 
 
 def verify_transferred(prepared):
-  metadata = prepared['metadata']
-  if 'transfer' not in metadata:
+  metadata = prepared["metadata"]
+  if "transfer" not in metadata:
     return
-  sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
+  sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
   from cross_build import require_host, verify_elf
-  require_host(metadata['target'])
-  for key in ('binary', 'binary_disassembly', 'binary_symbols', 'linker_command_log'):
+
+  require_host(metadata["target"])
+  for key in ("binary", "binary_disassembly", "binary_symbols", "linker_command_log"):
     row = metadata[key]
-    path = Path(row['path'])
-    if sha256_file(path) != row['sha256'] or path.stat().st_size != row['bytes']:
-      raise ValueError(f'transferred timing evidence changed: {key}')
-  verify_elf(Path(metadata['binary']['path']), metadata['target'])
+    path = Path(row["path"])
+    if sha256_file(path) != row["sha256"] or path.stat().st_size != row["bytes"]:
+      raise ValueError(f"transferred timing evidence changed: {key}")
+  verify_elf(Path(metadata["binary"]["path"]), metadata["target"])
 
 
 def main() -> int:
@@ -63,13 +63,18 @@ def main() -> int:
         return result
       status |= result
       reports.append(json.loads((case_args.evidence_dir / "dudect-report.json").read_text()))
-    summary = {**prepared["metadata"], "smoke": True, "requested_samples_by_case": budgets,
-               "threshold_abs_max_t": args.threshold, "filter": args.filter,
-               "cases": [case for report in reports for case in report["cases"]],
-               "case_count": sum(report["case_count"] for report in reports),
-               "failure_count": sum(report["failure_count"] for report in reports),
-               "diagnostic_failure_count": sum(report["diagnostic_failure_count"] for report in reports),
-               "measurements": [str(args.evidence_dir / str(index) / "dudect-report.json") for index in range(len(reports))]}
+    summary = {
+      **prepared["metadata"],
+      "smoke": True,
+      "requested_samples_by_case": budgets,
+      "threshold_abs_max_t": args.threshold,
+      "filter": args.filter,
+      "cases": [case for report in reports for case in report["cases"]],
+      "case_count": sum(report["case_count"] for report in reports),
+      "failure_count": sum(report["failure_count"] for report in reports),
+      "diagnostic_failure_count": sum(report["diagnostic_failure_count"] for report in reports),
+      "measurements": [str(args.evidence_dir / str(index) / "dudect-report.json") for index in range(len(reports))],
+    }
     write_report(args.evidence_dir / "dudect-report.json", summary)
     if args.latest is not None:
       write_report(args.latest, summary)
@@ -88,10 +93,7 @@ def measure(prepared, args):
     if path.exists():
       raise ValueError(f"refusing to reuse measurement evidence: {path}")
   # Serial libtest keeps its 60-second progress message out of the measurement's stdout.
-  command = [
-    prepared["metadata"]["binary"]["path"], "--test-threads=1", "--ignored", "--exact",
-    "ct_tests::dudect::measure", "--nocapture",
-  ]
+  command = [prepared["metadata"]["binary"]["path"], "--test-threads=1", "--ignored", "--exact", "ct_tests::dudect::measure", "--nocapture"]
   environment = {
     "RSCRYPTO_CT_DUDECT_SAMPLES": str(args.samples),
     "RSCRYPTO_CT_DUDECT_OUT": str(args.csv),
@@ -104,10 +106,7 @@ def measure(prepared, args):
   print(args.command, flush=True)
   with args.stdout.open("w") as stdout:
     try:
-      result = subprocess.run(
-        command, stdout=stdout, check=False, timeout=args.timeout,
-        env={**os.environ, **environment},
-      )
+      result = subprocess.run(command, stdout=stdout, check=False, timeout=args.timeout, env={**os.environ, **environment})
     except subprocess.TimeoutExpired:
       print("DudeCT measurement timed out", flush=True)
       return 124

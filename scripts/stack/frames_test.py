@@ -1,4 +1,3 @@
-#!/usr/bin/env -S uv run python
 """Regression tests for the linked-frame review, using synthetic disassembly."""
 
 from __future__ import annotations
@@ -8,26 +7,29 @@ import json
 import re
 import struct
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 
 from frames import (
-  ElfImage,
-  apply_budgets,
-  load_budgets,
-  stack_budget,
-  updated_budgets,
   PREPARATION_ROOTS,
   WHOLE_CALL_GROUPS,
-  whole_call_roots,
+  Allowances,
   Boundary,
+  ElfImage,
+  Report,
+  apply_budgets,
   load_allowances,
+  load_budgets,
   parse_disassembly,
   parse_dynamic_symbols,
   parse_stack_sizes,
   parse_symbols,
-  review,
   resolve_jump_tables,
+  review,
   review_preparation,
+  stack_budget,
+  updated_budgets,
+  whole_call_roots,
 )
 
 WORKER = "rscrypto::fixture::worker"
@@ -38,16 +40,10 @@ CALLER = "rscrypto::fixture::hash"
 def boundary(directory: Path, words: int = 256) -> Boundary:
   source = directory / "fixture.rs"
   source.write_text(f"const STACK_SCRUB_WORDS: usize = {words};\n")
-  return Boundary(
-    name="fixture",
-    workers=re.compile(rf"^{re.escape(WORKER)}$"),
-    scrub=re.compile(rf"^{re.escape(SCRUB)}$"),
-    source=source,
-    constant="STACK_SCRUB_WORDS",
-  )
+  return Boundary(name="fixture", workers=re.compile(rf"^{re.escape(WORKER)}$"), scrub=re.compile(rf"^{re.escape(SCRUB)}$"), source=source, constant="STACK_SCRUB_WORDS")
 
 
-def program(target: str, functions: list[tuple[int, str, int | None, list[str]]], dynamic: str = ""):
+def program(target: str, functions: Sequence[tuple[int, str, int | None, list[str]]], dynamic: str = ""):
   """Build a program from (address, name, frame, instruction lines) tuples.
 
   Names double as mangled and demangled symbols, which the review accepts.
@@ -62,7 +58,7 @@ def program(target: str, functions: list[tuple[int, str, int | None, list[str]]]
   return parse_disassembly(target, "\n".join(lines), symbols, sizes, parse_dynamic_symbols(dynamic))
 
 
-def worker_report(report: dict) -> dict:
+def worker_report(report: Report) -> dict:
   return report["boundaries"][0]["workers"][0]
 
 
@@ -149,17 +145,7 @@ def test_power_local_entries_returns_and_red_zone(directory: Path) -> None:
 
 def test_riscv_auipc_pairs_labels_and_returns(directory: Path) -> None:
   functions = [
-    (
-      0x10000,
-      CALLER,
-      32,
-      [
-        "   10000:      \tauipc\tra, 0x1",
-        "   10004:      \tjalr\t0x0(ra) <worker>",
-        "   10008:      \tjal\t0x30000 <scrub>",
-        "   1000c:      \tret",
-      ],
-    ),
+    (0x10000, CALLER, 32, ["   10000:      \tauipc\tra, 0x1", "   10004:      \tjalr\t0x0(ra) <worker>", "   10008:      \tjal\t0x30000 <scrub>", "   1000c:      \tret"]),
     (
       0x11000,
       WORKER,
@@ -196,25 +182,14 @@ def test_riscv_auipc_pairs_labels_and_returns(directory: Path) -> None:
 
 
 def test_x86_got_imports_call_slots_and_red_zone(directory: Path) -> None:
-  dynamic = "\n".join(
-    [
-      "OFFSET           TYPE                     VALUE",
-      "0000000000009000 R_X86_64_GLOB_DAT        memcpy@GLIBC_2.14",
-      "0000000000009008 R_X86_64_GLOB_DAT        getauxval",
-      "0000000000009010 R_X86_64_RELATIVE        *ABS*+0x51d50",
-    ]
-  )
+  dynamic = "OFFSET           TYPE                     VALUE\n0000000000009000 R_X86_64_GLOB_DAT        memcpy@GLIBC_2.14\n0000000000009008 R_X86_64_GLOB_DAT        getauxval\n0000000000009010 R_X86_64_RELATIVE        *ABS*+0x51d50"
   functions = [
     (0x1000, CALLER, 24, ["    1000:      \tcallq\t0x2000 <worker>", "    1005:      \tcallq\t0x3000 <scrub>", "    100a:      \tretq"]),
     (
       0x2000,
       WORKER,
       472,
-      [
-        "    2000:      \tcallq\t*0x7000(%rip)           # 0x9000 <write+0x9000>",
-        "    2006:      \tjne\t0x2000 <worker>",
-        "    2008:      \tcallq\t0x4000 <leaf>",
-      ],
+      ["    2000:      \tcallq\t*0x7000(%rip)           # 0x9000 <write+0x9000>", "    2006:      \tjne\t0x2000 <worker>", "    2008:      \tcallq\t0x4000 <leaf>"],
     ),
     (0x3000, SCRUB, 1920, ["    3000:      \tretq"]),
     (0x4000, "rscrypto::keccak::keccakf_portable", 200, ["    4000:      \tretq"]),
@@ -245,8 +220,7 @@ def test_x86_register_held_imports(directory: Path) -> None:
 
   load = "    2000:      \tmovq\t0x7000(%rip), {}     # 0x9000 <write+0x9000>"
   # A callee-saved register keeps the import across calls.
-  held = worker(load.format("%r12"), "    2007:      \tcallq\t*%r12", "    200a:      \tcallq\t0x4000 <leaf>",
-                "    200f:      \tcallq\t*%r12")
+  held = worker(load.format("%r12"), "    2007:      \tcallq\t*%r12", "    200a:      \tcallq\t0x4000 <leaf>", "    200f:      \tcallq\t*%r12")
   assert not held["unbounded"] and held["assumptions"] == ["memcpy: external leaf, frame 0 + red zone"], held
   # Overwriting the register, or a call clobbering a caller-saved one, ends it.
   overwritten = worker(load.format("%r12"), "    2007:      \tmovq\t%rax, %r12", "    200a:      \tcallq\t*%r12")
@@ -265,15 +239,13 @@ def test_x86_register_held_imports(directory: Path) -> None:
   # (x86-64 ML-KEM key generation: `movq %rbx, %rax` ... `callq *%rax`), or load
   # the GOT slot into one directly. Explicit-destination instructions keep it.
   for body in (
-    (load.format("%rbx"), "2007: callq *%rbx", "2009: movq %rbx, %rax", "200c: leaq 0x7c0(%rsp), %rbx",
-     "2014: movl $0x300, %edx", "2019: xorl %esi, %esi", "201b: callq *%rax"),
+    (load.format("%rbx"), "2007: callq *%rbx", "2009: movq %rbx, %rax", "200c: leaq 0x7c0(%rsp), %rbx", "2014: movl $0x300, %edx", "2019: xorl %esi, %esi", "201b: callq *%rax"),
     (load.format("%r8"), "2007: leaq 0x10(%rsp), %rdi", "200c: callq *%r8"),
   ):
     held = worker(*body)
     assert not held["unbounded"] and held["assumptions"] == ["memcpy: external leaf, frame 0 + red zone"], held
   # An implicit writer, a call, or a partial write between the copy and the call ends the proof.
-  for between in ("200c: mulq %rcx", "200c: cqto", "200c: callq 0x4000 <leaf>", "200c: movl %ecx, %eax",
-                  "200c: movb $0x1, %ah"):
+  for between in ("200c: mulq %rcx", "200c: cqto", "200c: callq 0x4000 <leaf>", "200c: movl %ecx, %eax", "200c: movb $0x1, %ah"):
     lost = worker(load.format("%rbx"), "2007: callq *%rbx", "2009: movq %rbx, %rax", between, "2011: callq *%rax")
     assert [item["reason"] for item in lost["unbounded"]] == ["indirect"], (between, lost)
 
@@ -305,12 +277,7 @@ def test_aarch64_leaf_assembly_frames(directory: Path) -> None:
 def test_aarch64_tail_scrub_counts_the_caller_frame(directory: Path) -> None:
   def tail(caller_frame: int) -> dict:
     functions = [
-      (
-        0x1000,
-        CALLER,
-        caller_frame,
-        ["    1000:      \tbl\t0x2000 <worker>", "    1004:      \tadd\tsp, sp, #0xc0", "    1008:      \tb\t0x3000 <scrub>"],
-      ),
+      (0x1000, CALLER, caller_frame, ["    1000:      \tbl\t0x2000 <worker>", "    1004:      \tadd\tsp, sp, #0xc0", "    1008:      \tb\t0x3000 <scrub>"]),
       (0x2000, WORKER, 1648, ["    2000:      \tret"]),
       (0x3000, SCRUB, 2064, ["    3000:      \tret"]),
     ]
@@ -348,9 +315,7 @@ def test_target_and_portable_scoped_boundaries_are_skipped(directory: Path) -> N
 
 
 def test_record_parsers() -> None:
-  sizes = parse_stack_sizes(
-    "StackSizes [\n  Entry {\n    Functions: [a, b]\n    Size: 0x330\n  }\n  Entry {\n    Functions: [c]\n    Size: 0x10\n  }\n]"
-  )
+  sizes = parse_stack_sizes("StackSizes [\n  Entry {\n    Functions: [a, b]\n    Size: 0x330\n  }\n  Entry {\n    Functions: [c]\n    Size: 0x10\n  }\n]")
   assert sizes == {"a": 0x330, "b": 0x330, "c": 0x10}
   symbols = parse_symbols(
     "0000000000001000 t _RNvC1a1f\n0000000000001010 t .Lpcrel_hi4\n0000000000002000 d _RNvC1a4data\n",
@@ -369,9 +334,7 @@ def test_preparation_never_turns_unknown_frames_into_a_bound() -> None:
   functions = [
     (0x1000, "prepare", 32, ["1000: callq 0x2000", "1005: callq 0x3000", "100a: retq"]),
     # A dynamic stack allocation: no frame record, and no frame derivable from the instructions.
-    (0x2000, "allocator_without_frame", None, [
-      "2000: subq %rdi, %rsp", "2003: callq *0x6000(%rip) # 0x8000", "2009: retq",
-    ]),
+    (0x2000, "allocator_without_frame", None, ["2000: subq %rdi, %rsp", "2003: callq *0x6000(%rip) # 0x8000", "2009: retq"]),
     (0x3000, "cleanup", 64, ["3000: callq *0x5008(%rip) # 0x8008", "3005: retq"]),
   ]
   dynamic = "8000 R_X86_64_GLOB_DAT calloc\n8008 R_X86_64_GLOB_DAT free"
@@ -379,18 +342,13 @@ def test_preparation_never_turns_unknown_frames_into_a_bound() -> None:
   call = report["whole_calls"][0]
   assert not report["passed"] and call["whole_call_bound_bytes"] is None, call
   assert call["frame_bytes"] == 32 and call["recorded_frame_path_bytes"] > 32
-  assert {(item["reason"], item["path"][-1]) for item in call["unresolved"]} == {
-    ("no frame record", "allocator_without_frame"), ("external", "calloc"), ("external", "free")
-  }, call
+  assert {(item["reason"], item["path"][-1]) for item in call["unresolved"]} == {("no frame record", "allocator_without_frame"), ("external", "calloc"), ("external", "free")}, call
   assert all("address" in item for item in call["unresolved"])
   assert not review_preparation(program("x86_64-unknown-linux-gnu", functions), ["absent"])["passed"]
 
 
 def test_preparation_resolves_relative_calls_but_not_ifuncs_or_memory_imports() -> None:
-  functions = [
-    (0x1000, "prepare", 32, ["1000: callq *0x7000(%rip) # 0x8000", "1005: retq"]),
-    (0x2000, "leaf", 96, ["2000: retq"]),
-  ]
+  functions = [(0x1000, "prepare", 32, ["1000: callq *0x7000(%rip) # 0x8000", "1005: retq"]), (0x2000, "leaf", 96, ["2000: retq"])]
   dynamic = "8000 R_X86_64_RELATIVE *ABS*+0x2000"
   call = review_preparation(program("x86_64-unknown-linux-gnu", functions, dynamic), ["prepare"])["whole_calls"][0]
   assert call["whole_call_bound_bytes"] == 8 + 32 + 8 + 96 + 128, call
@@ -403,9 +361,7 @@ def test_preparation_resolves_relative_calls_but_not_ifuncs_or_memory_imports() 
 
 
 def test_got_value_cannot_cross_an_unproved_control_flow_join() -> None:
-  functions = [(0x1000, "prepare", 32, [
-    "1000: jne 0x1010", "1002: movq 0x7000(%rip), %r12 # 0x8000", "1010: callq *%r12", "1013: retq",
-  ])]
+  functions = [(0x1000, "prepare", 32, ["1000: jne 0x1010", "1002: movq 0x7000(%rip), %r12 # 0x8000", "1010: callq *%r12", "1013: retq"])]
   call = review_preparation(program("x86_64-unknown-linux-gnu", functions, "8000 R_X86_64_GLOB_DAT memcpy"), ["prepare"])["whole_calls"][0]
   assert call["unresolved"][0]["reason"] == "indirect", call
 
@@ -418,25 +374,37 @@ def test_branch_beyond_last_function_is_not_a_recursive_call() -> None:
 
 
 def test_assembly_loop_cannot_hide_repeated_stack_growth() -> None:
-  functions = [(0x1000, "prepare", None, [
-    "1000: sub sp, sp, #16", "1004: cbnz x0, 0x1000", "1008: ret",
-  ])]
+  functions = [(0x1000, "prepare", None, ["1000: sub sp, sp, #16", "1004: cbnz x0, 0x1000", "1008: ret"])]
   call = review_preparation(program("aarch64-unknown-linux-gnu", functions), ["prepare"])["whole_calls"][0]
   assert call["whole_call_bound_bytes"] is None, call
   assert call["unresolved"][0]["reason"] == "no frame record", call
 
 
-def whole_call(target: str, functions: list[tuple[int, str, int | None, list[str]]]) -> dict:
+def whole_call(target: str, functions: Sequence[tuple[int, str, int | None, list[str]]]) -> dict:
   return review_preparation(program(target, functions), ["prepare"])["whole_calls"][0]
 
 
 # A VAES-style leaf: two pushes, then `rsp` saved, lowered, aligned to 64, stored at +0x200, and reloaded.
 SAVE_SLOT_KERNEL = [
-  "2000: pushq %r12", "2002: pushq %r13", "2004: cmpq $0x100, %rcx", "200b: jae 0x2019",
-  "200d: popq %r13", "200f: popq %r12", "2011: movq $0x0, -0x10(%rsp)", "2018: retq",
-  "2019: movq %rsp, %rax", "201c: subq $0x240, %rsp # imm = 0x240", "2023: andq $-0x40, %rsp",
-  "2027: movq %rax, 0x200(%rsp)", "202f: vmovdqu64 %zmm20, 0x1c0(%rsp)", "2037: cmpq $0x1, %rdx",
-  "203b: jne 0x202f", "203d: movq 0x200(%rsp), %rsp", "2045: popq %r13", "2047: popq %r12", "2049: retq",
+  "2000: pushq %r12",
+  "2002: pushq %r13",
+  "2004: cmpq $0x100, %rcx",
+  "200b: jae 0x2019",
+  "200d: popq %r13",
+  "200f: popq %r12",
+  "2011: movq $0x0, -0x10(%rsp)",
+  "2018: retq",
+  "2019: movq %rsp, %rax",
+  "201c: subq $0x240, %rsp # imm = 0x240",
+  "2023: andq $-0x40, %rsp",
+  "2027: movq %rax, 0x200(%rsp)",
+  "202f: vmovdqu64 %zmm20, 0x1c0(%rsp)",
+  "2037: cmpq $0x1, %rdx",
+  "203b: jne 0x202f",
+  "203d: movq 0x200(%rsp), %rsp",
+  "2045: popq %r13",
+  "2047: popq %r12",
+  "2049: retq",
 ]
 
 
@@ -445,9 +413,7 @@ def test_x86_indexed_stack_load_keeps_the_frame() -> None:
   def call(access: str) -> dict:
     functions = [
       (0x1000, "prepare", 32, ["1000: callq 0x2000", "1005: retq"]),
-      (0x2000, "rscrypto_fixture_select", None, [
-        "2000: pushq %rbx", "2001: subq $0x20, %rsp", access, "200a: addq $0x20, %rsp", "200e: popq %rbx", "200f: retq",
-      ]),
+      (0x2000, "rscrypto_fixture_select", None, ["2000: pushq %rbx", "2001: subq $0x20, %rsp", access, "200a: addq $0x20, %rsp", "200e: popq %rbx", "200f: retq"]),
     ]
     return whole_call("x86_64-unknown-linux-gnu", functions)
 
@@ -472,10 +438,7 @@ def test_x86_save_slot_assembly_frame() -> None:
   # alignment, and the 128-byte red zone of a leaf.
   bounded = call(SAVE_SLOT_KERNEL)
   assert bounded["owned_bound_bytes"] == 8 + 32 + 8 + 16 + 0x240 + 56 + 128, bounded
-  assert bounded["assumptions"] == [
-    "rscrypto_fixture_gcm_kernel: assembly frame 648 B "
-    "(1 symbol(s), rsp 8-byte aligned at entry, rsp reloaded from a verified save slot)"
-  ], bounded
+  assert bounded["assumptions"] == ["rscrypto_fixture_gcm_kernel: assembly frame 648 B (1 symbol(s), rsp 8-byte aligned at entry, rsp reloaded from a verified save slot)"], bounded
   refused = {
     "a store overlaps the save slot": ("202f: vmovdqu64 %zmm20, 0x1c0(%rsp)", "202f: vmovdqu64 %zmm20, 0x1c8(%rsp)"),
     "a branch enters the span past the store": ("200b: jae 0x2019", "200b: jae 0x2037"),
@@ -492,9 +455,7 @@ def test_x86_save_slot_assembly_frame() -> None:
     assert old in SAVE_SLOT_KERNEL, reason
     unknown = call([new if line == old else line for line in SAVE_SLOT_KERNEL])
     assert unknown["owned_bound_bytes"] is None, (reason, unknown)
-    assert [(item["reason"], item["path"][-1]) for item in unknown["owned_unresolved"]] == [
-      ("no frame record", "rscrypto_fixture_gcm_kernel")
-    ], (reason, unknown)
+    assert [(item["reason"], item["path"][-1]) for item in unknown["owned_unresolved"]] == [("no frame record", "rscrypto_fixture_gcm_kernel")], (reason, unknown)
 
 
 def test_assembly_continuations_share_one_frame() -> None:
@@ -509,9 +470,17 @@ def test_assembly_continuations_share_one_frame() -> None:
     return whole_call("x86_64-unknown-linux-gnu", functions)
 
   seal = [
-    "2000: pushq %rbx", "2001: pushq %rbp", "2002: subq $0x20, %rsp", "2006: callq 0x4000",
-    "200b: testq %rdi, %rdi", "200e: je 0x3000", "2014: addq $0x20, %rsp", "2018: popq %rbp",
-    "2019: popq %rbx", "201a: retq", "201b: nopl (%rax,%rax)",
+    "2000: pushq %rbx",
+    "2001: pushq %rbp",
+    "2002: subq $0x20, %rsp",
+    "2006: callq 0x4000",
+    "200b: testq %rdi, %rdi",
+    "200e: je 0x3000",
+    "2014: addq $0x20, %rsp",
+    "2018: popq %rbp",
+    "2019: popq %rbx",
+    "201a: retq",
+    "201b: nopl (%rax,%rax)",
   ]
   avx2 = ["3000: callq 0x4000", "3005: jmp 0x2014"]
   poly = ["4000: rep retq", "4002: nopl (%rax,%rax)"]
@@ -519,15 +488,11 @@ def test_assembly_continuations_share_one_frame() -> None:
   # Each call adds the 8-byte return address and the leaf's 0 B frame plus its red zone.
   shared = call(seal, avx2, poly)
   assert shared["owned_bound_bytes"] == 8 + 32 + 8 + 48 + 8 + 128, shared
-  assert shared["assumptions"] == [
-    "rscrypto_fixture_poly: leaf assembly frame 0 B", "rscrypto_fixture_seal: assembly frame 48 B (2 symbol(s))",
-  ], shared
+  assert shared["assumptions"] == ["rscrypto_fixture_poly: leaf assembly frame 0 B", "rscrypto_fixture_seal: assembly frame 48 B (2 symbol(s))"], shared
   # A jump back to the decrement can repeat it.
   looping = call(seal, ["3000: callq 0x4000", "3005: jmp 0x2002"], poly)
   assert looping["owned_bound_bytes"] is None, looping
-  assert ("no frame record", "rscrypto_fixture_seal") in {
-    (item["reason"], item["path"][-1]) for item in looping["owned_unresolved"]
-  }, looping
+  assert ("no frame record", "rscrypto_fixture_seal") in {(item["reason"], item["path"][-1]) for item in looping["owned_unresolved"]}, looping
   # Without a final terminator, the helper runs into compiled code whose frame it cannot own.
   falling = call(seal, avx2, ["4000: addq %rax, %rbx"])
   assert falling["owned_bound_bytes"] is None, falling
@@ -543,15 +508,11 @@ def test_aarch64_labels_split_one_routine() -> None:
     functions = [
       (0x1000, "prepare", 32, [f"1000: bl {entry}", "1004: ret"]),
       (0x2000, "rscrypto_fixture_seal_aarch64", None, ["2000: mov x6, #0x0", "2004: b 0x2010", "2008: nop"]),
-      (0x200c, "rscrypto_fixture_seal_gather_aarch64", None, ["200c: mov x6, x1"]),
-      (0x2010, "Lseal_entry", None, [
-        "2010: stp x29, x30, [sp, #-0x70]!", "2014: cbz x19, 0x2020", "2018: ldp x1, x20, [x19], #0x10",
-      ]),
+      (0x200C, "rscrypto_fixture_seal_gather_aarch64", None, ["200c: mov x6, x1"]),
+      (0x2010, "Lseal_entry", None, ["2010: stp x29, x30, [sp, #-0x70]!", "2014: cbz x19, 0x2020", "2018: ldp x1, x20, [x19], #0x10"]),
       (0x2020, "Lseal_input_ready", None, ready),
       # A constant table after the final `ret` is data, not a path into the compiled code that follows.
-      (0x3000, "Lpoly_hash_ad_internal", None, [
-        "3000: ret", "3004: 01 00 00 80 \t.word\t0x80000001", "3008: 00 00 00 00 \t.word\t0x00000000",
-      ]),
+      (0x3000, "Lpoly_hash_ad_internal", None, ["3000: ret", "3004: 01 00 00 80 \t.word\t0x80000001", "3008: 00 00 00 00 \t.word\t0x00000000"]),
       (0x3010, "rscrypto::fixture::compiled", 16, ["3010: ret"]),
     ]
     return whole_call("aarch64-unknown-linux-gnu", functions)
@@ -563,9 +524,7 @@ def test_aarch64_labels_split_one_routine() -> None:
     assert shared["owned_bound_bytes"] == 32 + 0x70, (entry, shared)
   looping = call("0x2000", ["2020: bl 0x3000", "2024: cbnz x0, 0x2010", "2028: ret"])
   assert looping["owned_bound_bytes"] is None, looping
-  assert ("no frame record", "rscrypto_fixture_seal_aarch64") in {
-    (item["reason"], item["path"][-1]) for item in looping["owned_unresolved"]
-  }, looping
+  assert ("no frame record", "rscrypto_fixture_seal_aarch64") in {(item["reason"], item["path"][-1]) for item in looping["owned_unresolved"]}, looping
 
 
 def elf_image(base: int, data: bytes, big_endian: bool = False, records: dict[int, int] | None = None) -> ElfImage:
@@ -589,28 +548,36 @@ def elf_image(base: int, data: bytes, big_endian: bool = False, records: dict[in
   return ElfImage(body)
 
 
-def table(base: int, targets: list[int], big_endian: bool = False, records: dict[int, int] | None = None) -> ElfImage:
+def table(base: int, targets: Sequence[int], big_endian: bool = False, records: dict[int, int] | None = None) -> ElfImage:
   """A relative jump table at `base`: each entry is its destination minus `base`."""
   order = ">" if big_endian else "<"
   entries = b"".join(struct.pack(order + "i", target - base) for target in targets)
   return elf_image(base, entries, big_endian, records)
 
 
-def jump_table_call(target: str, functions: list[tuple[int, str, int | None, list[str]]], image: ElfImage) -> dict:
+def jump_table_call(target: str, functions: Sequence[tuple[int, str, int | None, list[str]]], image: ElfImage) -> dict:
   linked = program(target, functions)
   resolve_jump_tables(linked, image)
   return review_preparation(linked, ["prepare"])["whole_calls"][0]
 
 
 X86_JUMP_TABLE = [
-  "2000: cmpq $0x2, %rax", "2004: ja 0x2030", "200a: leaq 0x6ff0(%rip), %rcx # 0x9000",
-  "2011: movslq (%rcx,%rax,4), %rax", "2015: addq %rcx, %rax", "2018: movq %r8, 0x28(%rsp)",
-  "201d: jmpq *%rax", "2020: callq 0x3000", "2025: retq", "2028: retq", "2030: retq",
+  "2000: cmpq $0x2, %rax",
+  "2004: ja 0x2030",
+  "200a: leaq 0x6ff0(%rip), %rcx # 0x9000",
+  "2011: movslq (%rcx,%rax,4), %rax",
+  "2015: addq %rcx, %rax",
+  "2018: movq %r8, 0x28(%rsp)",
+  "201d: jmpq *%rax",
+  "2020: callq 0x3000",
+  "2025: retq",
+  "2028: retq",
+  "2030: retq",
 ]
 
 
 def test_x86_checked_jump_tables_stay_inside_their_function() -> None:
-  def call(body: list[str], targets: list[int] = [0x2020, 0x2028, 0x2030]) -> dict:
+  def call(body: list[str], targets: Sequence[int] = (0x2020, 0x2028, 0x2030)) -> dict:
     functions = [
       (0x1000, "prepare", 32, ["1000: callq 0x2000", "1005: retq"]),
       (0x2000, "rscrypto::fixture::pack", 64, body),
@@ -627,16 +594,14 @@ def test_x86_checked_jump_tables_stay_inside_their_function() -> None:
     "the table is shorter than the bound": (X86_JUMP_TABLE, [0x2020, 0x2028]),
     "no bound check and no table record": ([line.replace("cmpq $0x2", "testq %rax,") for line in X86_JUMP_TABLE], None),
     "a branch enters past the check": ([line.replace("2028: retq", "2028: jmp 0x2011") for line in X86_JUMP_TABLE], None),
-    "a branch enters at the check's fall-through": (
-      [line.replace("2028: retq", "2028: jmp 0x200a") for line in X86_JUMP_TABLE], None),
+    "a branch enters at the check's fall-through": ([line.replace("2028: retq", "2028: jmp 0x200a") for line in X86_JUMP_TABLE], None),
     "a register is rewritten": ([line.replace("movq %r8, 0x28(%rsp)", "movq %rdx, %rax") for line in X86_JUMP_TABLE], None),
     "the table is outside the image": ([line.replace("# 0x9000", "# 0xa000") for line in X86_JUMP_TABLE], None),
   }
   for reason, (body, targets) in refused.items():
     unknown = call(body, targets) if targets is not None else call(body)
     assert unknown["owned_bound_bytes"] is None, (reason, unknown)
-    assert [(item["reason"], item["address"]) for item in unknown["owned_unresolved"]] == [("indirect", "0x201d")], (
-      reason, unknown)
+    assert [(item["reason"], item["address"]) for item in unknown["owned_unresolved"]] == [("indirect", "0x201d")], (reason, unknown)
 
 
 def test_x86_unchecked_jump_tables_need_the_compiler_record() -> None:
@@ -646,7 +611,7 @@ def test_x86_unchecked_jump_tables_need_the_compiler_record() -> None:
   def call(body: list[str], targets: list[int], records: dict[int, int] | None) -> dict:
     functions = [
       (0x1000, "prepare", 32, ["1000: callq 0x200a", "1005: retq"]),
-      (0x200a, "rscrypto::fixture::pack", 64, body),
+      (0x200A, "rscrypto::fixture::pack", 64, body),
       (0x3000, "rscrypto::fixture::leaf", 100, ["3000: retq"]),
     ]
     return jump_table_call("x86_64-unknown-linux-gnu", functions, table(0x9000, targets, records=records))
@@ -654,20 +619,17 @@ def test_x86_unchecked_jump_tables_need_the_compiler_record() -> None:
   entries = [0x2020, 0x2028, 0x2030]
   resolved = call(unchecked, entries, {0x9000: 3})
   assert resolved["owned_bound_bytes"] == 8 + 32 + 8 + 64 + 8 + 100 + 128, resolved
-  assert ("rscrypto::fixture::pack: unchecked jump table at 0x201d, 3 entries of the compiler's table record inside "
-          "the function") in resolved["assumptions"], resolved
+  assert ("rscrypto::fixture::pack: unchecked jump table at 0x201d, 3 entries of the compiler's table record inside the function") in resolved["assumptions"], resolved
   refused = {
     "a recorded entry leaves the function": (unchecked, [0x2020, 0x3000, 0x2030], {0x9000: 3}),
-    "a branch enters the table sequence": (
-      [line.replace("2028: retq", "2028: jmp 0x2011") for line in unchecked], entries, {0x9000: 3}),
+    "a branch enters the table sequence": ([line.replace("2028: retq", "2028: jmp 0x2011") for line in unchecked], entries, {0x9000: 3}),
     "the binary has no table record": (unchecked, entries, None),
     "the record does not name the table base": (unchecked, entries, {0x9004: 3}),
   }
   for reason, (body, targets, records) in refused.items():
     unknown = call(body, targets, records)
     assert unknown["owned_bound_bytes"] is None, (reason, unknown)
-    assert [(item["reason"], item["address"]) for item in unknown["owned_unresolved"]] == [("indirect", "0x201d")], (
-      reason, unknown)
+    assert [(item["reason"], item["address"]) for item in unknown["owned_unresolved"]] == [("indirect", "0x201d")], (reason, unknown)
 
 
 def test_s390x_and_riscv_tables_from_the_compiler_record() -> None:
@@ -675,13 +637,18 @@ def test_s390x_and_riscv_tables_from_the_compiler_record() -> None:
   # bounds the index that `sllg` scales. The unrelated `lg` writes an unknown value into a register
   # that the jump does not use.
   s390x = [
-    "2000: llgfr %r2, %r13", "2004: sllg %r2, %r2, 2", "200a: larl %r3, 0x9000", "2010: agf %r3, 0(%r2,%r3)",
-    "2016: lg %r2, 24(%r1)", "201c: br %r3", "2020: br %r14", "2030: br %r14",
+    "2000: llgfr %r2, %r13",
+    "2004: sllg %r2, %r2, 2",
+    "200a: larl %r3, 0x9000",
+    "2010: agf %r3, 0(%r2,%r3)",
+    "2016: lg %r2, 24(%r1)",
+    "201c: br %r3",
+    "2020: br %r14",
+    "2030: br %r14",
   ]
 
   def s390x_call(body: list[str]) -> dict:
-    functions = [(0x1000, "prepare", 160, ["1000: brasl %r14, 0x2000", "1006: br %r14"]),
-                 (0x2000, "rscrypto::fixture::pack", 160, body)]
+    functions = [(0x1000, "prepare", 160, ["1000: brasl %r14, 0x2000", "1006: br %r14"]), (0x2000, "rscrypto::fixture::pack", 160, body)]
     image = table(0x9000, [0x2020, 0x2030], big_endian=True, records={0x9000: 2})
     return jump_table_call("s390x-unknown-linux-gnu", functions, image)
 
@@ -691,25 +658,35 @@ def test_s390x_and_riscv_tables_from_the_compiler_record() -> None:
   # RISC-V: a second path enters at the check's fall-through, so the check proves nothing there. The
   # record bounds the index, and `auipc` at that join recomputes the base. `ld` writes an unknown value.
   riscv = [
-    "2000: li a5, 0x1", "2002: bltu a5, s1, 0x2040", "2006: auipc a0, 0x7", "200a: slli s1, s1, 0x2",
-    "200c: addi a1, a0, -0x6", "2010: add s1, s1, a1", "2012: lw a2, 0x0(s1)", "2014: ld a0, 0x18(a3)",
-    "2018: add a1, a1, a2", "201a: jr a1", "2020: ret", "2030: ret", "2040: bgeu a5, s1, 0x2006", "2044: ret",
+    "2000: li a5, 0x1",
+    "2002: bltu a5, s1, 0x2040",
+    "2006: auipc a0, 0x7",
+    "200a: slli s1, s1, 0x2",
+    "200c: addi a1, a0, -0x6",
+    "2010: add s1, s1, a1",
+    "2012: lw a2, 0x0(s1)",
+    "2014: ld a0, 0x18(a3)",
+    "2018: add a1, a1, a2",
+    "201a: jr a1",
+    "2020: ret",
+    "2030: ret",
+    "2040: bgeu a5, s1, 0x2006",
+    "2044: ret",
   ]
 
-  def riscv_call(body: list[str], records: dict[int, int] | None = {0x9000: 2}) -> dict:
+  def riscv_call(body: list[str], *, recorded: bool = True) -> dict:
     functions = [(0x1000, "prepare", 16, ["1000: jal 0x2000 <pack>", "1004: ret"]), (0x2000, "rscrypto::fixture::pack", 32, body)]
-    return jump_table_call("riscv64gc-unknown-linux-gnu", functions, table(0x9000, [0x2020, 0x2030], records=records))
+    return jump_table_call("riscv64gc-unknown-linux-gnu", functions, table(0x9000, [0x2020, 0x2030], records={0x9000: 2} if recorded else None))
 
   resolved = riscv_call(riscv)
   assert resolved["owned_bound_bytes"] == 16 + 32, resolved
   assert any("unchecked jump table at 0x201a, 2 entries" in item for item in resolved["assumptions"]), resolved
   refused = {
     "a load writes the jump register": s390x_call([line.replace("2016: lg %r2", "2016: lg %r3") for line in s390x]),
-    "the index is not scaled by the entry width": s390x_call(
-      [line.replace("2004: sllg %r2, %r2, 2", "2004: lgr %r2, %r13") for line in s390x]),
+    "the index is not scaled by the entry width": s390x_call([line.replace("2004: sllg %r2, %r2, 2", "2004: lgr %r2, %r13") for line in s390x]),
     "a load writes the table origin": riscv_call([line.replace("ld a0", "ld a1") for line in riscv]),
     "a branch enters after the start row": riscv_call([line.replace("0x2006", "0x200a") for line in riscv]),
-    "the binary has no table record": riscv_call(riscv, None),
+    "the binary has no table record": riscv_call(riscv, recorded=False),
   }
   for reason, unknown in refused.items():
     assert unknown["owned_bound_bytes"] is None, (reason, unknown)
@@ -719,19 +696,40 @@ def test_s390x_and_riscv_tables_from_the_compiler_record() -> None:
 def test_s390x_and_riscv_checked_jump_tables() -> None:
   s390x = [
     (0x1000, "prepare", 160, ["1000: brasl %r14, 0x2000", "1006: br %r14"]),
-    (0x2000, "rscrypto::fixture::pack", 160, [
-      "2000: clgijh %r1, 1, 0x2040", "2006: sllg %r1, %r1, 2", "200c: larl %r4, 0x9000",
-      "2012: agf %r4, 0(%r1,%r4)", "2018: stg %r6, 184(%r15)", "201e: br %r4",
-      "2020: br %r14", "2030: br %r14", "2040: br %r14",
-    ]),
+    (
+      0x2000,
+      "rscrypto::fixture::pack",
+      160,
+      [
+        "2000: clgijh %r1, 1, 0x2040",
+        "2006: sllg %r1, %r1, 2",
+        "200c: larl %r4, 0x9000",
+        "2012: agf %r4, 0(%r1,%r4)",
+        "2018: stg %r6, 184(%r15)",
+        "201e: br %r4",
+        "2020: br %r14",
+        "2030: br %r14",
+        "2040: br %r14",
+      ],
+    ),
   ]
   call = jump_table_call("s390x-unknown-linux-gnu", s390x, table(0x9000, [0x2020, 0x2030], big_endian=True))
   assert call["owned_bound_bytes"] == 160 + 160, call
   # The `li` that sets the limit may come before an unrelated write; `auipc` + `addi` form the table base.
   riscv = [
-    "2000: li a5, 0x1", "2002: addi a4, a1, -0x3", "2006: bltu a5, a4, 0x2040", "200a: auipc a5, 0x7",
-    "200e: slli a4, a4, 0x2", "2010: addi a5, a5, -0xa", "2014: add a4, a4, a5", "2016: lw a4, 0x0(a4)",
-    "2018: add a4, a4, a5", "201a: jr a4", "2020: ret", "2030: ret", "2040: ret",
+    "2000: li a5, 0x1",
+    "2002: addi a4, a1, -0x3",
+    "2006: bltu a5, a4, 0x2040",
+    "200a: auipc a5, 0x7",
+    "200e: slli a4, a4, 0x2",
+    "2010: addi a5, a5, -0xa",
+    "2014: add a4, a4, a5",
+    "2016: lw a4, 0x0(a4)",
+    "2018: add a4, a4, a5",
+    "201a: jr a4",
+    "2020: ret",
+    "2030: ret",
+    "2040: ret",
   ]
 
   def riscv_call(body: list[str]) -> dict:
@@ -744,7 +742,7 @@ def test_s390x_and_riscv_checked_jump_tables() -> None:
   assert [item["reason"] for item in clobbered["owned_unresolved"]] == ["indirect"], clobbered
 
 
-def budget_report(target: str, portable: bool, owned: dict[str, int | None]) -> dict:
+def budget_report(target: str, portable: bool, owned: dict[str, int | None]) -> Report:
   calls = [{"root": f"rscrypto_frame_review::{name}", "owned_bound_bytes": value} for name, value in owned.items()]
   return {"target": target, "portable": portable, "whole_calls": calls}
 
@@ -783,8 +781,12 @@ def test_budgets_bound_each_root(directory: Path) -> None:
   path = directory / "budgets.json"
   path.write_text(json.dumps({"targets": written}))
   assert load_budgets(path) == written
-  for invalid in ({"targets": {"x86_64-apple-darwin": {}}}, {"targets": {"x86_64-unknown-linux-gnu": {"fast": {}}}},
-                  {"targets": {"x86_64-unknown-linux-gnu": {"native": {"seal": 0}}}}, {"budgets": {}}):
+  for invalid in (
+    {"targets": {"x86_64-apple-darwin": {}}},
+    {"targets": {"x86_64-unknown-linux-gnu": {"fast": {}}}},
+    {"targets": {"x86_64-unknown-linux-gnu": {"native": {"seal": 0}}}},
+    {"budgets": {}},
+  ):
     path.write_text(json.dumps(invalid))
     try:
       load_budgets(path)
@@ -797,10 +799,7 @@ def test_budgets_bound_each_root(directory: Path) -> None:
 def test_s390x_unlabelled_plt_keeps_allocator_edges_separate() -> None:
   functions = [
     (0x1000, "prepare", 160, ["1000: brasl %r14, 0x2020", "1006: br %r14"]),
-    (0x2000, ".plt", None, [
-      "2000: br %r1", "2020: larl %r1, 0x8000", "2026: lg %r1, 0(%r1)", "202c: br %r1",
-      "2040: larl %r1, 0x8008", "2046: lg %r1, 0(%r1)", "204c: br %r1",
-    ]),
+    (0x2000, ".plt", None, ["2000: br %r1", "2020: larl %r1, 0x8000", "2026: lg %r1, 0(%r1)", "202c: br %r1", "2040: larl %r1, 0x8008", "2046: lg %r1, 0(%r1)", "204c: br %r1"]),
   ]
   dynamic = "8000 R_390_JMP_SLOT calloc\n8008 R_390_JMP_SLOT free"
   call = review_preparation(program("s390x-unknown-linux-gnu", functions, dynamic), ["prepare"])["whole_calls"][0]
@@ -824,9 +823,7 @@ ALLOCATOR_IMPORTS = "8000 R_X86_64_GLOB_DAT calloc\n8008 R_X86_64_GLOB_DAT memcp
 def allocating_preparation() -> list[tuple[int, str, int | None, list[str]]]:
   # prepare (32 B) calls calloc and memcpy itself, and memcpy again below helper (64 B).
   return [
-    (0x1000, "prepare", 32, [
-      "1000: callq *0x7000(%rip) # 0x8000", "1006: callq 0x2000", "100b: callq *0x7000(%rip) # 0x8008", "1011: retq",
-    ]),
+    (0x1000, "prepare", 32, ["1000: callq *0x7000(%rip) # 0x8000", "1006: callq 0x2000", "100b: callq *0x7000(%rip) # 0x8008", "1011: retq"]),
     (0x2000, "helper", 64, ["2000: callq *0x6000(%rip) # 0x8008", "2006: retq"]),
   ]
 
@@ -844,9 +841,7 @@ def test_declared_libc_edges_charge_only_the_call_site() -> None:
   assert edges["calloc"]["max_entry_depth_bytes"] == 8 + 32 + 8, edges
   # memcpy is entered at 48 B from prepare and 120 B below helper; the deeper entry is its depth.
   assert edges["memcpy"]["max_entry_depth_bytes"] == 120, edges
-  assert [(site["caller"], site["address"]) for site in edges["memcpy"]["call_sites"]] == [
-    ("helper", "0x2000"), ("prepare", "0x100b")
-  ], edges
+  assert [(site["caller"], site["address"]) for site in edges["memcpy"]["call_sites"]] == [("helper", "0x2000"), ("prepare", "0x100b")], edges
   # The whole-call bound stays null until both allowances are measured.
   assert call["whole_call_bound_bytes"] is None and call["missing_allowances"] == ["calloc", "memcpy"], call
   assert not call["passed"] and {item["path"][-1] for item in call["unresolved"]} == {"calloc", "memcpy"}, call
@@ -921,22 +916,16 @@ def test_getauxval_is_a_declared_libc_edge() -> None:
 
 def test_owned_indirection_and_recursion_keep_the_owned_bound_null() -> None:
   for body in (["2000: callq *%rax", "2002: retq"], ["2000: callq 0x1000", "2005: retq"]):
-    functions = [
-      (0x1000, "prepare", 32, ["1000: callq *0x7000(%rip) # 0x8000", "1006: callq 0x2000", "100b: retq"]),
-      (0x2000, "helper", 16, body),
-    ]
+    functions = [(0x1000, "prepare", 32, ["1000: callq *0x7000(%rip) # 0x8000", "1006: callq 0x2000", "100b: retq"]), (0x2000, "helper", 16, body)]
     call = review_preparation(program("x86_64-unknown-linux-gnu", functions, ALLOCATOR_IMPORTS), ["prepare"])["whole_calls"][0]
     assert call["owned_bound_bytes"] is None and call["whole_call_bound_bytes"] is None, call
     assert [item["reason"] for item in call["owned_unresolved"]] in (["indirect"], ["recursion"]), call
     assert edges_by_name(call)["calloc"]["max_entry_depth_bytes"] is None, call
   # Allowances cannot compose an unresolved owned graph.
-  allowances = {"libc": "fixture libc", "edges": {"calloc": 64}}
+  allowances: Allowances = {"libc": "fixture libc", "edges": {"calloc": 64}}
   call = review_preparation(program("x86_64-unknown-linux-gnu", functions, ALLOCATOR_IMPORTS), ["prepare"], allowances)["whole_calls"][0]
   assert call["whole_call_bound_bytes"] is None and not call["passed"], call
-  missing_frame = [
-    (0x1000, "prepare", 32, ["1000: callq 0x2000", "1005: retq"]),
-    (0x2000, "helper", None, ["2000: subq %rdi, %rsp", "2003: retq"]),
-  ]
+  missing_frame = [(0x1000, "prepare", 32, ["1000: callq 0x2000", "1005: retq"]), (0x2000, "helper", None, ["2000: subq %rdi, %rsp", "2003: retq"])]
   call = review_preparation(program("x86_64-unknown-linux-gnu", missing_frame), ["prepare"])["whole_calls"][0]
   assert call["owned_bound_bytes"] is None and call["owned_unresolved"][0]["reason"] == "no frame record", call
 
@@ -944,8 +933,8 @@ def test_owned_indirection_and_recursion_keep_the_owned_bound_null() -> None:
 def test_allowances_compose_the_whole_call_bound(directory: Path) -> None:
   functions = allocating_preparation()
 
-  def compose(edges: dict[str, int]) -> dict:
-    allowances = {"libc": "fixture libc 1.0", "edges": edges}
+  def compose(edges: dict[str, int]) -> Report:
+    allowances: Allowances = {"libc": "fixture libc 1.0", "edges": edges}
     return review_preparation(program("x86_64-unknown-linux-gnu", functions, ALLOCATOR_IMPORTS), ["prepare"], allowances)
 
   # max(owned 120, calloc 48 + 1000, memcpy 120 + 10)

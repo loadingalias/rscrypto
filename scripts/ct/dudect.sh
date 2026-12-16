@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-TOOLCHAIN="$(dirname "${BASH_SOURCE[0]}")/../lib/toolchain.sh"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=build-tools.sh
+source "$SCRIPT_DIR/build-tools.sh"
+TOOLCHAIN="$SCRIPT_DIR/../lib/toolchain.sh"
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 TARGET=""
 PROFILE="release"
 SAMPLES="${RSCRYPTO_CT_DUDECT_SAMPLES:-}"
@@ -31,42 +34,15 @@ USAGE
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --prepare-only)
-      PREPARE_ONLY=1
-      shift
-      ;;
-    --shared-dir)
-      SHARED_DIR="$2"
-      shift 2
-      ;;
-    --target)
-      TARGET="$2"
-      shift 2
-      ;;
-    --profile)
-      PROFILE="$2"
-      shift 2
-      ;;
-    --samples)
-      SAMPLES="$2"
-      shift 2
-      ;;
-    --threshold)
-      THRESHOLD="$2"
-      shift 2
-      ;;
-    --filter)
-      FILTER="$2"
-      shift 2
-      ;;
-    --smoke)
-      SMOKE=1
-      shift
-      ;;
-    -h|--help)
-      usage
-      exit 0
-      ;;
+    --prepare-only) PREPARE_ONLY=1; shift ;;
+    --shared-dir) SHARED_DIR="$2"; shift 2 ;;
+    --target) TARGET="$2"; shift 2 ;;
+    --profile) PROFILE="$2"; shift 2 ;;
+    --samples) SAMPLES="$2"; shift 2 ;;
+    --threshold) THRESHOLD="$2"; shift 2 ;;
+    --filter) FILTER="$2"; shift 2 ;;
+    --smoke) SMOKE=1; shift ;;
+    -h|--help) usage; exit 0 ;;
     *)
       echo "unknown argument: $1" >&2
       usage >&2
@@ -107,15 +83,8 @@ if ! target_runs_on_host "$TARGET" "$HOST_TARGET" && [[ "$PREPARE_ONLY" != 1 ]];
   exit 2
 fi
 
-target_env_name() {
-  local suffix="$1"
-  local upper_target="${TARGET^^}"
-  upper_target="${upper_target//-/_}"
-  printf 'CARGO_TARGET_%s_%s\n' "$upper_target" "$suffix"
-}
-
 if [[ "$TARGET" != "$HOST_TARGET" && "$TARGET" == *-linux-musl && "$(uname -m)" == "${TARGET%%-*}" ]]; then
-  linker_env="$(target_env_name LINKER)"
+  linker_env="$(target_env_name "$TARGET" LINKER)"
   if [[ -z "${!linker_env:-}" ]] && command -v musl-gcc >/dev/null 2>&1; then
     export "$linker_env=musl-gcc"
   fi
@@ -188,30 +157,13 @@ if command -v cygpath >/dev/null 2>&1; then
   SYSROOT="$(cygpath -u "$SYSROOT")"
 fi
 LLVM_BIN="$SYSROOT/lib/rustlib/$HOST_TARGET/bin"
-resolve_tool() {
-  local tool="$1"
-  if [[ -x "$tool" ]]; then
-    printf '%s\n' "$tool"
-  elif [[ -x "$tool.exe" ]]; then
-    printf '%s\n' "$tool.exe"
-  else
-    printf '%s\n' "$tool"
-  fi
-}
-
-LLVM_OBJDUMP="$(resolve_tool "${LLVM_OBJDUMP:-$LLVM_BIN/llvm-objdump}")"
-LLVM_NM="$(resolve_tool "${LLVM_NM:-$LLVM_BIN/llvm-nm}")"
-for tool in "$LLVM_OBJDUMP" "$LLVM_NM"; do
-  if [[ ! -x "$tool" ]]; then
-    echo "missing LLVM tool: $tool" >&2
-    exit 1
-  fi
-done
+LLVM_OBJDUMP="$(llvm_tool "${LLVM_OBJDUMP:-$LLVM_BIN/llvm-objdump}")"
+LLVM_NM="$(llvm_tool "${LLVM_NM:-$LLVM_BIN/llvm-nm}")"
 BINARY_OBJECT_PATH=""
 BINARY_OBJECT_ARGS=()
 objdump_args=(--disassemble --reloc --demangle)
 if [[ "$TARGET" == "s390x-unknown-linux-gnu" ]]; then
-  objdump_args+=(--mattr=+vector,+message-security-assist-extension4)
+  objdump_args+=("--mattr=+vector,+message-security-assist-extension4")
 fi
 if [[ "$TARGET" == *-windows-* ]]; then
   if [[ ! -s "$WINDOWS_OBJECT_PATH" ]]; then

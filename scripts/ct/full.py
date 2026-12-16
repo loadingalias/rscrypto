@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import MutableMapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,13 +25,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 import evidence_bundle
 from asm_heuristics import FINDINGS_EXIT
+from manifest import dudect_confirmation_policy, dudect_sample_count, is_diagnostic_dudect_case, primitive_supports_physical_timing, resolve_dudect_case, target_record
+from manifest import required_dudect_cases as select_required_dudect_cases
 from provenance import load_toml, sha256_file
 from transfer import COMPLETE
-from manifest import (
-  dudect_confirmation_policy, dudect_sample_count,
-  is_diagnostic_dudect_case, primitive_supports_physical_timing, resolve_dudect_case, target_record,
-  required_dudect_cases as select_required_dudect_cases,
-)
+
 
 @dataclass
 class CommandResult:
@@ -53,19 +52,13 @@ def host_target(root: Path) -> str:
 def is_host_executable_target(target: str, host: str) -> bool:
   if target == host:
     return True
-  compatible_linux_musl = {
-    "x86_64-unknown-linux-gnu": {"x86_64-unknown-linux-musl"},
-    "aarch64-unknown-linux-gnu": {"aarch64-unknown-linux-musl"},
-  }
+  compatible_linux_musl = {"x86_64-unknown-linux-gnu": {"x86_64-unknown-linux-musl"}, "aarch64-unknown-linux-gnu": {"aarch64-unknown-linux-musl"}}
   return target in compatible_linux_musl.get(host, set())
 
 
-def configure_target_environment(target: str, environment: dict[str, str]) -> None:
+def configure_target_environment(target: str, environment: MutableMapping[str, str]) -> None:
   if target == "s390x-unknown-linux-gnu":
-    environment.setdefault(
-      "CARGO_TARGET_S390X_UNKNOWN_LINUX_GNU_RUSTFLAGS",
-      "-C target-feature=+vector",
-    )
+    environment.setdefault("CARGO_TARGET_S390X_UNKNOWN_LINUX_GNU_RUSTFLAGS", "-C target-feature=+vector")
 
 
 def cpu_identity() -> dict[str, str]:
@@ -92,14 +85,7 @@ def command_log_name(name: str) -> str:
 
 
 def run_command(
-  root: Path,
-  logs_dir: Path,
-  name: str,
-  command: list[str],
-  *,
-  env: dict[str, str] | None = None,
-  timeout: int | None = None,
-  findings_exit: int | None = None,
+  root: Path, logs_dir: Path, name: str, command: list[str], *, env: dict[str, str] | None = None, timeout: int | None = None, findings_exit: int | None = None
 ) -> CommandResult:
   """Run one step. With `findings_exit`, that status means complete evidence whose findings fail the verdict."""
   started = datetime.now(UTC)
@@ -111,16 +97,7 @@ def run_command(
     merged_env.update(env)
 
   try:
-    proc = subprocess.run(
-      command,
-      cwd=root,
-      env=merged_env,
-      text=True,
-      stdout=subprocess.PIPE,
-      stderr=subprocess.PIPE,
-      timeout=timeout,
-      check=False,
-    )
+    proc = subprocess.run(command, cwd=root, env=merged_env, text=True, capture_output=True, timeout=timeout, check=False)
     status = "pass" if proc.returncode == 0 else ("findings" if proc.returncode == findings_exit else "fail")
     returncode: int | None = proc.returncode
     stdout = proc.stdout
@@ -169,8 +146,7 @@ def print_command_logs(result: dict[str, Any]) -> None:
     if value:
       path = Path(value)
       if path.is_file():
-        print(f"ct-full: {result['name']} {stream}: {path}\n{path.read_text(errors='replace')[-16384:]}",
-              file=sys.stderr, flush=True)
+        print(f"ct-full: {result['name']} {stream}: {path}\n{path.read_text(errors='replace')[-16384:]}", file=sys.stderr, flush=True)
 
 
 def skipped_step(name: str, reason: str) -> dict[str, Any]:
@@ -218,11 +194,7 @@ def dudect_case_supported_on_target(ct: dict[str, Any], case: dict[str, Any], ta
   return physically_timed(ct, str(case.get("primitive", "")), target)
 
 
-def filter_dudect_cases_by_target(
-  ct: dict[str, Any],
-  cases: list[dict[str, Any]],
-  target: str | None,
-) -> list[dict[str, Any]]:
+def filter_dudect_cases_by_target(ct: dict[str, Any], cases: list[dict[str, Any]], target: str | None) -> list[dict[str, Any]]:
   return [case for case in cases if dudect_case_supported_on_target(ct, case, target)]
 
 
@@ -284,16 +256,7 @@ def dudect_filter_tokens(value: str | None) -> list[str]:
 def case_matches_dudect_filter(case: dict[str, Any], tokens: list[str]) -> bool:
   if not tokens:
     return True
-  haystack = " ".join(
-    str(case.get(key, "")).lower()
-    for key in (
-      "name",
-      "filter",
-      "primitive",
-      "left_class",
-      "right_class",
-    )
-  )
+  haystack = " ".join(str(case.get(key, "")).lower() for key in ("name", "filter", "primitive", "left_class", "right_class"))
   return any(token in haystack for token in tokens)
 
 
@@ -347,11 +310,7 @@ def shard_dudect_cases(cases: list[dict[str, Any]], shard: tuple[int, int], fall
   index, count = shard
   budgets = [0] * count
   owner = {}
-  costs = {
-    case["name"]: RISCV_SECONDS.get(case["name"], 20) if target == "riscv64gc-unknown-linux-gnu"
-    else case_timeout_seconds(case, fallback)
-    for case in cases
-  }
+  costs = {case["name"]: RISCV_SECONDS.get(case["name"], 20) if target == "riscv64gc-unknown-linux-gnu" else case_timeout_seconds(case, fallback) for case in cases}
   for name in sorted(costs, key=lambda name: (-costs[name], name)):
     lightest = budgets.index(min(budgets))
     budgets[lightest] += costs[name]
@@ -371,12 +330,7 @@ def case_timeout_seconds(case: dict[str, Any], fallback: int) -> int:
 
 
 def file_record(path: Path, base: Path, kind: str) -> dict[str, Any]:
-  return {
-    "path": str(path.relative_to(base)),
-    "kind": kind,
-    "sha256": sha256_file(path),
-    "bytes": path.stat().st_size,
-  }
+  return {"path": str(path.relative_to(base)), "kind": kind, "sha256": sha256_file(path), "bytes": path.stat().st_size}
 
 
 def load_json_if_exists(path: Path) -> dict[str, Any] | None:
@@ -393,72 +347,51 @@ def validate_dudect_case_report(manifest_case: dict[str, Any], reported_case: di
   manifest_gate = str(manifest_case.get("gate", "required"))
   reported_gate = str(reported_case.get("gate", "required"))
   if reported_case.get("name") != name:
-    raise ValueError(
-      f"DudeCT child report returned case {reported_case.get('name')!r} while {name!r} was requested"
-    )
+    raise ValueError(f"DudeCT child report returned case {reported_case.get('name')!r} while {name!r} was requested")
   if reported_gate != manifest_gate:
-    raise ValueError(
-      f"DudeCT case {name!r} gate disagrees with ct.toml: report={reported_gate!r}, manifest={manifest_gate!r}"
-    )
+    raise ValueError(f"DudeCT case {name!r} gate disagrees with ct.toml: report={reported_gate!r}, manifest={manifest_gate!r}")
   if manifest_gate != "diagnostic" and reported_case.get("status") == "diagnostic-fail":
     raise ValueError(f"manifest-required DudeCT case {name!r} cannot report diagnostic-fail")
 
 
-def validated_dudect_case_report(
-  manifest_case: dict[str, Any], report: dict[str, Any], *, samples: int, source: dict[str, str]
-) -> dict[str, Any]:
+def validated_dudect_case_report(manifest_case: dict[str, Any], report: dict[str, Any], *, samples: int, source: dict[str, str]) -> dict[str, Any]:
   """Return the requested case's row if the report is current and complete.
 
   A report measured from other source, or one that kept fewer samples than
   this run requested, is not evidence for the candidate.
   """
   name = str(manifest_case["name"])
-  if not isinstance(report, dict) or not isinstance(report.get("cases"), list):
-    raise ValueError("DudeCT child report must contain a cases array")
-  if any(not isinstance(row, dict) for row in report["cases"]):
-    raise ValueError("DudeCT child report cases must be objects")
-  matches = [row for row in report["cases"] if row.get("name") == name]
-  if len(report["cases"]) != 1 or len(matches) != 1:
+  cases = report.get("cases") if isinstance(report, dict) else None
+  if not isinstance(cases, list) or len(cases) != 1 or not isinstance(cases[0], dict) or cases[0].get("name") != name:
     raise ValueError(f"DudeCT child report must contain exactly one result for requested case {name!r}")
-  if matches[0].get("status") not in ("pass", "fail", "diagnostic-fail"):
+  case = cases[0]
+  if case.get("status") not in ("pass", "fail", "diagnostic-fail"):
     raise ValueError(f"DudeCT case {name!r} has an invalid or missing status")
-  validate_dudect_case_report(manifest_case, matches[0])
+  validate_dudect_case_report(manifest_case, case)
   if report.get("source") != source:
     raise ValueError(f"DudeCT case {name!r} was measured from other source; rebuild the timing binary")
-  raw = matches[0].get("raw_csv")
+  raw = case.get("raw_csv")
   if (
-    matches[0].get("requested_samples") != samples
+    case.get("requested_samples") != samples
     or not isinstance(raw, dict)
     or raw.get("row_count") != samples
     or any(raw.get("labels", {}).get(label, 0) <= 0 for label in ("0", "1"))
   ):
     raise ValueError(f"DudeCT case {name!r} did not retain all {samples} requested samples in both classes")
-  return matches[0]
+  return case
 
 
-def missing_required_dudect_cases(
-  planned_cases: list[dict[str, Any]], dudect_cases: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
+def missing_required_dudect_cases(planned_cases: list[dict[str, Any]], dudect_cases: list[dict[str, Any]]) -> list[dict[str, Any]]:
   """Required planned cases with no result row, in manifest order."""
   executed = {case["name"] for case in dudect_cases}
-  return [
-    {"name": case["name"], "primitive": case["primitive"]}
-    for case in planned_cases
-    if not is_diagnostic_dudect_case(case) and case["name"] not in executed
-  ]
+  return [{"name": case["name"], "primitive": case["primitive"]} for case in planned_cases if not is_diagnostic_dudect_case(case) and case["name"] not in executed]
 
 
 def candidate_identity(out_dir: Path) -> dict[str, Any]:
   provenance_path = out_dir / "provenance.json"
   provenance = load_json_if_exists(provenance_path)
   if provenance is None:
-    return {
-      "crate_version": None,
-      "git_commit": None,
-      "git_dirty": None,
-      "provenance": "provenance.json",
-      "provenance_sha256": None,
-    }
+    return {"crate_version": None, "git_commit": None, "git_dirty": None, "provenance": "provenance.json", "provenance_sha256": None}
   return {
     "crate_version": provenance.get("crate_version"),
     "git_commit": provenance.get("git_commit"),
@@ -513,31 +446,29 @@ def collect_artifact_records(out_dir: Path, dudect_run: Path | None = None) -> l
 
 
 def dudect_case_result(
-  root: Path,
-  logs_dir: Path,
-  samples: int,
-  threshold: float,
-  case: dict[str, Any],
-  timeout: int | None,
-  prepared: Path,
-  source: dict[str, str],
-  seed: str | None = None,
+  root: Path, logs_dir: Path, samples: int, threshold: float, case: dict[str, Any], timeout: int | None, prepared: Path, source: dict[str, str], seed: str | None = None
 ) -> dict[str, Any]:
   cases_dir = prepared.parent.parent / "cases"
   cases_dir.mkdir(parents=True, exist_ok=True)
   evidence_dir = Path(tempfile.mkdtemp(prefix=f"{case['name']}-", dir=cases_dir)).resolve()
   command = [
     *python_script(root, "scripts/ct/dudect_execute.py"),
-    "--prepared", str(prepared), "--evidence-dir", str(evidence_dir),
-    "--samples", str(samples), "--threshold", str(threshold), "--filter", case["filter"],
+    "--prepared",
+    str(prepared),
+    "--evidence-dir",
+    str(evidence_dir),
+    "--samples",
+    str(samples),
+    "--threshold",
+    str(threshold),
+    "--filter",
+    case["filter"],
   ]
   if timeout is not None:
     command += ["--timeout", str(timeout)]
   if seed is not None:
     command += ["--seed", seed]
-  result = run_command(
-    root, logs_dir, f"dudect-{evidence_dir.name}", command,
-  )
+  result = run_command(root, logs_dir, f"dudect-{evidence_dir.name}", command)
   if result.returncode == 124:
     result.status = "timeout"
   artifacts = [{"name": path.name, "path": str(path)} for path in sorted(evidence_dir.iterdir()) if path.is_file()]
@@ -663,12 +594,7 @@ def dudect_confirmation_reason(row: dict[str, Any], review_fraction: float) -> s
     return None
   limit = row.get("threshold_abs_max_t")
   measured = row.get("abs_max_t")
-  if (
-    row["status"] == "pass"
-    and isinstance(limit, (int, float))
-    and isinstance(measured, (int, float))
-    and measured >= review_fraction * limit
-  ):
+  if row["status"] == "pass" and isinstance(limit, (int, float)) and isinstance(measured, (int, float)) and measured >= review_fraction * limit:
     return "near-threshold"
   return None
 
@@ -676,25 +602,35 @@ def dudect_confirmation_reason(row: dict[str, Any], review_fraction: float) -> s
 def dudect_screening_record(row: dict[str, Any]) -> dict[str, Any]:
   """Keep the screening measurement that a confirmation superseded."""
   keys = (
-    "status", "statistical_status", "abs_max_t", "max_t", "max_tau", "seed", "requested_samples",
-    "threshold_abs_max_t", "timeout_seconds", "report", "artifacts", "command_result",
+    "status",
+    "statistical_status",
+    "abs_max_t",
+    "max_t",
+    "max_tau",
+    "seed",
+    "requested_samples",
+    "threshold_abs_max_t",
+    "timeout_seconds",
+    "report",
+    "artifacts",
+    "command_result",
   )
   return {key: row[key] for key in keys if key in row}
 
 
-def run_dudect_cases(
-  root, out_dir, logs_dir, target, profile, manifest_cases, threshold, dudect_timeout, source, confirmation, transferred=None
-):
+def run_dudect_cases(root, out_dir, logs_dir, target, profile, manifest_cases, threshold, dudect_timeout, source, confirmation, transferred=None):
   dudect_cases = []
   if transferred is None:
     dudect_runs = out_dir / "dudect" / "runs"
     dudect_runs.mkdir(parents=True, exist_ok=True)
     dudect_run = Path(tempfile.mkdtemp(prefix="run-", dir=dudect_runs)).resolve()
     prepared = dudect_run / "shared" / "prepared.json"
-    preparation = run_command(root, logs_dir, f"dudect-prepare-{dudect_run.name}", [
-      *shell_script(root, "scripts/ct/dudect.sh"), "--prepare-only",
-      "--shared-dir", str(prepared.parent), "--target", target, "--profile", profile,
-    ])
+    preparation = run_command(
+      root,
+      logs_dir,
+      f"dudect-prepare-{dudect_run.name}",
+      [*shell_script(root, "scripts/ct/dudect.sh"), "--prepare-only", "--shared-dir", str(prepared.parent), "--target", target, "--profile", profile],
+    )
   else:
     prepared = transferred
     dudect_run = prepared.parent.parent
@@ -719,10 +655,7 @@ def run_dudect_cases(
       )
       screening = dudect_screening_record(row)
       # A fresh seed gives the confirmation new inputs and a new class order.
-      row = dudect_case_result(
-        root, logs_dir, samples * sample_factor, threshold, case, timeout_seconds * sample_factor, prepared, source,
-        seed=f"0x{secrets.randbits(64):016x}",
-      )
+      row = dudect_case_result(root, logs_dir, samples * sample_factor, threshold, case, timeout_seconds * sample_factor, prepared, source, seed=f"0x{secrets.randbits(64):016x}")
       row["confirmation_reason"] = reason
       row["screening"] = screening
     dudect_cases.append(row)
@@ -751,9 +684,7 @@ def binsec_result_category(kernel: dict[str, Any]) -> str:
     return "pass"
   if status == "insecure":
     return "ct_failure"
-  if status in {"unknown", "blocked"} and (
-    "timeout" in reason or "incomplete" in reason or "unknown" in reason or status == "blocked"
-  ):
+  if status in {"unknown", "blocked"} and ("timeout" in reason or "incomplete" in reason or "unknown" in reason or status == "blocked"):
     return "proof_inconclusive"
   return "tooling_failure"
 
@@ -771,11 +702,7 @@ def summarize_findings(findings: list[dict[str, Any]], diagnostics: list[dict[st
   for finding in findings:
     category = str(finding.get("category", finding.get("kind", "unknown")))
     by_category[category] = by_category.get(category, 0) + 1
-  return {
-    "blockers": len(findings),
-    "diagnostics": len(diagnostics),
-    "by_category": by_category,
-  }
+  return {"blockers": len(findings), "diagnostics": len(diagnostics), "by_category": by_category}
 
 
 def primitive_manifest_dudect_cases(ct: dict[str, Any], primitive_id: str, target: str | None) -> list[dict[str, Any]]:
@@ -806,11 +733,7 @@ def build_primitive_evidence(
   binsec_enabled: bool,
   coverage_limited: bool,
 ) -> list[dict[str, Any]]:
-  asm_by_primitive = (
-    (asm_report or {})
-    .get("ct_intended_call_closure", {})
-    .get("primitive_summary", {})
-  )
+  asm_by_primitive = (asm_report or {}).get("ct_intended_call_closure", {}).get("primitive_summary", {})
   executed_dudect_by_primitive: dict[str, list[dict[str, Any]]] = {}
   for case in dudect_cases:
     executed_dudect_by_primitive.setdefault(case["primitive"], []).append(case)
@@ -855,11 +778,7 @@ def build_primitive_evidence(
 
     asm_summary = asm_by_primitive.get(primitive_id)
     if claim == "ct-intended":
-      asm_status = evidence_status(
-        int((asm_summary or {}).get("unwaived_fail_count", 0)),
-        int((asm_summary or {}).get("unwaived_warn_count", 0)),
-        asm_summary is not None,
-      )
+      asm_status = evidence_status(int((asm_summary or {}).get("unwaived_fail_count", 0)), int((asm_summary or {}).get("unwaived_warn_count", 0)), asm_summary is not None)
     else:
       asm_status = "entry_only"
 
@@ -869,9 +788,7 @@ def build_primitive_evidence(
     failing_binsec = [kernel for kernel in executed_binsec if kernel.get("required", False) and kernel.get("status") != "secure"]
     if failing_binsec:
       binsec_status = "fail"
-    elif required_binsec and executed_binsec and all(
-      kernel.get("status") == "secure" for kernel in executed_binsec if kernel.get("required", False)
-    ):
+    elif required_binsec and executed_binsec and all(kernel.get("status") == "secure" for kernel in executed_binsec if kernel.get("required", False)):
       binsec_status = "pass"
     elif required_binsec and not binsec_enabled:
       binsec_status = "not_applicable"
@@ -957,17 +874,9 @@ def format_primitive_evidence_cell(row: dict[str, Any], key: str) -> str:
     suffix = f", reachable={reachable}" if reachable is not None else ""
     return f"`{status}` (fail={fails}, warn={warns}{suffix})"
   if key == "dudect":
-    return (
-      f"`{status}` "
-      f"({evidence.get('passing_required_case_count', 0)}/"
-      f"{evidence.get('required_case_count', 0)} required)"
-    )
+    return f"`{status}` ({evidence.get('passing_required_case_count', 0)}/{evidence.get('required_case_count', 0)} required)"
   if key == "binsec":
-    return (
-      f"`{status}` "
-      f"({evidence.get('secure_kernel_count', 0)}/"
-      f"{evidence.get('required_kernel_count', 0)} required)"
-    )
+    return f"`{status}` ({evidence.get('secure_kernel_count', 0)}/{evidence.get('required_kernel_count', 0)} required)"
   return f"`{status}`"
 
 
@@ -1133,32 +1042,18 @@ def build_findings(
   dudect_cases: list[dict[str, Any]],
   binsec_kernels: list[dict[str, Any]],
   missing_dudect: list[str],
-  missing_dudect_cases: list[dict[str, Any]] = (),
+  missing_dudect_cases: Sequence[dict[str, Any]] = (),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
   findings: list[dict[str, Any]] = []
   diagnostics: list[dict[str, Any]] = []
 
   for step in steps:
     if step["status"] == "findings":
-      findings.append(
-        {
-          "kind": "gate_findings",
-          "category": "verdict",
-          "severity": "blocker",
-          "summary": f"{step['name']} completed its evidence with findings; see its report",
-        }
-      )
+      findings.append({"kind": "gate_findings", "category": "verdict", "severity": "blocker", "summary": f"{step['name']} completed its evidence with findings; see its report"})
       continue
     if step["status"] not in {"fail", "timeout"}:
       continue
-    findings.append(
-      {
-        "kind": "gate_failure",
-        "category": "tooling_failure",
-        "severity": "blocker",
-        "summary": f"{step['name']} failed before complete evidence could be collected",
-      }
-    )
+    findings.append({"kind": "gate_failure", "category": "tooling_failure", "severity": "blocker", "summary": f"{step['name']} failed before complete evidence could be collected"})
 
   for case in dudect_cases:
     if case["status"] == "pass":
@@ -1198,8 +1093,7 @@ def build_findings(
           "category": "evidence_inconclusive",
           "severity": "blocker",
           "summary": (
-            f"{case['name']} median sample spans {case.get('median_ticks'):.1f} timer ticks of "
-            f"{case.get('timer_tick_ns')} ns, fewer than {case.get('min_median_ticks')}"
+            f"{case['name']} median sample spans {case.get('median_ticks'):.1f} timer ticks of {case.get('timer_tick_ns')} ns, fewer than {case.get('min_median_ticks')}"
           ),
           "primitive": case["primitive"],
         }
@@ -1212,11 +1106,7 @@ def build_findings(
           "severity": "blocker",
           "summary": (
             f"{case['name']} produced a timing result above the DudeCT threshold"
-            + (
-              f" in its {case.get('requested_samples')}-sample confirmation"
-              if case.get("screening") is not None
-              else ""
-            )
+            + (f" in its {case.get('requested_samples')}-sample confirmation" if case.get("screening") is not None else "")
           ),
           "primitive": case["primitive"],
         }
@@ -1227,32 +1117,11 @@ def build_findings(
       continue
     category = str(kernel.get("category", binsec_result_category(kernel)))
     kind = "binsec_inconclusive" if category == "proof_inconclusive" else "binsec_failure"
-    summary = (
-      f"{kernel.get('kernel')} did not complete a BINSEC proof"
-      if category == "proof_inconclusive"
-      else f"{kernel.get('kernel')} did not pass BINSEC"
-    )
+    summary = f"{kernel.get('kernel')} did not complete a BINSEC proof" if category == "proof_inconclusive" else f"{kernel.get('kernel')} did not pass BINSEC"
     if not kernel.get("required", False) and category != "ct_failure":
-      diagnostics.append(
-        {
-          "kind": "binsec_diagnostic",
-          "severity": "diagnostic",
-          "summary": summary,
-          "primitive": kernel.get("primitive"),
-          "reason": kernel.get("reason"),
-        }
-      )
+      diagnostics.append({"kind": "binsec_diagnostic", "severity": "diagnostic", "summary": summary, "primitive": kernel.get("primitive"), "reason": kernel.get("reason")})
       continue
-    findings.append(
-      {
-        "kind": kind,
-        "category": category,
-        "severity": "blocker",
-        "summary": summary,
-        "primitive": kernel.get("primitive"),
-        "reason": kernel.get("reason"),
-      }
-    )
+    findings.append({"kind": kind, "category": category, "severity": "blocker", "summary": summary, "primitive": kernel.get("primitive"), "reason": kernel.get("reason")})
 
   for primitive in missing_dudect:
     findings.append(
@@ -1303,65 +1172,45 @@ def main() -> int:
   parser.add_argument("--threshold", type=float, default=float(os.environ.get("RSCRYPTO_CT_DUDECT_THRESHOLD", "10.0")))
   parser.add_argument("--binsec-timeout", type=int, default=120)
   parser.add_argument(
-    "--binsec-smt-solver",
-    default=os.environ.get("BINSEC_SMT_SOLVER", "bitwuzla:builtin"),
-    help="BINSEC SMT solver backend; default: BINSEC_SMT_SOLVER or bitwuzla:builtin",
+    "--binsec-smt-solver", default=os.environ.get("BINSEC_SMT_SOLVER", "bitwuzla:builtin"), help="BINSEC SMT solver backend; default: BINSEC_SMT_SOLVER or bitwuzla:builtin"
   )
   parser.add_argument("--dudect-timeout", type=int, default=300)
-  parser.add_argument(
-    "--dudect-filter",
-    default="",
-    help="comma-separated DudeCT case/name/filter substrings; empty runs every case in the selected gate",
-  )
-  parser.add_argument(
-    "--dudect-case",
-    action="append",
-    default=[],
-    help="exact DudeCT case name in any gate; repeatable; diagnostic evidence, never release coverage",
-  )
+  parser.add_argument("--dudect-filter", default="", help="comma-separated DudeCT case/name/filter substrings; empty runs every case in the selected gate")
+  parser.add_argument("--dudect-case", action="append", default=[], help="exact DudeCT case name in any gate; repeatable; diagnostic evidence, never release coverage")
   parser.add_argument(
     "--dudect-gate",
     choices=("required", "diagnostic", "all"),
     default=os.environ.get("RSCRYPTO_CT_DUDECT_GATE", "required"),
     help="DudeCT gate class to execute; required is the release evidence gate, diagnostic is non-blocking trace evidence",
   )
-  parser.add_argument(
-    "--dudect-shard",
-    type=dudect_shard,
-    help="K/N: time shard K of N disjoint sets of the required cases; the lane needs every shard to pass",
-  )
+  parser.add_argument("--dudect-shard", type=dudect_shard, help="K/N: time shard K of N disjoint sets of the required cases; the lane needs every shard to pass")
   args = parser.parse_args()
   if args.prepare_archive and args.prepare_archive.exists():
     parser.error(f"refusing to overwrite existing evidence: {args.prepare_archive}")
-  if args.dudect_shard and (args.prepare_archive or args.dudect_filter or args.dudect_case
-                            or args.dudect_gate != "required"):
+  if args.dudect_shard and (args.prepare_archive or args.dudect_filter or args.dudect_case or args.dudect_gate != "required"):
     parser.error("--dudect-shard times the complete required gate and prepares nothing")
 
   root = Path(__file__).resolve().parents[2]
-  os.environ["RUSTUP_TOOLCHAIN"] = subprocess.check_output(
-    python_script(root, "scripts/lib/toolchain.py"), text=True, cwd=root,
-  ).strip()
+  os.environ["RUSTUP_TOOLCHAIN"] = subprocess.check_output(python_script(root, "scripts/lib/toolchain.py"), text=True, cwd=root).strip()
   target = args.target or host_target(root)
   transferred = None
   transfer_identity = None
   if args.prepare_archive or args.run_archive:
-    from transfer import bundle
     from cross_build import TARGETS
-    if (target not in TARGETS or args.profile != "release" or args.dudect_filter or args.dudect_case
-        or args.dudect_gate != "required"):
+    from transfer import bundle
+
+    if target not in TARGETS or args.profile != "release" or args.dudect_filter or args.dudect_case or args.dudect_gate != "required":
       parser.error("CT transfer requires the complete supported cross-compiled release lane")
     if args.threshold != 10.0 or "RSCRYPTO_CT_DUDECT_SAMPLES" in os.environ:
       parser.error("CT transfer requires unchanged manifest sampling and threshold")
     if args.prepare_archive:
       from cross_build import environment
+
       os.environ.update(environment(target))
       transfer_identity = bundle.source_identity(root)
   host = host_target(root)
   if not args.prepare_archive and not is_host_executable_target(target, host):
-    print(
-      f"ct-full target must match the physical runner target: requested {target}, host is {host}",
-      file=sys.stderr,
-    )
+    print(f"ct-full target must match the physical runner target: requested {target}, host is {host}", file=sys.stderr)
     return 2
   configure_target_environment(target, os.environ)
 
@@ -1386,9 +1235,7 @@ def main() -> int:
     except ValueError as error:
       parser.error(str(error))
     dudect_filter = [case["name"] for case in filtered_gate_manifest_cases]
-  target_skipped_cases = [
-    case for case in filtered_gate_manifest_cases if not dudect_case_supported_on_target(ct, case, target)
-  ]
+  target_skipped_cases = [case for case in filtered_gate_manifest_cases if not dudect_case_supported_on_target(ct, case, target)]
   gate_manifest_cases = filter_dudect_cases_by_target(ct, all_gate_manifest_cases, target)
   manifest_cases = filter_dudect_cases_by_target(ct, filtered_gate_manifest_cases, target)
   if args.dudect_shard:
@@ -1399,11 +1246,7 @@ def main() -> int:
   if filtered_dudect and not manifest_cases:
     skipped = ", ".join(case["name"] for case in target_skipped_cases)
     target_note = f"; target-unsupported match(es): {skipped}" if skipped else ""
-    print(
-      f"ct-full: --dudect-filter {args.dudect_filter!r} matched no supported {args.dudect_gate} DudeCT cases"
-      f" for {target}{target_note}",
-      file=sys.stderr,
-    )
+    print(f"ct-full: --dudect-filter {args.dudect_filter!r} matched no supported {args.dudect_gate} DudeCT cases for {target}{target_note}", file=sys.stderr)
     return 2
   binsec_mode, binsec_reason = binsec_policy(ct, target)
   binsec_enabled = binsec_mode == "required"
@@ -1411,15 +1254,11 @@ def main() -> int:
 
   if args.run_archive:
     from transfer import consume
+
     steps, transferred = consume(root, out_dir, args.run_archive.resolve(), target)
   else:
     artifacts_result = run_command(
-      root,
-      logs_dir,
-      "ct-artifacts",
-      shell_script(root, "scripts/ct/artifacts.sh", "--target", target, "--profile", profile),
-      timeout=None,
-      findings_exit=FINDINGS_EXIT,
+      root, logs_dir, "ct-artifacts", shell_script(root, "scripts/ct/artifacts.sh", "--target", target, "--profile", profile), timeout=None, findings_exit=FINDINGS_EXIT
     )
     steps.append(result_record(artifacts_result))
 
@@ -1435,9 +1274,10 @@ def main() -> int:
     # Findings fail the verdict but leave the evidence complete, so collection continues.
     if artifacts_result.status in COMPLETE and validate_result.status in COMPLETE:
       cleanup_result = run_command(
-        root, logs_dir, "ct-zeroization-sentinel",
-        python_script(root, "scripts/ct/zeroization.py", "--artifact-dir", str(out_dir / "artifacts"),
-                      "--out", str(out_dir / "zeroization.json")),
+        root,
+        logs_dir,
+        "ct-zeroization-sentinel",
+        python_script(root, "scripts/ct/zeroization.py", "--artifact-dir", str(out_dir / "artifacts"), "--out", str(out_dir / "zeroization.json")),
       )
       steps.append(result_record(cleanup_result))
   identity = candidate_identity(out_dir)
@@ -1460,13 +1300,7 @@ def main() -> int:
       "status": "fail",
       "failure_count": len(findings),
       "summary": summarize_findings(findings, diagnostics),
-      "host": {
-        "system": platform.system(),
-        "release": platform.release(),
-        "machine": platform.machine(),
-        "processor": platform.processor(),
-        "cpu": cpu_identity(),
-      },
+      "host": {"system": platform.system(), "release": platform.release(), "machine": platform.machine(), "processor": platform.processor(), "cpu": cpu_identity()},
       "steps": steps,
       "dudect": {
         "enabled": True,
@@ -1478,9 +1312,7 @@ def main() -> int:
           {
             "name": case["name"],
             "primitive": case["primitive"],
-            "reason": primitives_by_id(ct)
-            .get(case["primitive"], {})
-            .get("physical_timing_unsupported_reason", "physical timing evidence unsupported on this target"),
+            "reason": primitives_by_id(ct).get(case["primitive"], {}).get("physical_timing_unsupported_reason", "physical timing evidence unsupported on this target"),
           }
           for case in target_skipped_cases
         ],
@@ -1515,21 +1347,10 @@ def main() -> int:
       },
       "findings": findings,
       "diagnostics": diagnostics,
-      "primitive_evidence": build_primitive_evidence(
-        ct,
-        target,
-        [],
-        [],
-        asm_report,
-        binsec_enabled=binsec_enabled,
-        coverage_limited=False,
-      ),
+      "primitive_evidence": build_primitive_evidence(ct, target, [], [], asm_report, binsec_enabled=binsec_enabled, coverage_limited=False),
       "known_findings": [],
       "artifacts": collect_artifact_records(out_dir),
-      "notes": [
-        "Gate one failed before timing and proof evidence could be completed.",
-        "Inspect the listed gate logs first; later gates were not run.",
-      ],
+      "notes": ["Gate one failed before timing and proof evidence could be completed.", "Inspect the listed gate logs first; later gates were not run."],
     }
     json_path, md_path = write_full_report(out_dir, report)
     print(f"ct-full report: {json_path}")
@@ -1538,13 +1359,13 @@ def main() -> int:
 
   if args.prepare_archive:
     from transfer import export
+
     if binsec_enabled:
       parser.error("CT transfer does not replace a required native BINSEC lane")
     shared = Path(tempfile.mkdtemp(prefix="prepare-", dir=out_dir)) / "shared"
-    preparation = run_command(root, logs_dir, "ct-dudect-prepare-transfer", [
-      *shell_script(root, "scripts/ct/dudect.sh"), "--prepare-only", "--target", target,
-      "--shared-dir", str(shared),
-    ])
+    preparation = run_command(
+      root, logs_dir, "ct-dudect-prepare-transfer", [*shell_script(root, "scripts/ct/dudect.sh"), "--prepare-only", "--target", target, "--shared-dir", str(shared)]
+    )
     if preparation.status != "pass":
       print(f"DudeCT preparation failed: {preparation.stderr_path}", file=sys.stderr)
       return 1
@@ -1559,17 +1380,7 @@ def main() -> int:
       root,
       logs_dir,
       "ct-binsec",
-      [
-        *python_script(root, "scripts/ct/binsec.py"),
-        "--target",
-        target,
-        "--profile",
-        profile,
-        "--timeout",
-        str(args.binsec_timeout),
-        "--smt-solver",
-        args.binsec_smt_solver,
-      ],
+      [*python_script(root, "scripts/ct/binsec.py"), "--target", target, "--profile", profile, "--timeout", str(args.binsec_timeout), "--smt-solver", args.binsec_smt_solver],
       timeout=None,
     )
     steps.append(result_record(binsec_result))
@@ -1636,8 +1447,7 @@ def main() -> int:
     # built from the same checkout, which `transfer.consume` has verified.
     source = evidence_bundle.source_identity(root)
     dudect_run, preparation, dudect_cases = run_dudect_cases(
-      root, out_dir, logs_dir, target, profile, manifest_cases, args.threshold, args.dudect_timeout, source,
-      dudect_confirmation_policy(ct), transferred,
+      root, out_dir, logs_dir, target, profile, manifest_cases, args.threshold, args.dudect_timeout, source, dudect_confirmation_policy(ct), transferred
     )
     steps.append(result_record(preparation))
   else:
@@ -1655,47 +1465,61 @@ def main() -> int:
     if prepared is None:
       # This target times no DudeCT case, so Memcheck prepares the same evidence binary.
       prepared = Path(tempfile.mkdtemp(prefix="memcheck-", dir=out_dir)) / "shared" / "prepared.json"
-      steps.append(result_record(run_command(root, logs_dir, "ct-memcheck-prepare", [
-        *shell_script(root, "scripts/ct/dudect.sh"), "--prepare-only",
-        "--shared-dir", str(prepared.parent), "--target", target, "--profile", profile,
-      ])))
+      steps.append(
+        result_record(
+          run_command(
+            root,
+            logs_dir,
+            "ct-memcheck-prepare",
+            [*shell_script(root, "scripts/ct/dudect.sh"), "--prepare-only", "--shared-dir", str(prepared.parent), "--target", target, "--profile", profile],
+          )
+        )
+      )
     if prepared.is_file():
-      steps.append(result_record(run_command(
-        root, logs_dir, "ct-memcheck",
-        python_script(root, "scripts/ct/memcheck.py", "--prepared", str(prepared), "--manifest",
-                      str(root / "ct.toml"), "--target", target, "--out", str(out_dir / "memcheck"),
-                      *(["--shard", shard] if shard else [])),
-        timeout=None, findings_exit=FINDINGS_EXIT,
-      )))
+      steps.append(
+        result_record(
+          run_command(
+            root,
+            logs_dir,
+            "ct-memcheck",
+            python_script(
+              root,
+              "scripts/ct/memcheck.py",
+              "--prepared",
+              str(prepared),
+              "--manifest",
+              str(root / "ct.toml"),
+              "--target",
+              target,
+              "--out",
+              str(out_dir / "memcheck"),
+              *(["--shard", shard] if shard else []),
+            ),
+            timeout=None,
+            findings_exit=FINDINGS_EXIT,
+          )
+        )
+      )
 
   executed_dudect = {case["primitive"] for case in dudect_cases}
   executed_required_dudect = {case["primitive"] for case in dudect_cases if case.get("gate") != "diagnostic"}
   passing_dudect = {case["primitive"] for case in dudect_cases if case["status"] == "pass"}
-  passing_required_dudect = {
-    case["primitive"] for case in dudect_cases if case["status"] == "pass" and case.get("gate") != "diagnostic"
-  }
+  passing_required_dudect = {case["primitive"] for case in dudect_cases if case["status"] == "pass" and case.get("gate") != "diagnostic"}
   required_dudect = primitive_ids_requiring_dudect(ct, target)
   manifest_required_dudect = required_dudect_primitives(ct, target)
   # A shard runs only its cases. The partition holds every case once, and the
   # verdict needs every shard, so a shard checks primitive coverage on the manifest.
-  missing_dudect = (
-    []
-    if filtered_dudect or args.dudect_gate != "required" or shard
-    else sorted(required_dudect - executed_required_dudect)
-  )
-  missing_manifest_required_dudect = (
-    [] if filtered_dudect or args.dudect_gate != "required" else sorted(required_dudect - manifest_required_dudect)
-  )
+  missing_dudect = [] if filtered_dudect or args.dudect_gate != "required" or shard else sorted(required_dudect - executed_required_dudect)
+  missing_manifest_required_dudect = [] if filtered_dudect or args.dudect_gate != "required" else sorted(required_dudect - manifest_required_dudect)
   missing_dudect = sorted(set(missing_dudect) | set(missing_manifest_required_dudect))
   # A complete required run needs a result for every planned required case,
   # not only one case per primitive.
-  missing_cases = (
-    [] if filtered_dudect or args.dudect_gate != "required" else missing_required_dudect_cases(manifest_cases, dudect_cases)
-  )
+  missing_cases = [] if filtered_dudect or args.dudect_gate != "required" else missing_required_dudect_cases(manifest_cases, dudect_cases)
 
   artifact_records = collect_artifact_records(out_dir, dudect_run)
   if transferred is not None:
     from transfer import KIND, bundle
+
     original = Path(json.loads(transferred.read_text())["metadata"]["transfer"]["original"])
     bundle.verify(root, original, KIND, target)
   findings, diagnostics = build_findings(steps, dudect_cases, binsec_kernels, missing_dudect, missing_cases)
@@ -1718,13 +1542,7 @@ def main() -> int:
     "evidence_complete": evidence_complete,
     "failure_count": failure_count,
     "summary": summarize_findings(findings, diagnostics),
-    "host": {
-      "system": platform.system(),
-      "release": platform.release(),
-      "machine": platform.machine(),
-      "processor": platform.processor(),
-      "cpu": cpu_identity(),
-    },
+    "host": {"system": platform.system(), "release": platform.release(), "machine": platform.machine(), "processor": platform.processor(), "cpu": cpu_identity()},
     "steps": steps,
     "dudect": {
       "enabled": True,
@@ -1736,9 +1554,7 @@ def main() -> int:
         {
           "name": case["name"],
           "primitive": case["primitive"],
-          "reason": primitives_by_id(ct)
-          .get(case["primitive"], {})
-          .get("physical_timing_unsupported_reason", "physical timing evidence unsupported on this target"),
+          "reason": primitives_by_id(ct).get(case["primitive"], {}).get("physical_timing_unsupported_reason", "physical timing evidence unsupported on this target"),
         }
         for case in target_skipped_cases
       ],
@@ -1776,13 +1592,7 @@ def main() -> int:
     "findings": findings,
     "diagnostics": diagnostics,
     "primitive_evidence": build_primitive_evidence(
-      ct,
-      target,
-      dudect_cases,
-      binsec_kernels,
-      asm_report,
-      binsec_enabled=binsec_enabled,
-      coverage_limited=filtered_dudect or args.dudect_gate != "required" or bool(shard),
+      ct, target, dudect_cases, binsec_kernels, asm_report, binsec_enabled=binsec_enabled, coverage_limited=filtered_dudect or args.dudect_gate != "required" or bool(shard)
     ),
     "known_findings": [],
     "artifacts": artifact_records,

@@ -4,10 +4,11 @@
 from __future__ import annotations
 
 import argparse
-import sys
 import hashlib
+import itertools
 import json
 import re
+import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,195 +20,48 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from linked_image import LinkedImage, load_linked_image
 from provenance import load_toml, sha256_file
 
+
+def mnemonics(names: str) -> frozenset[str]:
+  return frozenset(names.split())
+
+
 # Arm Architecture Reference Manual (Arm ARM) C6.2: B.cond and BC.cond (FEAT_HBC) test the condition flags;
 # their AL and NV conditions branch always, so those forms are unconditional (DIRECT_TAIL_MNEMONICS).
 AARCH64_CONDITIONS = ("eq", "ne", "cs", "hs", "cc", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le")
-BRANCH_CONDS_AARCH64 = {
-  *(f"bc.{condition}" for condition in AARCH64_CONDITIONS),
-  "b.eq",
-  "b.ne",
-  "b.cs",
-  "b.hs",
-  "b.cc",
-  "b.lo",
-  "b.mi",
-  "b.pl",
-  "b.vs",
-  "b.vc",
-  "b.hi",
-  "b.ls",
-  "b.ge",
-  "b.lt",
-  "b.gt",
-  "b.le",
-  "cbz",
-  "cbnz",
-  "tbz",
-  "tbnz",
-}
+BRANCH_CONDS_AARCH64 = {f"{prefix}.{condition}" for prefix in ("b", "bc") for condition in AARCH64_CONDITIONS} | {"cbz", "cbnz", "tbz", "tbnz"}
 # Intel SDM Vol. 2: Jcc, JCXZ/JECXZ/JRCXZ, LOOPcc, and XBEGIN, which continues at its operand when the
 # transaction aborts.
-BRANCH_CONDS_X86 = {
-  "xbegin",
-  "ja",
-  "jae",
-  "jb",
-  "jbe",
-  "jc",
-  "jcxz",
-  "je",
-  "jecxz",
-  "jg",
-  "jge",
-  "jl",
-  "jle",
-  "jna",
-  "jnae",
-  "jnb",
-  "jnbe",
-  "jnc",
-  "jne",
-  "jng",
-  "jnge",
-  "jnl",
-  "jnle",
-  "jno",
-  "jnp",
-  "jns",
-  "jnz",
-  "jo",
-  "jp",
-  "jpe",
-  "jpo",
-  "jrcxz",
-  "js",
-  "jz",
-  "loop",
-  "loope",
-  "loopne",
-}
+BRANCH_CONDS_X86 = mnemonics("""
+xbegin ja jae jb jbe jc jcxz je jecxz jg jge jl jle jna jnae jnb jnbe jnc jne jng jnge jnl jnle jno jnp jns jnz jo
+jp jpe jpo jrcxz js jz loop loope loopne
+""")
 DIV_MNEMONICS = {"div", "idiv", "udiv", "sdiv"}
 RISCV_MUL_MNEMONICS = {"mul", "mulh", "mulhsu", "mulhu", "mulw"}
 RISCV_DIV_MNEMONICS = {"div", "divu", "divw", "divuw", "rem", "remu", "remw", "remuw"}
-RISCV_BRANCH_CONDS = {
-  "beq",
-  "beqz",
-  "bge",
-  "bgez",
-  "bgeu",
-  "bgt",
-  "bgtz",
-  "bgtu",
-  "ble",
-  "bleu",
-  "blez",
-  "blt",
-  "bltz",
-  "bltu",
-  "bne",
-  "bnez",
-  "c.beqz",
-  "c.bnez",
-}
-POWER_DIV_MNEMONICS = {
-  "divd",
-  "divde",
-  "divdeu",
-  "divdu",
-  "divw",
-  "divwe",
-  "divweu",
-  "divwu",
-  "modsd",
-  "modsw",
-  "modud",
-  "moduw",
-}
-S390X_DIV_MNEMONICS = {
-  "d",
-  "dd",
-  "ddb",
-  "ddbr",
-  "ddr",
-  "de",
-  "der",
-  "dl",
-  "dlg",
-  "dlgr",
-  "dlr",
-  "dr",
-  "dsg",
-  "dsgf",
-  "dsgfr",
-  "dsgr",
-  "dxbr",
-  "dxr",
-}
-S390X_MUL_MNEMONICS = {
-  "m",
-  "mfy",
-  "mh",
-  "mhi",
-  "mhy",
-  "ml",
-  "mlg",
-  "mlgf",
-  "mlgfr",
-  "mlgr",
-  "mlr",
-  "mr",
-  "ms",
-  "msc",
-  "msfi",
-  "msg",
-  "msgf",
-  "msgfi",
-  "msgfr",
-  "msgr",
-  "msr",
-  "msy",
-}
+RISCV_BRANCH_CONDS = mnemonics("""
+beq beqz bge bgez bgeu bgt bgtz bgtu ble bleu blez blt bltz bltu bne bnez c.beqz c.bnez
+""")
+POWER_DIV_MNEMONICS = {"divd", "divde", "divdeu", "divdu", "divw", "divwe", "divweu", "divwu", "modsd", "modsw", "modud", "moduw"}
+S390X_DIV_MNEMONICS = mnemonics("""
+d dd ddb ddbr ddr de der dl dlg dlgr dlr dr dsg dsgf dsgfr dsgr dxbr dxr
+""")
+S390X_MUL_MNEMONICS = mnemonics("""
+m mfy mh mhi mhy ml mlg mlgf mlgfr mlgr mlr mr ms msc msfi msg msgf msgfi msgfr msgr msr msy
+""")
 S390X_VECTOR_MUL_PREFIXES = ("vma", "vme", "vmh", "vml", "vmo")
 # z/Architecture Principles of Operation, chapter 7: BRANCH ON CONDITION to a register (`ber`) or to storage
 # (`be`), BRANCH ON COUNT, BRANCH ON INDEX, BRANCH RELATIVE ON COUNT HIGH, and the relative forms.
 S390X_BRANCH_CONDITIONS = ("o", "h", "nle", "l", "nhe", "lh", "ne", "e", "nlh", "he", "nl", "le", "nh", "no")
 S390X_BRANCH_REGISTER = {f"b{condition}r" for condition in S390X_BRANCH_CONDITIONS}
 S390X_BRANCH_STORAGE = {f"b{condition}" for condition in S390X_BRANCH_CONDITIONS}
-BRANCH_CONDS_S390X = {
-  *S390X_BRANCH_REGISTER, *S390X_BRANCH_STORAGE,
-  "bct", "bctg", "bctr", "bctgr", "brcth", "bxh", "bxhg", "bxle", "bxleg",
-  "ber",
-  "bher",
-  "bhr",
-  "bler",
-  "blr",
-  "bner",
-  "bnher",
-  "bnhr",
-  "bnler",
-  "bnlr",
-  "bnor",
-  "bor",
-  "brc",
-  "brcl",
-  "brct",
-  "brctg",
-  "brxh",
-  "brxhg",
-  "brxle",
-  "brxlg",
-  "je",
-  "jge",
-  "jh",
-  "jhe",
-  "jl",
-  "jle",
-  "jne",
-  "jno",
-  "jnp",
-  "jo",
-  "jp",
-}
+BRANCH_CONDS_S390X = (
+  S390X_BRANCH_REGISTER
+  | S390X_BRANCH_STORAGE
+  | mnemonics("""
+bct bctg bctr bctgr brcth bxh bxhg bxle bxleg brc brcl brct brctg brxh brxhg brxle brxlg je jge jh jhe jl jle
+jne jno jnp jo jp
+""")
+)
 DIRECT_CALL_MNEMONICS = {"bl", "brasl", "call", "callq", "jal"}
 # Optimized wrappers often tail-call production code without a link instruction.
 # Intra-function branches are removed by symbol identity when constructing edges.
@@ -215,8 +69,7 @@ DIRECT_TAIL_MNEMONICS = {"b", "ba", "j", "jg", "jmp", "jmpq", "c.j", "b.al", "b.
 # Jumps and calls through a register or memory: AArch64 BR and BLR with their pointer-authenticated forms
 # (Arm ARM C6.2), x86 far JMP and CALL (Intel SDM Vol. 2A), and RISC-V C.JALR.
 INDIRECT_JUMP_MNEMONICS = {"br", "braa", "brab", "braaz", "brabz", "ljmp", "ljmpl", "ljmpq", "ljmpw"}
-INDIRECT_CALL_MNEMONICS = {"blr", "blraa", "blrab", "blraaz", "blrabz", "jalr", "c.jalr", "lcall", "lcalll", "lcallq",
-                           "lcallw"}
+INDIRECT_CALL_MNEMONICS = {"blr", "blraa", "blrab", "blraaz", "blrabz", "jalr", "c.jalr", "lcall", "lcalll", "lcallq", "lcallw"}
 RESOLVED_RISCV_TRANSFERS = {"jalr", "c.jalr", "jr", "c.jr"}
 # s390x condition-code suffixes for relative jumps and compare-and-branch forms.
 S390X_CONDITION = r"(?:e|ne|h|nh|l|nl|lh|nlh|le|nle|he|nhe|o|no|p|np|m|nm|z|nz)"
@@ -224,8 +77,10 @@ S390X_CONDITIONAL_JUMP = re.compile(rf"^(?:j|jg){S390X_CONDITION}$")
 S390X_COMPARE_AND_BRANCH = re.compile(rf"^cl?g?(?:r|i|f|fi|ih)?[jb]{S390X_CONDITION}$")
 # COMPARE AND TRAP, COMPARE LOGICAL AND TRAP, and LOAD AND TRAP (Principles of Operation, chapter 7): each
 # traps when its condition holds, so each is a conditional transfer.
-S390X_TRAP = re.compile(rf"^(?:(?:c|cg|cl|clg)(?:r|i|fi|t)?t|cgrt|clgrt|clfit|clgit)(?:{S390X_CONDITION})?$"
-                        r"|^(?:lat|lgat|lfhat|llgfat|llgtat)$")
+S390X_TRAP = re.compile(
+  rf"^(?:(?:c|cg|cl|clg)(?:r|i|fi|t)?t|cgrt|clgrt|clfit|clgit)(?:{S390X_CONDITION})?$"
+  r"|^(?:lat|lgat|lfhat|llgfat|llgtat)$"
+)
 # BRANCH ON CONDITION with an explicit mask: 0 never branches (`nop`), 15 always does.
 S390X_MASKED_BRANCH = {"bc", "bcr"}
 # Power ISA 3.1 Book I, 2.4 "Branch Instructions", and Appendix C.2 "Branch Mnemonics": `b`, an optional
@@ -234,37 +89,14 @@ S390X_MASKED_BRANCH = {"bc", "bcr"}
 # TRAP WORD and TRAP DOUBLEWORD (Power ISA 3.1 Book I, 3.3.11, and Appendix C.6): `tw TO, RA, RB`, `twi`, and the
 # extended forms such as `tweq` and `tdlgti`. `trap` and the `u` forms trap always.
 POWER_TRAP = re.compile(r"t[wd](?P<condition>lt|le|eq|ge|gt|nl|ne|ng|llt|lle|lge|lgt|lnl|lng|u)?i?")
-POWER_BRANCH = re.compile(r"b(?P<condition>c|t|f|dnzt|dnzf|dnz|dzt|dzf|dz|lt|le|eq|ge|gt|nl|ne|ng|so|ns|un|nu)?"
-                          r"(?P<register>lr|ctr|tar)?(?P<link>l)?(?P<absolute>a)?")
-CONTROL_FLOW_STOP_MNEMONICS = {
-  "basr",
-  "balr",
-  "bcctr",
-  "bcctrl",
-  "bclr",
-  "bctr",
-  "bctrl",
-  "bdnzlr",
-  "bdzlr",
-  "bflr",
-  "blr",
-  "br",
-  "btlr",
-  "brk",
-  "c.ebreak",
-  "c.jalr",
-  "c.jr",
-  "c.unimp",
-  "ebreak",
-  "int3",
-  "jr",
-  "ret",
-  "retq",
-  "trap",
-  "ud2",
-  "udf",
-  "unimp",
-}
+POWER_BRANCH = re.compile(
+  r"b(?P<condition>c|t|f|dnzt|dnzf|dnz|dzt|dzf|dz|lt|le|eq|ge|gt|nl|ne|ng|so|ns|un|nu)?"
+  r"(?P<register>lr|ctr|tar)?(?P<link>l)?(?P<absolute>a)?"
+)
+CONTROL_FLOW_STOP_MNEMONICS = mnemonics("""
+basr balr bcctr bcctrl bclr bctr bctrl bdnzlr bdzlr bflr blr br btlr brk c.ebreak c.jalr c.jr c.unimp ebreak int3
+jr ret retq trap ud2 udf unimp
+""")
 # Longest straight-line arm of a select-shaped branch. On riscv64, LLVM's
 # branchy lowering of ML-KEM's 32-byte implicit-rejection select spans 39
 # instructions.
@@ -289,18 +121,7 @@ MLKEM_ARITHMETIC_SYMBOL_FRAGMENTS = (
   "rscrypto::auth::mlkem::operations::poly_",
   "rscrypto::auth::mlkem::operations::subtract_compress",
 )
-WAIVER_REQUIRED_FIELDS = {
-  "target",
-  "primitive",
-  "symbol",
-  "kind",
-  "slice_sha256",
-  "source",
-  "classification",
-  "rationale",
-  "reviewer",
-  "reviewed_at",
-}
+WAIVER_REQUIRED_FIELDS = {"target", "primitive", "symbol", "kind", "slice_sha256", "source", "classification", "rationale", "reviewer", "reviewed_at"}
 
 
 @dataclass
@@ -401,11 +222,7 @@ def public_operand_rules(root: Path) -> list[dict[str, Any]]:
   return list(ct.get("asm_public_operand", []))
 
 
-def apply_public_operand_rules(
-  findings: list[dict[str, Any]],
-  configured: list[dict[str, Any]],
-  target: str | None = None,
-) -> list[str]:
+def apply_public_operand_rules(findings: list[dict[str, Any]], configured: list[dict[str, Any]], target: str | None = None) -> list[str]:
   """Accept findings whose operands a rule classifies as public.
 
   A rule with `targets` applies only to those targets, so its `max_count`
@@ -416,9 +233,7 @@ def apply_public_operand_rules(
   match_counts = [0] * len(configured)
   for index, rule in enumerate(configured):
     if not required <= set(rule) <= required | {"targets"}:
-      errors.append(
-        f"asm_public_operand[{index}] must contain exactly: {', '.join(sorted(required))}, and optionally targets"
-      )
+      errors.append(f"asm_public_operand[{index}] must contain exactly: {', '.join(sorted(required))}, and optionally targets")
       continue
     if "targets" in rule and (
       not isinstance(rule["targets"], list)
@@ -428,19 +243,11 @@ def apply_public_operand_rules(
     ):
       errors.append(f"asm_public_operand[{index}] targets must be a non-empty list of unique strings")
       continue
-    if any(
-      not isinstance(rule.get(field), str) or not rule.get(field, "").strip()
-      for field in required - {"max_count", "primitives", "roots"}
-    ):
+    if any(not isinstance(rule.get(field), str) or not rule.get(field, "").strip() for field in required - {"max_count", "primitives", "roots"}):
       errors.append(f"asm_public_operand[{index}] string fields must be non-empty")
     for field in ("primitives", "roots"):
       values = rule.get(field)
-      if (
-        not isinstance(values, list)
-        or not values
-        or any(not isinstance(value, str) or not value.strip() for value in values)
-        or len(values) != len(set(values))
-      ):
+      if not isinstance(values, list) or not values or any(not isinstance(value, str) or not value.strip() for value in values) or len(values) != len(set(values)):
         errors.append(f"asm_public_operand[{index}] {field} must be a non-empty list of unique strings")
     max_count = rule.get("max_count")
     if isinstance(max_count, bool) or not isinstance(max_count, int) or max_count <= 0:
@@ -471,12 +278,7 @@ def apply_public_operand_rules(
     match_counts[index] += 1
     finding["operand_class"] = "public"
     finding["disposition"] = "accepted"
-    finding["public_classification"] = {
-      "primitives": rule["primitives"],
-      "roots": rule["roots"],
-      "source": rule["source"],
-      "rationale": rule["rationale"],
-    }
+    finding["public_classification"] = {"primitives": rule["primitives"], "roots": rule["roots"], "source": rule["source"], "rationale": rule["rationale"]}
 
   for index, count in enumerate(match_counts):
     max_count = configured[index]["max_count"]
@@ -533,8 +335,7 @@ def validate_public_inputs(configured: list[dict[str, Any]]) -> list[str]:
     if set(rule) != PUBLIC_INPUT_FIELDS:
       errors.append(f"asm_public_input[{index}] must contain exactly: {', '.join(sorted(PUBLIC_INPUT_FIELDS))}")
       continue
-    empty = [field for field in sorted(PUBLIC_INPUT_FIELDS - {"leaves"})
-             if not isinstance(rule[field], str) or not rule[field].strip()]
+    empty = [field for field in sorted(PUBLIC_INPUT_FIELDS - {"leaves"}) if not isinstance(rule[field], str) or not rule[field].strip()]
     if empty:
       errors.append(f"asm_public_input[{index}] field(s) {', '.join(empty)} must be non-empty strings")
       continue
@@ -545,10 +346,7 @@ def validate_public_inputs(configured: list[dict[str, Any]]) -> list[str]:
       or len(leaves) != len(set(leaves))
       or any(not isinstance(leaf, str) or not (leaf in STATE_READS or QUERY_LEAF.fullmatch(leaf)) for leaf in leaves)
     ):
-      errors.append(
-        f"asm_public_input[{index}] leaves must be unique processor-state instructions, `call <symbol>`, "
-        "or `syscall <number>`"
-      )
+      errors.append(f"asm_public_input[{index}] leaves must be unique processor-state instructions, `call <symbol>`, or `syscall <number>`")
     key = (rule["target"], rule["symbol"])
     if key in named:
       errors.append(f"asm_public_input[{index}] duplicates asm_public_input[{named[key]}]")
@@ -565,7 +363,7 @@ def apply_constant_conditions(findings: list[dict[str, Any]]) -> None:
         "roots": finding["roots"],
         "source": "condition slice",
         "rationale": "The closed condition slice starts only from immediates, read-only data, and frame addresses, "
-                     "and each branch that decides whether a slice instruction runs is constant by the same rule.",
+        "and each branch that decides whether a slice instruction runs is constant by the same rule.",
       }
 
 
@@ -580,12 +378,7 @@ def apply_public_inputs(findings: list[dict[str, Any]], configured: list[dict[st
     if blocked:
       finding["public_input_blocked"] = blocked
       continue
-    finding["public_classification"] = {
-      "primitives": finding["primitive_ids"],
-      "roots": finding["roots"],
-      "source": rule["source"],
-      "rationale": rule["rationale"],
-    }
+    finding["public_classification"] = {"primitives": finding["primitive_ids"], "roots": finding["roots"], "source": rule["source"], "rationale": rule["rationale"]}
 
 
 def waiver_matches(waiver: dict[str, Any], finding: dict[str, Any], target: str, primitive_id: str) -> bool:
@@ -620,13 +413,7 @@ def condition_identity(canonical: str, reasons: list[str], function_sha256: str)
 
 
 def attach_condition_identities(
-  target: str,
-  findings: list[dict[str, Any]],
-  functions: dict[str, FunctionBody],
-  final_file: str,
-  local_symbols: set[str],
-  image: Any,
-  kinds: set[str],
+  target: str, findings: list[dict[str, Any]], functions: dict[str, FunctionBody], final_file: str, local_symbols: set[str], image: Any, kinds: set[str]
 ) -> None:
   """Give each linked-binary finding of a waivable kind its `slice_sha256`."""
   from condition_slice import FunctionSlices
@@ -651,18 +438,9 @@ def apply_waivers(findings: list[dict[str, Any]], configured: list[dict[str, Any
   for finding in findings:
     accepted = []
     public_classification = finding.get("public_classification")
-    public_primitives = (
-      set(public_classification["primitives"])
-      if isinstance(public_classification, dict)
-      and isinstance(public_classification.get("primitives"), list)
-      else set()
-    )
+    public_primitives = set(public_classification["primitives"]) if isinstance(public_classification, dict) and isinstance(public_classification.get("primitives"), list) else set()
     for primitive_id in finding.get("primitive_ids", []):
-      matched = [
-        (index, waiver)
-        for index, waiver in enumerate(configured)
-        if waiver_matches(waiver, finding, target, primitive_id)
-      ]
+      matched = [(index, waiver) for index, waiver in enumerate(configured) if waiver_matches(waiver, finding, target, primitive_id)]
       if len(matched) > 1:
         raise ValueError(f"multiple waivers match {primitive_id} {finding['locator']}")
       if matched and primitive_id in public_primitives:
@@ -808,33 +586,30 @@ CONDITIONAL_TRANSFER_TARGETS = ("x86_64-", "riscv64", "powerpc64", "s390x-")
 
 def follows_destination(inst: str | None) -> bool:
   """Whether the call graph reads the destination of a transfer with this mnemonic."""
-  return inst is not None and (inst in DIRECT_CALL_MNEMONICS | DIRECT_TAIL_MNEMONICS | RESOLVED_RISCV_TRANSFERS
-                               or any(is_conditional_branch(target, inst) for target in CONDITIONAL_TRANSFER_TARGETS))
+  return inst is not None and (
+    inst in DIRECT_CALL_MNEMONICS | DIRECT_TAIL_MNEMONICS | RESOLVED_RISCV_TRANSFERS or any(is_conditional_branch(target, inst) for target in CONDITIONAL_TRANSFER_TARGETS)
+  )
 
 
 def all_direct_callees(body: FunctionBody) -> set[str]:
   """The destinations that the listing names. An x86 transfer through memory, `callq *disp(%rip)`, names the slot it
   reads, such as a dispatch cache, not its callee; only a slot that resolves to an import names the callee."""
-  callees = {target for _, line in body.lines
-             if follows_destination(mnemonic(line))
-             and (not instruction_text(line)[1].startswith("*") or X86_RESOLVED_SLOT.search(line) is not None)
-             for target in direct_call_targets(line)}
+  callees = {
+    target
+    for _, line in body.lines
+    if follows_destination(mnemonic(line)) and (not instruction_text(line)[1].startswith("*") or X86_RESOLVED_SLOT.search(line) is not None)
+    for target in direct_call_targets(line)
+  }
   callees.discard(body.symbol)
   return callees
 
 
 def direct_callees(body: FunctionBody, functions: dict[str, FunctionBody]) -> set[str]:
-  return {
-    target
-    for target in all_direct_callees(body)
-    if target in functions and is_ct_internal_symbol(target)
-  }
+  return {target for target in all_direct_callees(body) if target in functions and is_ct_internal_symbol(target)}
 
 
 def is_ct_internal_symbol(symbol: str) -> bool:
-  return (
-    "rscrypto::" in symbol or symbol.startswith(("rscrypto_", "ct_entry_", "OUTLINED_FUNCTION_"))
-  )
+  return "rscrypto::" in symbol or symbol.startswith(("rscrypto_", "ct_entry_", "OUTLINED_FUNCTION_"))
 
 
 def build_call_graph(functions: dict[str, FunctionBody]) -> dict[str, set[str]]:
@@ -853,20 +628,14 @@ def reachable_closure(root_symbol: str, call_graph: dict[str, set[str]]) -> set[
   return seen
 
 
-def closure_roots(
-  roots_by_primitive: dict[str, set[str]],
-  call_graph: dict[str, set[str]],
-) -> dict[str, dict[str, set[str]]]:
+def closure_roots(roots_by_primitive: dict[str, set[str]], call_graph: dict[str, set[str]]) -> dict[str, dict[str, set[str]]]:
   by_primitive: dict[str, dict[str, set[str]]] = {}
   for primitive_id, roots in roots_by_primitive.items():
     by_primitive[primitive_id] = {root: reachable_closure(root, call_graph) for root in sorted(roots)}
   return by_primitive
 
 
-def linked_closure(
-  roots: set[str], functions: dict[str, FunctionBody], artifact: Path, target: str | None = None,
-  image: LinkedImage | None = None,
-) -> dict[str, Any]:
+def linked_closure(roots: set[str], functions: dict[str, FunctionBody], artifact: Path, target: str | None = None, image: LinkedImage | None = None) -> dict[str, Any]:
   call_graph = build_call_graph(functions)
   by_root = {root: reachable_closure(root, call_graph) for root in sorted(roots) if root in functions}
   reachable = sorted({symbol for symbols in by_root.values() for symbol in symbols})
@@ -878,15 +647,13 @@ def linked_closure(
     if terminal:
       terminal_calls[symbol] = terminal
     for callee in callees:
-      if ((is_ct_internal_symbol(callee) and callee not in functions) or callee.startswith(".text")
-          or (target == "powerpc64le-unknown-linux-gnu" and callee.startswith("."))):
+      if (is_ct_internal_symbol(callee) and callee not in functions) or callee.startswith(".text") or (target == "powerpc64le-unknown-linux-gnu" and callee.startswith(".")):
         unresolved_internal_calls.append({"caller": symbol, "target": callee})
     if target == "x86_64-unknown-linux-gnu":
       for _, line in functions[symbol].lines:
         if re.search(r"\b(?:callq?|jmpq?)\s+\*[^\s]*\(%rip\)", line) and not x86_writable_slot(target, image, line):
           targets = direct_call_targets(line)
-          if (not re.search(r"# GOT 0x[0-9a-fA-F]+\s+<.+>\s*$", line)
-              or not targets or any(name.startswith(".") for name in targets)):
+          if not re.search(r"# GOT 0x[0-9a-fA-F]+\s+<.+>\s*$", line) or not targets or any(name.startswith(".") for name in targets):
             unresolved_internal_calls.append({"caller": symbol, "target": f"unresolved GOT transfer: {line.strip()}"})
   return {
     "artifact": f"artifacts/{artifact.name}",
@@ -901,9 +668,7 @@ def linked_closure(
   }
 
 
-def unreachable_symbol_errors(
-  roots: set[str], unreachable: list[str], functions: dict[str, FunctionBody],
-) -> list[str]:
+def unreachable_symbol_errors(roots: set[str], unreachable: list[str], functions: dict[str, FunctionBody]) -> list[str]:
   """Prove that the linked enforced closure cannot reach the listed symbols.
 
   Each symbol must exist in the linked binary. A renamed or fully inlined
@@ -956,13 +721,10 @@ def is_indirect_jump(target: str, inst: str, operands: str = "") -> bool:
   if target.startswith(("powerpc", "ppc")):
     # `bctr` and `bctar`: a jump through CTR or TAR, such as a jump table.
     form = power_branch(inst)
-    return form is not None and form.group("register") in {"ctr", "tar"} and not form.group("link") \
-      and not form.group("condition")
+    return form is not None and form.group("register") in {"ctr", "tar"} and not form.group("link") and not form.group("condition")
   if inst not in INDIRECT_JUMP_MNEMONICS:
     return False
-  if target.startswith("s390x-"):
-    return False
-  return True
+  return not target.startswith("s390x-")
 
 
 def x86_rip_slot(target: str, line: str) -> int | None:
@@ -987,7 +749,9 @@ def x86_writable_slot(target: str, image: LinkedImage | None, line: str) -> bool
   The process writes such a slot at run time, so its target is an indirect transfer. A GOT slot stays strict: the
   listing must name its import.
   """
-  address = x86_rip_slot(target, line) if image is not None else None
+  if image is None:
+    return False
+  address = x86_rip_slot(target, line)
   section = image.section_at(address) if address is not None else None
   return section is not None and section.writable and not section.slot_table
 
@@ -999,8 +763,7 @@ def is_indirect_call(target: str, inst: str) -> bool:
   if target.startswith(("powerpc", "ppc")):
     # `bctrl`, `blrl`, and `bctarl`. A POWER `blr` is a return.
     form = power_branch(inst)
-    return form is not None and form.group("register") is not None and bool(form.group("link")) \
-      and not form.group("condition")
+    return form is not None and form.group("register") is not None and bool(form.group("link")) and not form.group("condition")
   return inst in INDIRECT_CALL_MNEMONICS
 
 
@@ -1019,14 +782,7 @@ def is_ecdsa_scope(primitive_ids: list[str]) -> bool:
 def is_rsa_inverse_scope(primitive_ids: list[str], symbol: str) -> bool:
   if "rsa.private_ops" not in primitive_ids:
     return False
-  return any(
-    fragment in symbol
-    for fragment in (
-      "diag_rsa_blinding_factor_inverse_with_scratch",
-      "private_modular_inverse_odd",
-      "private_i31_",
-    )
-  )
+  return any(fragment in symbol for fragment in ("diag_rsa_blinding_factor_inverse_with_scratch", "private_modular_inverse_odd", "private_i31_"))
 
 
 def is_s390x_division(target: str, inst: str) -> bool:
@@ -1051,12 +807,7 @@ def is_riscv32_scalar_multiply(target: str, inst: str) -> bool:
 
 def is_target_division_review(target: str, inst: str) -> bool:
   normalized = inst.rstrip(".")
-  return (
-    target.startswith(("riscv32", "riscv64"))
-    and normalized in RISCV_DIV_MNEMONICS
-    or target.startswith(("powerpc", "ppc"))
-    and normalized in POWER_DIV_MNEMONICS
-  )
+  return target.startswith(("riscv32", "riscv64")) and normalized in RISCV_DIV_MNEMONICS or target.startswith(("powerpc", "ppc")) and normalized in POWER_DIV_MNEMONICS
 
 
 # BRANCH ON CONDITION and BRANCH ON COUNT to a register, z/Architecture Principles of Operation, chapter 7.
@@ -1071,12 +822,16 @@ def s390x_no_branch(inst: str, operands: str) -> bool:
 
 
 def is_s390x_conditional_branch(target: str, inst: str, operands: str = "") -> bool:
-  return target.startswith("s390x-") and not s390x_no_branch(inst, operands) and (
-    inst in BRANCH_CONDS_S390X
-    or inst in S390X_MASKED_BRANCH
-    or S390X_CONDITIONAL_JUMP.match(inst) is not None
-    or S390X_COMPARE_AND_BRANCH.match(inst) is not None
-    or S390X_TRAP.match(inst) is not None
+  return (
+    target.startswith("s390x-")
+    and not s390x_no_branch(inst, operands)
+    and (
+      inst in BRANCH_CONDS_S390X
+      or inst in S390X_MASKED_BRANCH
+      or S390X_CONDITIONAL_JUMP.match(inst) is not None
+      or S390X_COMPARE_AND_BRANCH.match(inst) is not None
+      or S390X_TRAP.match(inst) is not None
+    )
   )
 
 
@@ -1096,8 +851,7 @@ def is_power_conditional_branch(target: str, inst: str) -> bool:
     return False
   form = power_branch(inst)
   trap = POWER_TRAP.fullmatch(inst)
-  return (form is not None and form.group("condition") is not None) or (
-    trap is not None and trap.group("condition") != "u")
+  return (form is not None and form.group("condition") is not None) or (trap is not None and trap.group("condition") != "u")
 
 
 def is_conditional_branch(target: str, inst: str, operands: str = "") -> bool:
@@ -1105,12 +859,7 @@ def is_conditional_branch(target: str, inst: str, operands: str = "") -> bool:
   # s390x `jg` is an unconditional long jump, not x86 "jump if greater".
   if target.startswith("s390x-"):
     return is_s390x_conditional_branch(target, inst, operands)
-  return (
-    inst in BRANCH_CONDS_AARCH64
-    or inst in BRANCH_CONDS_X86
-    or is_riscv_conditional_branch(target, inst)
-    or is_power_conditional_branch(target, inst)
-  )
+  return inst in BRANCH_CONDS_AARCH64 or inst in BRANCH_CONDS_X86 or is_riscv_conditional_branch(target, inst) or is_power_conditional_branch(target, inst)
 
 
 @dataclass(frozen=True)
@@ -1139,17 +888,11 @@ def parse_instructions(body: FunctionBody) -> list[Instruction]:
         local_target = int(symbol_target.group(2) or "0", 16)
     elif address_target := BRANCH_TARGET_ADDRESS.search(line):
       local_target = int(address_target.group(1), 16) - body.address
-    instructions.append(Instruction(int(address.group(1), 16) - body.address, inst, local_target,
-                                    instruction_text(line)[1]))
+    instructions.append(Instruction(int(address.group(1), 16) - body.address, inst, local_target, instruction_text(line)[1]))
   return instructions
 
 
-def select_branch_arm(
-  target: str,
-  instructions: list[Instruction],
-  index_by_offset: dict[int, int],
-  index: int,
-) -> int | None:
+def select_branch_arm(target: str, instructions: list[Instruction], index_by_offset: dict[int, int], index: int) -> int | None:
   """Return the arm length when a conditional branch only chooses between data values.
 
   LLVM lowers a `select` to a short branch whose paths rejoin after straight-line
@@ -1178,8 +921,7 @@ def select_branch_arm(
   def arm_jump(start: int) -> tuple[int, int | None] | None:
     """Return the length and destination of a straight-line arm ending in an unconditional jump."""
     for length, instruction in enumerate(instructions[start : start + SELECT_BRANCH_MAX_ARM + 1]):
-      if instruction.mnemonic in DIRECT_TAIL_MNEMONICS and not is_conditional_branch(target, instruction.mnemonic,
-                                                                                     instruction.operands):
+      if instruction.mnemonic in DIRECT_TAIL_MNEMONICS and not is_conditional_branch(target, instruction.mnemonic, instruction.operands):
         return length, instruction.local_target
       if is_stop(instruction):
         return None
@@ -1208,17 +950,7 @@ def select_branch_arm(
 
 
 def finding(
-  symbol: str,
-  path: Path,
-  line_number: int,
-  line: str,
-  kind: str,
-  severity: str,
-  rationale: str,
-  *,
-  scope: str,
-  primitive_ids: list[str],
-  roots: list[str],
+  symbol: str, path: Path, line_number: int, line: str, kind: str, severity: str, rationale: str, *, scope: str, primitive_ids: list[str], roots: list[str]
 ) -> dict[str, Any]:
   address_match = re.match(r"^\s*([0-9a-fA-F]+):", line)
   offset = int(address_match.group(1), 16) if address_match else None
@@ -1261,7 +993,7 @@ def instruction_identity(target: str, body: FunctionBody, line: str, local_symbo
   if address is None:
     return line.strip()
   offset = int(address.group(1), 16) - body.address
-  exact = f"{offset:x}: {line[address.end():].strip()}"
+  exact = f"{offset:x}: {line[address.end() :].strip()}"
   inst = mnemonic(line)
   if inst not in DIRECT_CALL_MNEMONICS | DIRECT_TAIL_MNEMONICS and not is_conditional_branch(target, inst or ""):
     return without_immediate_symbol(target, inst, exact)
@@ -1280,7 +1012,7 @@ def instruction_identity(target: str, body: FunctionBody, line: str, local_symbo
   if symbol not in local_symbols and symbol_target_base(symbol) not in local_symbols:
     return exact
   length = sum(len(word) // 2 for word in encoded)
-  return f"{offset:x}: {length}B {text[:destination.start()]}<{POWER_PLT_STUB_GROUP.sub('', symbol)}>"
+  return f"{offset:x}: {length}B {text[: destination.start()]}<{POWER_PLT_STUB_GROUP.sub('', symbol)}>"
 
 
 IDENTITY_VERSION = "rscrypto.ct.instruction-identity.v2"
@@ -1314,6 +1046,8 @@ def without_immediate_symbol(target: str, inst: str | None, identity: str) -> st
   else:
     return identity
   return pattern.sub(r"\1", identity)
+
+
 X86_RIP_OPERAND = re.compile(rf"(?P<disp>{SIGNED_IMMEDIATE})?\(%rip\)")
 AARCH64_REGISTER = re.compile(r"\b(?:[xw](\d+)|sp|wsp|xzr|wzr|[qdsbhv]\d+(?:\.\w+)?)\b")
 AARCH64_ADDRESS = re.compile(r"^(?P<reg>[xw]\d+), 0x(?P<address>[0-9a-fA-F]+)(?: <.*>)?$")
@@ -1332,17 +1066,32 @@ POWER_ADD_IMMEDIATE = re.compile(rf"^(?P<dst>\d+), (?P<src>\d+), (?P<imm>{SIGNED
 POWER_DISPLACEMENT = re.compile(rf"^(?P<reg>\d+), (?P<imm>{SIGNED_IMMEDIATE})\((?P<base>\d+)\)$")
 # D-form and DS-form loads and stores, with the bytes each accesses.
 POWER_DISPLACEMENT_FORMS = {
-  "lbz": 1, "lha": 2, "lhz": 2, "lwa": 4, "lwz": 4, "ld": 8, "lfs": 4, "lfd": 8, "lxsd": 8, "lxssp": 4, "lxv": 16,
-  "stb": 1, "sth": 2, "stw": 4, "std": 8, "stfs": 4, "stfd": 8, "stxsd": 8, "stxssp": 4, "stxv": 16,
+  "lbz": 1,
+  "lha": 2,
+  "lhz": 2,
+  "lwa": 4,
+  "lwz": 4,
+  "ld": 8,
+  "lfs": 4,
+  "lfd": 8,
+  "lxsd": 8,
+  "lxssp": 4,
+  "lxv": 16,
+  "stb": 1,
+  "sth": 2,
+  "stw": 4,
+  "std": 8,
+  "stfs": 4,
+  "stfd": 8,
+  "stxsd": 8,
+  "stxssp": 4,
+  "stxv": 16,
 }
-RISCV_ACCESS_WIDTH = {
-  "lb": 1, "lbu": 1, "lh": 2, "lhu": 2, "lw": 4, "lwu": 4, "ld": 8, "flw": 4, "fld": 8,
-  "c.lw": 4, "c.ld": 8, "c.flw": 4, "c.fld": 8,
-}
-S390X_RELATIVE_LONG = {
-  "larl", "lgrl", "lrl", "lgfrl", "llgfrl", "lghrl", "llghrl", "lhrl", "llhrl", "stgrl", "strl", "sthrl",
-  "cgrl", "crl", "clgrl", "clrl", "chrl", "cghrl", "clhrl", "clghrl", "cgfrl", "clgfrl", "exrl", "pfdrl",
-}
+RISCV_ACCESS_WIDTH = {"lb": 1, "lbu": 1, "lh": 2, "lhu": 2, "lw": 4, "lwu": 4, "ld": 8, "flw": 4, "fld": 8, "c.lw": 4, "c.ld": 8, "c.flw": 4, "c.fld": 8}
+S390X_RELATIVE_LONG = mnemonics("""
+larl lgrl lrl lgfrl llgfrl lghrl llghrl lhrl llhrl stgrl strl sthrl cgrl crl clgrl clrl chrl cghrl clhrl clghrl
+cgfrl clgfrl exrl pfdrl
+""")
 
 
 @dataclass(frozen=True)
@@ -1371,8 +1120,7 @@ def decode_lines(body: FunctionBody) -> list[DecodedLine]:
       continue
     inst, operands, comment = instruction_text(line)
     value = int(address.group(1), 16)
-    decoded.append(DecodedLine(number, value - body.address, value, sum(len(word) // 2 for word in encoded),
-                               inst, operands, comment, tuple(encoded)))
+    decoded.append(DecodedLine(number, value - body.address, value, sum(len(word) // 2 for word in encoded), inst, operands, comment, tuple(encoded)))
   return decoded
 
 
@@ -1400,16 +1148,14 @@ def code_target_descriptor(image: LinkedImage, body: FunctionBody, target_addres
   return f"{descriptor}#{contents.hex()}" if contents is not None else descriptor
 
 
-def describe_reference(image: LinkedImage, body: FunctionBody, target_address: int, width: int = 0,
-                       paired: int = 0) -> str | None:
+def describe_reference(image: LinkedImage, body: FunctionBody, target_address: int, width: int = 0, paired: int = 0) -> str | None:
   """Describe a resolved reference that reads `width` bytes, or 0 for an address that is only formed.
 
   `paired` is the byte length that a call receives with a formed address (`paired_extents`). It is the read extent
   only when it fits inside the object at the address: a larger value is not a byte length, such as the
   `len << 1 | 1` of a `fmt::Arguments` literal, and the reference then binds its whole object.
   """
-  if not width and paired and (region := image.region(target_address)) is not None and \
-      target_address + paired <= region[1]:
+  if not width and paired and (region := image.region(target_address)) is not None and target_address + paired <= region[1]:
     width = paired
   descriptor = image.describe(target_address, minimum_end=target_address + width if width else 0)
   if descriptor is not None and descriptor.startswith("code:"):
@@ -1433,8 +1179,7 @@ def local_branch_targets(body: FunctionBody) -> set[int]:
   return {instruction.local_target for instruction in parse_instructions(body) if instruction.local_target is not None}
 
 
-def x86_reference_identities(rows: list[DecodedLine], body: FunctionBody, image: LinkedImage,
-                             extents: dict[int, int]) -> dict[int, str]:
+def x86_reference_identities(rows: list[DecodedLine], body: FunctionBody, image: LinkedImage, extents: dict[int, int]) -> dict[int, str]:
   from condition_slice import x86_memory
 
   identities = {}
@@ -1462,18 +1207,38 @@ def is_return_or_trap(target: str, row: DecodedLine) -> bool:
   if target.startswith(("x86_64-", "i686-")):
     # Near and far returns, interrupt and system returns, and traps (Intel SDM Vol. 2). A REP prefix on RET, which
     # llvm-objdump prints as `rep retq`, does not change the return (the `.byte 0xf3,0xc3` of older assembly).
-    return mnemonic in {"ret", "retq", "retl", "lret", "lretl", "lretq", "lretw", "iret", "iretl", "iretq", "iretw",
-                        "sysret", "sysretl", "sysretq", "sysexit", "sysexitl", "sysexitq", "ud0", "ud1", "ud2", "int3",
-                        "int1", "hlt"} or (mnemonic in {"rep", "repz", "repe"} and row.operands in {"ret", "retq"})
+    return mnemonic in {
+      "ret",
+      "retq",
+      "retl",
+      "lret",
+      "lretl",
+      "lretq",
+      "lretw",
+      "iret",
+      "iretl",
+      "iretq",
+      "iretw",
+      "sysret",
+      "sysretl",
+      "sysretq",
+      "sysexit",
+      "sysexitl",
+      "sysexitq",
+      "ud0",
+      "ud1",
+      "ud2",
+      "int3",
+      "int1",
+      "hlt",
+    } or (mnemonic in {"rep", "repz", "repe"} and row.operands in {"ret", "retq"})
   if target.startswith("aarch64-"):
     return mnemonic in {"ret", "retaa", "retab", "eret", "eretaa", "eretab", "brk", "udf", "hlt"}
   if target.startswith("riscv64"):
-    return mnemonic in {"ret", "ebreak", "c.ebreak", "unimp", "c.unimp"} or (
-      mnemonic in {"jr", "c.jr"} and re.fullmatch(r"(?:0x0\()?ra\)?", row.operands.strip()) is not None)
+    return mnemonic in {"ret", "ebreak", "c.ebreak", "unimp", "c.unimp"} or (mnemonic in {"jr", "c.jr"} and re.fullmatch(r"(?:0x0\()?ra\)?", row.operands.strip()) is not None)
   if target.startswith(("powerpc64", "ppc64")):
     form = power_branch(mnemonic)
-    unconditional_return = form is not None and form.group("register") == "lr" and not form.group("link") \
-      and not form.group("condition")
+    unconditional_return = form is not None and form.group("register") == "lr" and not form.group("link") and not form.group("condition")
     trap = POWER_TRAP.fullmatch(mnemonic)
     return unconditional_return or mnemonic == "trap" or (trap is not None and trap.group("condition") == "u")
   if target.startswith("s390x-"):
@@ -1486,8 +1251,7 @@ def is_register_jump(target: str, row: DecodedLine) -> bool:
   mnemonic = row.mnemonic
   if target.startswith(("x86_64-", "i686-")):
     # A far jump, and XABORT, which continues at the abort path of the enclosing XBEGIN.
-    return (mnemonic in {"jmp", "jmpq"} and "*" in row.operands) or mnemonic in INDIRECT_JUMP_MNEMONICS \
-      or mnemonic == "xabort"
+    return (mnemonic in {"jmp", "jmpq"} and "*" in row.operands) or mnemonic in INDIRECT_JUMP_MNEMONICS or mnemonic == "xabort"
   if target.startswith("aarch64-"):
     return mnemonic in {"br", "braa", "brab", "braaz", "brabz"}
   if target.startswith("riscv64"):
@@ -1591,12 +1355,14 @@ def x86_transfer(code: bytes) -> str | None:
     # SYSCALL, SYSRET, UD2, SYSENTER, SYSEXIT, UD1, and UD0.
     return "transfer" if second in {0x05, 0x07, 0x0B, 0x34, 0x35, 0xB9, 0xFF} else None
   # Jcc, LOOPcc, JrCXZ, CALL, JMP, and XBEGIN, whose operand is the abort path.
-  if 0x70 <= opcode <= 0x7F or 0xE0 <= opcode <= 0xE3 or opcode in {0xE8, 0xE9, 0xEB} or (
-      opcode == 0xC7 and following == 0xF8):
+  if 0x70 <= opcode <= 0x7F or 0xE0 <= opcode <= 0xE3 or opcode in {0xE8, 0xE9, 0xEB} or (opcode == 0xC7 and following == 0xF8):
     return "direct"
   # RET, far RET, INT3, INT n, IRET, INT1, HLT, XABORT, and CALL or JMP through a register or memory (FF /2 to /5).
-  if opcode in {0xC2, 0xC3, 0xCA, 0xCB, 0xCC, 0xCD, 0xCF, 0xF1, 0xF4} or (opcode == 0xC6 and following == 0xF8) or (
-      opcode == 0xFF and following is not None and (following >> 3) & 7 in {2, 3, 4, 5}):
+  if (
+    opcode in {0xC2, 0xC3, 0xCA, 0xCB, 0xCC, 0xCD, 0xCF, 0xF1, 0xF4}
+    or (opcode == 0xC6 and following == 0xF8)
+    or (opcode == 0xFF and following is not None and (following >> 3) & 7 in {2, 3, 4, 5})
+  ):
     return "transfer"
   return None
 
@@ -1609,8 +1375,7 @@ def aarch64_transfer(word: int) -> str | None:
     return "transfer"
   if (word >> 26) & 0b111 != 0b101 or word >> 24 == 0xD5:
     return None
-  if (word & 0x7C000000 in {0x14000000, 0x34000000} or word & 0xFE000000 == 0x54000000
-      or word & 0x7E000000 == 0x74000000):
+  if word & 0x7C000000 in {0x14000000, 0x34000000} or word & 0xFE000000 == 0x54000000 or word & 0x7E000000 == 0x74000000:
     return "direct"
   return "transfer"
 
@@ -1621,8 +1386,7 @@ def power_transfer(word: int) -> str | None:
   primary, extended = word >> 26, (word >> 1) & 0x3FF
   if primary in {16, 18}:
     return "direct"
-  if (primary == 19 and extended in {16, 18, 50, 82, 274, 528, 560}) or primary in {2, 3, 17} or (
-      primary == 31 and extended in {4, 68}):
+  if (primary == 19 and extended in {16, 18, 50, 82, 274, 528, 560}) or primary in {2, 3, 17} or (primary == 31 and extended in {4, 68}):
     return "transfer"
   return None
 
@@ -1635,8 +1399,7 @@ def riscv_transfer(word: int, length: int) -> str | None:
     quadrant, funct3 = word & 0b11, (word >> 13) & 0b111
     if quadrant == 1 and funct3 in {5, 6, 7}:
       return "direct"
-    if word == 0 or (quadrant == 2 and funct3 == 4 and (word >> 2) & 0x1F == 0
-                     and ((word >> 7) & 0x1F or (word >> 12) & 1)):
+    if word == 0 or (quadrant == 2 and funct3 == 4 and (word >> 2) & 0x1F == 0 and ((word >> 7) & 0x1F or (word >> 12) & 1)):
       return "transfer"
     return None
   opcode = word & 0x7F
@@ -1664,18 +1427,26 @@ def s390x_transfer(code: bytes) -> str | None:
     return "transfer" if mask else None
   if (opcode == 0xA7 and low == 4) or (opcode == 0xC0 and low == 4):
     return "direct" if mask else None
-  if ((opcode == 0xA7 and low in {5, 6, 7}) or (opcode == 0xC0 and low == 5) or (opcode == 0xCC and low == 6)
-      or opcode in {0x84, 0x85}
-      or (opcode == 0xEC and last in {0x44, 0x45, 0x64, 0x65, 0x76, 0x77, 0x7C, 0x7D, 0x7E, 0x7F})):
+  if (
+    (opcode == 0xA7 and low in {5, 6, 7})
+    or (opcode == 0xC0 and low == 5)
+    or (opcode == 0xCC and low == 6)
+    or opcode in {0x84, 0x85}
+    or (opcode == 0xEC and last in {0x44, 0x45, 0x64, 0x65, 0x76, 0x77, 0x7C, 0x7D, 0x7E, 0x7F})
+  ):
     # BRAS, BRCT, BRCTG, BRASL, BRCTH, BRXH, BRXLE, BRXHG, BRXLG, and the compare-and-branch-relative forms.
     return "direct"
   if opcode in {0x44, 0xC6} and (opcode == 0x44 or low == 0):
     return "execute"
-  if (opcode in {0x0A, 0x45, 0x46, 0x4D, 0x86, 0x87} or (opcode == 0x01 and second in {0x01, 0xFF})
-      or (opcode == 0xB2 and second in {0xB2, 0xFC, 0xFF}) or (opcode == 0xB9 and second in {0x60, 0x61, 0x72, 0x73})
-      or (opcode == 0xE3 and last in {0x46, 0x47, 0x85, 0x9C, 0x9D, 0x9F, 0xC8})
-      or (opcode == 0xEB and last in {0x23, 0x2B, 0x44, 0x45})
-      or (opcode == 0xEC and last in {0x70, 0x71, 0x72, 0x73, 0xE4, 0xE5, 0xF6, 0xF7, 0xFC, 0xFD, 0xFE, 0xFF})):
+  if (
+    opcode in {0x0A, 0x45, 0x46, 0x4D, 0x86, 0x87}
+    or (opcode == 0x01 and second in {0x01, 0xFF})
+    or (opcode == 0xB2 and second in {0xB2, 0xFC, 0xFF})
+    or (opcode == 0xB9 and second in {0x60, 0x61, 0x72, 0x73})
+    or (opcode == 0xE3 and last in {0x46, 0x47, 0x85, 0x9C, 0x9D, 0x9F, 0xC8})
+    or (opcode == 0xEB and last in {0x23, 0x2B, 0x44, 0x45})
+    or (opcode == 0xEC and last in {0x70, 0x71, 0x72, 0x73, 0xE4, 0xE5, 0xF6, 0xF7, 0xFC, 0xFD, 0xFE, 0xFF})
+  ):
     # SVC, BAL, BCT, BAS, BXH, BXLE, PR, TRAP2, LPSWE, TABORT, TRAP4, the compare-and-trap and load-and-trap forms,
     # BCTG, BIC, BXHG, BXLEG, and the compare-and-branch-to-storage forms.
     return "transfer"
@@ -1690,8 +1461,11 @@ def executed_bytes(row: DecodedLine, image: LinkedImage | None) -> bytes | None:
   if row.mnemonic != "exrl" or image is None:
     return None
   match = re.fullmatch(r"%r\d+, 0x([0-9a-fA-F]+)(?: <.*>)?", row.operands)
-  first = image.read(int(match.group(1), 16), 1) if match else None
-  return image.read(int(match.group(1), 16), (2, 4, 4, 6)[first[0] >> 6]) if first else None
+  if not match:
+    return None
+  address = int(match.group(1), 16)
+  first = image.read(address, 1)
+  return image.read(address, (2, 4, 4, 6)[first[0] >> 6]) if first else None
 
 
 def transfer_encoding(target: str, row: DecodedLine, image: LinkedImage | None) -> str | None:
@@ -1716,10 +1490,13 @@ def transfer_encoding(target: str, row: DecodedLine, image: LinkedImage | None) 
 
 def has_control_rule(target: str, row: DecodedLine) -> bool:
   """Whether the control-flow graph or the call graph classifies `row` as a transfer."""
-  return (is_return_or_trap(target, row) or is_register_jump(target, row) or is_indirect_call(target, row.mnemonic)
-          or is_conditional_branch(target, row.mnemonic, row.operands)
-          or row.mnemonic in DIRECT_CALL_MNEMONICS | DIRECT_TAIL_MNEMONICS | RESOLVED_RISCV_TRANSFERS
-          | SYSTEM_CALL_MNEMONICS)
+  return (
+    is_return_or_trap(target, row)
+    or is_register_jump(target, row)
+    or is_indirect_call(target, row.mnemonic)
+    or is_conditional_branch(target, row.mnemonic, row.operands)
+    or row.mnemonic in DIRECT_CALL_MNEMONICS | DIRECT_TAIL_MNEMONICS | RESOLVED_RISCV_TRANSFERS | SYSTEM_CALL_MNEMONICS
+  )
 
 
 def reachable_rows(target: str, body: FunctionBody, rows: list[DecodedLine]) -> set[int] | None:
@@ -1732,9 +1509,9 @@ def reachable_rows(target: str, body: FunctionBody, rows: list[DecodedLine]) -> 
     if index in seen or index >= len(rows):
       continue
     seen.add(index)
-    if successors[index] is None:
+    if (following := successors[index]) is None:
       return None
-    pending.extend(successors[index])
+    pending.extend(following)
   return seen
 
 
@@ -1747,8 +1524,7 @@ def control_errors(target: str, body: FunctionBody, image: LinkedImage | None) -
   """
   rows = decode_lines(body)
   decoded = {row.number for row in rows}
-  errors = [f"{body.symbol}: line {number} does not decode: {line.strip()}" for number, line in body.lines
-            if INSTRUCTION_ADDRESS.match(line) and number not in decoded]
+  errors = [f"{body.symbol}: line {number} does not decode: {line.strip()}" for number, line in body.lines if INSTRUCTION_ADDRESS.match(line) and number not in decoded]
   reachable = None if not any(row.mnemonic in PADDING_MNEMONICS for row in rows) else reachable_rows(target, body, rows)
   for index, row in enumerate(rows):
     where = f"{body.symbol}+0x{row.offset:x}: {row.mnemonic} {row.operands}".rstrip()
@@ -1770,13 +1546,16 @@ def effect_errors(target: str, body: FunctionBody, local_symbols: set[str], imag
 
   model = isa_effects(target)
   identities = instruction_identities(target, body, local_symbols, image)
-  return [f"{body.symbol}+0x{row.offset:x}: {f'{row.mnemonic} {row.operands}'.rstrip()}: no effect rule"
-          for row in decode_lines(body)
-          if row.mnemonic not in PADDING_MNEMONICS and model(row, identities[row.number]).unknown]
+  return [
+    f"{body.symbol}+0x{row.offset:x}: {f'{row.mnemonic} {row.operands}'.rstrip()}: no effect rule"
+    for row in decode_lines(body)
+    if row.mnemonic not in PADDING_MNEMONICS and model(row, identities[row.number]).unknown
+  ]
 
 
-def closed_world_errors(target: str, visited: dict[str, FunctionBody], enforced: dict[str, FunctionBody],
-                        local_symbols: set[str], image: LinkedImage, final_path: Path) -> list[str]:
+def closed_world_errors(
+  target: str, visited: dict[str, FunctionBody], enforced: dict[str, FunctionBody], local_symbols: set[str], image: LinkedImage, final_path: Path
+) -> list[str]:
   """Each function that a call-graph walk visits must be control-complete, and each row of an enforced-closure
   function must also match an explicit effect rule. The linked image describes only the final binary's bodies."""
   errors, checked = [], set()
@@ -1881,8 +1660,8 @@ def page_pair_identities(
       if state is not None:
         dead = state == "dead"
         break
-      if successors[position] != [position + 1]:
-        dead = successors[position] is not None and dead_on_all_paths(successors[position], register)
+      if (edges := successors[position]) != [position + 1]:
+        dead = edges is not None and dead_on_all_paths(edges, register)
         break
       position += 1
     return targets, dead
@@ -1912,9 +1691,7 @@ def aarch64_access_width(row: DecodedLine) -> int:
   return width * (2 if row.mnemonic.startswith(("ldp", "stp", "ldnp", "stnp")) and len(data) >= 2 else 1)
 
 
-def aarch64_repeated_loads(
-  target: str, rows: list[DecodedLine], body: FunctionBody, image: LinkedImage, identities: dict[int, str],
-) -> None:
+def aarch64_repeated_loads(target: str, rows: list[DecodedLine], body: FunctionBody, image: LinkedImage, identities: dict[int, str]) -> None:
   """Reuse a resolved writable load only if every path preserves its page register."""
   from condition_slice import aarch64_effects
 
@@ -1964,9 +1741,7 @@ def aarch64_repeated_loads(
         identities[row.number] = f"{row.offset:x}:" + identities[rows[prior].number].split(":", 1)[1]
 
 
-def aarch64_reference_identities(
-  target: str, rows: list[DecodedLine], body: FunctionBody, image: LinkedImage, extents: dict[int, int],
-) -> dict[int, str]:
+def aarch64_reference_identities(target: str, rows: list[DecodedLine], body: FunctionBody, image: LinkedImage, extents: dict[int, int]) -> dict[int, str]:
   identities = {}
   for row in rows:
     match = AARCH64_ADDRESS.match(row.operands)
@@ -1994,15 +1769,16 @@ def aarch64_reference_identities(
     if len(memory) != 1 or memory[0].group("writeback") or row.operands[memory[0].end() :].strip():
       return None
     data = row.operands[: memory[0].start()]
-    stored = registers(data) if row.mnemonic.startswith("st") else registers(data)[2 if row.mnemonic.startswith("ldp") else 1:]
+    stored = registers(data) if row.mnemonic.startswith("st") else registers(data)[2 if row.mnemonic.startswith("ldp") else 1 :]
     if number(register) in stored:
       return None
     match = memory[0]
-    return (page + (int(match.group("imm"), 0) if match.group("imm") else 0),
-            lambda d: f"{row.operands[: match.start()]}[{register}, <{d}>]", None, aarch64_access_width(row))
+    return (page + (int(match.group("imm"), 0) if match.group("imm") else 0), lambda d: f"{row.operands[: match.start()]}[{register}, <{d}>]", None, aarch64_access_width(row))
 
   def classify(row: DecodedLine, register: str, consumed: bool) -> str | None:
     value = number(register)
+    if value is None:
+      return "read"
     tokens = registers(row.operands)
     if row.mnemonic.startswith(("st", "cmp", "cmn", "tst", "ccmp", "ccmn", "fcmp", "prfm", "b", "cb", "tb", "ret")):
       writes = 0
@@ -2028,15 +1804,12 @@ def aarch64_reference_identities(
       return "read" if f"x{index}" in transfer_reads(target, image, row) or index >= 19 else "dead"
     return "dead" if written else None
 
-  identities.update(page_pair_identities(target, rows, body, image, base=base,
-                                         consumer=consumer, classify=classify, page_name="page", extents=extents))
+  identities.update(page_pair_identities(target, rows, body, image, base=base, consumer=consumer, classify=classify, page_name="page", extents=extents))
   aarch64_repeated_loads(target, rows, body, image, identities)
   return identities
 
 
-def riscv_reference_identities(
-  target: str, rows: list[DecodedLine], body: FunctionBody, image: LinkedImage, extents: dict[int, int],
-) -> dict[int, str]:
+def riscv_reference_identities(target: str, rows: list[DecodedLine], body: FunctionBody, image: LinkedImage, extents: dict[int, int]) -> dict[int, str]:
   def without_annotation(operands: str) -> str:
     return re.sub(r"\s+<.*>$", "", operands)
 
@@ -2054,7 +1827,8 @@ def riscv_reference_identities(
   def consumer(row: DecodedLine, register: str, high: int):
     operands = without_annotation(row.operands)
     if row.mnemonic in {"addi", "c.addi"} and (match := RISCV_ADDI.match(operands)) and match.group("src") == register:
-      return high + int(match.group("imm"), 0), lambda d: f"{match.group('dst')}, {register}, <{d}>", match.group("dst"), 0
+      dst = match["dst"]
+      return high + int(match["imm"], 0), lambda d: f"{dst}, {register}, <{d}>", dst, 0
     # A 4-byte `mv rd, rs` is `addi rd, rs, 0`, which the disassembler prints as the alias when the
     # placement leaves the low part zero. It is the same low part, so it keeps the `addi` identity.
     if row.mnemonic == "mv" and row.length == 4 and (match := RISCV_MOVE.match(operands)) and match.group("src") == register:
@@ -2066,8 +1840,7 @@ def riscv_reference_identities(
     if row.mnemonic in RISCV_STORES and register in RISCV_REGISTER.findall(data):
       return None
     match = memory[0]
-    return (high + (int(match.group("imm"), 0) if match.group("imm") else 0),
-            lambda d: f"{data}<{d}>({register})", None, RISCV_ACCESS_WIDTH.get(row.mnemonic, 8))
+    return (high + (int(match.group("imm"), 0) if match.group("imm") else 0), lambda d: f"{data}<{d}>({register})", None, RISCV_ACCESS_WIDTH.get(row.mnemonic, 8))
 
   def classify(row: DecodedLine, register: str, consumed: bool) -> str | None:
     operands = without_annotation(row.operands)
@@ -2094,39 +1867,38 @@ def riscv_reference_identities(
       return "read" if register in {"a0", "a1"} else "dead"
     if row.mnemonic in {"j", "c.j"} and re.search(rf"<{re.escape(body.symbol)}(?:\+|>)", row.operands) is None:
       # A tail transfer leaves the function: its destination reads its arguments, and our caller the s-registers.
-      return "read" if register in transfer_reads(target, image, row) or re.fullmatch(r"s\d+|fp|sp|gp|tp", register) \
-        else "dead"
+      return "read" if register in transfer_reads(target, image, row) or re.fullmatch(r"s\d+|fp|sp|gp|tp", register) else "dead"
     return "dead" if written else None
 
-  return page_pair_identities(target, rows, body, image, base=base, consumer=consumer,
-                              classify=classify, page_name="high", extents=extents)
+  return page_pair_identities(target, rows, body, image, base=base, consumer=consumer, classify=classify, page_name="high", extents=extents)
 
 
-def power_reference_identities(
-  target: str, rows: list[DecodedLine], body: FunctionBody, image: LinkedImage, extents: dict[int, int],
-) -> dict[int, str]:
+def power_reference_identities(target: str, rows: list[DecodedLine], body: FunctionBody, image: LinkedImage, extents: dict[int, int]) -> dict[int, str]:
   toc = image.toc_base
   if toc is None:
     return {}
   identities = {}
-  if (len(rows) >= 2 and rows[0].offset == 0 and rows[1].offset == 4 and rows[0].mnemonic == "addis"
-      and rows[1].mnemonic == "addi"):
+  if len(rows) >= 2 and rows[0].offset == 0 and rows[1].offset == 4 and rows[0].mnemonic == "addis" and rows[1].mnemonic == "addi":
     high = POWER_ADD_IMMEDIATE.match(rows[0].operands)
     low = POWER_ADD_IMMEDIATE.match(rows[1].operands)
-    if (high and low and (high.group("dst"), high.group("src")) == ("2", "12")
-        and (low.group("dst"), low.group("src")) == ("2", "2")
-        and body.address + (int(high.group("imm"), 0) << 16) + int(low.group("imm"), 0) == toc):
+    if (
+      high
+      and low
+      and (high.group("dst"), high.group("src")) == ("2", "12")
+      and (low.group("dst"), low.group("src")) == ("2", "2")
+      and body.address + (int(high.group("imm"), 0) << 16) + int(low.group("imm"), 0) == toc
+    ):
       identities[rows[0].number] = reference_identity(rows[0], "2, 12, <toc-base>")
       identities[rows[1].number] = reference_identity(rows[1], "2, 2, <toc-base>")
 
   def consumer(row: DecodedLine, register: str, high: int):
     if row.mnemonic == "addi" and (match := POWER_ADD_IMMEDIATE.match(row.operands)) and match.group("src") == register:
-      return high + int(match.group("imm"), 0), lambda d: f"{match.group('dst')}, {register}, <{d}>", match.group("dst"), 0
+      dst = match["dst"]
+      return high + int(match["imm"], 0), lambda d: f"{dst}, {register}, <{d}>", dst, 0
     if row.mnemonic in POWER_DISPLACEMENT_FORMS and (match := POWER_DISPLACEMENT.match(row.operands)) and match.group("base") == register:
       if row.mnemonic.startswith("st") and match.group("reg") == register:
         return None
-      return (high + int(match.group("imm"), 0), lambda d: f"{match.group('reg')}, <{d}>({register})", None,
-              POWER_DISPLACEMENT_FORMS[row.mnemonic])
+      return (high + int(match.group("imm"), 0), lambda d: f"{match.group('reg')}, <{d}>({register})", None, POWER_DISPLACEMENT_FORMS[row.mnemonic])
     return None
 
   for row in rows:
@@ -2169,8 +1941,7 @@ def power_reference_identities(
       return "read" if 3 <= index <= 10 or index >= 14 else "dead"
     return None
 
-  identities.update(page_pair_identities(target, rows, body, image, base=base, consumer=consumer,
-                                         classify=classify, page_name="toc-high", extents=extents, defer_merged=True))
+  identities.update(page_pair_identities(target, rows, body, image, base=base, consumer=consumer, classify=classify, page_name="toc-high", extents=extents, defer_merged=True))
   if image.merged_unit_count():
     identities.update(power_member_identities(target, rows, body, image, identities, extents))
   return identities
@@ -2178,8 +1949,24 @@ def power_reference_identities(
 
 # X-form loads, `T, RA, RB` with EA = (RA|0) + RB, and the bytes each reads.
 POWER_INDEXED_LOADS = {
-  "lbzx": 1, "lhzx": 2, "lhax": 2, "lwzx": 4, "lwax": 4, "ldx": 8, "lfsx": 4, "lfdx": 8, "lfiwzx": 4, "lxsdx": 8,
-  "lxsiwzx": 4, "lxsiwax": 4, "lxsspx": 4, "lxvd2x": 16, "lxvw4x": 16, "lxvx": 16, "lxvdsx": 8, "lvx": 16,
+  "lbzx": 1,
+  "lhzx": 2,
+  "lhax": 2,
+  "lwzx": 4,
+  "lwax": 4,
+  "ldx": 8,
+  "lfsx": 4,
+  "lfdx": 8,
+  "lfiwzx": 4,
+  "lxsdx": 8,
+  "lxsiwzx": 4,
+  "lxsiwax": 4,
+  "lxsspx": 4,
+  "lxvd2x": 16,
+  "lxvw4x": 16,
+  "lxvx": 16,
+  "lxvdsx": 8,
+  "lvx": 16,
 }
 # D-form vector and floating-point loads, `T, D(RA)`.
 POWER_VECTOR_DISPLACEMENT_LOADS = {"lxv": 16, "lxsd": 8, "lxssp": 4, "lfd": 8, "lfs": 4}
@@ -2193,10 +1980,7 @@ POWER_IMPLICIT_REGISTERS = {"lmw", "stmw", "lswi", "lswx", "stswi", "stswx", "sc
 POWER_RETURN = re.compile(r"b(?:c|t|f|dnz|dz|dnzt|dnzf|dzt|dzf|eq|ne|lt|gt|le|ge|so|ns|un|nu|ng|nl)?lr")
 
 
-def power_member_identities(
-  target: str, rows: list[DecodedLine], body: FunctionBody, image: LinkedImage, identities: dict[int, str],
-  extents: dict[int, int],
-) -> dict[int, str]:
+def power_member_identities(target: str, rows: list[DecodedLine], body: FunctionBody, image: LinkedImage, identities: dict[int, str], extents: dict[int, int]) -> dict[int, str]:
   """Describe POWER references to global-merge members by forward dataflow.
 
   Register values are `("T", address)` for a TOC-relative partial address (r2,
@@ -2295,8 +2079,7 @@ def power_member_identities(
       if source is None:
         return None
       if source[0] == "T":
-        return (destination, ("T", source[1] + immediate)) if plain == "addis" else (
-          (destination, value) if (value := located(source[1] + immediate)) else None)
+        return (destination, ("T", source[1] + immediate)) if plain == "addis" else ((destination, value) if (value := located(source[1] + immediate)) else None)
       if source[0] == "A":
         return destination, ("A", source[1], source[2] + immediate)
       return destination, ("C", source[1] + immediate, source[2] | {index})
@@ -2325,7 +2108,7 @@ def power_member_identities(
     row = rows[index]
     after = dict(state)
     lost: set[int] = set()
-    uses, defs, everything = row_effect(index)
+    _uses, defs, everything = row_effect(index)
     slots = {key: value for key, value in state.items() if key.startswith("s")}
     if everything:
       return {"r2": ("T", toc)}, {value[1] for value in state.values() if value[0] == "A"}
@@ -2334,8 +2117,7 @@ def power_member_identities(
       after.pop(register, None)
     if "r1" in defs:
       numbers = numbers_of(row)
-      epilogue = (row.mnemonic == "addi" and numbers[:2] == ["1", "1"]) or (
-        row.mnemonic == "ld" and row.operands.replace(" ", "") == "1,0(1)")
+      epilogue = (row.mnemonic == "addi" and numbers[:2] == ["1", "1"]) or (row.mnemonic == "ld" and row.operands.replace(" ", "") == "1,0(1)")
       for key, slot_value in slots.items():
         after.pop(key, None)
         if not epilogue:
@@ -2372,8 +2154,7 @@ def power_member_identities(
       if successor >= len(rows):
         continue
       current = states[successor]
-      merged = after if current is None else {
-        key: value for key, value in current.items() if after.get(key) == value}
+      merged = after if current is None else {key: value for key, value in current.items() if after.get(key) == value}
       if merged != current:
         states[successor] = merged
         pending.append(successor)
@@ -2394,16 +2175,15 @@ def power_member_identities(
     if value is not None and raw(value[1]):
       # A copy or a spill reload keeps its exact identity. A TOC-relative formation of the base
       # describes it by a placeholder, also where it is not a straight-line pair.
-      source = state.get(f"r{numbers[1]}") if plain == "addi" else (
-        state.get(f"r{match.group('base')}") if plain == "ld" and (match := POWER_DISPLACEMENT.match(row.operands)) else None)
+      source = (
+        state.get(f"r{numbers[1]}") if plain == "addi" else (state.get(f"r{match.group('base')}") if plain == "ld" and (match := POWER_DISPLACEMENT.match(row.operands)) else None)
+      )
       if source is not None and source[0] == "T" and "merged-base@" not in identities.get(row.number, ""):
         placeholder = f"merged-base@{value[1][1]:x}"
-        operands = (f"{numbers[0]}, {numbers[1]}, <{placeholder}>" if plain == "addi"
-                    else f"{numbers[0]}, <{placeholder}>({numbers[-1]})")
+        operands = f"{numbers[0]}, {numbers[1]}, <{placeholder}>" if plain == "addi" else f"{numbers[0]}, <{placeholder}>({numbers[-1]})"
         replacements[row.number] = reference_identity(row, operands)
       continue
-    held = {key: tracked for key, tracked in state.items()
-            if key != "r2" and not key.startswith("s") and (everything or key in uses)}
+    held = {key: tracked for key, tracked in state.items() if key != "r2" and not key.startswith("s") and (everything or key in uses)}
     pointers = {register: tracked for register, tracked in held.items() if tracked[0] == "A"}
     constants = {register: tracked for register, tracked in held.items() if tracked[0] == "C"}
     resolved: tuple[int, str, set[str], int] | None = None
@@ -2418,8 +2198,7 @@ def power_member_identities(
       other = right if pointer == left else left
       if pointer is not None and (other is None or other in constants):
         offset = constants[other][1] if other is not None else 0
-        resolved = (pointers[pointer][2] + offset, f"{row.operands}, <{{}}>",
-                    {other} if other is not None else set(), POWER_INDEXED_LOADS[plain])
+        resolved = (pointers[pointer][2] + offset, f"{row.operands}, <{{}}>", {other} if other is not None else set(), POWER_INDEXED_LOADS[plain])
       else:
         escaped.update(tracked[1] for tracked in pointers.values())
     elif (plain in POWER_DISPLACEMENT_FORMS and not plain.startswith("st")) or plain in POWER_VECTOR_DISPLACEMENT_LOADS:
@@ -2427,8 +2206,7 @@ def power_member_identities(
       base_register = f"r{match.group('base')}" if match else None
       if match and base_register in pointers and set(pointers) == {base_register}:
         width = POWER_DISPLACEMENT_FORMS.get(plain) or POWER_VECTOR_DISPLACEMENT_LOADS[plain]
-        resolved = (pointers[base_register][2] + int(match.group("imm"), 0),
-                    f"{match.group('reg')}, <{{}}>({match.group('base')})", set(), width)
+        resolved = (pointers[base_register][2] + int(match.group("imm"), 0), f"{match.group('reg')}, <{{}}>({match.group('base')})", set(), width)
       else:
         escaped.update(tracked[1] for tracked in pointers.values())
     elif stored is not None and set(pointers) == {stored[0]}:
@@ -2471,8 +2249,8 @@ def power_member_identities(
   for line, identity in {**identities, **replacements}.items():
     if "merged-base@" in identity:
       replacements[line] = MERGED_BASE.sub(
-        lambda match: (image.describe_unit(int(match.group(1), 16)) or "merged-unresolved")
-        if int(match.group(1), 16) in escaped else "merged-base", identity)
+        lambda match: (image.describe_unit(int(match.group(1), 16)) or "merged-unresolved") if int(match.group(1), 16) in escaped else "merged-base", identity
+      )
   return replacements
 
 
@@ -2497,8 +2275,7 @@ def executed_instruction_descriptor(image: LinkedImage, address: int) -> str | N
   return f"exec:{contents.hex()}" if contents is not None else None
 
 
-def s390x_reference_identities(rows: list[DecodedLine], body: FunctionBody, image: LinkedImage,
-                               extents: dict[int, int]) -> dict[int, str]:
+def s390x_reference_identities(rows: list[DecodedLine], body: FunctionBody, image: LinkedImage, extents: dict[int, int]) -> dict[int, str]:
   identities = {}
   for row in rows:
     if row.mnemonic not in S390X_RELATIVE_LONG or row.length != 6:
@@ -2515,8 +2292,7 @@ def s390x_reference_identities(rows: list[DecodedLine], body: FunctionBody, imag
     if row.mnemonic == "exrl":
       descriptor = executed_instruction_descriptor(image, target_address)
     else:
-      descriptor = describe_reference(image, body, target_address, paired=extents.get(row.number, 0)
-                                      if row.mnemonic == "larl" else 0)
+      descriptor = describe_reference(image, body, target_address, paired=extents.get(row.number, 0) if row.mnemonic == "larl" else 0)
     if descriptor is not None:
       identities[row.number] = reference_identity(row, f"{match.group(1)}, <{descriptor}>")
   return identities
@@ -2535,18 +2311,16 @@ def paired_extents(target: str, body: FunctionBody, rows: list[DecodedLine], ima
 
   model = isa_effects(target)
   # AArch64 x8 is the address of a returned aggregate, not the next integer argument.
-  arguments = [register for register in argument_registers(target) if not (target.startswith("aarch64-")
-                                                                           and register == "x8")]
+  arguments = [register for register in argument_registers(target) if not (target.startswith("aarch64-") and register == "x8")]
   labels = local_branch_targets(body)
   successors = row_successors(target, body, rows)
   extents = {}
   for index, row in enumerate(rows):
-    if not model(row, "").call:
+    if not model(row, "").call or (entry := destination(target, image, row)) is None:
       continue
     # Every IR form of the callee, a definition and the declarations of other modules, must agree.
-    signatures = image.parameters.get(destination(target, image, row) or "", frozenset())
-    positions = set.intersection(*(byte_slice_positions(target, parameters) for parameters in signatures)) \
-      if signatures else set()
+    signatures = image.parameters.get(entry[0], frozenset())
+    positions = set.intersection(*(byte_slice_positions(target, parameters) for parameters in signatures)) if signatures else set()
     if not positions:
       continue
     last: dict[str, int] = {}
@@ -2557,9 +2331,8 @@ def paired_extents(target: str, body: FunctionBody, rows: list[DecodedLine], ima
       if rows[position].offset in labels:
         break
       position -= 1
-    for pair, (pointer, length) in enumerate(zip(arguments, arguments[1:])):
-      if pair in positions and pointer in last and length in last \
-          and (value := immediate_move(rows[last[length]])) is not None and value > 0:
+    for pair, (pointer, length) in enumerate(itertools.pairwise(arguments)):
+      if pair in positions and pointer in last and length in last and (value := immediate_move(rows[last[length]])) is not None and value > 0:
         extents[rows[last[pointer]].number] = value
   return extents
 
@@ -2585,10 +2358,15 @@ def byte_slice_positions(target: str, parameters: tuple[str, ...]) -> set[int]:
       break
     if not (target.startswith("aarch64-") and re.search(r"\bsret\b", attributes)):
       registers.append((kind, attributes))
-  return {position for position, ((kind, attributes), (length, _)) in enumerate(zip(registers, registers[1:]))
-          if kind == "ptr" and length == "i64" and re.search(r"\bnoalias\b", attributes)
-          and re.search(r"\bnonnull\b", attributes) and re.search(r"\b(?:align|dereferenceable(?:_or_null)?)\b",
-                                                                   attributes) is None}
+  return {
+    position
+    for position, ((kind, attributes), (length, _)) in enumerate(itertools.pairwise(registers))
+    if kind == "ptr"
+    and length == "i64"
+    and re.search(r"\bnoalias\b", attributes)
+    and re.search(r"\bnonnull\b", attributes)
+    and re.search(r"\b(?:align|dereferenceable(?:_or_null)?)\b", attributes) is None
+  }
 
 
 def address_reference_identities(target: str, body: FunctionBody, image: LinkedImage | None) -> dict[int, str]:
@@ -2620,15 +2398,10 @@ def function_ranges(functions: dict[str, FunctionBody]) -> list[tuple[int, int, 
   return sorted(ranges.values())
 
 
-def instruction_identities(
-  target: str, body: FunctionBody, local_symbols: set[str], image: LinkedImage | None = None,
-) -> dict[int, str]:
+def instruction_identities(target: str, body: FunctionBody, local_symbols: set[str], image: LinkedImage | None = None) -> dict[int, str]:
   """Map each disassembly line number to its placement-independent identity."""
   references = address_reference_identities(target, body, image)
-  return {
-    number: references.get(number) or instruction_identity(target, body, line, local_symbols)
-    for number, line in body.lines
-  }
+  return {number: references.get(number) or instruction_identity(target, body, line, local_symbols) for number, line in body.lines}
 
 
 # The fill that aligns the next function: the no-op forms, the x86 `int3`, and the zero halfword that the
@@ -2662,15 +2435,7 @@ def function_identity(body: FunctionBody, identities: dict[int, str]) -> str:
 
 
 def scan_symbol(
-  target: str,
-  symbol: str,
-  body: FunctionBody,
-  local_symbols: set[str],
-  *,
-  scope: str,
-  primitive_ids: list[str],
-  roots: list[str],
-  image: LinkedImage | None = None,
+  target: str, symbol: str, body: FunctionBody, local_symbols: set[str], *, scope: str, primitive_ids: list[str], roots: list[str], image: LinkedImage | None = None
 ) -> list[dict[str, Any]]:
   findings: list[dict[str, Any]] = []
   instructions = parse_instructions(body)
@@ -2682,9 +2447,7 @@ def scan_symbol(
     if not inst:
       continue
 
-    if inst in DIV_MNEMONICS or (
-      is_s390x_division(target, inst) and is_mlkem_scope(primitive_ids) and is_mlkem_arithmetic_symbol(symbol)
-    ):
+    if inst in DIV_MNEMONICS or (is_s390x_division(target, inst) and is_mlkem_scope(primitive_ids) and is_mlkem_arithmetic_symbol(symbol)):
       findings.append(
         finding(
           symbol,
@@ -2699,10 +2462,9 @@ def scan_symbol(
           roots=roots,
         )
       )
-    elif (
-      (is_ecdsa_scope(primitive_ids) or is_rsa_inverse_scope(primitive_ids, symbol))
-      and is_riscv32_scalar_multiply(target, inst)
-    ) or (is_ecdsa_scope(primitive_ids) and is_s390x_scalar_multiply(target, inst)):
+    elif ((is_ecdsa_scope(primitive_ids) or is_rsa_inverse_scope(primitive_ids, symbol)) and is_riscv32_scalar_multiply(target, inst)) or (
+      is_ecdsa_scope(primitive_ids) and is_s390x_scalar_multiply(target, inst)
+    ):
       # ECDSA and the RSA blinding inverse multiply secret limbs in hardware on riscv64, and the
       # inverse on s390x (owner decisions, 2026-10-21); they fall through to the multiply review
       # below, as ECDH and the RSA exponentiation do. s390x ECDSA keeps the fixed-work multiplier:
@@ -2730,8 +2492,7 @@ def scan_symbol(
           line,
           "s390x_division_review",
           "warn",
-          "s390x division-family instruction found in a CT evidence closure outside ML-KEM arithmetic. "
-          "Review operand provenance before treating it as release evidence.",
+          "s390x division-family instruction found in a CT evidence closure outside ML-KEM arithmetic. Review operand provenance before treating it as release evidence.",
           scope=scope,
           primitive_ids=primitive_ids,
           roots=roots,
@@ -2746,8 +2507,7 @@ def scan_symbol(
           line,
           "variable_latency_division_review",
           "warn",
-          "RISC-V/POWER division or remainder has implementation-dependent latency. "
-          "Operand provenance or binary proof is required.",
+          "RISC-V/POWER division or remainder has implementation-dependent latency. Operand provenance or binary proof is required.",
           scope=scope,
           primitive_ids=primitive_ids,
           roots=roots,
@@ -2762,8 +2522,7 @@ def scan_symbol(
           line,
           "variable_latency_multiply",
           "fail",
-          "s390x multiply-family instruction found in an ML-KEM CT evidence scope. "
-          "Secret-fed products must use fixed-work arithmetic unless this is proven public.",
+          "s390x multiply-family instruction found in an ML-KEM CT evidence scope. Secret-fed products must use fixed-work arithmetic unless this is proven public.",
           scope=scope,
           primitive_ids=primitive_ids,
           roots=roots,
@@ -2818,22 +2577,42 @@ def scan_symbol(
       )
     elif is_s390x_return(target, inst, line):
       continue
-    elif is_indirect_jump(target, inst, line.split("\t")[-1] if line.count("\t") >= 2 else "") \
-        and not x86_import_slot(target, image, line):
+    elif is_indirect_jump(target, inst, line.split("\t")[-1] if line.count("\t") >= 2 else "") and not x86_import_slot(target, image, line):
       if tables is None:
         from condition_slice import FunctionSlices
+
         tables = FunctionSlices(target, body, image, local_symbols)
       loads = tables.table_loads(line_number)
       if loads is None:
-        findings.append(finding(symbol, body.path, line_number, line, "indirect_jump", "fail",
-                                "Indirect jump whose target is not a read-only table entry selected by an index. "
-                                "It can hide secret-dependent control flow.",
-                                scope=scope, primitive_ids=primitive_ids, roots=roots))
+        findings.append(
+          finding(
+            symbol,
+            body.path,
+            line_number,
+            line,
+            "indirect_jump",
+            "fail",
+            "Indirect jump whose target is not a read-only table entry selected by an index. It can hide secret-dependent control flow.",
+            scope=scope,
+            primitive_ids=primitive_ids,
+            roots=roots,
+          )
+        )
       else:
-        findings.append(finding(symbol, body.path, line_number, line, "conditional_branch", "warn",
-                                "Jump table: a multi-way branch on the index that selects a read-only table entry. "
-                                "Its condition slice holds that index.",
-                                scope=scope, primitive_ids=primitive_ids, roots=roots))
+        findings.append(
+          finding(
+            symbol,
+            body.path,
+            line_number,
+            line,
+            "conditional_branch",
+            "warn",
+            "Jump table: a multi-way branch on the index that selects a read-only table entry. Its condition slice holds that index.",
+            scope=scope,
+            primitive_ids=primitive_ids,
+            roots=roots,
+          )
+        )
         findings[-1]["table_loads"] = sorted(tables.rows[index].number for index in loads)
     elif is_conditional_branch(target, inst, instruction_text(line)[1]):
       address = INSTRUCTION_ADDRESS.match(line)
@@ -2871,12 +2650,27 @@ def scan_symbol(
             roots=roots,
           )
         )
-    elif (target.startswith(("x86_64-", "i686-")) and inst in {"call", "callq"} and instruction_text(line)[1].startswith("*")
-          and X86_RESOLVED_SLOT.search(line) is None and not x86_import_slot(target, image, line)):
-      findings.append(finding(symbol, body.path, line_number, line, "indirect_call", "warn",
-                              "Indirect call through a register or a writable slot, such as a dispatch cache. "
-                              "The dispatch source must be public.",
-                              scope=scope, primitive_ids=primitive_ids, roots=roots))
+    elif (
+      target.startswith(("x86_64-", "i686-"))
+      and inst in {"call", "callq"}
+      and instruction_text(line)[1].startswith("*")
+      and X86_RESOLVED_SLOT.search(line) is None
+      and not x86_import_slot(target, image, line)
+    ):
+      findings.append(
+        finding(
+          symbol,
+          body.path,
+          line_number,
+          line,
+          "indirect_call",
+          "warn",
+          "Indirect call through a register or a writable slot, such as a dispatch cache. The dispatch source must be public.",
+          scope=scope,
+          primitive_ids=primitive_ids,
+          roots=roots,
+        )
+      )
     elif inst in DIRECT_CALL_MNEMONICS | DIRECT_TAIL_MNEMONICS or (inst in {"jalr", "c.jalr"} and "<" in line):
       # A RISC-V `auipc` and `jalr` pair names its destination in the linked listing, as a direct call does.
       callees = direct_call_targets(line)
@@ -2942,11 +2736,7 @@ def scan_symbol(
   return findings
 
 
-def summarize(
-  symbols: set[str],
-  functions: dict[str, FunctionBody],
-  findings: list[dict[str, Any]],
-) -> dict[str, Any]:
+def summarize(symbols: set[str], functions: dict[str, FunctionBody], findings: list[dict[str, Any]]) -> dict[str, Any]:
   findings_by_symbol: dict[str, list[dict[str, Any]]] = {}
   for item in findings:
     findings_by_symbol.setdefault(item["symbol"], []).append(item)
@@ -2954,9 +2744,7 @@ def summarize(
   rows = {}
   for symbol in sorted(symbols):
     symbol_findings = findings_by_symbol.get(symbol, [])
-    unresolved = [
-      item for item in symbol_findings if not item.get("waived") and item["disposition"] != "accepted"
-    ]
+    unresolved = [item for item in symbol_findings if not item.get("waived") and item["disposition"] != "accepted"]
     rows[symbol] = {
       "present": symbol in functions,
       "instruction_lines": len(functions[symbol].lines) if symbol in functions else 0,
@@ -2970,21 +2758,12 @@ def summarize(
   return rows
 
 
-def summarize_closure(
-  closures: dict[str, dict[str, set[str]]],
-  functions: dict[str, FunctionBody],
-  findings: list[dict[str, Any]],
-) -> dict[str, Any]:
+def summarize_closure(closures: dict[str, dict[str, set[str]]], functions: dict[str, FunctionBody], findings: list[dict[str, Any]]) -> dict[str, Any]:
   by_primitive: dict[str, dict[str, Any]] = {}
   for primitive_id, roots in sorted(closures.items()):
     reachable = sorted({symbol for symbols in roots.values() for symbol in symbols})
     primitive_findings = [item for item in findings if primitive_id in item.get("primitive_ids", [])]
-    primitive_unresolved = [
-      item
-      for item in primitive_findings
-      if not item.get("waived")
-      and primitive_id in item.get("unresolved_primitive_ids", item.get("primitive_ids", []))
-    ]
+    primitive_unresolved = [item for item in primitive_findings if not item.get("waived") and primitive_id in item.get("unresolved_primitive_ids", item.get("primitive_ids", []))]
     by_primitive[primitive_id] = {
       "root_symbols": sorted(roots),
       "reachable_symbol_count": len(reachable),
@@ -2995,11 +2774,7 @@ def summarize_closure(
       "unwaived_warn_count": sum(1 for item in primitive_unresolved if item["severity"] == "warn"),
       "needs_fix_count": sum(1 for item in primitive_unresolved if item["disposition"] == "needs-fix"),
       "needs_binsec_count": sum(1 for item in primitive_unresolved if item["disposition"] == "needs-binsec"),
-      "accepted_count": sum(
-        1
-        for item in primitive_findings
-        if primitive_id not in item.get("unresolved_primitive_ids", item.get("primitive_ids", []))
-      ),
+      "accepted_count": sum(1 for item in primitive_findings if primitive_id not in item.get("unresolved_primitive_ids", item.get("primitive_ids", []))),
     }
   return by_primitive
 
@@ -3029,17 +2804,8 @@ def grouped_findings(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
         row["needs_fix_count"] += 1
       else:
         row["needs_binsec_count"] += 1
-  kind_priority = {
-    "register_indexed_memory": 0,
-    "conditional_branch": 1,
-    "indirect_jump": 2,
-    "indirect_call": 2,
-    "call": 2,
-  }
-  ordered = sorted(
-    groups,
-    key=lambda key: (key[0], kind_priority.get(key[2], 3), key[1], key[2], key[3]),
-  )
+  kind_priority = {"register_indexed_memory": 0, "conditional_branch": 1, "indirect_jump": 2, "indirect_call": 2, "call": 2}
+  ordered = sorted(groups, key=lambda key: (key[0], kind_priority.get(key[2], 3), key[1], key[2], key[3]))
   return [groups[key] for key in ordered]
 
 
@@ -3137,10 +2903,7 @@ def main() -> int:
     return 2
   final_equality = linked_closure(equality_roots, functions, final_path, args.target, image)
 
-  enforced_roots = {
-    symbol for primitive in select_branch_enforced_primitives(root)
-    for symbol in ct_roots_by_primitive.get(primitive, set())
-  }
+  enforced_roots = {symbol for primitive in select_branch_enforced_primitives(root) for symbol in ct_roots_by_primitive.get(primitive, set())}
   final_enforced = linked_closure(enforced_roots, functions, final_path, args.target, image)
   final_enforced["unreachable_symbols"] = enforced_unreachable_symbols(root)
   unreachable_errors = unreachable_symbol_errors(enforced_roots, final_enforced["unreachable_symbols"], functions)
@@ -3163,10 +2926,11 @@ def main() -> int:
   local_symbols = set(functions)
   closed_world = closed_world_errors(
     args.target,
-    {symbol: functions[symbol] for symbol in symbols | closure_symbols | set(final_equality["reachable_symbols"])
-     if symbol in functions},
+    {symbol: functions[symbol] for symbol in symbols | closure_symbols | set(final_equality["reachable_symbols"]) if symbol in functions},
     {symbol: functions[symbol] for symbol in final_enforced["reachable_symbols"]},
-    local_symbols, image, final_path,
+    local_symbols,
+    image,
+    final_path,
   )
   if closed_world:
     for error in closed_world:
@@ -3191,8 +2955,9 @@ def main() -> int:
     )
 
   apply_select_branch_enforcement(findings, select_branch_enforced_primitives(root))
-  attach_condition_identities(args.target, findings, functions, f"artifacts/{final_path.name}", local_symbols, image,
-                              {"select_branch"} | {waiver["kind"] for waiver in configured_waivers})
+  attach_condition_identities(
+    args.target, findings, functions, f"artifacts/{final_path.name}", local_symbols, image, {"select_branch"} | {waiver["kind"] for waiver in configured_waivers}
+  )
   try:
     public_operand_errors = apply_public_operand_rules(findings, configured_public_operands, args.target)
     if public_operand_errors:
@@ -3210,34 +2975,19 @@ def main() -> int:
     print(error)
   missing_symbols = sorted(symbol for symbol in symbols if symbol not in functions)
   unwaived_failures = [item for item in findings if fails_verdict(item)]
-  unwaived_warnings = [
-    item
-    for item in findings
-    if item["severity"] == "warn" and item["disposition"] != "accepted" and not item.get("waived")
-  ]
+  unwaived_warnings = [item for item in findings if item["severity"] == "warn" and item["disposition"] != "accepted" and not item.get("waived")]
   needs_fix = [item for item in findings if item["disposition"] == "needs-fix" and not item.get("waived")]
   needs_binsec = [item for item in findings if item["disposition"] == "needs-binsec" and not item.get("waived")]
   accepted = [item for item in findings if item["disposition"] == "accepted"]
   unclassified = [
-    item
-    for item in findings
-    if item.get("operand_class") not in {"public", "secret", "unproven"}
-    or item.get("disposition") not in {"accepted", "needs-fix", "needs-binsec"}
+    item for item in findings if item.get("operand_class") not in {"public", "secret", "unproven"} or item.get("disposition") not in {"accepted", "needs-fix", "needs-binsec"}
   ]
   final_artifact = final_path.name
   final_reachable = set(final_equality["reachable_symbols"])
   final_equality["terminal_call_sites"] = [
-    {
-      "symbol": item["symbol"],
-      "locator": item["locator"],
-      "text": item["text"],
-      "kind": item["kind"],
-      "function_sha256": item["function_sha256"],
-    }
+    {"symbol": item["symbol"], "locator": item["locator"], "text": item["text"], "kind": item["kind"], "function_sha256": item["function_sha256"]}
     for item in findings
-    if Path(item["file"]).name == final_artifact
-    and item["symbol"] in final_reachable
-    and item["kind"] in {"call", "indirect_call"}
+    if Path(item["file"]).name == final_artifact and item["symbol"] in final_reachable and item["kind"] in {"call", "indirect_call"}
   ]
 
   report = {

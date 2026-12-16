@@ -1,10 +1,11 @@
-#!/usr/bin/env -S uv run python
 """Regression tests for residue log parsing and judgement, on synthetic logs."""
 
 from __future__ import annotations
 
+from mldsa_residue import judge as native_judge
+from mldsa_residue import needles as native_needles
+from mldsa_residue import windows as native_windows
 from residue import found_bytes, judge, parse, windows, word_views
-from mldsa_residue import judge as native_judge, needles as native_needles, windows as native_windows
 
 NEEDLE = bytes(range(0x40, 0x40 + 40))
 OTHER = bytes(range(0x90, 0x90 + 32))
@@ -167,18 +168,12 @@ def test_native_capture_completeness_and_injected_residue() -> None:
     # The first byte of a retained fragment may be indistinguishable from paint.
     # Trimming the painted prefix must preserve overlap for that full window.
     leading_paint = b"\xa5" + OTHER[:31]
-    painted_capture = {**capture, "capture": [
-      (attempt, stage, index, leading_paint if stage == 3 else data)
-      for attempt, stage, index, data in records
-    ]}
+    painted_capture = {**capture, "capture": [(attempt, stage, index, leading_paint if stage == 3 else data) for attempt, stage, index, data in records]}
     stack.write_bytes(b"\xa5" * 4096 + leading_paint[:16] + bytes(1024 * 1024 - 4096 - 16))
     report = native_judge({"case": painted_capture}, measured, directory)[0]
     assert not report["passed"]
     assert any(row["kind"] == "rejected_commitment" for row in report["cases"][0]["found"])
-    all_paint_capture = {**capture, "capture": [
-      (attempt, stage, index, b"\xa5" * 32 if stage == 3 else data)
-      for attempt, stage, index, data in records
-    ]}
+    all_paint_capture = {**capture, "capture": [(attempt, stage, index, b"\xa5" * 32 if stage == 3 else data) for attempt, stage, index, data in records]}
     try:
       native_judge({"case": all_paint_capture}, measured, directory)
     except ValueError:

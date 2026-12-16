@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One fail-closed Cargo Rail v9 plan consumer for repository scripts.
 # shellcheck disable=SC2034
-# CARGO_ARGS, CARGO_SCOPE_KIND, and SCOPE_DESC are outputs for test.sh.
+# CARGO_ARGS and SCOPE_DESC are outputs for test.sh.
 
 _rail_load_plan() {
   if [[ "${RAIL_PLAN_LOADED:-false}" == true ]]; then
@@ -39,104 +39,49 @@ _rail_load_plan() {
   RAIL_PLAN_LOADED=true
 }
 
-rail_prime_plan() {
-  _rail_load_plan
-}
-
-rail_scope_json() {
-  local work_id=${1:-}
-  [[ -n "$work_id" ]] || {
-    echo "Cargo Rail work ID is required" >&2
-    return 2
-  }
-  _rail_load_plan || return 2
-
-  jq -ce --arg work_id "$work_id" '
-    .work[$work_id] as $decision
-    | if $decision == null then
-        error("unknown work ID")
-      elif $decision.state == "skipped" then
-        {mode: "empty", cargo_args: []}
-      elif $decision.state == "required"
-        and $decision.scope.kind == "cargo"
-        and ($decision.scope.selection.kind == "workspace" or $decision.scope.selection.kind == "packages")
-        and ($decision.scope.selection.cargo_args | type == "array") then
-        {
-          mode: $decision.scope.selection.kind,
-          cargo_args: $decision.scope.selection.cargo_args
-        }
-      else
-        error("work item does not carry Cargo scope")
-      end
-  ' <<<"$RAIL_PLAN_JSON_CACHE"
-}
-
-rail_scope_mode() {
-  _rail_load_plan || return 2
-  local scope_output
-  scope_output=$(rail_scope_json "$1") || return 2
-  jq -r '.mode' <<<"$scope_output"
-}
-
-rail_scope_cargo_args() {
-  local work_id=$1
-  _rail_load_plan || return 2
-
-  rail_scope_json "$work_id" | jq -j '.cargo_args[] | ., "\u0000"'
-}
-
-# Select the exact Cargo arguments from one Cargo Rail work decision.
-# Usage: select_cargo_scope WORK_ID [true]
-# Returns 1 only when Cargo Rail selected no work.
+# Return 1 for skipped work and 2 for a missing or invalid decision.
 select_cargo_scope() {
-  local work_id=$1
-  local force_all=${2:-false}
-  local arg args_file
-
+  local work_id=$1 scope arg args_file
   CARGO_ARGS=()
-  CARGO_SCOPE_KIND=""
-  SCOPE_DESC=""
-
-  if [[ "$force_all" == true ]]; then
+  if [[ "${2:-false}" == true ]]; then
     CARGO_ARGS=(--workspace)
-    CARGO_SCOPE_KIND=workspace
     SCOPE_DESC=workspace
     return 0
   fi
 
-  # Prime in the caller shell so subsequent process substitutions consume the
-  # same verified plan instead of replanning in isolated subshells.
-  rail_prime_plan || return 2
-  CARGO_SCOPE_KIND="$(rail_scope_mode "$work_id")" || return 2
+  # Load once in this shell so tests and doctests use the same verified plan.
+  _rail_load_plan || return 2
+  scope=$(jq -cer --arg work_id "$work_id" '
+    .work[$work_id] as $decision
+    | $decision.scope.selection as $selection
+    | if $decision == null then error("unknown work ID")
+      elif $decision.state == "skipped" then "empty"
+      elif $decision.state == "required" and $decision.scope.kind == "cargo"
+        and ($selection.cargo_args | type == "array") then
+        if $selection.kind == "workspace" then "workspace"
+        elif $selection.kind == "packages" and ($selection.cargo_args | length > 0)
+          and all($selection.cargo_args[]; type == "string" and (index("\u0000") == null))
+        then $selection.cargo_args
+        else error("invalid Cargo selection") end
+      else error("work item does not carry Cargo scope") end
+  ' <<<"$RAIL_PLAN_JSON_CACHE") || return 2
 
-  case "$CARGO_SCOPE_KIND" in
-    empty)
-      SCOPE_DESC="no changes"
-      return 1
-      ;;
+  case "$scope" in
+    empty) return 1 ;;
     workspace)
       CARGO_ARGS=(--workspace)
       SCOPE_DESC="workspace (Cargo Rail)"
       ;;
-    packages)
-      args_file=$(mktemp "${TMPDIR:-/tmp}/rscrypto-cargo-args.XXXXXX")
-      if ! rail_scope_cargo_args "$work_id" >"$args_file"; then
+    *)
+      # Bash 3 cannot use mapfile. Check jq before consuming the NUL-delimited arguments.
+      args_file=$(mktemp "${TMPDIR:-/tmp}/rscrypto-cargo-args.XXXXXX") || return 2
+      if ! jq -j '.[] | ., "\u0000"' <<<"$scope" >"$args_file"; then
         rm -f "$args_file"
         return 2
       fi
-      while IFS= read -r -d '' arg; do
-        CARGO_ARGS+=("$arg")
-      done <"$args_file"
+      while IFS= read -r -d '' arg; do CARGO_ARGS+=("$arg"); done <"$args_file"
       rm -f "$args_file"
-      if [[ ${#CARGO_ARGS[@]} -eq 0 ]]; then
-        echo "ERROR: Cargo Rail selected packages without Cargo arguments for $work_id" >&2
-        return 2
-      fi
       SCOPE_DESC="affected packages (Cargo Rail)"
-      ;;
-    *)
-      echo "ERROR: unsupported Cargo Rail scope '$CARGO_SCOPE_KIND' for $work_id" >&2
-      return 2
       ;;
   esac
 }

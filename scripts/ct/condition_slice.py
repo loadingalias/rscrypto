@@ -1,4 +1,3 @@
-#!/usr/bin/env -S uv run python
 """Backward slices of conditional-branch conditions in linked CT disassembly.
 
 The slice of a branch is the set of instructions whose results reach the
@@ -75,9 +74,14 @@ def split_operands(operands: str) -> list[str]:
 
 X86_ALIASES = {}
 for wide, names in {
-  "rax": ("eax", "ax", "al", "ah"), "rbx": ("ebx", "bx", "bl", "bh"), "rcx": ("ecx", "cx", "cl", "ch"),
-  "rdx": ("edx", "dx", "dl", "dh"), "rsi": ("esi", "si", "sil"), "rdi": ("edi", "di", "dil"),
-  "rbp": ("ebp", "bp", "bpl"), "rsp": ("esp", "sp", "spl"),
+  "rax": ("eax", "ax", "al", "ah"),
+  "rbx": ("ebx", "bx", "bl", "bh"),
+  "rcx": ("ecx", "cx", "cl", "ch"),
+  "rdx": ("edx", "dx", "dl", "dh"),
+  "rsi": ("esi", "si", "sil"),
+  "rdi": ("edi", "di", "dil"),
+  "rbp": ("ebp", "bp", "bpl"),
+  "rsp": ("esp", "sp", "spl"),
 }.items():
   X86_ALIASES[wide] = wide
   for name in names:
@@ -86,8 +90,7 @@ for number in range(8, 16):
   for suffix in ("", "d", "w", "b"):
     X86_ALIASES[f"r{number}{suffix}"] = f"r{number}"
 # The System V and Win64 conventions preserve no mask register.
-X86_CALLER_SAVED = {"rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "flags", *(f"v{n}" for n in range(32)),
-                    *(f"k{n}" for n in range(8))}
+X86_CALLER_SAVED = {"rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "flags", *(f"v{n}" for n in range(32)), *(f"k{n}" for n in range(8))}
 X86_GENERAL = {"rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp", *(f"r{n}" for n in range(8, 16))}
 X86_VECTORS = {f"v{n}" for n in range(32)}
 # Register operands that the disassembly does not print, as (uses, defines). An instruction without
@@ -99,31 +102,42 @@ X86_IMPLICIT = {
   "rdtscp": (set(), {"rax", "rcx", "rdx"}),
   "lahf": ({"flags"}, {"rax"}),
   "sahf": ({"rax"}, {"flags"}),
-  "cbtw": ({"rax"}, {"rax"}), "cwtl": ({"rax"}, {"rax"}), "cwtd": ({"rax"}, {"rdx"}),
-  "clc": (set(), {"flags"}), "stc": (set(), {"flags"}), "cmc": ({"flags"}, {"flags"}),
-  "cld": (set(), {"flags"}), "std": (set(), {"flags"}),
+  "cbtw": ({"rax"}, {"rax"}),
+  "cwtl": ({"rax"}, {"rax"}),
+  "cwtd": ({"rax"}, {"rdx"}),
+  "clc": (set(), {"flags"}),
+  "stc": (set(), {"flags"}),
+  "cmc": ({"flags"}, {"flags"}),
+  "cld": (set(), {"flags"}),
+  "std": (set(), {"flags"}),
   # `vzeroupper` keeps the low 128 bits and the model does not split a vector register.
-  "vzeroupper": (X86_VECTORS, X86_VECTORS), "vzeroall": (set(), X86_VECTORS),
+  "vzeroupper": (X86_VECTORS, X86_VECTORS),
+  "vzeroall": (set(), X86_VECTORS),
   # Fences and spin hints change no register; `lock` and the HLE hints prefix the next line's instruction.
-  "pause": (set(), set()), "lfence": (set(), set()), "mfence": (set(), set()), "sfence": (set(), set()),
-  "lock": (set(), set()), "xacquire": (set(), set()), "xrelease": (set(), set()),
+  "pause": (set(), set()),
+  "lfence": (set(), set()),
+  "mfence": (set(), set()),
+  "sfence": (set(), set()),
+  "lock": (set(), set()),
+  "xacquire": (set(), set()),
+  "xrelease": (set(), set()),
 }
 # Win64 callees preserve rsi and rdi. They preserve only the low 128 bits of xmm6-xmm15, and the
 # model does not split a vector register, so every vector register stays call-clobbered.
 X86_WIN64_CALLER_SAVED = X86_CALLER_SAVED - {"rsi", "rdi"}
-X86_FLAG_SETTERS = {
-  "add", "sub", "and", "or", "xor", "adc", "sbb", "inc", "dec", "neg", "cmp", "test", "shl", "sal", "shr", "sar",
-  "rol", "ror", "rcl", "rcr", "shld", "shrd", "imul", "mul", "bt", "bts", "btr", "btc", "bsf", "bsr", "popcnt",
-  "lzcnt", "tzcnt", "andn", "bzhi", "bextr", "blsi", "blsr", "blsmsk", "adcx", "adox", "xadd", "cmpxchg",
-}
+X86_FLAG_SETTERS = scanner.mnemonics("""
+add sub and or xor adc sbb inc dec neg cmp test shl sal shr sar rol ror rcl rcr shld shrd imul mul bt bts btr btc
+bsf bsr popcnt lzcnt tzcnt andn bzhi bextr blsi blsr blsmsk adcx adox xadd cmpxchg
+""")
 X86_FLAG_READERS = {"adc", "sbb", "rcl", "rcr", "adcx", "adox"}
 # These branches test the count register instead of the flags. The `loop` forms first decrement it,
 # and `loope`/`loopne` also test ZF.
 X86_COUNT_BRANCHES = {"jcxz", "jecxz", "jrcxz"}
 X86_LOOPS = {"loop", "loope", "loopne"}
-X86_WRITE_ONLY = {"mov", "movabs", "movzx", "movsx", "movsxd", "lea", "movd", "movq", "pop", "andn", "bzhi",
-                  "bextr", "blsi", "blsr", "blsmsk", "shlx", "shrx", "sarx", "rorx", "popcnt", "lzcnt", "tzcnt",
-                  "bsf", "bsr", "pext", "pdep", "crc32"}
+X86_WRITE_ONLY = scanner.mnemonics("""
+mov movabs movzx movsx movsxd lea movd movq pop andn bzhi bextr blsi blsr blsmsk shlx shrx sarx rorx popcnt lzcnt
+tzcnt bsf bsr pext pdep crc32
+""")
 X86_COMPARES = {"cmp", "test", "bt"}
 X86_VECTOR_MOVE = re.compile(r"v?mov(?:dq[au](?:8|16|32|64)?|[au]p[sd])|vmov[qd]")
 X86_ZERO_IDIOM = re.compile(r"v?pxor[dq]?|v?xorp[sd]")
@@ -138,7 +152,8 @@ X86_VECTOR = re.compile(
   r"|vpbroadcast[bwdq]|vbroadcasti(?:128|32x4)|vextracti(?:128|32x4)|vperm2i128|vpermq|vpermt2q|vpblendd|vprolq"
   r"|sha256(?:rnds2|msg1|msg2)|vsha512(?:rnds2|msg1|msg2)"
   # Mask-register moves and logic (AVX-512).
-  r"|kmov[bwdq]|knot[bwdq]|k(?:and|andn|or|xor|xnor|add)[bwdq]|kunpck(?:bw|wd|dq)|kshift[lr][bwdq]")
+  r"|kmov[bwdq]|knot[bwdq]|k(?:and|andn|or|xor|xnor|add)[bwdq]|kunpck(?:bw|wd|dq)|kshift[lr][bwdq]"
+)
 X86_SSE_WRITE_ONLY = re.compile(r"pshuf(?:d|lw|hw)|pextr[bwdq]|pmovmskb")
 X86_VECTOR_ACCUMULATE = re.compile(r"vpternlog[dq]|vpmadd52[lh]uq|vpermt2q|vsha512(?:rnds2|msg1|msg2)")
 # KORTEST and KTEST set ZF and CF from two mask registers.
@@ -148,14 +163,16 @@ X86_ZEROING = re.compile(r"\s*\{z\}")
 X86_CONDITIONS = r"(?:o|no|b|nae|c|nb|ae|nc|e|z|ne|nz|be|na|nbe|a|s|ns|p|pe|np|po|l|nge|nl|ge|le|ng|nle|g)"
 
 
+X86_BASES = X86_FLAG_SETTERS | X86_WRITE_ONLY | scanner.mnemonics("cmov set xchg not push nop cqto cltq cqo cdqe cltd cdq bswap div idiv mulx")
+
+
 def x86_base(mnemonic: str) -> str:
   if mnemonic.startswith(("movz", "movs")) and mnemonic not in {"movsd", "movss", "movsq"}:
     return "movsxd" if mnemonic in {"movslq", "movsxd"} else ("movzx" if mnemonic.startswith("movz") else "movsx")
-  for base in sorted(X86_FLAG_SETTERS | X86_WRITE_ONLY | {"cmov", "set", "xchg", "not", "push", "nop", "cqto",
-                                                         "cltq", "cqo", "cdqe", "cltd", "cdq", "bswap", "div",
-                                                         "idiv", "mulx"}, key=len, reverse=True):
-    if mnemonic == base or (mnemonic.startswith(base) and mnemonic[len(base):] in {"b", "w", "l", "q"}):
-      return base
+  if mnemonic in X86_BASES:
+    return mnemonic
+  if mnemonic.endswith(("b", "w", "l", "q")) and mnemonic[:-1] in X86_BASES:
+    return mnemonic[:-1]
   if re.fullmatch(rf"cmov{X86_CONDITIONS}[wlq]?", mnemonic):
     return "cmov"
   if re.fullmatch(rf"set{X86_CONDITIONS}b?", mnemonic):
@@ -206,8 +223,7 @@ def x86_vector_effects(mnemonic: str, operands: list[str], constant: bool) -> Ef
   zeroing = X86_ZEROING.search(destination) is not None
   destination = X86_ZEROING.sub("", X86_WRITE_MASK.sub("", destination))
   written = set() if "(" in destination else x86_registers(destination)
-  sources = set().union(*(x86_registers(operand) for operand in operands[:-1])) | (
-    x86_registers(destination) if "(" in destination else set())
+  sources = set().union(*(x86_registers(operand) for operand in operands[:-1])) | (x86_registers(destination) if "(" in destination else set())
   legacy = not mnemonic.startswith(("v", "k"))
   reads_destination = (
     (legacy and not X86_SSE_WRITE_ONLY.fullmatch(mnemonic))
@@ -246,8 +262,7 @@ def x86_effects(row: scanner.DecodedLine, identity: str, caller_saved: set[str] 
     # The Linux kernel ABI: number in rax, arguments in rdi, rsi, rdx, r10, r8, and r9, the result in rax,
     # and rcx and r11 clobbered. Like a call, it can write the memory that its pointer arguments address.
     return effects({"rax", "rdi", "rsi", "rdx", "r10", "r8", "r9"}, {"rax", "rcx", "r11"}, call=True)
-  if mnemonic in {"jmp", "jmpq"} or mnemonic in scanner.INDIRECT_JUMP_MNEMONICS or scanner.is_return_or_trap(
-      "x86_64-unknown-linux-gnu", row):
+  if mnemonic in {"jmp", "jmpq"} or mnemonic in scanner.INDIRECT_JUMP_MNEMONICS or scanner.is_return_or_trap("x86_64-unknown-linux-gnu", row):
     # `jmpq *0x10(%rsp)` loads its target.
     return effects(x86_registers(row.operands), set(), load=load_from_memory and row.operands.startswith("*"))
   if not operands:
@@ -273,13 +288,11 @@ def x86_effects(row: scanner.DecodedLine, identity: str, caller_saved: set[str] 
   if base in X86_COMPARES:
     return effects(sources | x86_registers(destination), {"flags"}, load=load_from_memory)
   if base in {"div", "idiv"}:
-    return effects({"rax", "rdx"} | sources | x86_registers(destination), {"rax", "rdx", "flags"},
-                   load=load_from_memory)
+    return effects({"rax", "rdx"} | sources | x86_registers(destination), {"rax", "rdx", "flags"}, load=load_from_memory)
   if base == "mul" and len(operands) == 1:
     return effects({"rax"} | x86_registers(destination), {"rax", "rdx", "flags"}, load=load_from_memory)
   if base == "mulx":
-    return effects({"rdx"} | sources, x86_registers(operands[-1]) | x86_registers(operands[-2]),
-                   load=load_from_memory)
+    return effects({"rdx"} | sources, x86_registers(operands[-1]) | x86_registers(operands[-2]), load=load_from_memory)
   if base == "push":
     return effects(x86_registers(destination) | {"rsp"}, {"rsp"}, load=load_from_memory)
   if base == "pop":
@@ -299,12 +312,10 @@ def x86_effects(row: scanner.DecodedLine, identity: str, caller_saved: set[str] 
     return effects(sources | address_uses | partial, defs, load=load_from_memory and not is_store)
   if base == "cmpxchg":
     # Compares with rax and, when unequal, loads the destination into rax.
-    return effects({"rax"} | sources | x86_registers(destination), {"rax", "flags"} | destination_registers,
-                   load=load_from_memory)
+    return effects({"rax"} | sources | x86_registers(destination), {"rax", "flags"} | destination_registers, load=load_from_memory)
   if base == "xadd":
     # Exchanges and adds: the source register receives the old destination.
-    return effects(sources | x86_registers(destination), sources | destination_registers | {"flags"},
-                   load=load_from_memory)
+    return effects(sources | x86_registers(destination), sources | destination_registers | {"flags"}, load=load_from_memory)
   if base in {"cmpxchg8b", "cmpxchg16b"}:
     return effects({"rax", "rbx", "rcx", "rdx"} | address_uses, {"rax", "rdx", "flags"}, load=load_from_memory)
   if base == "imul" and len(operands) == 1:
@@ -332,32 +343,33 @@ def x86_effects(row: scanner.DecodedLine, identity: str, caller_saved: set[str] 
 # AArch64 --------------------------------------------------------------------
 
 AARCH64_CALLER_SAVED = {f"x{n}" for n in range(19)} | {"x30", "nzcv"} | {f"v{n}" for n in range(32)}
-AARCH64_FLAG_SETTERS = {"cmp", "cmn", "tst", "adds", "subs", "ands", "bics", "negs", "adcs", "sbcs", "ngcs",
-                        "fcmp", "fcmpe", "ccmp", "ccmn", "fccmp", "fccmpe"}
-AARCH64_FLAG_READERS = {"csel", "csinc", "csinv", "csneg", "cset", "csetm", "cinc", "cinv", "cneg", "ccmp", "ccmn",
-                        "adc", "adcs", "sbc", "sbcs", "ngc", "ngcs", "fcsel", "fccmp", "fccmpe"}
-AARCH64_DATA = {
-  "add", "sub", "and", "orr", "eor", "orn", "eon", "bic", "lsl", "lsr", "asr", "ror", "mul", "madd", "msub",
-  "mneg", "umulh", "smulh", "umull", "smull", "umaddl", "smaddl", "umsubl", "smsubl", "udiv", "sdiv", "mov",
-  "mvn", "neg", "sxtw", "sxth", "sxtb", "uxtw", "uxth", "uxtb", "ubfx", "sbfx", "ubfiz", "sbfiz", "ubfm", "sbfm",
-  "extr", "rbit", "rev", "rev16", "rev32", "clz", "cls", "adr", "adrp", "movz", "movn", "csel", "csinc", "csinv",
-  "csneg", "cset", "csetm", "cinc", "cinv", "cneg", "adc", "sbc", "ngc", "adds", "subs", "ands", "bics", "negs",
-  "adcs", "sbcs", "ngcs", "lslv", "lsrv", "asrv", "rorv", "fmov", "umov", "smov", "dup", "ins", "cnt", "addv",
-  "uaddlv", "xtn", "uzp1", "uzp2", "zip1", "zip2", "trn1", "trn2", "cmeq", "cmhi", "cmhs", "cmgt", "cmge", "cmtst",
-  "ushr", "sshr", "shl", "ushll", "ushll2", "umlal", "umlal2", "umull2", "mla", "fadd", "not", "bsl", "bit", "bif",
-  "pmull", "pmull2", "ext", "tbl", "movi", "rev64", "addp", "umaxv", "uminv", "uzp", "shrn", "sli", "sri", "usra",
-  "uaddlp", "sha256h", "sha256h2", "sha256su0", "sha256su1",
-}
+AARCH64_FLAG_SETTERS = scanner.mnemonics("""
+cmp cmn tst adds subs ands bics negs adcs sbcs ngcs fcmp fcmpe ccmp ccmn fccmp fccmpe
+""")
+AARCH64_FLAG_READERS = scanner.mnemonics("""
+csel csinc csinv csneg cset csetm cinc cinv cneg ccmp ccmn adc adcs sbc sbcs ngc ngcs fcsel fccmp fccmpe
+""")
+AARCH64_DATA = scanner.mnemonics("""
+add sub and orr eor orn eon bic lsl lsr asr ror mul madd msub mneg umulh smulh umull smull umaddl smaddl umsubl
+smsubl udiv sdiv mov mvn neg sxtw sxth sxtb uxtw uxth uxtb ubfx sbfx ubfiz sbfiz ubfm sbfm extr rbit rev rev16
+rev32 clz cls adr adrp movz movn csel csinc csinv csneg cset csetm cinc cinv cneg adc sbc ngc adds subs ands bics
+negs adcs sbcs ngcs lslv lsrv asrv rorv fmov umov smov dup ins cnt addv uaddlv xtn uzp1 uzp2 zip1 zip2 trn1 trn2
+cmeq cmhi cmhs cmgt cmge cmtst ushr sshr shl ushll ushll2 umlal umlal2 umull2 mla fadd not bsl bit bif pmull pmull2
+ext tbl movi rev64 addp umaxv uminv uzp shrn sli sri usra uaddlp sha256h sha256h2 sha256su0 sha256su1
+""")
 # The SHA-256 and SHA-512 round and schedule instructions update their destination.
-AARCH64_READS_DESTINATION = {"movk", "bfi", "bfxil", "bfm", "bfc", "ins", "mla", "umlal", "umlal2", "bsl", "bit",
-                             "bif", "sli", "sri", "usra", "sha256h", "sha256h2", "sha256su0", "sha256su1",
-                             "sha512h", "sha512h2", "sha512su0", "sha512su1"}
+AARCH64_READS_DESTINATION = scanner.mnemonics("""
+movk bfi bfxil bfm bfc ins mla umlal umlal2 bsl bit bif sli sri usra sha256h sha256h2 sha256su0 sha256su1 sha512h
+sha512h2 sha512su0 sha512su1
+""")
 
 
 AARCH64_ATOMIC = re.compile(r"^(?:ld(?:add|clr|eor|set|smax|smin|umax|umin)|swp|cas)")
 # The ordering and size suffixes of an atomic memory operation: `ldaddalb`, `caspal`, `swpl`.
-AARCH64_ATOMIC_FORM = re.compile(r"(?:ld(?:add|clr|eor|set|smax|smin|umax|umin)|swp|cas)(?P<pair>p)?(?:a|l|al)?"
-                                 r"(?P<size>[bh])?")
+AARCH64_ATOMIC_FORM = re.compile(
+  r"(?:ld(?:add|clr|eor|set|smax|smin|umax|umin)|swp|cas)(?P<pair>p)?(?:a|l|al)?"
+  r"(?P<size>[bh])?"
+)
 
 
 def aarch64_registers(text: str) -> list[str]:
@@ -372,13 +384,19 @@ def aarch64_registers(text: str) -> list[str]:
   return names
 
 
+AARCH64_NO_GPR_WRITES = scanner.mnemonics("b br braa brab braaz brabz ret retaa retab brk udf hint nop prfm dmb dsb isb bti paciasp autiasp pacibsp autibsp csdb sb msr")
+
+
 def aarch64_effects(row: scanner.DecodedLine, identity: str) -> Effects:
   mnemonic = row.mnemonic.split(".")[0] if not row.mnemonic.startswith(("b.", "bc.")) else row.mnemonic
   operands = split_operands(row.operands)
   constant = "<const:" in identity
   # Brackets are a memory operand only for loads, stores, and atomics; elsewhere they index a vector lane.
-  memory = re.search(r"\[(?P<inside>[^\]]*)\](?P<writeback>!?)(?:, #(?P<post>[-+]?\w+))?", row.operands) \
-    if mnemonic.startswith(("ld", "st", "prfm")) or AARCH64_ATOMIC.match(mnemonic) else None
+  memory = (
+    re.search(r"\[(?P<inside>[^\]]*)\](?P<writeback>!?)(?:, #(?P<post>[-+]?\w+))?", row.operands)
+    if mnemonic.startswith(("ld", "st", "prfm")) or AARCH64_ATOMIC.match(mnemonic)
+    else None
+  )
   writeback = memory is not None and (memory.group("writeback") or memory.group("post"))
   if mnemonic.startswith(("b.", "bc.")):
     # B.AL and B.NV branch always, without reading the flags.
@@ -391,9 +409,7 @@ def aarch64_effects(row: scanner.DecodedLine, identity: str) -> Effects:
     # The Linux system-call ABI: number in x8, arguments in x0-x5, and the result in x0. Like a call, it can write
     # the memory that its pointer arguments address.
     return effects({"x8", *(f"x{n}" for n in range(6))}, {"x0"}, call=True)
-  if mnemonic in {"b", "br", "braa", "brab", "braaz", "brabz", "ret", "retaa", "retab", "brk", "udf", "hint", "nop",
-                  "prfm", "dmb", "dsb", "isb",
-                  "bti", "paciasp", "autiasp", "pacibsp", "autibsp", "csdb", "sb", "msr"}:
+  if mnemonic in AARCH64_NO_GPR_WRITES:
     if mnemonic == "msr" and "dit" not in row.operands.lower():
       return effects(set(aarch64_registers(row.operands)), set(), unknown=True)
     return effects(set(aarch64_registers(row.operands)), set())
@@ -404,8 +420,7 @@ def aarch64_effects(row: scanner.DecodedLine, identity: str) -> Effects:
     return effects(set(), set(aarch64_registers(operands[0])), load=not constant)
   if memory is not None:
     base = aarch64_registers(memory.group("inside"))
-    data = [register for operand in operands if "[" not in operand and not operand.startswith("#")
-            for register in aarch64_registers(operand)]
+    data = [register for operand in operands if "[" not in operand and not operand.startswith("#") for register in aarch64_registers(operand)]
     if AARCH64_ATOMIC.match(mnemonic):
       # `ld<op>` and `swp` read the first data register and return the old value in the second. `cas` and
       # `casp` compare with the first register or pair, store the second, and return the old value in the first.
@@ -442,20 +457,26 @@ def aarch64_effects(row: scanner.DecodedLine, identity: str) -> Effects:
 
 # RISC-V ---------------------------------------------------------------------
 
-RISCV_CALLER_SAVED = {"ra", *(f"t{n}" for n in range(7)), *(f"a{n}" for n in range(8)),
-                      *(f"ft{n}" for n in range(12)), *(f"fa{n}" for n in range(8))}
-RISCV_ALU = {
-  "add", "addi", "addw", "addiw", "sub", "subw", "and", "andi", "or", "ori", "xor", "xori", "sll", "slli", "srl",
-  "srli", "sra", "srai", "sllw", "slliw", "srlw", "srliw", "sraw", "sraiw", "slt", "slti", "sltu", "sltiu", "seqz",
-  "snez", "sltz", "sgtz", "mv", "li", "lui", "auipc", "not", "neg", "negw", "sext.w", "sext.b", "sext.h", "zext.b",
-  "zext.h", "zext.w", "mul", "mulh", "mulhu", "mulhsu", "mulw", "div", "divu", "divw", "divuw", "rem", "remu",
-  "remw", "remuw", "c.mv", "c.li", "c.addi", "c.add", "c.sub", "c.and", "c.or", "c.xor", "c.slli", "c.srli",
-  "c.srai", "c.andi", "c.lui", "c.addiw", "c.addw", "c.subw", "c.addi16sp", "c.addi4spn", "fmv.x.d", "fmv.d.x",
+RISCV_CALLER_SAVED = {"ra", *(f"t{n}" for n in range(7)), *(f"a{n}" for n in range(8)), *(f"ft{n}" for n in range(12)), *(f"fa{n}" for n in range(8))}
+RISCV_ALU = scanner.mnemonics("""
+add addi addw addiw sub subw and andi or ori xor xori sll slli srl srli sra srai sllw slliw srlw srliw sraw sraiw
+slt slti sltu sltiu seqz snez sltz sgtz mv li lui auipc not neg negw sext.w sext.b sext.h zext.b zext.h zext.w mul
+mulh mulhu mulhsu mulw div divu divw divuw rem remu remw remuw c.mv c.li c.addi c.add c.sub c.and c.or c.xor c.slli
+c.srli c.srai c.andi c.lui c.addiw c.addw c.subw c.addi16sp c.addi4spn fmv.x.d fmv.d.x
+""") | {
   # Zknh computes each SHA-256 and RV64 SHA-512 transform from one source register.
-  "sha256sig0", "sha256sig1", "sha256sum0", "sha256sum1", "sha512sig0", "sha512sig1", "sha512sum0", "sha512sum1",
+  "sha256sig0",
+  "sha256sig1",
+  "sha256sum0",
+  "sha256sum1",
+  "sha512sig0",
+  "sha512sig1",
+  "sha512sum0",
+  "sha512sum1",
 }
-RISCV_LOADS = {"lb", "lh", "lw", "ld", "lbu", "lhu", "lwu", "flw", "fld", "c.lw", "c.ld", "c.lwsp", "c.ldsp",
-               "c.fld", "c.fldsp"}
+RISCV_LOADS = scanner.mnemonics("""
+lb lh lw ld lbu lhu lwu flw fld c.lw c.ld c.lwsp c.ldsp c.fld c.fldsp
+""")
 RISCV_BRANCH_TWO = {"beq", "bne", "blt", "bge", "bltu", "bgeu", "bgt", "ble", "bgtu", "bleu"}
 RISCV_BRANCH_ONE = {"beqz", "bnez", "blez", "bgez", "bltz", "bgtz", "c.beqz", "c.bnez"}
 
@@ -476,8 +497,7 @@ def riscv_effects(row: scanner.DecodedLine, identity: str) -> Effects:
     # write the memory that its pointer arguments address.
     return effects({"a7", *(f"a{n}" for n in range(6))}, {"a0"}, call=True)
   # Zihintpause `pause` is a FENCE hint that orders nothing.
-  if mnemonic in {"j", "c.j", "jr", "c.jr", "ret", "nop", "c.nop", "ebreak", "c.ebreak", "unimp", "c.unimp",
-                  "fence", "fence.i", "pause"}:
+  if mnemonic in {"j", "c.j", "jr", "c.jr", "ret", "nop", "c.nop", "ebreak", "c.ebreak", "unimp", "c.unimp", "fence", "fence.i", "pause"}:
     return effects(set(registers), set())
   if mnemonic in scanner.RISCV_STORES:
     return effects(set(registers), set())
@@ -485,8 +505,7 @@ def riscv_effects(row: scanner.DecodedLine, identity: str) -> Effects:
     # `lr.w rd, (rs1)`, `sc.w rd, rs2, (rs1)`, and `amo<op>.w rd, rs2, (rs1)`: rd receives the loaded value or,
     # for `sc`, the status. The first operand can be `zero`, so the operands are read by position.
     named = [riscv_registers(operand) for operand in split_operands(row.operands)]
-    return effects({register for names in named[1:] for register in names}, set(named[0] if named else []),
-                   load=not mnemonic.startswith("sc."))
+    return effects({register for names in named[1:] for register in names}, set(named[0] if named else []), load=not mnemonic.startswith("sc."))
   if mnemonic in RISCV_LOADS:
     return effects(set(registers[1:]), set(registers[:1]), load="<const:" not in identity)
   if mnemonic in RISCV_ALU:
@@ -501,32 +520,38 @@ def riscv_effects(row: scanner.DecodedLine, identity: str) -> Effects:
 # POWER ----------------------------------------------------------------------
 
 POWER_CALLER_SAVED = {"r0", *(f"r{n}" for n in range(3, 13)), "lr", "ctr", "xer", "cr0", "cr1", "cr5", "cr6", "cr7"}
-POWER_ARITHMETIC = {
-  "add", "subf", "and", "or", "xor", "nand", "nor", "andc", "orc", "eqv", "mullw", "mulld", "mulhdu", "mulhd",
-  "mulhw", "mulhwu", "divd", "divdu", "divw", "divwu", "sld", "srd", "slw", "srw", "modud", "modsd", "moduw",
-  "modsw", "isel",
-}
-POWER_CARRY = {"addc", "adde", "subfc", "subfe", "addze", "subfze", "addme", "subfme", "srad", "sraw", "sradi",
-               "srawi", "addic", "subfic"}
-POWER_UNARY = {"neg", "extsw", "extsh", "extsb", "cntlzd", "cntlzw", "popcntd", "popcntw", "cnttzd", "cnttzw",
-               "mr", "not", "extswsli"}
-POWER_ROTATE = {"rldicl", "rldicr", "rldic", "rlwinm", "rlwnm", "rldcl", "sldi", "srdi", "slwi", "srwi", "clrldi",
-                "clrlwi", "clrrdi", "rotldi", "rotlwi", "extldi", "extrdi", "rotld"}
+POWER_ARITHMETIC = scanner.mnemonics("""
+add subf and or xor nand nor andc orc eqv mullw mulld mulhdu mulhd mulhw mulhwu divd divdu divw divwu sld srd slw
+srw modud modsd moduw modsw isel
+""")
+POWER_CARRY = scanner.mnemonics("""
+addc adde subfc subfe addze subfze addme subfme srad sraw sradi srawi addic subfic
+""")
+POWER_UNARY = scanner.mnemonics("""
+neg extsw extsh extsb cntlzd cntlzw popcntd popcntw cnttzd cnttzw mr not extswsli
+""")
+POWER_ROTATE = scanner.mnemonics("""
+rldicl rldicr rldic rlwinm rlwnm rldcl sldi srdi slwi srwi clrldi clrlwi clrrdi rotldi rotlwi extldi extrdi rotld
+""")
 POWER_ROTATE_INSERT = {"rldimi", "rlwimi", "insrdi", "insrwi"}
 POWER_IMMEDIATE = {"addi", "addis", "mulli", "ori", "oris", "xori", "xoris", "andi.", "andis."}
 # Mnemonics without the record-form dot, which `power_effects` and `power_memory` remove before the lookup.
 # The reservation loads and the conditional stores (`stdcx.`) are the atomic accesses.
-POWER_LOADS = {"lbz", "lhz", "lha", "lwz", "lwa", "ld", "lbzu", "lhzu", "lwzu", "ldu", "lbzx", "lhzx", "lhax",
-               "lwzx", "lwax", "ldx", "ldbrx", "lwbrx", "lhbrx", "lbarx", "lharx", "lwarx", "ldarx", "lbzux", "lhzux",
-               "lhaux", "lwzux", "lwaux", "ldux"}
-POWER_STORES = {"stb", "sth", "stw", "std", "stbu", "sthu", "stwu", "stdu", "stbx", "sthx", "stwx", "stdx",
-                "stdbrx", "stwbrx", "sthbrx", "stbcx", "sthcx", "stwcx", "stdcx", "stbux", "sthux", "stwux", "stdux"}
+POWER_LOADS = scanner.mnemonics("""
+lbz lhz lha lwz lwa ld lbzu lhzu lwzu ldu lbzx lhzx lhax lwzx lwax ldx ldbrx lwbrx lhbrx lbarx lharx lwarx ldarx
+lbzux lhzux lhaux lwzux lwaux ldux
+""")
+POWER_STORES = scanner.mnemonics("""
+stb sth stw std stbu sthu stwu stdu stbx sthx stwx stdx stdbrx stwbrx sthbrx stbcx sthcx stwcx stdcx stbux sthux
+stwux stdux
+""")
 # Record forms that set cr0 although their mnemonic is not an arithmetic record form.
 POWER_CR0_SETTERS = {"andi.", "andis.", "stbcx.", "sthcx.", "stwcx.", "stdcx."}
-POWER_VECTOR_MEMORY = {"lxv": 1, "lxvd2x": 2, "lxvw4x": 2, "lxsd": 1, "lxssp": 1, "lxsdx": 2, "lvx": 2, "lfd": 1,
-                       "lfs": 1, "lfdx": 2, "lfiwzx": 2, "lxvx": 2, "lxvdsx": 2, "lxsiwzx": 2}
-POWER_VECTOR_STORE = {"stxv": 1, "stxvd2x": 2, "stxvw4x": 2, "stxsd": 1, "stxssp": 1, "stxsdx": 2, "stvx": 2,
-                      "stfd": 1, "stfs": 1, "stfdx": 2, "stfiwx": 2, "stxvx": 2}
+POWER_VECTOR_MEMORY = {
+  **dict.fromkeys(("lxv", "lxsd", "lxssp", "lfd", "lfs"), 1),
+  **dict.fromkeys(("lxvd2x", "lxvw4x", "lxsdx", "lvx", "lfdx", "lfiwzx", "lxvx", "lxvdsx", "lxsiwzx"), 2),
+}
+POWER_VECTOR_STORE = {**dict.fromkeys(("stxv", "stxsd", "stxssp", "stfd", "stfs"), 1), **dict.fromkeys(("stxvd2x", "stxvw4x", "stxsdx", "stvx", "stfdx", "stfiwx", "stxvx"), 2)}
 POWER_COMPARES = {"cmpd", "cmpw", "cmpld", "cmplw", "cmpdi", "cmpwi", "cmpldi", "cmplwi", "cmpb"}
 
 
@@ -608,8 +633,7 @@ def power_effects(row: scanner.DecodedLine, identity: str) -> Effects:
     return effects(uses, {gprs[0]})
   if plain == "mcrf":
     return effects({f"cr{numbers[1]}"}, {f"cr{numbers[0]}"})
-  if plain in {"cror", "crorc", "crand", "crandc", "crxor", "crnor", "crnand", "creqv", "crset", "crclr", "crnot",
-               "crmove"}:
+  if plain in {"cror", "crorc", "crand", "crandc", "crxor", "crnor", "crnand", "creqv", "crset", "crclr", "crnot", "crmove"}:
     fields = [f"cr{int(number) // 4}" for number in numbers]
     # One CR bit changes, so the destination field is also read.
     return effects(set(fields), set(fields[:1]))
@@ -682,8 +706,7 @@ def power_effects(row: scanner.DecodedLine, identity: str) -> Effects:
     registers = numbers[: len(numbers) - POWER_VECTOR_IMMEDIATES.get(plain, 0)]
     vectors = [power_vector(plain, number) for number in registers]
     record_field = {"cr6"} if plain.startswith(("vcmp", "xvcmp")) else {"cr1"} if plain.startswith("f") else set()
-    return effects(set(vectors[1:]), set(vectors[:1]) | (record_field if record else set()),
-                   unknown=plain not in POWER_KNOWN_VECTOR)
+    return effects(set(vectors[1:]), set(vectors[:1]) | (record_field if record else set()), unknown=plain not in POWER_KNOWN_VECTOR)
   return effects(set(gprs), set(gprs[:1]) | {"cr0"}, unknown=True)
 
 
@@ -699,95 +722,95 @@ def power_vector(mnemonic: str, number: str) -> str:
 
 # The immediate fields that follow the register operands of a vector instruction.
 POWER_VECTOR_IMMEDIATES = {
-  "xxpermdi": 1, "xxsldwi": 1, "xxspltw": 1, "xxspltd": 1, "xxspltib": 1, "vsldoi": 1, "vspltisw": 1, "vspltisb": 1,
-  "vsplth": 1, "vspltb": 1, "vspltw": 1, "vshasigmaw": 2, "vshasigmad": 2,
+  **dict.fromkeys(("xxpermdi", "xxsldwi", "xxspltw", "xxspltd", "xxspltib", "vsldoi", "vspltisw", "vspltisb", "vsplth", "vspltb", "vspltw"), 1),
+  **dict.fromkeys(("vshasigmaw", "vshasigmad"), 2),
 }
-POWER_KNOWN_VECTOR = {
-  "xxlor", "xxland", "xxlxor", "xxlnor", "xxlandc", "xxlorc", "xxsel", "xxpermdi", "xxswapd", "xxspltw", "xxmrghw",
-  "xxmrglw", "xxmrghd", "xxmrgld", "xxleqv", "xxlnand", "xxspltib", "xxbrd", "xxbrw", "vadduwm", "vaddudm",
-  "vsubuwm", "vsubudm", "vmuluwm", "vmulouw", "vmuleuw", "vperm", "vsldoi", "vsl", "vsr", "vsld", "vsrd", "vslw",
-  "vsrw", "vsraw", "vsrad", "vspltisw", "vspltisb", "vsplth", "vspltb", "vspltw", "vcmpequw", "vcmpequd",
-  "vcmpgtuw", "vcmpgtud", "vand", "vor", "vxor", "vandc", "vnor", "vmrghw", "vmrglw", "vpkudum", "vupklsw",
-  "vrlw", "vrld", "vaddcuw", "vsububm", "vaddubm", "vcipher", "vcipherlast", "vncipher", "vncipherlast",
-  "vpmsumd", "vpmsumw", "vsbox", "vshasigmaw", "vshasigmad", "fmr", "xxspltd", "vcmpequb",
-}
+POWER_KNOWN_VECTOR = scanner.mnemonics("""
+xxlor xxland xxlxor xxlnor xxlandc xxlorc xxsel xxpermdi xxswapd xxspltw xxmrghw xxmrglw xxmrghd xxmrgld xxleqv
+xxlnand xxspltib xxbrd xxbrw vadduwm vaddudm vsubuwm vsubudm vmuluwm vmulouw vmuleuw vperm vsldoi vsl vsr vsld vsrd
+vslw vsrw vsraw vsrad vspltisw vspltisb vsplth vspltb vspltw vcmpequw vcmpequd vcmpgtuw vcmpgtud vand vor vxor
+vandc vnor vmrghw vmrglw vpkudum vupklsw vrlw vrld vaddcuw vsububm vaddubm vcipher vcipherlast vncipher
+vncipherlast vpmsumd vpmsumw vsbox vshasigmaw vshasigmad fmr xxspltd vcmpequb
+""")
 
 
 # IBM Z ----------------------------------------------------------------------
 
 S390X_CALLER_SAVED = {f"r{n}" for n in range(6)} | {"r14", "cc"} | {f"v{n}" for n in range(32)}
-S390X_NO_CC = {
-  "l", "lg", "ly", "lgf", "lgfr", "llgf", "llgfr", "llgc", "llgcr", "llc", "llcr", "llh", "llhr", "llgh", "llghr",
-  "lh", "lhy", "lgh", "lghr", "lb", "lbr", "lgb", "lgbr", "lr", "lgr", "la", "lay", "larl", "lhi", "lghi", "lgfi",
-  "llilf", "llihf", "llill", "llilh", "llihl", "llihh", "iilf", "iihf", "iill", "iilh", "iihl", "iihh", "lgrl",
-  "lrl", "llgfrl", "lgfrl", "llghrl", "lghrl", "lhrl", "llhrl", "sll", "srl", "sllg", "srlg", "sllk", "srlk",
-  "rll", "rllg", "risbg", "risbgn", "risbhg", "risblg", "msgr", "msr", "msg", "ms", "msgf", "msgfr", "msfi",
-  "msgfi", "mlgr", "mlg", "lgdr", "ldgr", "locr", "locgr", "loc", "locg", "lochi", "locghi", "lgat", "bras", "risbgz",
-  "risbgnz",
-  "lrvgr", "lrvr", "lrvg", "lrv", "llgt", "llgtr", "sar", "ear",
+S390X_NO_CC = scanner.mnemonics("""
+l lg ly lgf lgfr llgf llgfr llgc llgcr llc llcr llh llhr llgh llghr lh lhy lgh lghr lb lbr lgb lgbr lr lgr la lay
+larl lhi lghi lgfi llilf llihf llill llilh llihl llihh iilf iihf iill iilh iihl iihh lgrl lrl llgfrl lgfrl llghrl
+lghrl lhrl llhrl sll srl sllg srlg sllk srlk rll rllg risbg risbgn risbhg risblg msgr msr msg ms msgf msgfr msfi
+msgfi mlgr mlg lgdr ldgr locr locgr loc locg lochi locghi lgat bras risbgz risbgnz lrvgr lrvr lrvg lrv llgt llgtr
+sar ear
+""") | {
   # MULTIPLY HALFWORD IMMEDIATE, INSERT CHARACTER, LOAD HALFWORD from a register, and the floating-point loads,
   # which replace only the high doubleword of their vector register.
-  "mghi", "mhi", "ic", "icy", "lhr", "ld", "ldy", "le", "ley",
+  "mghi",
+  "mhi",
+  "ic",
+  "icy",
+  "lhr",
+  "ld",
+  "ldy",
+  "le",
+  "ley",
 }
 # Interlocked updates of storage, with the bytes that each accesses.
 S390X_COMPARE_AND_SWAP = {"cs": 4, "csy": 4, "csg": 8, "cds": 8, "cdsy": 8, "cdsg": 16}
-S390X_INTERLOCKED = {"laa": 4, "laal": 4, "lan": 4, "lao": 4, "lax": 4, "laag": 8, "laalg": 8, "lang": 8, "laog": 8,
-                     "laxg": 8}
-S390X_CC_SETTERS = {
-  "a", "ag", "agr", "ar", "ahi", "aghi", "agf", "agfr", "afi", "agfi", "al", "alg", "algr", "alr", "alfi", "algfi",
-  "alc", "alcr", "alcg", "alcgr", "s", "sg", "sgr", "sr", "sgf", "sgfr", "sl", "slg", "slgr", "slr", "slb", "slbr",
-  "slbg", "slbgr", "slfi", "slgfi", "n", "ng", "ngr", "nr", "nilf", "nihf", "nill", "nilh", "nihl", "nihh", "o",
-  "og", "ogr", "or", "oilf", "oihf", "oill", "oilh", "oihl", "oihh", "x", "xg", "xgr", "xr", "xilf", "xihf", "c",
-  "cg", "cgr", "cr", "cgf", "cgfr", "chi", "cghi", "cfi", "cgfi", "cl", "clg", "clgr", "clr", "clgf", "clgfr",
-  "clfi", "clgfi", "tm", "tmll", "tmlh", "tmhl", "tmhh", "ltr", "ltgr", "lt", "ltg", "ltgf", "ltgfr", "lcr",
-  "lcgr", "lpr", "lpgr", "lnr", "lngr", "ark", "agrk", "sgrk", "srk", "alrk", "algrk", "slrk", "slgrk", "nrk",
-  "ngrk", "ork", "ogrk", "xrk", "xgrk", "ahik", "aghik", "alhsik", "alghsik", "sla", "slag", "sra", "srag", "slak",
-  "srak", "flogr", "popcnt", "icm", "icmh", "icmy", "rnsbg", "rosbg", "rxsbg", "clc", "xc", "nc", "oc", "chhsi",
-  "cghsi", "clhhsi", "clghsi", "clfhsi", "cgrl", "crl", "clgrl", "clrl", "cghrl", "chrl", "clhrl", "clghrl",
-  "cgfrl", "clgfrl", "clgt", "clt", "cy", "cly", "msrkc", "msgrkc", "msc", "msgc", "cli", "cliy",
+S390X_INTERLOCKED = {**dict.fromkeys(("laa", "laal", "lan", "lao", "lax"), 4), **dict.fromkeys(("laag", "laalg", "lang", "laog", "laxg"), 8)}
+S390X_CC_SETTERS = scanner.mnemonics("""
+a ag agr ar ahi aghi agf agfr afi agfi al alg algr alr alfi algfi alc alcr alcg alcgr s sg sgr sr sgf sgfr sl slg
+slgr slr slb slbr slbg slbgr slfi slgfi n ng ngr nr nilf nihf nill nilh nihl nihh o og ogr or oilf oihf oill oilh
+oihl oihh x xg xgr xr xilf xihf c cg cgr cr cgf cgfr chi cghi cfi cgfi cl clg clgr clr clgf clgfr clfi clgfi tm
+tmll tmlh tmhl tmhh ltr ltgr lt ltg ltgf ltgfr lcr lcgr lpr lpgr lnr lngr ark agrk sgrk srk alrk algrk slrk slgrk
+nrk ngrk ork ogrk xrk xgrk ahik aghik alhsik alghsik sla slag sra srag slak srak flogr popcnt icm icmh icmy rnsbg
+rosbg rxsbg clc xc nc oc chhsi cghsi clhhsi clghsi clfhsi cgrl crl clgrl clrl cghrl chrl clhrl clghrl cgfrl clgfrl
+clgt clt cy cly msrkc msgrkc msc msgc cli cliy
+""") | {
   # ADD LOGICAL and SUBTRACT LOGICAL of a zero-extended 32-bit second operand.
-  "algf", "algfr", "slgf", "slgfr",
+  "algf",
+  "algfr",
+  "slgf",
+  "slgfr",
 }
 # Instructions that replace all 64 bits of their first operand. Every other
 # instruction may keep some bits, so it also reads the first operand.
-S390X_FULL_DEFS = {
-  "lg", "lgr", "lgf", "lgfr", "llgf", "llgfr", "llgc", "llgcr", "llgh", "llghr", "lgh", "lghr", "lgb", "lgbr", "la",
-  "lay", "larl", "lghi", "lgfi", "llilf", "llihf", "llill", "llilh", "llihl", "llihh", "lgrl", "llgfrl", "lgfrl",
-  "llghrl", "lghrl", "ltg", "ltgr", "ltgf", "ltgfr", "lcgr", "lpgr", "lngr", "sllg", "srlg", "srag", "slag", "rllg",
-  "agrk", "sgrk", "algrk", "slgrk", "ngrk", "ogrk", "xgrk", "aghik", "alghsik", "msgrkc", "lgdr", "lrvgr", "lrvg",
-  "llgt", "llgtr", "popcnt", "lgat",
-}
-S390X_COMPARES = {"cli", "cliy", "clhhsi", "c", "cg", "cgr", "cr", "cgf", "cgfr", "chi", "cghi", "cfi", "cgfi", "cl", "clg", "clgr", "clr",
-                  "clgf", "clgfr", "clfi", "clgfi", "tm", "tmll", "tmlh", "tmhl", "tmhh", "chhsi", "cghsi",
-                  "clhhsi", "clghsi", "clfhsi", "cgrl", "crl", "clgrl", "clrl", "cghrl", "chrl", "clhrl", "clghrl",
-                  "cgfrl", "clgfrl", "cy", "cly", "clc"}
-S390X_VECTOR_LOADS = {"vl", "vlrepg", "vlrepf", "vlreph", "vlrepb", "vleg", "vlef", "vleh", "vleb", "vlbb", "vll",
-                      "vlm", "vlrl", "vllezg", "vllezf", "vllezb", "vllezh"}
+S390X_FULL_DEFS = scanner.mnemonics("""
+lg lgr lgf lgfr llgf llgfr llgc llgcr llgh llghr lgh lghr lgb lgbr la lay larl lghi lgfi llilf llihf llill llilh
+llihl llihh lgrl llgfrl lgfrl llghrl lghrl ltg ltgr ltgf ltgfr lcgr lpgr lngr sllg srlg srag slag rllg agrk sgrk
+algrk slgrk ngrk ogrk xgrk aghik alghsik msgrkc lgdr lrvgr lrvg llgt llgtr popcnt lgat
+""")
+S390X_COMPARES = scanner.mnemonics("""
+cli cliy clhhsi c cg cgr cr cgf cgfr chi cghi cfi cgfi cl clg clgr clr clgf clgfr clfi clgfi tm tmll tmlh tmhl tmhh
+chhsi cghsi clghsi clfhsi cgrl crl clgrl clrl cghrl chrl clhrl clghrl cgfrl clgfrl cy cly clc
+""")
+S390X_VECTOR_LOADS = scanner.mnemonics("""
+vl vlrepg vlrepf vlreph vlrepb vleg vlef vleh vleb vlbb vll vlm vlrl vllezg vllezf vllezb vllezh
+""")
 S390X_VECTOR_STORES = {"vst", "vsteg", "vstef", "vsteh", "vsteb", "vstl", "vstm", "vstrl"}
-S390X_KNOWN_VECTOR = {
-  "vzero", "vone", "vrepib", "vrepih", "vrepif", "vrepig", "vrepi", "vrepg", "vrepf", "vreph", "vrepb", "vlvgg",
-  "vlvgf", "vlvgh", "vlvgb", "vlvgp", "vlgvg", "vlgvf", "vlgvh", "vlgvb", "vaq", "vacq", "vaccq", "vacccq", "vsq",
-  "vsbiq", "vscbiq", "vsbcbiq", "vag", "vaf", "vah", "vab", "vsg", "vsf", "vn", "vo", "vx", "vnc", "vnn", "vno",
-  "vnx", "voc", "vsel", "vperm", "vpdi", "vsrlb", "vslb", "vsrl", "vsl", "vsra", "vsrab", "vsldb", "vesrlg",
-  "veslg", "vesrag", "vesrlf", "veslf", "vmrhg", "vmrlg", "vmrhf", "vmrlf", "vlr", "vgbm", "vgm", "vceqg",
-  "vceqf", "vchlg", "vchlf", "vchg", "vchf", "vmlf", "vmlhf", "vmalf", "vmalhf", "vmlof", "vmlef", "vmalof",
-  "vmalef", "vuplf", "vupllf", "vpkg", "vpkf", "vsumqg", "vsumqf", "vsumg", "vsum", "vmxlg", "vmnlg", "vesrlvg",
-}
-S390X_STORES = {"st", "stg", "sty", "sth", "sthy", "stc", "stcy", "stgrl", "strl", "sthrl", "stmg", "mvc", "mvi",
-                "mvhi", "mvghi", "mvhhi", "stoc", "stocg", "stfh", "std", "ste", "vst", "vsteg", "vstef", "stam",
-                "stfle"}
+S390X_KNOWN_VECTOR = scanner.mnemonics("""
+vzero vone vrepib vrepih vrepif vrepig vrepi vrepg vrepf vreph vrepb vlvgg vlvgf vlvgh vlvgb vlvgp vlgvg vlgvf
+vlgvh vlgvb vaq vacq vaccq vacccq vsq vsbiq vscbiq vsbcbiq vag vaf vah vab vsg vsf vn vo vx vnc vnn vno vnx voc
+vsel vperm vpdi vsrlb vslb vsrl vsl vsra vsrab vsldb vesrlg veslg vesrag vesrlf veslf vmrhg vmrlg vmrhf vmrlf vlr
+vgbm vgm vceqg vceqf vchlg vchlf vchg vchf vmlf vmlhf vmalf vmalhf vmlof vmlef vmalof vmalef vuplf vupllf vpkg vpkf
+vsumqg vsumqf vsumg vsum vmxlg vmnlg vesrlvg
+""")
+S390X_STORES = scanner.mnemonics("""
+st stg sty sth sthy stc stcy stgrl strl sthrl stmg mvc mvi mvhi mvghi mvhhi stoc stocg stfh std ste vst vsteg vstef
+stam stfle
+""")
 
 
 def s390x_registers(text: str) -> list[str]:
   """The registers that operands name. Floating-point register n is the high doubleword of vector register n
   (z/Architecture Principles of Operation, chapter 20), so both are `v<n>`."""
-  return [f"{'v' if kind == 'f' else kind}{number}"
-          for kind, number in re.findall(r"%([rfva])(\d+)", re.sub(r"\s+<.*>$", "", text))]
+  return [f"{'v' if kind == 'f' else kind}{number}" for kind, number in re.findall(r"%([rfva])(\d+)", re.sub(r"\s+<.*>$", "", text))]
 
 
 # The storage-to-storage instructions that `exrl` executes, from their opcode byte (SS-a format): MOVE, EXCLUSIVE OR,
 # AND, OR, and COMPARE LOGICAL. EXCLUSIVE OR, AND, and OR set the condition code; COMPARE LOGICAL only reads.
-S390X_EXECUTED = {0xd2: "mvc", 0xd7: "xc", 0xd4: "nc", 0xd6: "oc", 0xd5: "clc"}
+S390X_EXECUTED = {0xD2: "mvc", 0xD7: "xc", 0xD4: "nc", 0xD6: "oc", 0xD5: "clc"}
 S390X_EXECUTE_TEMPLATE = re.compile(r"<exec:(?P<bytes>[0-9a-f]{12})>")
 
 
@@ -801,7 +824,7 @@ def s390x_executed(identity: str) -> tuple[str, list[str]] | None:
   if match is None or (mnemonic := S390X_EXECUTED.get(int(match["bytes"][:2], 16))) is None:
     return None
   fields = match["bytes"]
-  operands = [f"{int(fields[base + 1:base + 4], 16)}(%r{int(fields[base], 16)})" for base in (4, 8)]
+  operands = [f"{int(fields[base + 1 : base + 4], 16)}(%r{int(fields[base], 16)})" for base in (4, 8)]
   return mnemonic, operands
 
 
@@ -816,13 +839,11 @@ def s390x_effects(row: scanner.DecodedLine, identity: str) -> Effects:
     # BRANCH RELATIVE AND SAVE (`brasl`, `bras`), and BRANCH AND SAVE or BRANCH AND LINK through a register
     # (`basr %r14, %r1`, `balr`), z/Architecture Principles of Operation, chapter 7. With R2 zero, BASR and
     # BALR do not branch. The ELF ABI passes arguments in r2-r6.
-    return effects({f"r{n}" for n in range(2, 7)} | {"r15"} | set(s390x_registers(", ".join(operands[1:]))),
-                   S390X_CALLER_SAVED, call=True)
+    return effects({f"r{n}" for n in range(2, 7)} | {"r15"} | set(s390x_registers(", ".join(operands[1:]))), S390X_CALLER_SAVED, call=True)
   if scanner.S390X_TRAP.match(mnemonic):
     # LOAD AND TRAP loads its first operand; COMPARE AND TRAP only reads its operands.
     if mnemonic in {"lat", "lgat", "lfhat", "llgfat", "llgtat"}:
-      return effects(set(s390x_registers("".join(operand for operand in operands if "(" in operand))), set(first),
-                     load=not constant)
+      return effects(set(s390x_registers("".join(operand for operand in operands if "(" in operand))), set(first), load=not constant)
     return effects(set(registers), set(), load=memory and not constant)
   if mnemonic in S390X_COMPARE_AND_SWAP or mnemonic in S390X_INTERLOCKED:
     # COMPARE AND SWAP stores the third operand when the first equals storage; otherwise it loads storage into the
@@ -841,8 +862,7 @@ def s390x_effects(row: scanner.DecodedLine, identity: str) -> Effects:
     return effects(set(registers), set(first))
   if scanner.s390x_no_branch(mnemonic, row.operands):
     return effects(set(), set())
-  if mnemonic in {"j", "jg", "br", "bcr", "nopr", "nop", "brcl"} and not scanner.is_conditional_branch(
-      "s390x-unknown-linux-gnu", mnemonic, row.operands):
+  if mnemonic in {"j", "jg", "br", "bcr", "nopr", "nop", "brcl"} and not scanner.is_conditional_branch("s390x-unknown-linux-gnu", mnemonic, row.operands):
     return effects(set(registers), set())
   if scanner.S390X_COMPARE_AND_BRANCH.match(mnemonic):
     return effects(set(registers), set())
@@ -898,8 +918,7 @@ def s390x_effects(row: scanner.DecodedLine, identity: str) -> Effects:
     return effects({"r0"} | set(registers), {"r0", "cc"}, state=True)
   if mnemonic in S390X_STORES:
     # MOVE copies storage to storage, so it also loads.
-    return effects(set(registers) | ({"cc"} if mnemonic in {"stoc", "stocg"} else set()), set(),
-                   load=mnemonic == "mvc")
+    return effects(set(registers) | ({"cc"} if mnemonic in {"stoc", "stocg"} else set()), set(), load=mnemonic == "mvc")
   # Address registers inside parentheses are read; only the first operand can be defined.
   address = set(s390x_registers("".join(operand for operand in operands if "(" in operand)))
   sources = set(s390x_registers(", ".join(operands[1:])))
@@ -956,13 +975,14 @@ def immediate(text: str) -> int | None:
     return None
 
 
-X86_MEMORY = re.compile(r"^(?:%[a-z]s:)?(?P<displacement>-?(?:0x)?[0-9a-f]+)?\((?P<base>%[a-z0-9]+)?"
-                        r"(?:,\s*(?P<index>%[a-z0-9]+)?(?:,\s*\d+)?)?\)$")
+X86_MEMORY = re.compile(
+  r"^(?:%[a-z]s:)?(?P<displacement>-?(?:0x)?[0-9a-f]+)?\((?P<base>%[a-z0-9]+)?"
+  r"(?:,\s*(?P<index>%[a-z0-9]+)?(?:,\s*\d+)?)?\)$"
+)
 X86_SUFFIX_WIDTH = {"b": 1, "w": 2, "l": 4, "q": 8}
 X86_EXTRACT_128 = {"vextracti128", "vextracti32x4"}
 X86_STORE_ONLY = {"mov", "movabs", "set", "movnti"} | X86_EXTRACT_128
-X86_LOAD_ONLY = X86_COMPARES | {"movzx", "movsx", "movsxd", "push", "imul", "mul", "div", "idiv", "crc32", "popcnt",
-                                "lzcnt", "tzcnt", "bsf", "bsr", "cmov", "andn", "bextr", "bzhi", "pext", "pdep", "mulx"}
+X86_LOAD_ONLY = X86_COMPARES | scanner.mnemonics("movzx movsx movsxd push imul mul div idiv crc32 popcnt lzcnt tzcnt bsf bsr cmov andn bextr bzhi pext pdep mulx")
 X86_STRING = re.compile(r"^(?:stos|movs|cmps|scas|lods)[bwlq]?$")
 
 
@@ -977,14 +997,14 @@ X86_BROADCAST = re.compile(r"vp?broadcast(?:([bwdq])|s([sd])|[if](128|32x[248]|6
 X86_INSERT = re.compile(r"v?(?:pinsr([bwdq])|insertp(s)|insert[if](128|32x[48]|64x[24])|mov[hl]p([sd]))")
 X86_SCALAR = re.compile(
   r"v?(?:add|sub|mul|div|min|max|sqrt|rcp(?:14)?|rsqrt(?:14)?|round|getexp|getmant|rndscale|scalef|range|reduce"
-  r"|fixupimm|ucomi|comi|cmp\w*|mov|fn?m(?:add|sub)(?:132|213|231)|cvtt?)s([hsd])(?:2\w+)?")
+  r"|fixupimm|ucomi|comi|cmp\w*|mov|fn?m(?:add|sub)(?:132|213|231)|cvtt?)s([hsd])(?:2\w+)?"
+)
 
 
 def x86_element_width(mnemonic: str, operands: list[str]) -> int | None:
   """The bytes that a vector instruction accesses in memory when they are fewer than its register holds."""
   if embedded := next((match for operand in operands if (match := re.search(r"\{1to(\d+)\}", operand))), None):
-    vector = max((x86_register_width(operand) or 0 for operand in operands if re.fullmatch(r"%[xyz]mm\d+", operand)),
-                 default=0)
+    vector = max((x86_register_width(operand) or 0 for operand in operands if re.fullmatch(r"%[xyz]mm\d+", operand)), default=0)
     return vector // int(embedded.group(1)) or None
   if mnemonic in {"movddup", "vmovddup"} and operands[-1:] and operands[-1].startswith("%xmm"):
     return 8
@@ -1112,9 +1132,15 @@ def x86_memory_operands(operands: list[str], store: bool, width: int | None = 8)
       accesses.append(Access(store, None, None, None, width))
       continue
     index = match.group("index")
-    accesses.append(Access(store, X86_ALIASES.get(base.lstrip("%"), base.lstrip("%")),
-                           X86_ALIASES.get(index.lstrip("%"), index.lstrip("%")) if index else None,
-                           immediate(match.group("displacement") or "0"), width))
+    accesses.append(
+      Access(
+        store,
+        X86_ALIASES.get(base.lstrip("%"), base.lstrip("%")),
+        X86_ALIASES.get(index.lstrip("%"), index.lstrip("%")) if index else None,
+        immediate(match.group("displacement") or "0"),
+        width,
+      )
+    )
   return tuple(accesses)
 
 
@@ -1124,15 +1150,15 @@ AARCH64_WIDTH = {"x": 8, "w": 4, "q": 16, "d": 8, "s": 4, "h": 2, "b": 1}
 def aarch64_memory(row: scanner.DecodedLine) -> Memory:
   mnemonic = row.mnemonic.split(".")[0]
   operands = split_operands(row.operands)
-  memory = re.search(r"\[(?P<inside>[^\]]*)\](?P<writeback>!?)(?:, #(?P<post>[-+]?\w+))?", row.operands) \
-    if mnemonic.startswith(("ld", "st")) or AARCH64_ATOMIC.match(mnemonic) else None
+  memory = (
+    re.search(r"\[(?P<inside>[^\]]*)\](?P<writeback>!?)(?:, #(?P<post>[-+]?\w+))?", row.operands) if mnemonic.startswith(("ld", "st")) or AARCH64_ATOMIC.match(mnemonic) else None
+  )
   if mnemonic == "prfm":
     return NO_MEMORY
   if memory is None:
     if mnemonic in {"mov", "add", "sub"} and len(operands) >= 2:
       registers = [aarch64_registers(operand) for operand in operands[:2]]
-      if not all(len(names) == 1 and names[0].startswith(("x", "sp")) and
-                 not operand.startswith("w") for names, operand in zip(registers, operands[:2])):
+      if not all(len(names) == 1 and names[0].startswith(("x", "sp")) and not operand.startswith("w") for names, operand in zip(registers, operands[:2])):
         return NO_MEMORY
       destination, source = registers[0][0], registers[1][0]
       if mnemonic == "mov" and len(operands) == 2:
@@ -1166,8 +1192,7 @@ def aarch64_memory(row: scanner.DecodedLine) -> Memory:
     width = 1 if atomic.group("size") == "b" else 2
   if (mnemonic.startswith(("ldp", "stp", "ldnp", "stnp")) or (atomic and atomic.group("pair"))) and width is not None:
     width *= 2
-  if mnemonic.startswith(("ld1", "ld2", "ld3", "ld4", "st1", "st2", "st3", "st4")) or "xr" in mnemonic \
-      or "xp" in mnemonic:
+  if mnemonic.startswith(("ld1", "ld2", "ld3", "ld4", "st1", "st2", "st3", "st4")) or "xr" in mnemonic or "xp" in mnemonic:
     # Structure accesses and exclusive pairs: the first data register does not give the width.
     width = None
   steps: tuple[tuple[str, str, int | None], ...] = ()
@@ -1179,8 +1204,7 @@ def aarch64_memory(row: scanner.DecodedLine) -> Memory:
   if AARCH64_ATOMIC.match(mnemonic):
     # A failed compare-and-swap writes nothing, so its store never replaces the earlier bytes.
     stored = None if mnemonic.startswith("cas") else width
-    return Memory((Access(False, base, index, displacement, width), Access(True, base, index, displacement, stored)),
-                  steps)
+    return Memory((Access(False, base, index, displacement, width), Access(True, base, index, displacement, stored)), steps)
   if mnemonic.startswith("st"):
     return Memory((Access(True, base, index, displacement, width),), steps)
   if mnemonic.startswith("ld"):
@@ -1202,9 +1226,7 @@ def riscv_memory(row: scanner.DecodedLine) -> Memory:
     if match is None:
       return Memory(wild_store=True)
     letter = core.split(".")[1][0] if "." in core else core.lstrip("f").lstrip("ls")[:1]
-    access = functools.partial(Access, base=match.group("base"), index=None,
-                               displacement=immediate(match.group("displacement") or "0"),
-                               width=RISCV_WIDTH.get(letter))
+    access = functools.partial(Access, base=match.group("base"), index=None, displacement=immediate(match.group("displacement") or "0"), width=RISCV_WIDTH.get(letter))
     if core.startswith("amo"):
       return Memory((access(False), access(True)))
     if core.startswith("sc."):
@@ -1219,10 +1241,11 @@ def riscv_memory(row: scanner.DecodedLine) -> Memory:
 
 
 POWER_WIDTH = {"b": 1, "h": 2, "w": 4, "d": 8}
-POWER_VECTOR_WIDTH = {"lxv": 16, "stxv": 16, "lxvd2x": 16, "stxvd2x": 16, "lxvw4x": 16, "stxvw4x": 16, "lvx": 16,
-                      "stvx": 16, "lxvx": 16, "stxvx": 16, "lxsd": 8, "stxsd": 8, "lxsdx": 8, "stxsdx": 8, "lfd": 8,
-                      "stfd": 8, "lfdx": 8, "stfdx": 8, "lxssp": 4, "stxssp": 4, "lfs": 4, "stfs": 4, "lxsiwzx": 4,
-                      "lxvdsx": 8, "lfiwzx": 4, "stfiwx": 4}
+POWER_VECTOR_WIDTH = {
+  **dict.fromkeys(("lxv", "stxv", "lxvd2x", "stxvd2x", "lxvw4x", "stxvw4x", "lvx", "stvx", "lxvx", "stxvx"), 16),
+  **dict.fromkeys(("lxsd", "stxsd", "lxsdx", "stxsdx", "lfd", "stfd", "lfdx", "stfdx", "lxvdsx"), 8),
+  **dict.fromkeys(("lxssp", "stxssp", "lfs", "stfs", "lxsiwzx", "lfiwzx", "stfiwx"), 4),
+}
 
 
 def power_memory(row: scanner.DecodedLine) -> Memory:
@@ -1264,12 +1287,20 @@ def power_memory(row: scanner.DecodedLine) -> Memory:
 
 S390X_STORAGE = re.compile(r"(?P<displacement>-?\d+)\((?:(?P<inner>%r\d+|\d+),)?(?P<base>%r\d+)\)")
 S390X_WIDTH = {
-  **dict.fromkeys(("lg", "stg", "ltg", "alg", "ag", "sg", "slg", "cg", "clg", "ng", "og", "xg", "lrvg", "alcg",
-                   "slbg", "msg", "mlg", "dlg", "dsg", "mvghi", "lgat", "stocg", "locg", "vleg", "vsteg", "vlrepg",
-                   "cghsi", "clghsi", "ld", "ldy"), 8),
-  **dict.fromkeys(("l", "ly", "st", "sty", "a", "al", "s", "sl", "c", "cl", "n", "o", "x", "lt", "llgf", "lgf",
-                   "ltgf", "lrv", "agf", "algf", "sgf", "slgf", "cgf", "clgf", "msgf", "mvhi", "ms", "alc", "slb",
-                   "llgt", "vlef", "vstef", "vlrepf", "chsi", "clfhsi", "le", "ley"), 4),
+  **dict.fromkeys(
+    scanner.mnemonics("""
+lg stg ltg alg ag sg slg cg clg ng og xg lrvg alcg slbg msg mlg dlg dsg mvghi lgat stocg locg vleg vsteg vlrepg
+cghsi clghsi ld ldy
+"""),
+    8,
+  ),
+  **dict.fromkeys(
+    scanner.mnemonics("""
+l ly st sty a al s sl c cl n o x lt llgf lgf ltgf lrv agf algf sgf slgf cgf clgf msgf mvhi ms alc slb llgt vlef
+vstef vlrepf chsi clfhsi le ley
+"""),
+    4,
+  ),
   **dict.fromkeys(("lh", "lhy", "sth", "sthy", "llh", "llgh", "lgh", "mvhhi", "ch", "chy", "chhsi", "clhhsi"), 2),
   **dict.fromkeys(("llc", "llgc", "lgb", "lb", "stc", "stcy", "ic", "icy", "cli", "cliy", "mvi", "tm"), 1),
   **dict.fromkeys(("vl", "vst"), 16),
@@ -1298,6 +1329,8 @@ def s390x_memory(row: scanner.DecodedLine, identity: str = "") -> Memory:
     if executed is None:
       return Memory(wild_store=True)
     first, second = (S390X_STORAGE.search(operand) for operand in executed[1])
+    if not first or not second:
+      return Memory(wild_store=True)
     destination = Access(True, first["base"].lstrip("%"), None, int(first["displacement"]), None)
     source = Access(False, second["base"].lstrip("%"), None, int(second["displacement"]), None)
     if executed[0] == "clc":
@@ -1363,8 +1396,7 @@ def s390x_memory(row: scanner.DecodedLine, identity: str = "") -> Memory:
   width = S390X_WIDTH.get(mnemonic)
   if mnemonic in S390X_STORES or mnemonic in S390X_VECTOR_STORES:
     return Memory((access(match, True, width),))
-  if (mnemonic in S390X_VECTOR_LOADS or mnemonic in S390X_NO_CC or mnemonic in S390X_CC_SETTERS
-      or mnemonic in S390X_STORAGE_COMPARES):
+  if mnemonic in S390X_VECTOR_LOADS or mnemonic in S390X_NO_CC or mnemonic in S390X_CC_SETTERS or mnemonic in S390X_STORAGE_COMPARES:
     return Memory((access(match, False, width),))
   return Memory(wild_store=True)
 
@@ -1431,48 +1463,48 @@ def imported_function(symbol: str, section: str | None = None) -> str | None:
   return (match.group("stub") or match.group("plt")) if match else None
 
 
-def destination(target: str, code: Any, row: scanner.DecodedLine) -> str | None:
-  """The function that a direct transfer enters at its start, or at its POWER local entry point.
+def destination(target: str, code: Any, row: scanner.DecodedLine) -> tuple[str, int] | None:
+  """Return the symbol and address when a transfer reaches the function start or its POWER local entry point.
 
   `code.function_at(address)` returns the (start, end, symbol) code range that contains an address. The POWER
   local entry point follows the two-instruction TOC setup of the global entry point.
   """
   match = TRANSFER_ADDRESS.search(row.operands)
-  function = code.function_at(int(match.group(1), 16)) if match else None
+  if not match:
+    return None
+  address = int(match[1], 16)
+  function = code.function_at(address)
   if function is None:
     return None
   start, _, symbol = function
-  address = int(match.group(1), 16)
-  return symbol if address == start or (target.startswith(("powerpc64", "ppc64")) and address == start + 8) else None
+  return (symbol, address) if address == start or (target.startswith(("powerpc64", "ppc64")) and address == start + 8) else None
 
 
-def destination_reads(target: str, code: Any, reads: dict[str, frozenset[str]],
-                      row: scanner.DecodedLine) -> frozenset[str]:
+def destination_reads(target: str, code: Any, reads: dict[str, frozenset[str]], row: scanner.DecodedLine) -> frozenset[str]:
   """The argument registers that a call or a transfer out of a function at `row` can pass on.
 
   `code` is the linked image, with its functions. An unresolved or indirect destination, a function that `reads`
   does not summarize, and an import without a prototype in `IMPORT_ARGUMENTS` can read every argument register.
   """
   arguments = argument_registers(target)
-  symbol = destination(target, code, row) if code is not None else None
-  if symbol is None:
+  entry = destination(target, code, row) if code is not None else None
+  if entry is None:
     return frozenset(arguments)
-  section = code.section_at(int(TRANSFER_ADDRESS.search(row.operands).group(1), 16))
+  symbol, address = entry
+  section = code.section_at(address)
   if (imported := imported_function(symbol, section.name if section is not None else None)) is not None:
     return frozenset(arguments[: IMPORT_ARGUMENTS[imported]] if imported in IMPORT_ARGUMENTS else arguments)
   return reads.get(symbol, frozenset(arguments))
 
 
-def leaves_function(target: str, body: scanner.FunctionBody, end: int, row: scanner.DecodedLine,
-                    following: list[int] | None, effect: Effects) -> bool:
+def leaves_function(target: str, body: scanner.FunctionBody, end: int, row: scanner.DecodedLine, following: list[int] | None, effect: Effects) -> bool:
   """Whether `row` is a call or a direct transfer that can continue in another function."""
   if effect.call:
     return True
   if following == [] and not scanner.is_return_or_trap(target, row):
     return True
   match = TRANSFER_ADDRESS.search(row.operands)
-  return (match is not None and scanner.is_conditional_branch(target, row.mnemonic, row.operands)
-          and not body.address <= int(match.group(1), 16) < end)
+  return match is not None and scanner.is_conditional_branch(target, row.mnemonic, row.operands) and not body.address <= int(match.group(1), 16) < end
 
 
 def argument_reads(target: str, functions: dict[str, scanner.FunctionBody], code: Any) -> dict[str, frozenset[str]]:
@@ -1496,8 +1528,8 @@ def argument_reads(target: str, functions: dict[str, scanner.FunctionBody], code
       effect = model(row, "")
       transfer = leaves_function(target, body, end, row, successors[index], effect)
       steps.append((effect, transfer))
-      if transfer and (callee := destination(target, code, row)) in callers:
-        callers[callee].add(symbol)
+      if transfer and (entry := destination(target, code, row)) and entry[0] in callers:
+        callers[entry[0]].add(symbol)
     analyses[symbol] = (rows, successors, steps)
   reads = {symbol: frozenset() for symbol in functions}
 
@@ -1512,6 +1544,7 @@ def argument_reads(target: str, functions: dict[str, scanner.FunctionBody], code
     while pending:
       index = pending.pop()
       unwritten = states[index]
+      assert unwritten is not None  # Only an incoming edge queues a state.
       effect, transfer = steps[index]
       if successors[index] is None:
         # An indirect jump can continue anywhere, including in another function.
@@ -1593,8 +1626,9 @@ def join_values(left: Value, right: Value) -> Value:
   return Value(root, None, left.frame or right.frame, left.other or right.other)
 
 
-def pointer_values(rows: list[scanner.DecodedLine], successors: list[list[int] | None], row_effects: list[Effects],
-                   row_memory: list[Memory], frame: str) -> list[dict[str, Value] | None]:
+def pointer_values(
+  rows: list[scanner.DecodedLine], successors: list[list[int] | None], row_effects: list[Effects], row_memory: list[Memory], frame: str
+) -> list[dict[str, Value] | None]:
   """The value of each register before each row; an absent register still holds its entry value."""
   states: list[dict[str, Value] | None] = [None] * len(rows)
   if not rows:
@@ -1624,8 +1658,7 @@ def pointer_values(rows: list[scanner.DecodedLine], successors: list[list[int] |
         continue
       merged = dict(current)
       for register in set(current) | set(after):
-        merged[register] = join_values(current.get(register) or entry_value(register, frame),
-                                       after.get(register) or entry_value(register, frame))
+        merged[register] = join_values(current.get(register) or entry_value(register, frame), after.get(register) or entry_value(register, frame))
       if merged != current:
         states[successor] = merged
         pending.append(successor)
@@ -1689,16 +1722,16 @@ def immediate_move(row: scanner.DecodedLine) -> int | None:
   operands = split_operands(re.sub(r"\s+(?://|;).*$", "", row.operands))
   if len(operands) != 2:
     return None
-  if row.mnemonic in {"li", "c.li", "lghi", "lhi", "lgfi", "llill", "llilf"} or (
-      row.mnemonic in {"mov", "movz"} and operands[1].startswith("#")):
+  if row.mnemonic in {"li", "c.li", "lghi", "lhi", "lgfi", "llill", "llilf"} or (row.mnemonic in {"mov", "movz"} and operands[1].startswith("#")):
     return immediate(operands[1])
   if x86_base(row.mnemonic) in {"mov", "movq", "movabs"} and operands[0].startswith("$"):
     return immediate(operands[0])
   return None
 
 
-def frame_escapes(target: str, rows: list[scanner.DecodedLine], row_effects: list[Effects],
-                  row_memory: list[Memory], states: list[dict[str, Value] | None], frame: str, image: Any) -> bool:
+def frame_escapes(
+  target: str, rows: list[scanner.DecodedLine], row_effects: list[Effects], row_memory: list[Memory], states: list[dict[str, Value] | None], frame: str, image: Any
+) -> bool:
   """Whether a frame address can reach memory or code that this function's slices cannot see.
 
   An address of the locals escapes when it is stored as data, passed to a call in an argument register that the
@@ -1711,7 +1744,7 @@ def frame_escapes(target: str, rows: list[scanner.DecodedLine], row_effects: lis
     if state is None:
       continue
 
-    def framed(register: str) -> bool:
+    def framed(register: str, state=state) -> bool:
       # A value at or above the entry stack pointer, such as the POWER or IBM Z back chain, addresses the
       # caller's area, not this function's locals.
       value = state.get(register) or entry_value(register, frame)
@@ -1747,8 +1780,7 @@ def locate(access: Access, state: dict[str, Value] | None, frame: str) -> Locati
     return Location(False, True, None, None, access.width)
   value = (state or {}).get(access.base) or entry_value(access.base, frame)
   known = value.offset is not None and access.displacement is not None and access.index is None
-  return Location(value.frame, value.other, value.root, value.offset + access.displacement if known else None,
-                  access.width)
+  return Location(value.frame, value.other, value.root, value.offset + access.displacement if known else None, access.width)
 
 
 def alias(store: Location, load: Location, escaped: bool, unique: Any) -> str | None:
@@ -1756,8 +1788,16 @@ def alias(store: Location, load: Location, escaped: bool, unique: Any) -> str | 
   if not escaped and not ((store.frame and load.frame) or (store.other and load.other)):
     return None
   definite = store.frame != store.other and load.frame != load.other
-  if (not definite or store.root is None or store.root != load.root or not unique(store.root)
-      or None in (store.start, load.start, store.width, load.width)):
+  if (
+    not definite
+    or store.root is None
+    or store.root != load.root
+    or not unique(store.root)
+    or store.start is None
+    or load.start is None
+    or store.width is None
+    or load.width is None
+  ):
     return "may"
   if store.start <= load.start and load.start + load.width <= store.start + store.width:
     # The store writes every loaded byte, so earlier stores cannot reach the load.
@@ -1801,8 +1841,7 @@ def branch_signature(identity: str) -> str:
   return re.sub(r"\s*(?:0x[0-9a-fA-F]+\s+)?<.*>$|\s+0x[0-9a-fA-F]+$", " <local>", text)
 
 
-def condition_slice(target: str, body: scanner.FunctionBody, image: Any, line_number: int,
-                    local_symbols: set[str]) -> Slice:
+def condition_slice(target: str, body: scanner.FunctionBody, image: Any, line_number: int, local_symbols: set[str]) -> Slice:
   """Compute the canonical backward slice of the branch on `line_number`."""
   return FunctionSlices(target, body, image, local_symbols).slice(line_number)
 
@@ -1870,9 +1909,10 @@ class FunctionSlices:
     count = len(self.rows)
     successors = []
     for index, following in enumerate(self.successors):
-      targets = {successor if successor < count else count for successor in following}
-      if not targets or (len(targets) == 1 and scanner.is_conditional_branch(self.target, self.rows[index].mnemonic,
-                                                                              self.rows[index].operands)):
+      if following is None:
+        return None
+      targets = {min(count, successor) for successor in following}
+      if not targets or (len(targets) == 1 and scanner.is_conditional_branch(self.target, self.rows[index].mnemonic, self.rows[index].operands)):
         targets.add(count)
       successors.append(targets)
     everything = (1 << (count + 1)) - 1
@@ -1947,13 +1987,14 @@ class FunctionSlices:
     memo: dict[tuple[str, int], bool] = {}
     # The stores that reach each load of the jump's own slice, such as the spill of a table target.
     offsets = {row.offset: index for index, row in enumerate(self.rows)}
-    stores = {node["index"]: [offsets.get(int(source[3:], 16), ENTRY) if source.startswith("+0x") else ENTRY
-                              for source in node["inputs"].get("mem", [])]
-              for node in self.slice(line_number).nodes if node["load"]}
+    stores = {
+      node["index"]: [offsets.get(int(source[3:], 16), ENTRY) if source.startswith("+0x") else ENTRY for source in node["inputs"].get("mem", [])]
+      for node in self.slice(line_number).nodes
+      if node["load"]
+    }
 
     def inputs(index: int) -> list[int]:
-      return [definition for register in sorted(self.row_effects[index].uses - {self.frame})
-              for definition in self.reaching(index, register)]
+      return [definition for register in sorted(self.row_effects[index].uses - {self.frame}) for definition in self.reaching(index, register)]
 
     def check(kind: str, index: int) -> bool:
       """`value`: the definition is part of the target. `address`: it adds an index to a read-only base."""
@@ -1978,8 +2019,7 @@ class FunctionSlices:
         registers = {register for access in accesses for register in (access.base, access.index) if register}
         if kind != "value":
           return False
-        if any(all(check("address", definition) for definition in self.reaching(index, register))
-               for register in registers):
+        if any(all(check("address", definition) for definition in self.reaching(index, register)) for register in registers):
           loads.add(index)
           return True
         reaching = stores.get(index, [ENTRY])
@@ -2020,8 +2060,7 @@ class FunctionSlices:
       """The leaf of a call's results and of the memory that it writes."""
       row = rows[index]
       if register := SYSCALL_NUMBER.get(row.mnemonic):
-        numbers = {immediate_move(rows[definition]) if definition >= 0 else None
-                   for definition in reaching(index, register)}
+        numbers = {immediate_move(rows[definition]) if definition >= 0 else None for definition in reaching(index, register)}
         return f"syscall {numbers.pop()}" if len(numbers) == 1 and None not in numbers else "syscall"
       called = RESOLVED_TRANSFER.fullmatch(identities[row.number])
       return f"call {called.group(1)}" if called else "call"
@@ -2094,17 +2133,16 @@ class FunctionSlices:
             definitions.update(memory_reaching(index, locate(access, states[index], frame)))
           inputs["mem"] = sorted(definitions)
           pending.extend(definition for definition in definitions if definition >= 0)
-      nodes.append({"index": index, "offset": row.offset, "identity": identities[row.number], "inputs": inputs,
-                    "load": effect.load, "call": effect.call, "unknown": effect.unknown})
+      nodes.append(
+        {"index": index, "offset": row.offset, "identity": identities[row.number], "inputs": inputs, "load": effect.load, "call": effect.call, "unknown": effect.unknown}
+      )
       if index != branch_index:
         if effect.call:
           reasons.append(f"call result at +0x{row.offset:x}: {row.mnemonic} {row.operands}")
         if effect.unknown:
-          open_leaf(index, f"unknown register effects at +0x{row.offset:x}: {row.mnemonic} {row.operands}",
-                    f"unknown {row.mnemonic}")
+          open_leaf(index, f"unknown register effects at +0x{row.offset:x}: {row.mnemonic} {row.operands}", f"unknown {row.mnemonic}")
       elif effect.unknown:
-        open_leaf(index, f"unknown branch condition at +0x{row.offset:x}: {row.mnemonic} {row.operands}",
-                  f"unknown {row.mnemonic}")
+        open_leaf(index, f"unknown branch condition at +0x{row.offset:x}: {row.mnemonic} {row.operands}", f"unknown {row.mnemonic}")
 
     # The leaves are the values that the condition starts from. The walk stops at a call: the calling
     # convention, not the callee, gives its argument registers, so they can name values that it never reads.
@@ -2132,11 +2170,14 @@ class FunctionSlices:
     for node in nodes:
       text = branch_signature(node["identity"]) if node["index"] == branch_index else strip_offset(node["identity"])
       inputs = ";".join(
-        f"{register}<-" + ",".join({ENTRY: "entry", FRAME: "frame"}.get(definition) or f"#{order[definition]}"
-                                    for definition in definitions if definition < 0 or definition in order)
-        for register, definitions in sorted(node["inputs"].items()))
+        f"{register}<-"
+        + ",".join({ENTRY: "entry", FRAME: "frame"}.get(definition) or f"#{order[definition]}" for definition in definitions if definition < 0 or definition in order)
+        for register, definitions in sorted(node["inputs"].items())
+      )
       lines.append(f"#{order[node['index']]} {text} [{inputs}]")
     for node in nodes:
-      node["inputs"] = {register: [{ENTRY: "entry", FRAME: "frame"}.get(definition) or f"+0x{rows[definition].offset:x}"
-                                   for definition in definitions] for register, definitions in node["inputs"].items()}
+      node["inputs"] = {
+        register: [{ENTRY: "entry", FRAME: "frame"}.get(definition) or f"+0x{rows[definition].offset:x}" for definition in definitions]
+        for register, definitions in node["inputs"].items()
+      }
     return Slice("\n".join(lines), nodes, sorted(set(reasons)), sorted(leaves))

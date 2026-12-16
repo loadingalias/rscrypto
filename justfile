@@ -60,7 +60,7 @@ ssh-kill target:
 # Show one or all repository development machines.
 [group('remote')]
 ssh-status target="":
-    @if [ -n "$1" ]; then "$DEV_MACHINE_EXECUTOR" status rscrypto "$1"; else "$DEV_MACHINE_EXECUTOR" status rscrypto; fi
+    @"$DEV_MACHINE_EXECUTOR" status rscrypto ${1:+"$1"}
 
 # Bootstrap a repository development machine.
 [group('remote')]
@@ -181,9 +181,9 @@ test-scripts:
     #!/usr/bin/env bash
     set -euo pipefail
     # `just ct-test` runs scripts/ct.
-    for test in $(find scripts -name '*_test.py' -not -path 'scripts/ct/*' | sort); do
-      scripts/lib/python.sh --group tooling "$test"
-    done
+    python="$(scripts/lib/python.sh --group tooling --print)"
+    tests="$(find scripts -name '*_test.py' -not -path 'scripts/ct/*' | LC_ALL=C sort)"
+    while IFS= read -r test; do "$python" -X utf8 "$test"; done <<<"$tests"
 
 # Exercise artifact transfer and the pinned rustdoc build/run contract.
 [group('tests')]
@@ -297,15 +297,17 @@ stack-residue *args:
 # Run native/portable tests and corpus replay, then report combined source coverage.
 [group('tests')]
 test-coverage:
-    @scripts/lib/python.sh scripts/test/test-coverage.py
+    @scripts/lib/python.sh scripts/test/coverage_report.py
 
 # Benches
+
+bounded := 'export PYTHONUTF8=1; python="$(scripts/lib/python.sh --print)"; "$python" scripts/bench/bounded.py'
 
 # Measure Criterion cases, or discover them with --list.
 # The bench and profile runners run Python in UTF-8 mode so Windows consoles can print Criterion output.
 [group('benchmarks')]
 bench *args:
-    @export PYTHONUTF8=1; python="$(scripts/lib/python.sh --print)"; "$python" scripts/bench/bounded.py --bench "$@"
+    @{{ bounded }} --bench "$@"
 
 # Check sealed ciphertext roots. Pass --measure to time complete operations.
 [group('benchmarks')]
@@ -317,12 +319,12 @@ bench-storage-record *args:
 bench-structural *args:
     @command -v gungraun-runner >/dev/null || { echo "error: gungraun-runner is required" >&2; exit 1; }
     @command -v valgrind >/dev/null || { echo "error: Valgrind is required" >&2; exit 1; }
-    @export PYTHONUTF8=1; python="$(scripts/lib/python.sh --print)"; "$python" scripts/bench/bounded.py scripts/lib/toolchain.sh --exec cargo bench --locked --profile bench --features 'checksums,sha2,blake3' --bench structural "$@"
+    @{{ bounded }} scripts/lib/toolchain.sh --exec cargo bench --locked --profile bench --features 'checksums,sha2,blake3' --bench structural "$@"
 
 # Record one exact case, or discover cases with --list.
 [group('benchmarks')]
 profile *args:
-    @export PYTHONUTF8=1; python="$(scripts/lib/python.sh --print)"; "$python" scripts/bench/bounded.py "$python" scripts/bench/runner.py profile "$@"
+    @{{ bounded }} "$python" scripts/bench/runner.py profile "$@"
 
 # Inspect optimized code for an explicit benchmark target configuration.
 [group('benchmarks')]

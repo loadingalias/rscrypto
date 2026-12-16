@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
 import os
-from pathlib import Path
 import re
 import shutil
 import signal
@@ -13,14 +11,16 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from datetime import UTC, datetime
+from pathlib import Path
 
 # Embedded Windows Python omits the script directory from its import path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from benchmark_catalog import applies, architecture, case_class, load_catalog, normalize, resolve_selector, scope
-from execution import build, build_command, build_environment, build_identity, digest, discover, match_cases, exit_code, identity, write_json, source_evidence
-from measure import measure, verify
 import settings
+from benchmark_catalog import applies, architecture, case_class, load_catalog, normalize, resolve_selector, scope
+from execution import build, build_command, build_environment, build_identity, digest, discover, exit_code, identity, match_cases, source_evidence, write_json
+from measure import measure, verify
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -79,18 +79,30 @@ def parse(arguments: list[str]):
       normalized.append("--" + key.replace("_", "-") + "=" + value)
     else:
       normalized.append(token)
-    value_follows = token in {"--filter", "--output-dir", "--baseline", "--prepare-archive", "--run-archive", "--target", "--warmup-ms", "--measure-ms", "--sample-size", "--list-target", "--run-selector", "--run-label"}
+    value_follows = token in {
+      "--filter",
+      "--output-dir",
+      "--baseline",
+      "--prepare-archive",
+      "--run-archive",
+      "--target",
+      "--warmup-ms",
+      "--measure-ms",
+      "--sample-size",
+      "--list-target",
+      "--run-selector",
+      "--run-label",
+    }
   if arguments[:1] in (["codegen"], ["llvm-lines"]):
     boundary = normalized.index("--") if "--" in normalized else len(normalized)
     args = parser.parse_args(normalized[:boundary])
-    args.args = normalized[boundary + 1:]
+    args.args = normalized[boundary + 1 :]
   else:
     args = parser.parse_args(normalized)
   if args.mode == "bench":
     # Every accepted environment option has the same meaning as its CLI form.
-    known = {"BENCH_FILTER", "BENCH_LIST", "BENCH_OUTPUT_DIR", "BENCH_BASELINE",
-             "BENCH_WARMUP_MS", "BENCH_MEASURE_MS", "BENCH_SAMPLE_SIZE", "BENCH_QUICK", "BENCH_OPENSSL"}
-    unknown = set(key for key in os.environ if key.startswith("BENCH_")) - known
+    known = {"BENCH_FILTER", "BENCH_LIST", "BENCH_OUTPUT_DIR", "BENCH_BASELINE", "BENCH_WARMUP_MS", "BENCH_MEASURE_MS", "BENCH_SAMPLE_SIZE", "BENCH_QUICK", "BENCH_OPENSSL"}
+    unknown = {key for key in os.environ if key.startswith("BENCH_")} - known
     if unknown:
       parser.error(f"unknown benchmark environment options: {', '.join(sorted(unknown))}")
     for key in known:
@@ -102,9 +114,17 @@ def parse(arguments: list[str]):
       if name == "filter":
         getattr(args, name).insert(0, value)
       elif not explicit:
-        setattr(args, name, boolean(value) if name in {"list", "quick", "openssl"} else
-                int(value) if name in {"warmup_ms", "measure_ms", "sample_size"} else
-                Path(value) if name == "baseline" else value)
+        setattr(
+          args,
+          name,
+          boolean(value)
+          if name in {"list", "quick", "openssl"}
+          else int(value)
+          if name in {"warmup_ms", "measure_ms", "sample_size"}
+          else Path(value)
+          if name == "baseline"
+          else value,
+        )
     if args.openssl is None:
       args.openssl = bool(args.selectors) and not any(normalize(selector) == "all" for selector in args.selectors)
     if any(not pattern for pattern in args.filter):
@@ -119,8 +139,12 @@ def target(catalog, name: str, openssl: bool = True) -> dict:
   features = set(entry["features"])
   if not openssl:
     features.discard("openssl-peer")
-  return {"binary": entry["binary"], "features": sorted(features), **({'manifest': entry['manifest']} if 'manifest' in entry else {}),
-          **({'rustflags': entry['rustflags']} if 'rustflags' in entry else {})}
+  return {
+    "binary": entry["binary"],
+    "features": sorted(features),
+    **({"manifest": entry["manifest"]} if "manifest" in entry else {}),
+    **({"rustflags": entry["rustflags"]} if "rustflags" in entry else {}),
+  }
 
 
 def configuration(row: dict) -> tuple:
@@ -152,8 +176,7 @@ def requests(args, catalog, every_architecture=False) -> list[dict]:
     if skipped:
       raise ValueError(f"{', '.join(skipped)} does not run on {arch}")
     raise ValueError("selection produced no benchmark configurations")
-  return [target(catalog, name, args.openssl) | {"bench": name, "scope": case_scope, "pattern": pattern}
-          for name, case_scope, pattern in dict.fromkeys(rows)]
+  return [target(catalog, name, args.openssl) | {"bench": name, "scope": case_scope, "pattern": pattern} for name, case_scope, pattern in dict.fromkeys(rows)]
 
 
 def measurement_runs(args, catalog) -> list[list[str]]:
@@ -163,8 +186,7 @@ def measurement_runs(args, catalog) -> list[list[str]]:
     selected.setdefault(row["bench"], set()).add(row["scope"])
   runs = []
   for bench, scopes in selected.items():
-    algorithms = [name for name, row in catalog["algorithms"].items()
-                  if row["bench"] == bench and ("" in scopes or row["filter"] in scopes)]
+    algorithms = [name for name, row in catalog["algorithms"].items() if row["bench"] == bench and ("" in scopes or row["filter"] in scopes)]
     if catalog["benches"][bench].get("split") == "algorithms" and not args.filter:
       runs.extend([name] for name in algorithms)
     else:
@@ -191,8 +213,7 @@ def partitions(catalog, openssl: bool) -> dict[tuple, dict[str, str]]:
   result = {}
   for name, bench in catalog["benches"].items():
     if bench.get("split") == "algorithms":
-      result[configuration(target(catalog, name, openssl))] = {
-        algorithm: row["filter"] for algorithm, row in catalog["algorithms"].items() if row["bench"] == name}
+      result[configuration(target(catalog, name, openssl))] = {algorithm: row["filter"] for algorithm, row in catalog["algorithms"].items() if row["bench"] == name}
   return result
 
 
@@ -218,18 +239,24 @@ def resolve(rows, effective, log, env, prepared=None, split=None) -> list[dict]:
         raise ValueError("transferred benchmarks cannot use catalog rustflags")
       artifact = prepared[0][key[0]] if prepared is not None else build(command, log, env, rustflags)
       cases = discover(artifact, "", log, env)
-      patterns = [pattern for request in rows if configuration(request) == key
-                  for pattern in (request["scope"], request["pattern"])]
+      patterns = [pattern for request in rows if configuration(request) == key for pattern in (request["scope"], request["pattern"])]
       matches[key] = match_cases(artifact, cases, [*patterns, *split.get(key, {}).values()], log, env)
       if key in split:
         require_partition(cases, split[key], matches[key])
       # Configurations without catalog flags keep their earlier identity, so their baselines still match.
       config = identity([command, execution, effective, *([{"rustflags": rustflags}] if rustflags else [])])
-      builds[key] = {"id": config, "binary": row["binary"], "artifact": artifact,
-                     "compatibility": execution, "settings": effective, "cases": [], "baselines": [],
-                     "home": "criterion/" + row["binary"] + "-" + config,
-                     **({"bench": row["bench"]} if "bench" in row else {}),
-                     **({"rustflags": rustflags} if rustflags else {})}
+      builds[key] = {
+        "id": config,
+        "binary": row["binary"],
+        "artifact": artifact,
+        "compatibility": execution,
+        "settings": effective,
+        "cases": [],
+        "baselines": [],
+        "home": "criterion/" + row["binary"] + "-" + config,
+        **({"bench": row["bench"]} if "bench" in row else {}),
+        **({"rustflags": rustflags} if rustflags else {}),
+      }
     entry = builds[key]
 
     in_scope = set(matches[key][row["scope"]])
@@ -265,27 +292,27 @@ def export_run(root: Path) -> None:
 def bench(args, catalog) -> None:
   rows = requests(args, catalog)
   budget = run_budget(args, catalog, rows)
-  effective = settings.load({name: value for name in ("warmup_ms", "measure_ms", "sample_size", "quick")
-                             if (value := getattr(args, name)) is not None})
+  effective = settings.load({name: value for name in ("warmup_ms", "measure_ms", "sample_size", "quick") if (value := getattr(args, name)) is not None})
   effective.pop("max_run_seconds")
   effective.pop("max_comparison_seconds")
   if args.list_target and not args.list:
     raise ValueError("--list-target applies only to --list")
   if args.prepare_archive or args.run_archive or args.target:
     from cross_build import TARGETS
+
     if args.target not in TARGETS or not (args.prepare_archive or args.run_archive) or args.list:
-      raise ValueError('benchmark transfer requires a supported target and prepare/run archive, without --list')
+      raise ValueError("benchmark transfer requires a supported target and prepare/run archive, without --list")
   if args.prepare_archive:
     if args.baseline:
-      raise ValueError('baselines apply to native measurement, not preparation')
+      raise ValueError("baselines apply to native measurement, not preparation")
     from transfer import prepare
+
     prepare(ROOT, args.target, args.prepare_archive.resolve(), Path(args.output_dir).resolve(), rows, effective)
     return
   if args.list:
     with tempfile.TemporaryDirectory(prefix="rscrypto-list-") as directory:
       root = Path(directory)
-      plan = resolve(rows, effective, root / "output.txt", dict(os.environ) | {"CRITERION_HOME": directory},
-                     split=partitions(catalog, args.openssl))
+      plan = resolve(rows, effective, root / "output.txt", dict(os.environ) | {"CRITERION_HOME": directory}, split=partitions(catalog, args.openssl))
       for entry in plan:
         for case in entry["cases"]:
           print(f"[{case_class(catalog, entry['binary'], case)}] {entry['binary']} {case}")
@@ -308,7 +335,7 @@ def bench(args, catalog) -> None:
     root = parent / run_id
     root.mkdir()
   else:
-    root = Path(tempfile.mkdtemp(prefix=datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ-"), dir=parent))
+    root = Path(tempfile.mkdtemp(prefix=datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ-"), dir=parent))
   print(f"Run directory: {root}", flush=True)
   (root / "status.txt").write_text("state=running\n")
   status = 1
@@ -319,17 +346,18 @@ def bench(args, catalog) -> None:
     prepared = None
     if args.run_archive:
       from transfer import consume
-      prepared = consume(ROOT, args.target, args.run_archive.resolve(), root / 'input', rows, effective)
-      write_json(root / 'transfer.json', {'archive_sha256': digest(args.run_archive), 'target': args.target,
-                                        'manifest': 'input/bundle.json'})
+
+      prepared = consume(ROOT, args.target, args.run_archive.resolve(), root / "input", rows, effective)
+      write_json(root / "transfer.json", {"archive_sha256": digest(args.run_archive), "target": args.target, "manifest": "input/bundle.json"})
     plan = resolve(rows, effective, root / "output.txt", env, prepared, partitions(catalog, args.openssl))
     shutil.rmtree(root / "discovery", ignore_errors=True)
     write_json(root / "plan.json", plan)
     measure(root, plan, baseline, budget)
     verify(root)
     if args.run_archive:
-      from transfer import bundle, KIND
-      bundle.verify(ROOT, root / 'input', KIND, args.target)
+      from transfer import KIND, bundle
+
+      bundle.verify(ROOT, root / "input", KIND, args.target)
     status = 0
   except BaseException as error:
     status = exit_code(error)
@@ -350,7 +378,8 @@ def inspectable(catalog, name: str) -> dict:
 
 
 def run_profile(args, catalog) -> None:
-  from profile import profile
+  from profile_runner import profile
+
   entry = inspectable(catalog, args.benchmark)
   profile(args, entry)
 
@@ -370,16 +399,27 @@ def main() -> int:
     run_profile(args, catalog)
   else:
     entry = inspectable(catalog, args.target)
-    command = ["cargo", "asm" if args.mode == "codegen" else "llvm-lines", "--locked", "--lib", "--profile", "bench",
-               "--no-default-features", "--features", ",".join(entry["features"])]
+    command = [
+      "cargo",
+      "asm" if args.mode == "codegen" else "llvm-lines",
+      "--locked",
+      "--lib",
+      "--profile",
+      "bench",
+      "--no-default-features",
+      "--features",
+      ",".join(entry["features"]),
+    ]
     extra = args.args[1:] if args.args[:1] == ["--"] else args.args
     subprocess.run([*command, *extra], check=True)
   return 0
 
 
 if __name__ == "__main__":
+
   def interrupted(signum, _frame):
     raise SystemExit(128 + signum)
+
   signal.signal(signal.SIGTERM, interrupted)
   try:
     raise SystemExit(main())

@@ -1,10 +1,19 @@
 # Shared native Windows provisioning. Run in an elevated PowerShell session.
-param([Parameter(Mandatory)][ValidateSet('aarch64-win', 'x86_64-win')][string]$Platform, [switch]$Ci, [switch]$CiBench, [switch]$CiCt)
+param([Parameter(Mandatory)][ValidateSet('aarch64-win', 'x86_64-win')][string]$Platform, [switch]$Ci, [switch]$CiBench, [switch]$CiCt,
+    [switch]$Fingerprint, [string]$Selected)
 $ErrorActionPreference = 'Stop'
-if (([int]$Ci.IsPresent + [int]$CiBench.IsPresent + [int]$CiCt.IsPresent) -gt 1) { throw 'Select one CI profile.' }
 $operation = if ($CiCt) { 'ci-ct' } elseif ($CiBench) { 'ci-bench' } elseif ($Ci) { 'ci' } else { 'dev' }
-$Ci = $Ci -or $CiBench -or $CiCt
 $env:PYTHONDONTWRITEBYTECODE = '1'
+# A host of any platform can query the inputs without running the installer.
+if ($Fingerprint) {
+    if ($Selected) { $operation = $Selected }
+    $env:UV_PROJECT = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+    $env:UV_LOCKED = '1'
+    & uv run python "$PSScriptRoot/fingerprint.py" $Platform $operation
+    exit $LASTEXITCODE
+}
+if (([int]$Ci.IsPresent + [int]$CiBench.IsPresent + [int]$CiCt.IsPresent) -gt 1) { throw 'Select one CI profile.' }
+$Ci = $Ci -or $CiBench -or $CiCt
 Set-StrictMode -Version Latest
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'This installer requires Windows.' }
 $architecture = (Get-CimInstance Win32_Processor | Select-Object -First 1).Architecture

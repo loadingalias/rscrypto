@@ -1,11 +1,8 @@
 """Shared CT target and measurement selection from ct.toml."""
 
+
 def binsec_required_targets(ct: dict) -> set[str]:
-  return {
-    target.get("name", "")
-    for target in ct.get("target", [])
-    if target.get("claim") in {"ct-intended", "ct-claimed"} and target.get("binsec") == "required"
-  }
+  return {target.get("name", "") for target in ct.get("target", []) if target.get("claim") in {"ct-intended", "ct-claimed"} and target.get("binsec") == "required"}
 
 
 def binsec_kernel_targets(ct: dict, kernel: dict) -> set[str]:
@@ -54,9 +51,7 @@ def replay_cases(cases: dict[str, dict], selection: str, target: str | None = No
           selected.append(name)
     return selected
   if selection == "mldsa":
-    selected = sorted(name for name, case in cases.items()
-                      if case.get("primitive") == "signature.mldsa.secret_kernels"
-                      and not is_diagnostic_dudect_case(case, target))
+    selected = sorted(name for name, case in cases.items() if case.get("primitive") == "signature.mldsa.secret_kernels" and not is_diagnostic_dudect_case(case, target))
     if not selected:
       raise ValueError("ML-DSA replay requires the manifest's required kernel cases")
     return selected
@@ -70,8 +65,7 @@ def required_dudect_cases(ct: dict, target: str | None = None, *, cases: list[di
   return [
     case
     for case in (ct.get("dudect_case", []) if cases is None else cases)
-    if not is_diagnostic_dudect_case(case, target)
-    and primitive_supports_physical_timing(primitives.get(case.get("primitive"), {}), target)
+    if not is_diagnostic_dudect_case(case, target) and primitive_supports_physical_timing(primitives.get(case.get("primitive"), {}), target)
   ]
 
 
@@ -89,6 +83,13 @@ def dudect_sample_count(case, *, smoke=False, override=None, fallback=20000):
   return value
 
 
+def required_table(ct: dict, name: str) -> dict:
+  table = ct.get(name)
+  if isinstance(table, dict):
+    return table
+  raise ValueError(f"ct.toml requires a [{name}] table")
+
+
 def dudect_confirmation_policy(ct: dict) -> tuple[int, float]:
   """Return `(sample_factor, review_fraction)` from `[dudect_confirmation]`.
 
@@ -96,9 +97,7 @@ def dudect_confirmation_policy(ct: dict) -> tuple[int, float]:
   its threshold is measured again with a fresh seed and `sample_factor` times its
   samples. Both measurements must pass; a screening failure is final.
   """
-  policy = ct.get("dudect_confirmation")
-  if not isinstance(policy, dict):
-    raise ValueError("ct.toml requires a [dudect_confirmation] table")
+  policy = required_table(ct, "dudect_confirmation")
   factor = policy.get("sample_factor")
   if isinstance(factor, bool) or not isinstance(factor, int) or factor < 2:
     raise ValueError("dudect_confirmation.sample_factor must be an integer of at least two")
@@ -113,8 +112,8 @@ def dudect_confirmation_policy(ct: dict) -> tuple[int, float]:
 
 def dudect_min_median_ticks(ct: dict) -> int:
   """Return `[dudect_resolution].min_median_ticks`: the fewest timer ticks that a case's median sample spans."""
-  policy = ct.get("dudect_resolution")
-  ticks = policy.get("min_median_ticks") if isinstance(policy, dict) else None
+  policy = required_table(ct, "dudect_resolution")
+  ticks = policy.get("min_median_ticks")
   if isinstance(ticks, bool) or not isinstance(ticks, int) or ticks < 1 or not str(policy.get("rationale", "")).strip():
     raise ValueError("ct.toml requires [dudect_resolution] with a positive integer min_median_ticks and a rationale")
   return ticks

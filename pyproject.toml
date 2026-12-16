@@ -15,3 +15,20 @@ package = false
 default-groups = []
 # Every pin has a wheel. No package builds from source.
 no-build = true
+
+[tool.ruff]
+indent-width = 2
+line-length = 180
+
+[tool.ruff.lint]
+extend-select = ["I"]
+isort.split-on-trailing-comma = false
+
+[tool.ruff.format]
+skip-magic-trailing-comma = true
+
+[tool.ty.environment]
+root = ["."]
+python-platform = "all"
+# Match the script entry points and the directories they add to sys.path.
+extra-paths = ["scripts/lib", "scripts/check", "scripts/stack", ".github/azure"]

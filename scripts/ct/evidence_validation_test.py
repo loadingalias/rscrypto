@@ -1,15 +1,14 @@
-#!/usr/bin/env -S uv run python
 """Regression tests for fail-closed CT evidence identity checks."""
 
 from __future__ import annotations
 
-import json
 import hashlib
+import json
 import subprocess
 import sys
-from unittest.mock import patch
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 import full
 import validate as manifest_validation
@@ -19,26 +18,29 @@ from asm_heuristics import (
   apply_public_operand_rules,
   apply_waivers,
   build_call_graph,
+  expanded_waivers,
   parse_disassembly,
   reachable_closure,
   scan_symbol,
   summarize,
   summarize_closure,
-  expanded_waivers, validate_waivers,
+  validate_waivers,
 )
 from full import build_findings, configure_target_environment
 from provenance import codegen_value, resolve_executable, resolved_linker_version, symbol_objects
 from symbolize_linked_binary import (
   Symbol,
-  parse_indirect_symbols,
-  parse_final_nm,
-  parse_link_map,
   parse_dynamic_relocations,
+  parse_final_nm,
+  parse_indirect_symbols,
+  parse_link_map,
   parse_power_import_thunks,
   parse_s390_import_thunks,
   resolve_x86_got_transfer,
   symbolize,
 )
+
+
 def expect_failure(action) -> None:
   try:
     action()
@@ -70,13 +72,8 @@ def test_linked_import_resolution() -> None:
     # Printed operands are not evidence. Signed negative displacements must
     # still resolve the encoded slot when that annotation is wrong.
     raw.write_text(fixture.replace("00 06 c7 34", "ff ff ff f8"))
-    assert parse_s390_import_thunks(raw, {0x5E38: ("R_390_JMP_SLOT", "memcpy")}) == [
-      Symbol(0x5E48, 14, "memcpy@plt"),
-    ]
-    for original, replacement in (
-      ("c0 10", "c0 20"), ("c7 34", "c7 35"), ("e3 10 10 00", "e3 10 20 00"),
-      ("00 04", "00 14"), ("07 f1", "07 f2"),
-    ):
+    assert parse_s390_import_thunks(raw, {0x5E38: ("R_390_JMP_SLOT", "memcpy")}) == [Symbol(0x5E48, 14, "memcpy@plt")]
+    for original, replacement in (("c0 10", "c0 20"), ("c7 34", "c7 35"), ("e3 10 10 00", "e3 10 20 00"), ("00 04", "00 14"), ("07 f1", "07 f2")):
       raw.write_text(fixture.replace(original, replacement))
       expect_failure(lambda: parse_s390_import_thunks(raw, relocations))
 
@@ -109,8 +106,8 @@ def test_linked_import_resolution() -> None:
       raw.write_text(power_raw.replace(original, changed))
       expect_failure(lambda: parse_power_import_thunks(link_map, raw, got, relocations))
     raw.write_text(power_raw)
-    for changed in ({}, {0x12A550: ("R_PPC64_RELATIVE", "memcpy")}):
-      expect_failure(lambda: parse_power_import_thunks(link_map, raw, got, changed))
+    for changed_relocations in ({}, {0x12A550: ("R_PPC64_RELATIVE", "memcpy")}):
+      expect_failure(lambda relocs=changed_relocations: parse_power_import_thunks(link_map, raw, got, relocs))
     got.write_text(got.read_text().replace("10231300", "18231300"))
     expect_failure(lambda: parse_power_import_thunks(link_map, raw, got, relocations))
     dynamic.write_text(dynamic.read_text() * 2)
@@ -142,20 +139,14 @@ def test_linked_import_resolution() -> None:
     assert resolve_x86_got_transfer(call, {0x165158: relative[0x165150]}, symbols) == call
     data = call.replace("callq", "movq")
     assert resolve_x86_got_transfer(data, relative, symbols) == data
-    for changed in (
-      call.replace("ff 15", "ff 25"),
-      call.replace("2a 85", "2b 85"),
-      call.replace("# 0x165150", "# 0x165158"),
-    ):
-      expect_failure(lambda: resolve_x86_got_transfer(changed, relative, symbols))
+    for changed in (call.replace("ff 15", "ff 25"), call.replace("2a 85", "2b 85"), call.replace("# 0x165150", "# 0x165158")):
+      expect_failure(lambda changed=changed: resolve_x86_got_transfer(changed, relative, symbols))
     expect_failure(lambda: resolve_x86_got_transfer(call, {0x165150: ("R_X86_64_RELATIVE", "*ABS*+0x44a35")}, symbols))
     raw.write_text("fixture: file format elf64-x86-64\n44a34: c3\tretq\n" + call + "\n")
     output = root / "symbolized.disasm.txt"
     symbolize(raw, output, [assembly, Symbol(0xFCC20, 6, "ct_entry_p256_ecdh_agree")], dynamic_relocations=relative)
     functions, _ = parse_disassembly(output)
-    assert reachable_closure("ct_entry_p256_ecdh_agree", build_call_graph(functions)) == {
-      "ct_entry_p256_ecdh_agree", "rscrypto_p256_scalarmul_alt",
-    }
+    assert reachable_closure("ct_entry_p256_ecdh_agree", build_call_graph(functions)) == {"ct_entry_p256_ecdh_agree", "rscrypto_p256_scalarmul_alt"}
 
 
 def manifest_errors(mutate) -> list[str]:
@@ -165,34 +156,20 @@ def manifest_errors(mutate) -> list[str]:
   selected_target = "aarch64-apple-darwin"
   selected = next(target for target in manifest["target"] if target["name"] == selected_target)
 
-  original_load = manifest_validation.load_toml
-  original_snapshot = manifest_validation.compiler_public_api_snapshot
-  manifest_validation.load_toml = lambda _path: manifest
-  manifest_validation.compiler_public_api_snapshot = lambda _root, _target, _prefixes, _errors: (
-    selected["compiler_api_item_count"],
-    selected["compiler_api_sha256"],
-  )
-  try:
+  snapshot = selected["compiler_api_item_count"], selected["compiler_api_sha256"]
+  with patch.object(manifest_validation, "load_toml", return_value=manifest), patch.object(manifest_validation, "compiler_public_api_snapshot", return_value=snapshot):
     errors: list[str] = []
     manifest_validation.validate_manifest(root, selected_target, errors, [])
     return errors
-  finally:
-    manifest_validation.load_toml = original_load
-    manifest_validation.compiler_public_api_snapshot = original_snapshot
 
 
 SOURCE = {"commit": "candidate", "sha256": "current"}
 
 
-def complete_report(
-  *, name="fixture", status="pass", gate="required", source=SOURCE, requested=100, rows=100, classes=("0", "1")
-):
+def complete_report(*, name="fixture", status="pass", gate="required", source=SOURCE, requested=100, rows=100, classes=("0", "1")):
   """A child DudeCT report with every requested sample, from `source`."""
   labels = {label: rows // len(classes) for label in classes}
-  row = {
-    "name": name, "gate": gate, "status": status, "requested_samples": requested,
-    "raw_csv": {"row_count": rows, "labels": labels},
-  }
+  row = {"name": name, "gate": gate, "status": status, "requested_samples": requested, "raw_csv": {"row_count": rows, "labels": labels}}
   return json.dumps({"source": source, "cases": [row]})
 
 
@@ -215,10 +192,7 @@ sys.exit(124 if '--timeout' in sys.argv else mode['exit'])
     def invoke(report, exit_code=0, *, timeout=None, gate="required"):
       (root / "mode.json").write_text(json.dumps({"report": report, "exit": exit_code}))
       with patch.object(full, "python_script", return_value=[sys.executable, str(child)]):
-        return full.dudect_case_result(
-          root, root / "logs",
-          100, 10.0, {**case, "gate": gate}, timeout, root / "out/dudect/run/shared/prepared.json", SOURCE,
-        )
+        return full.dudect_case_result(root, root / "logs", 100, 10.0, {**case, "gate": gate}, timeout, root / "out/dudect/run/shared/prepared.json", SOURCE)
 
     def report(status="pass", gate="required"):
       return complete_report(status=status, gate=gate)
@@ -236,10 +210,10 @@ sys.exit(124 if '--timeout' in sys.argv else mode['exit'])
       (None, 0, None, "pass"),
       ('{"cases": [', 1, None, "fail"),
       ('{"cases": [', 0, None, "pass"),
-      ('[]', 0, None, "pass"),
+      ("[]", 0, None, "pass"),
       ('{"cases": [null]}', 0, None, "pass"),
       ('{"cases": [{"name": "fixture"}]}', 0, None, "pass"),
-      (report().replace('fixture', 'other'), 0, None, "pass"),
+      (report().replace("fixture", "other"), 0, None, "pass"),
     ):
       with_success = invoke(report())
       assert with_success["status"] == "pass"
@@ -292,17 +266,22 @@ def test_dudect_smoke_summary_is_insufficient() -> None:
     root = Path(temporary)
     report = root / "target/ct/fixture/release/dudect/dudect-report.json"
     report.parent.mkdir(parents=True)
-    report.write_text(json.dumps({
-      "schema_version": 3, "kind": "rscrypto.ct.dudect", "smoke": True,
-      "requested_samples_by_case": {"fixture": 16},
-      "measurements": ["runs/fixture/selection/0/dudect-report.json"],
-      "cases": [{"name": "fixture", "status": "pass"}],
-      "case_count": 1, "failure_count": 0,
-    }))
+    report.write_text(
+      json.dumps(
+        {
+          "schema_version": 3,
+          "kind": "rscrypto.ct.dudect",
+          "smoke": True,
+          "requested_samples_by_case": {"fixture": 16},
+          "measurements": ["runs/fixture/selection/0/dudect-report.json"],
+          "cases": [{"name": "fixture", "status": "pass"}],
+          "case_count": 1,
+          "failure_count": 0,
+        }
+      )
+    )
     errors: list[str] = []
-    with patch.object(
-      manifest_validation.subprocess, "check_output", side_effect=AssertionError("smoke reached release evidence checks"),
-    ) as probe:
+    with patch.object(manifest_validation.subprocess, "check_output", side_effect=AssertionError("smoke reached release evidence checks")) as probe:
       manifest_validation.validate_dudect(root, "fixture", "release", {}, errors, [])
     assert errors == ["dudect smoke evidence is insufficient for --require-dudect; run without --smoke"]
     probe.assert_not_called()
@@ -345,9 +324,7 @@ sys.exit(mode['exit'])
       rows = []
       with patch.object(full, "python_script", return_value=[sys.executable, str(child)]):
         for case in cases:
-          rows.append(full.dudect_case_result(
-            root, root / "logs", 100, 10.0, case, None, root / "out/dudect/run/shared/prepared.json", SOURCE,
-          ))
+          rows.append(full.dudect_case_result(root, root / "logs", 100, 10.0, case, None, root / "out/dudect/run/shared/prepared.json", SOURCE))
       # Only the first planned case runs, so the other required case is also
       # reported missing; the defect under test must be the first finding.
       findings, _ = build_findings([], rows, [], [], full.missing_required_dudect_cases(planned, rows))
@@ -361,9 +338,7 @@ sys.exit(mode['exit'])
     with patch.object(full, "python_script", return_value=[sys.executable, str(child)]):
       for case in planned:
         (root / "mode.json").write_text(json.dumps({"report": report_for(case), "exit": 0}))
-        rows.append(full.dudect_case_result(
-          root, root / "logs", 100, 10.0, case, None, root / "out/dudect/run/shared/prepared.json", SOURCE,
-        ))
+        rows.append(full.dudect_case_result(root, root / "logs", 100, 10.0, case, None, root / "out/dudect/run/shared/prepared.json", SOURCE))
     assert build_findings([], rows, [], [], full.missing_required_dudect_cases(planned, rows)) == ([], [])
 
     # A missing required case blocks even when its primitive has other results;
@@ -393,13 +368,7 @@ def test_msvc_flagless_assembly() -> None:
   # or arbitrary CODE labels as function boundaries.
   with tempfile.TemporaryDirectory() as temporary:
     root = Path(temporary)
-    symbols = (
-      "00000000 T rscrypto_p256_scalarmul\n"
-      "00000004 t Llocal_loop\n"
-      "00000008 D data_label\n"
-      "0000000c U undefined_label\n"
-      "00000000 T outside_code\n"
-    )
+    symbols = "00000000 T rscrypto_p256_scalarmul\n00000004 t Llocal_loop\n00000008 D data_label\n0000000c U undefined_label\n00000000 T outside_code\n"
     (root / "input.o.raw-symbols.txt").write_text(symbols)
     (root / "input.o.symbols.txt").write_text(symbols)
     (root / "map").write_text(
@@ -423,20 +392,31 @@ def test_msvc_flagless_assembly() -> None:
       "140001020: e8 db ff ff ff callq 0x140001000 <.text>\n"
       "140001025: c3 retq\n"
     )
-    subprocess.run([
-      sys.executable, str(Path(__file__).with_name("symbolize_linked_binary.py")),
-      "--artifact-dir", str(root), "--raw-disassembly", str(root / "raw"),
-      "--nm-symbols", str(root / "nm"), "--link-map", str(root / "map"),
-      "--out-disassembly", str(root / "out"), "--out-symbols", str(root / "symbols"),
-    ], check=True)
+    subprocess.run(
+      [
+        sys.executable,
+        str(Path(__file__).with_name("symbolize_linked_binary.py")),
+        "--artifact-dir",
+        str(root),
+        "--raw-disassembly",
+        str(root / "raw"),
+        "--nm-symbols",
+        str(root / "nm"),
+        "--link-map",
+        str(root / "map"),
+        "--out-disassembly",
+        str(root / "out"),
+        "--out-symbols",
+        str(root / "symbols"),
+      ],
+      check=True,
+    )
     assert (root / "symbols").read_text().splitlines() == [
       "0000000140001000 0000000000000020 T rscrypto_p256_scalarmul",
       "0000000140001020 0000000000000010 T ct_entry_p256_ecdh_agree",
     ]
     functions, _ = parse_disassembly(root / "out")
-    assert reachable_closure("ct_entry_p256_ecdh_agree", build_call_graph(functions)) == {
-      "ct_entry_p256_ecdh_agree", "rscrypto_p256_scalarmul",
-    }
+    assert reachable_closure("ct_entry_p256_ecdh_agree", build_call_graph(functions)) == {"ct_entry_p256_ecdh_agree", "rscrypto_p256_scalarmul"}
 
 
 def main() -> None:
@@ -448,17 +428,13 @@ def main() -> None:
   test_qualification_negative_controls()
   root = Path(__file__).resolve().parents[2]
   target_matrix = manifest_validation.json.loads((root / ".config" / "target-matrix.json").read_text())
-  assert manifest_validation.matrix_targets(target_matrix) == {
-    target["name"] for target in manifest_validation.load_toml(root / "ct.toml")["target"]
-  }
+  assert manifest_validation.matrix_targets(target_matrix) == {target["name"] for target in manifest_validation.load_toml(root / "ct.toml")["target"]}
 
   assert codegen_value(["-C", "target-cpu=native", "-C", "target-cpu=x86-64"], "target-cpu") == "x86-64"
 
   target_environment: dict[str, str] = {}
   configure_target_environment("s390x-unknown-linux-gnu", target_environment)
-  assert target_environment == {
-    "CARGO_TARGET_S390X_UNKNOWN_LINUX_GNU_RUSTFLAGS": "-C target-feature=+vector"
-  }
+  assert target_environment == {"CARGO_TARGET_S390X_UNKNOWN_LINUX_GNU_RUSTFLAGS": "-C target-feature=+vector"}
   target_environment["CARGO_TARGET_S390X_UNKNOWN_LINUX_GNU_RUSTFLAGS"] = "-C target-cpu=z16"
   configure_target_environment("s390x-unknown-linux-gnu", target_environment)
   assert target_environment["CARGO_TARGET_S390X_UNKNOWN_LINUX_GNU_RUSTFLAGS"] == "-C target-cpu=z16"
@@ -466,68 +442,39 @@ def main() -> None:
   configure_target_environment("powerpc64le-unknown-linux-gnu", unrelated_environment)
   assert unrelated_environment == {}
 
-  findings, diagnostics = build_findings(
-    [{"name": "ct-binsec", "status": "fail"}],
-    [],
-    [{"kernel": "completed-before-failure", "required": True, "status": "secure"}],
-    [],
-  )
+  findings, diagnostics = build_findings([{"name": "ct-binsec", "status": "fail"}], [], [{"kernel": "completed-before-failure", "required": True, "status": "secure"}], [])
   assert diagnostics == []
-  assert findings == [
-    {
-      "kind": "gate_failure",
-      "category": "tooling_failure",
-      "severity": "blocker",
-      "summary": "ct-binsec failed before complete evidence could be collected",
-    }
-  ]
+  assert findings == [{"kind": "gate_failure", "category": "tooling_failure", "severity": "blocker", "summary": "ct-binsec failed before complete evidence could be collected"}]
 
-  captured_rustdoc: dict[str, object] = {}
-  original_run = manifest_validation.subprocess.run
-
-  def capture_rustdoc(command, **kwargs):
-    captured_rustdoc["command"] = command
-    captured_rustdoc["env"] = kwargs.get("env")
-    return subprocess.CompletedProcess(command, 1, "", "rustdoc unavailable")
-
-  manifest_validation.subprocess.run = capture_rustdoc
-  try:
-    with tempfile.TemporaryDirectory() as temporary:
-      inventory_errors: list[str] = []
-      assert (
-        manifest_validation.compiler_public_api_snapshot(
-          Path(temporary),
-          "aarch64-apple-darwin",
-          ("rscrypto::auth",),
-          inventory_errors,
-        )
-        is None
-      )
-      assert inventory_errors == ["compiler public-API inventory failed: rustdoc unavailable"]
-  finally:
-    manifest_validation.subprocess.run = original_run
+  failed = subprocess.CompletedProcess([], 1, "", "rustdoc unavailable")
+  with tempfile.TemporaryDirectory() as temporary, patch.object(manifest_validation.subprocess, "run", return_value=failed) as rustdoc:
+    inventory_errors: list[str] = []
+    assert manifest_validation.compiler_public_api_snapshot(Path(temporary), "aarch64-apple-darwin", ("rscrypto::auth",), inventory_errors) is None
+    assert inventory_errors == ["compiler public-API inventory failed: rustdoc unavailable"]
+    assert rustdoc.call_args.kwargs["env"]["RUSTC_BOOTSTRAP"] == "rscrypto"
+    assert rustdoc.call_args.args[0][-4:] == ["-Z", "unstable-options", "--output-format", "json"]
 
   with tempfile.TemporaryDirectory() as temporary:
     root = Path(temporary)
     target = "x86_64-pc-windows-msvc"
     rustdoc_path = root / "target/ct-api-inventory" / target / "doc/rscrypto.json"
     rustdoc_path.parent.mkdir(parents=True)
-    for filename, expected in (("src/auth/key.rs", "rscrypto::auth::Key::verify\n"),
-                               ("src\\auth\\key.rs", "rscrypto::auth::Key::verify\n"),
-                               ("library/core/src/key.rs", "\n")):
-      rustdoc_path.write_text(json.dumps({
-        "paths": {"1": {"crate_id": 0, "path": ["rscrypto", "auth", "Key"], "kind": "struct"}},
-        "index": {
-          "1": {"visibility": "public", "inner": {"struct": {"impls": [2]}}},
-          "2": {"inner": {"impl": {"items": [3]}}},
-          "3": {"visibility": "public", "name": "verify", "inner": {"function": {}},
-                "span": {"filename": filename}},
-        },
-      }))
+    for filename, expected in (("src/auth/key.rs", "rscrypto::auth::Key::verify\n"), ("src\\auth\\key.rs", "rscrypto::auth::Key::verify\n"), ("library/core/src/key.rs", "\n")):
+      rustdoc_path.write_text(
+        json.dumps(
+          {
+            "paths": {"1": {"crate_id": 0, "path": ["rscrypto", "auth", "Key"], "kind": "struct"}},
+            "index": {
+              "1": {"visibility": "public", "inner": {"struct": {"impls": [2]}}},
+              "2": {"inner": {"impl": {"items": [3]}}},
+              "3": {"visibility": "public", "name": "verify", "inner": {"function": {}}, "span": {"filename": filename}},
+            },
+          }
+        )
+      )
       with patch.object(manifest_validation.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)):
         errors = []
-        assert manifest_validation.compiler_public_api_snapshot(root, target, ("rscrypto::auth",), errors) == (
-          int(expected != "\n"), hashlib.sha256(expected.encode()).hexdigest())
+        assert manifest_validation.compiler_public_api_snapshot(root, target, ("rscrypto::auth",), errors) == (int(expected != "\n"), hashlib.sha256(expected.encode()).hexdigest())
         assert not errors
 
     linker = root / "Build Tools/link.exe"
@@ -535,56 +482,39 @@ def main() -> None:
     linker.touch()
     assert resolve_executable(str(linker), root) == linker.resolve()
     banner = "Microsoft (R) Incremental Linker Version 14.51.36256.0"
-    for status, output, expected in ((0, banner, banner), (1100, banner, banner),
-                                     (1104, banner, None), (1100, "usage without version", None)):
+    for status, output, expected in ((0, banner, banner), (1100, banner, banner), (1104, banner, None), (1100, "usage without version", None)):
       with patch("provenance.subprocess.run", return_value=subprocess.CompletedProcess([], status, output)) as version:
         assert resolved_linker_version(linker, str(linker), root) == expected
-        version.assert_called_once_with([str(linker), "/?"], cwd=root, text=True, stdout=subprocess.PIPE,
-                                        stderr=subprocess.STDOUT, check=False)
+        version.assert_called_once_with([str(linker), "/?"], cwd=root, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
 
     symbols = root / "rscrypto_ct_evidence.obj.symbols.txt"
-    symbols.write_text(
-      "00000000 R .refptr.ct_entry_argon2i_verify\n"
-      "00000000 T ct_entry_argon2i_verify\n"
-      "00000000 R ct_entry_data_only\n"
-    )
+    symbols.write_text("00000000 R .refptr.ct_entry_argon2i_verify\n00000000 T ct_entry_argon2i_verify\n00000000 R ct_entry_data_only\n")
     binary_symbols = root / "rscrypto-ct-evidence.exe.binary.symbols.txt"
     binary_symbols.write_text("0000000140001020 0000000000000010 T ct_entry_argon2i_verify\n")
     assert manifest_validation.symbol_counts(symbols) == {"ct_entry_argon2i_verify": 1}
     assert manifest_validation.generated_symbols(root) == {"ct_entry_argon2i_verify"}
-    assert [row["object"] for row in symbol_objects(root)["ct_entry_argon2i_verify"]] == [
-      "rscrypto_ct_evidence.obj", "rscrypto-ct-evidence.exe.binary"]
-
-  rustdoc_env = captured_rustdoc["env"]
-  assert isinstance(rustdoc_env, dict)
-  assert rustdoc_env["RUSTC_BOOTSTRAP"] == "rscrypto"
-  assert captured_rustdoc["command"][-4:] == ["-Z", "unstable-options", "--output-format", "json"]
+    assert [row["object"] for row in symbol_objects(root)["ct_entry_argon2i_verify"]] == ["rscrypto_ct_evidence.obj", "rscrypto-ct-evidence.exe.binary"]
 
   def duplicate_target(manifest) -> None:
     manifest["target"].append(dict(manifest["target"][0]))
 
   assert "duplicate target x86_64-unknown-linux-gnu" in manifest_errors(duplicate_target)
 
-  assert "asm_select_branch must be a table" in manifest_errors(
-    lambda manifest: manifest.update(asm_select_branch=[])
-  )
+  assert "asm_select_branch must be a table" in manifest_errors(lambda manifest: manifest.update(asm_select_branch=[]))
   for enforced in ["kx.p256_ecdh", ["kx.p256_ecdh", "kx.p256_ecdh"]]:
     assert "asm_select_branch enforced_primitives must be a list of unique strings" in manifest_errors(
-      lambda manifest: manifest.update(asm_select_branch={"enforced_primitives": enforced})
+      lambda manifest, enforced=enforced: manifest.update(asm_select_branch={"enforced_primitives": enforced})
     )
   assert "asm_select_branch enforces unknown, which is not a ct-intended primitive" in manifest_errors(
     lambda manifest: manifest.update(asm_select_branch={"enforced_primitives": ["unknown"]})
   )
   for unreachable in ["ct_entry_rsa_fixture_key_import", ["ct_entry_rsa_fixture_key_import"] * 2, [" "]]:
     assert "asm_select_branch unreachable_symbols must be a list of unique strings" in manifest_errors(
-      lambda manifest: manifest["asm_select_branch"].update(unreachable_symbols=unreachable)
+      lambda manifest, unreachable=unreachable: manifest["asm_select_branch"].update(unreachable_symbols=unreachable)
     )
   # An enforced root is reachable from itself, so listing one would make every artifact fail.
-  assert (
-    "enforced CT root ct_entry_rsa_pss_sign_fixed_blinding cannot also be unreachable from the enforced roots"
-    in manifest_errors(
-      lambda manifest: manifest["asm_select_branch"]["unreachable_symbols"].append("ct_entry_rsa_pss_sign_fixed_blinding")
-    )
+  assert "enforced CT root ct_entry_rsa_pss_sign_fixed_blinding cannot also be unreachable from the enforced roots" in manifest_errors(
+    lambda manifest: manifest["asm_select_branch"]["unreachable_symbols"].append("ct_entry_rsa_pss_sign_fixed_blinding")
   )
   # The scan reads only the linked binary, so a root that the linker drops has no body to scan.
   assert "CT root ct_entry_not_retained is not retained in the linked harness" in manifest_errors(
@@ -594,39 +524,25 @@ def main() -> None:
   def public_operand_unknown_target(manifest) -> None:
     manifest["asm_public_operand"][0]["targets"] = ["unknown-target"]
 
-  assert "asm_public_operand[0] targets must be a non-empty list of unique ct.toml targets" in manifest_errors(
-    public_operand_unknown_target
-  )
+  assert "asm_public_operand[0] targets must be a non-empty list of unique ct.toml targets" in manifest_errors(public_operand_unknown_target)
 
   def required_target_without_snapshot(manifest) -> None:
     target = next(row for row in manifest["target"] if row["name"] == "x86_64-unknown-linux-musl")
     target["physical_timing"] = "required"
 
-  assert (
-    "target x86_64-unknown-linux-musl requires a compiler public-API snapshot for release evidence"
-    in manifest_errors(required_target_without_snapshot)
-  )
+  assert "target x86_64-unknown-linux-musl requires a compiler public-API snapshot for release evidence" in manifest_errors(required_target_without_snapshot)
 
   def public_operand_primitive_without_root(manifest) -> None:
     manifest["asm_public_operand"][0]["primitives"].append("owner_equality.fixed")
 
-  assert (
-    "asm_public_operand[0] has no root owned by primitive owner_equality.fixed"
-    in manifest_errors(public_operand_primitive_without_root)
-  )
+  assert "asm_public_operand[0] has no root owned by primitive owner_equality.fixed" in manifest_errors(public_operand_primitive_without_root)
 
   def evidence_unit_with_undeclared_variant(manifest) -> None:
-    unit = next(
-      row
-      for row in manifest["evidence_unit"]
-      if row["id"] == "aead.symmetric_transform.aes128_header_protection"
-    )
+    unit = next(row for row in manifest["evidence_unit"] if row["id"] == "aead.symmetric_transform.aes128_header_protection")
     unit["variant"] = "UndeclaredVariant"
 
-  assert (
-    "evidence unit aead.symmetric_transform.aes128_header_protection variant 'UndeclaredVariant' "
-    "is not declared by primitive aead.symmetric_transform"
-    in manifest_errors(evidence_unit_with_undeclared_variant)
+  assert "evidence unit aead.symmetric_transform.aes128_header_protection variant 'UndeclaredVariant' is not declared by primitive aead.symmetric_transform" in manifest_errors(
+    evidence_unit_with_undeclared_variant
   )
 
   def dudect_case(manifest, name):
@@ -635,26 +551,17 @@ def main() -> None:
   def diagnostic_target_unknown(manifest) -> None:
     dudect_case(manifest, "mldsa_product_fixed_vs_random")["diagnostic_targets"] = ["sparc64-unknown-linux-gnu"]
 
-  assert (
-    "DudeCT case mldsa_product_fixed_vs_random diagnostic_targets names unknown target(s): sparc64-unknown-linux-gnu"
-    in manifest_errors(diagnostic_target_unknown)
-  )
+  assert "DudeCT case mldsa_product_fixed_vs_random diagnostic_targets names unknown target(s): sparc64-unknown-linux-gnu" in manifest_errors(diagnostic_target_unknown)
 
   def diagnostic_target_without_reason(manifest) -> None:
     del dudect_case(manifest, "mldsa_product_fixed_vs_random")["diagnostic_targets_reason"]
 
-  assert (
-    "DudeCT case mldsa_product_fixed_vs_random diagnostic_targets requires diagnostic_targets_reason"
-    in manifest_errors(diagnostic_target_without_reason)
-  )
+  assert "DudeCT case mldsa_product_fixed_vs_random diagnostic_targets requires diagnostic_targets_reason" in manifest_errors(diagnostic_target_without_reason)
 
   def diagnostic_target_on_diagnostic_case(manifest) -> None:
     dudect_case(manifest, "mldsa_product_fixed_vs_random")["gate"] = "diagnostic"
 
-  assert (
-    "DudeCT case mldsa_product_fixed_vs_random diagnostic_targets applies only to a required case"
-    in manifest_errors(diagnostic_target_on_diagnostic_case)
-  )
+  assert "DudeCT case mldsa_product_fixed_vs_random diagnostic_targets applies only to a required case" in manifest_errors(diagnostic_target_on_diagnostic_case)
 
   # A target-scoped demotion must leave every evidence unit with a case required on that target.
   power = "powerpc64le-unknown-linux-gnu"
@@ -691,24 +598,12 @@ def main() -> None:
       "1010 1010 0 1 .L0\n"
       "1020 1020 0 1 rscrypto_p256_scalarmulbase_alt\n"
     )
-    assembly_symbols = [Symbol(0x1000, 0x20, "rscrypto_p256_scalarmul_alt"),
-                        Symbol(0x1020, 0x20, "rscrypto_p256_scalarmulbase_alt")]
+    assembly_symbols = [Symbol(0x1000, 0x20, "rscrypto_p256_scalarmul_alt"), Symbol(0x1020, 0x20, "rscrypto_p256_scalarmulbase_alt")]
     assert parse_link_map(assembly_map, {}) == assembly_symbols
     assembly_nm = temporary_path / "assembly-nm.txt"
-    assembly_nm.write_text(
-      "1000 T rscrypto_p256_scalarmul_alt\n"
-      "1008 t Lp256_loop\n"
-      "1010 t $x\n"
-      "1020 T rscrypto_p256_scalarmulbase_alt\n"
-      "1040 T next_function\n"
-    )
+    assembly_nm.write_text("1000 T rscrypto_p256_scalarmul_alt\n1008 t Lp256_loop\n1010 t $x\n1020 T rscrypto_p256_scalarmulbase_alt\n1040 T next_function\n")
     assert parse_final_nm(assembly_nm)[:2] == assembly_symbols
-    assembly_map.write_text(
-      " .text 0x1000 0x40 input.o\n"
-      " 0x1000 rscrypto_p256_scalarmul_alt\n"
-      " 0x1008 Lp256_loop\n"
-      " 0x1020 rscrypto_p256_scalarmulbase_alt\n"
-    )
+    assembly_map.write_text(" .text 0x1000 0x40 input.o\n 0x1000 rscrypto_p256_scalarmul_alt\n 0x1008 Lp256_loop\n 0x1020 rscrypto_p256_scalarmulbase_alt\n")
     assert parse_link_map(assembly_map, {}) == assembly_symbols
 
     gnu_link_map = temporary_path / "gnu-link-map.txt"
@@ -726,10 +621,7 @@ def main() -> None:
       " .text._RNv_test\n"
       "                0x0000000000002010       0x10 input.o\n"
     )
-    assert parse_link_map(gnu_link_map, {"_RNv_test": "rscrypto::fixed_eq"}) == [
-      Symbol(0x2000, 0x10, "ct_entry_owner_eq_16"),
-      Symbol(0x2010, 0x10, "rscrypto::fixed_eq"),
-    ]
+    assert parse_link_map(gnu_link_map, {"_RNv_test": "rscrypto::fixed_eq"}) == [Symbol(0x2000, 0x10, "ct_entry_owner_eq_16"), Symbol(0x2010, 0x10, "rscrypto::fixed_eq")]
 
     msvc_link_map = temporary_path / "msvc-link-map.txt"
     msvc_link_map.write_text(
@@ -755,23 +647,18 @@ def main() -> None:
     ]
     assert parse_link_map(msvc_link_map, {"_RNv_test": "rscrypto::fixed_eq"}) == msvc_symbols
     lld_coff_map = temporary_path / "lld-coff-map.txt"
-    lld_coff_map.write_text("\n".join(
-      line.replace(" f ", "   ") for line in msvc_link_map.read_text().splitlines() if "code_label" not in line
-    ) + "\n 0001:00000028 Llocal_loop 0000000140001028 input.obj\n"
+    lld_coff_map.write_text(
+      "\n".join(line.replace(" f ", "   ") for line in msvc_link_map.read_text().splitlines() if "code_label" not in line)
+      + "\n 0001:00000028 Llocal_loop 0000000140001028 input.obj\n"
       + " 0001:000000a0 memset 00000001400010a0 vcruntime:VCRUNTIME140.dll\n"
-      + " 0002:00000010 __imp_memset 0000000140002010 vcruntime:VCRUNTIME140.dll\n")
-    assert parse_link_map(lld_coff_map, {"_RNv_test": "rscrypto::fixed_eq"}) == [
-      Symbol(0x1400010a0, 1, "memset"), *msvc_symbols,
-    ]
+      + " 0002:00000010 __imp_memset 0000000140002010 vcruntime:VCRUNTIME140.dll\n"
+    )
+    assert parse_link_map(lld_coff_map, {"_RNv_test": "rscrypto::fixed_eq"}) == [Symbol(0x1400010A0, 1, "memset"), *msvc_symbols]
     msvc_link_map.write_text(msvc_link_map.read_text().replace("0000000140001030", "0000000140002030"))
     expect_failure(lambda: parse_link_map(msvc_link_map, {}))
 
     indirect_symbols = temporary_path / "indirect-symbols.txt"
-    indirect_symbols.write_text(
-      "Indirect symbols for (__TEXT,__stubs) 1 entries\n"
-      "address            index name\n"
-      "0x00000001000719d8   864 _memcpy\n"
-    )
+    indirect_symbols.write_text("Indirect symbols for (__TEXT,__stubs) 1 entries\naddress            index name\n0x00000001000719d8   864 _memcpy\n")
     assert parse_indirect_symbols(indirect_symbols) == [Symbol(0x1000719D8, 1, "_memcpy")]
 
     raw_disassembly = temporary_path / "raw.disasm.txt"
@@ -790,9 +677,7 @@ def main() -> None:
     assert "brasl %r14, 0x1010 <rscrypto::fixed_eq>" in output
     assert "Owner" not in output
     linked_functions, _ = parse_disassembly(symbolized)
-    assert reachable_closure("ct_entry_owner_eq_16", build_call_graph(linked_functions)) == {
-      "ct_entry_owner_eq_16", "rscrypto::fixed_eq",
-    }
+    assert reachable_closure("ct_entry_owner_eq_16", build_call_graph(linked_functions)) == {"ct_entry_owner_eq_16", "rscrypto::fixed_eq"}
     expect_failure(lambda: symbolize(raw_disassembly, symbolized, [Symbol(0x1020, 1, "missing")]))
 
     # GNU ELF nm bounds _init by the next named text symbol, spanning .plt.
@@ -842,8 +727,13 @@ def main() -> None:
     assert "Lmul_mont" not in linked_functions and "Lsqr8x_break" not in linked_functions
     assert "Loutside_mapped_function" in linked_functions
     assembly_findings = scan_symbol(
-      "aarch64-unknown-linux-gnu", assembly_name, linked_functions[assembly_name], set(linked_functions),
-      scope="ct_intended_call_closure", primitive_ids=["rsa.private_ops"], roots=[],
+      "aarch64-unknown-linux-gnu",
+      assembly_name,
+      linked_functions[assembly_name],
+      set(linked_functions),
+      scope="ct_intended_call_closure",
+      primitive_ids=["rsa.private_ops"],
+      roots=[],
     )
     assert any(row["kind"] == "select_branch" and row["offset"] == 0x64C for row in assembly_findings)
 
@@ -855,8 +745,7 @@ def main() -> None:
     binary.write_bytes(b"unchanged linked code")
     recovered = "1010: f3 0f 1e fa\tendbr64\n1014: c3\tretq\n"
     with patch("symbolize_linked_binary.subprocess.check_output", return_value=recovered) as decoder:
-      symbolize(raw_disassembly, symbolized, [Symbol(0x1010, 5, "rscrypto::fixed_eq")],
-                binary=binary, objdump=Path("llvm-objdump"))
+      symbolize(raw_disassembly, symbolized, [Symbol(0x1010, 5, "rscrypto::fixed_eq")], binary=binary, objdump=Path("llvm-objdump"))
     assert "1010: f3 0f 1e fa" in symbolized.read_text() and "1011:" not in symbolized.read_text()
     assert raw_disassembly.read_bytes() == original and binary.read_bytes() == b"unchanged linked code"
     assert "--start-address=0x1010" in decoder.call_args.args[0]
@@ -864,25 +753,17 @@ def main() -> None:
     recovery = json.loads(symbolized.with_name("symbolized.boundary-recovery.json").read_text())
     assert recovery["recoveries"][0]["disassembly"] == recovered
     with patch("symbolize_linked_binary.subprocess.check_output", return_value="1011: c3 retq\n"):
-      expect_failure(lambda: symbolize(raw_disassembly, symbolized, [Symbol(0x1010, 5, "rscrypto::fixed_eq")],
-                                       binary=binary, objdump=Path("llvm-objdump")))
+      expect_failure(lambda: symbolize(raw_disassembly, symbolized, [Symbol(0x1010, 5, "rscrypto::fixed_eq")], binary=binary, objdump=Path("llvm-objdump")))
 
     # Linked RISC-V register operands may still have a statically resolved
     # section annotation from llvm-objdump. Preserve that call-graph edge.
     raw_disassembly.write_text(
-      "Disassembly of section .text:\n"
-      "00001000 <.text>:\n"
-      "1000: 00000097\tauipc\tra, 0x0\n"
-      "1004: 010080e7\tjalr\t0x10(ra) <.text+0x10>\n"
-      "1008: 8082\tret\n"
-      "1010: 8082\tret\n"
+      "Disassembly of section .text:\n00001000 <.text>:\n1000: 00000097\tauipc\tra, 0x0\n1004: 010080e7\tjalr\t0x10(ra) <.text+0x10>\n1008: 8082\tret\n1010: 8082\tret\n"
     )
     symbolize(raw_disassembly, symbolized, mapped)
     assert "jalr\t0x10(ra) <rscrypto::fixed_eq>" in symbolized.read_text()
     linked_functions, _ = parse_disassembly(symbolized)
-    assert reachable_closure("ct_entry_owner_eq_16", build_call_graph(linked_functions)) == {
-      "ct_entry_owner_eq_16", "rscrypto::fixed_eq",
-    }
+    assert reachable_closure("ct_entry_owner_eq_16", build_call_graph(linked_functions)) == {"ct_entry_owner_eq_16", "rscrypto::fixed_eq"}
 
   finding = {
     "symbol": "rscrypto::auth::argon2::fill_segment_inner",
@@ -909,10 +790,7 @@ def main() -> None:
   assert apply_waivers([finding], [], "aarch64-apple-darwin") == []
   assert finding["unresolved_primitive_ids"] == []
 
-  functions = {
-    finding["symbol"]: FunctionBody(finding["symbol"], Path("fixture"), 0, []),
-    rule["roots"][0]: FunctionBody(rule["roots"][0], Path("fixture"), 0, []),
-  }
+  functions = {finding["symbol"]: FunctionBody(finding["symbol"], Path("fixture"), 0, []), rule["roots"][0]: FunctionBody(rule["roots"][0], Path("fixture"), 0, [])}
   symbol_summary = summarize(set(functions), functions, [finding])[finding["symbol"]]
   assert symbol_summary["unwaived_fail_count"] == 0
   assert symbol_summary["accepted_count"] == 1
@@ -922,22 +800,13 @@ def main() -> None:
   assert primitive_summary["unwaived_fail_count"] == 0
   assert primitive_summary["accepted_count"] == 1
 
-  mixed = dict(
-    finding,
-    primitive_ids=[rule["primitives"][0], "fixture.unresolved"],
-    operand_class="unproven",
-    disposition="needs-fix",
-    waived=False,
-  )
+  mixed = dict(finding, primitive_ids=[rule["primitives"][0], "fixture.unresolved"], operand_class="unproven", disposition="needs-fix", waived=False)
   assert apply_public_operand_rules([mixed], [rule]) == []
   assert apply_waivers([mixed], [], "aarch64-apple-darwin") == []
   assert mixed["unresolved_primitive_ids"] == ["fixture.unresolved"]
   assert mixed["operand_class"] == "unproven" and mixed["disposition"] == "needs-fix"
 
-  mixed_closures = {
-    rule["primitives"][0]: {rule["roots"][0]: set(functions)},
-    "fixture.unresolved": {rule["roots"][0]: set(functions)},
-  }
+  mixed_closures = {rule["primitives"][0]: {rule["roots"][0]: set(functions)}, "fixture.unresolved": {rule["roots"][0]: set(functions)}}
   mixed_summary = summarize_closure(mixed_closures, functions, [mixed])
   assert mixed_summary[rule["primitives"][0]]["unwaived_fail_count"] == 0
   assert mixed_summary[rule["primitives"][0]]["accepted_count"] == 1
@@ -965,17 +834,30 @@ def main() -> None:
   )
   target = "s390x-unknown-linux-gnu"
   public_site = dict(
-    finding, symbol="<rscrypto::auth::p256_ecdh::P256EphemeralSecret>::diffie_hellman",
-    kind="select_branch", primitive_ids=["kx.p256_ecdh"], public_classification=None,
-    file="artifacts/rscrypto_ct_evidence.binary.disasm.txt", locator="public-window-bound+0x1e0",
-    function_sha256="a" * 64, slice_sha256="c" * 64, operand_class="unproven", disposition="needs-fix",
+    finding,
+    symbol="<rscrypto::auth::p256_ecdh::P256EphemeralSecret>::diffie_hellman",
+    kind="select_branch",
+    primitive_ids=["kx.p256_ecdh"],
+    public_classification=None,
+    file="artifacts/rscrypto_ct_evidence.binary.disasm.txt",
+    locator="public-window-bound+0x1e0",
+    function_sha256="a" * 64,
+    slice_sha256="c" * 64,
+    operand_class="unproven",
+    disposition="needs-fix",
     waived=False,
   )
   waiver = {
-    "target": target, "primitive": "kx.p256_ecdh", "symbol": public_site["symbol"],
-    "kind": "select_branch", "slice_sha256": public_site["slice_sha256"], "source": "src/auth/p256_portable.rs bit_mask",
-    "classification": "public", "rationale": "The compared value is the public window index.",
-    "reviewer": "regression fixture", "reviewed_at": "2026-10-15",
+    "target": target,
+    "primitive": "kx.p256_ecdh",
+    "symbol": public_site["symbol"],
+    "kind": "select_branch",
+    "slice_sha256": public_site["slice_sha256"],
+    "source": "src/auth/p256_portable.rs bit_mask",
+    "classification": "public",
+    "rationale": "The compared value is the public window index.",
+    "reviewer": "regression fixture",
+    "reviewed_at": "2026-10-15",
   }
   assert validate_waivers([waiver]) == []
   shared = dict(waiver, primitives=[waiver["primitive"], "other.primitive"])
@@ -988,15 +870,10 @@ def main() -> None:
   assert public_site["operand_class"] == "public" and public_site["waived"]
   assert apply_waivers([], [waiver], "riscv64gc-unknown-linux-gnu") == []
   # The waiver binds the reviewed condition; a moved branch or a changed function keeps it.
-  moved = dict(public_site, locator="public-window-bound+0x1f0", function_sha256="b" * 64,
-               operand_class="unproven", disposition="needs-fix", waived=False)
+  moved = dict(public_site, locator="public-window-bound+0x1f0", function_sha256="b" * 64, operand_class="unproven", disposition="needs-fix", waived=False)
   assert apply_waivers([moved], [waiver], target) == [] and moved["waived"]
   assert any("slice_sha256 must be a SHA-256" in error for error in validate_waivers([dict(waiver, slice_sha256="c")]))
-  for changes in (
-    {"slice_sha256": "d" * 64},
-    {"symbol": "<rscrypto::auth::p256_ecdh::P256EphemeralSecret>::public_key"},
-    {"kind": "conditional_branch"},
-  ):
+  for changes in ({"slice_sha256": "d" * 64}, {"symbol": "<rscrypto::auth::p256_ecdh::P256EphemeralSecret>::public_key"}, {"kind": "conditional_branch"}):
     changed = dict(public_site, **changes, operand_class="unproven", disposition="needs-fix", waived=False)
     assert apply_waivers([changed], [waiver], target)
     assert not changed["waived"] and changed["disposition"] == "needs-fix"
@@ -1013,18 +890,16 @@ def main() -> None:
 
   boundary = dict(waiver, classification="outside-claim", contract="primitive:kx.p256_ecdh:notes")
   assert not manifest_errors(lambda manifest: manifest.update(asm_waiver=[boundary]))
-  disclosure = dict(waiver, classification="allowed-disclosure", primitive="rsa.private_ops",
-                    contract="primitive:rsa.private_ops:may_leak:opaque_success_or_failure")
+  disclosure = dict(waiver, classification="allowed-disclosure", primitive="rsa.private_ops", contract="primitive:rsa.private_ops:may_leak:opaque_success_or_failure")
   assert not manifest_errors(lambda manifest: manifest.update(asm_waiver=[disclosure]))
   for contract in ("ct.toml:1", "primitive:missing:notes", "primitive:rsa.private_ops:may_leak:padding_octets"):
     invalid = dict(disclosure, contract=contract)
-    assert any("contract must reference" in error for error in manifest_errors(
-      lambda manifest: manifest.update(asm_waiver=[invalid])
-    ))
+    assert any("contract must reference" in error for error in manifest_errors(lambda manifest, invalid=invalid: manifest.update(asm_waiver=[invalid])))
 
   # A source cites `path function`: a line number drifts with edits, so a renamed file or function must fail.
   def cited(source):
     return manifest_errors(lambda manifest: manifest.update(asm_waiver=[dict(waiver, source=source)]))
+
   assert not cited("src/auth/p256_portable.rs bit_mask; src/traits/ct.rs zeroize_no_fence")
   assert "asm_waiver[0] source cites missing file src/auth/missing.rs" in cited("src/auth/missing.rs bit_mask")
   missing_function = "asm_waiver[0] source cites src/auth/p256_portable.rs without a function that the file defines"

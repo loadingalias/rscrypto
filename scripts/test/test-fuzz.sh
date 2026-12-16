@@ -1,15 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-
 # shellcheck source=../lib/fuzz.sh
-source "$SCRIPT_DIR/../lib/fuzz.sh"
-
-RUSTUP_TOOLCHAIN=$("$SCRIPT_DIR/../lib/toolchain.sh")
-export RUSTUP_TOOLCHAIN
-export CARGO_RAIL_CACHE=off
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/fuzz.sh"
 
 # Configuration (can be overridden via environment)
 DURATION_SECS=${RSCRYPTO_FUZZ_DURATION_SECS:-60}
@@ -130,8 +123,7 @@ fuzz_dictionary_for_target() {
 }
 
 run_target() {
-  local target="$1"
-  local duration="$2"
+  local target=$1 duration=$2 host=$3
 
   echo "  Running: ${target} (${duration}s)"
 
@@ -154,7 +146,7 @@ run_target() {
   local fuzz_exit=0
   fuzz_cargo run "$target" \
       --jobs="$JOBS" \
-      --target "$(fuzz_host_target)" \
+      --target "$host" \
       -- "${fuzz_args[@]}" 2>&1 | { grep -v "^INFO:" || true; } || fuzz_exit=$?
 
   if [ "$fuzz_exit" -eq 0 ]; then
@@ -169,7 +161,8 @@ run_target() {
 RUN_TARGETS=()
 
 run_batch() {
-  local duration="$1"
+  local duration=$1 host
+  host=$(fuzz_host_target)
   local failed=0
   local crashed=""
 
@@ -211,7 +204,7 @@ run_batch() {
     local logs=()
     for ((index = batch_start; index < batch_end; index++)); do
       local log_path="$run_log_dir/$index.log"
-      run_target "${RUN_TARGETS[$index]}" "$duration" >"$log_path" 2>&1 &
+      run_target "${RUN_TARGETS[$index]}" "$duration" "$host" >"$log_path" 2>&1 &
       pids+=("$!")
       logs+=("$log_path")
     done
@@ -346,19 +339,9 @@ esac
 check_requirements
 
 case "$ACTION" in
-  list)
-    list_targets
-    ;;
-  build)
-    build_targets
-    ;;
-  clean)
-    clean_artifacts
-    ;;
-  selected)
-    run_targets "$TARGET_DURATION" "$TARGETS_CSV"
-    ;;
-  run)
-    run_targets "$TARGET_DURATION" "$TARGET"
-    ;;
+  list) list_targets ;;
+  build) build_targets ;;
+  clean) clean_artifacts ;;
+  selected) run_targets "$TARGET_DURATION" "$TARGETS_CSV" ;;
+  run) run_targets "$TARGET_DURATION" "$TARGET" ;;
 esac

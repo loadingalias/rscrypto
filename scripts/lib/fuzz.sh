@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Shared helpers for the cargo-fuzz package in fuzz/. Callers set REPO_ROOT.
+# Shared environment for cargo-fuzz and ASan corpus replay.
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+RUSTUP_TOOLCHAIN=$("$REPO_ROOT/scripts/lib/toolchain.sh")
+export RUSTUP_TOOLCHAIN CARGO_RAIL_CACHE=off
 
 FUZZ_ROOT="${FUZZ_ROOT:-$REPO_ROOT/fuzz}"
 FUZZ_SHARED_TARGET_DIR="${RSCRYPTO_FUZZ_TARGET_DIR:-$FUZZ_ROOT/target}"

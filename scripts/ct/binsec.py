@@ -11,15 +11,15 @@ import shutil
 import subprocess
 import sys
 import tomllib
-from functools import lru_cache
+from functools import cache, lru_cache
 from pathlib import Path
 
 # Embedded Windows Python omits the script directory.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from provenance import resolved_rustflags, sha256_file, zig_executable
-from manifest import binsec_kernel_targets, target_record
 from library_harness import build_library_test
+from manifest import binsec_kernel_targets, target_record
+from provenance import resolved_rustflags, sha256_file, zig_executable
 
 ROOT = Path(__file__).resolve().parents[2]
 HARNESS_MANIFEST = ROOT / "tools" / "ct-binsec-harness" / "Cargo.toml"
@@ -65,23 +65,9 @@ def candidate_identity(lib_test: bool = False) -> dict[str, object]:
   }
 
 
-def run(
-  cmd: list[str],
-  *,
-  cwd: Path = ROOT,
-  capture: bool = True,
-  timeout: int | None = None,
-) -> subprocess.CompletedProcess[str]:
+def run(cmd: list[str], *, cwd: Path = ROOT, capture: bool = True, timeout: int | None = None) -> subprocess.CompletedProcess[str]:
   try:
-    return subprocess.run(
-      cmd,
-      cwd=cwd,
-      text=True,
-      stdout=subprocess.PIPE if capture else None,
-      stderr=subprocess.PIPE if capture else None,
-      check=False,
-      timeout=timeout,
-    )
+    return subprocess.run(cmd, cwd=cwd, text=True, stdout=subprocess.PIPE if capture else None, stderr=subprocess.PIPE if capture else None, check=False, timeout=timeout)
   except subprocess.TimeoutExpired as exc:
     stdout = exc.stdout if isinstance(exc.stdout, str) else (exc.stdout or b"").decode(errors="replace")
     stderr = exc.stderr if isinstance(exc.stderr, str) else (exc.stderr or b"").decode(errors="replace")
@@ -192,7 +178,7 @@ def default_target_rustflags(target: str) -> list[str]:
     return ["-C", "target-cpu=generic"]
   if target.startswith("powerpc64le-"):
     return ["-C", "target-feature=+altivec,+vsx,+power8-vector"]
-  if target.startswith("s390x-") or target.startswith("riscv"):
+  if target.startswith(("s390x-", "riscv")):
     return ["-C", "target-cpu=generic"]
   return []
 
@@ -214,12 +200,7 @@ def elf_type(binary: Path) -> str | None:
   if byteorder is None:
     return None
   value = int.from_bytes(header[16:18], byteorder)
-  names = {
-    1: "relocatable",
-    2: "exec",
-    3: "dyn",
-    4: "core",
-  }
+  names = {1: "relocatable", 2: "exec", 3: "dyn", 4: "core"}
   return names.get(value, f"unknown-{value}")
 
 
@@ -228,19 +209,7 @@ def build_harness(target: str, profile: str, rustflags: list[str]) -> tuple[Path
     raise SystemExit("only --profile release is supported for BINSEC today")
 
   target_dir = ROOT / "target" / "ct-binsec-build"
-  cmd = [
-    "cargo",
-    "build",
-    "--locked",
-    "--manifest-path",
-    str(HARNESS_MANIFEST),
-    "--target-dir",
-    str(target_dir),
-    "--target",
-    target,
-    "--profile",
-    "binsec",
-  ]
+  cmd = ["cargo", "build", "--locked", "--manifest-path", str(HARNESS_MANIFEST), "--target-dir", str(target_dir), "--target", target, "--profile", "binsec"]
   proof_flags = list(rustflags) if rustflags else default_target_rustflags(target)
   proof_flags.extend(binsec_proof_rustflags(target))
   effective_rustflags = [*resolved_rustflags(ROOT, target)[2], *proof_flags]
@@ -257,7 +226,7 @@ def build_harness(target: str, profile: str, rustflags: list[str]) -> tuple[Path
   return binary, effective_rustflags
 
 
-@lru_cache(maxsize=None)
+@cache
 def build_library_tests(target: str, rustflags: tuple[str, ...]) -> tuple[Path, list[str]]:
   """Build the private proof roots in their owning modules and retain their C symbols."""
   target_dir = ROOT / "target" / "ct-binsec-build"
@@ -269,8 +238,7 @@ def build_library_tests(target: str, rustflags: tuple[str, ...]) -> tuple[Path, 
   identity = hashlib.sha256(repr(inputs).encode()).hexdigest()
   obj = target_dir / f"memory-{identity}.o"
   if not obj.exists():
-    result = run(["rustc", "--edition=2024", "--crate-type=lib", "--target", target, *flags, *proof_flags, "-C", "opt-level=3",
-                  "--emit", f"obj={obj}", str(memory)])
+    result = run(["rustc", "--edition=2024", "--crate-type=lib", "--target", target, *flags, *proof_flags, "-C", "opt-level=3", "--emit", f"obj={obj}", str(memory)])
     if result.returncode:
       raise SystemExit(result.stderr)
   proof_flags.extend(["-C", f"link-arg={obj}"])
@@ -340,9 +308,7 @@ def binsec_load_sections(binary: Path) -> list[str]:
 LSE_ATOMICS_FLAG = "__aarch64_have_lse_atomics"
 
 
-def binsec_script(
-  kernel: dict, *, start_symbol: str, done_symbol: str, load_sections: list[str], symbols: set[str]
-) -> str:
+def binsec_script(kernel: dict, *, start_symbol: str, done_symbol: str, load_sections: list[str], symbols: set[str]) -> str:
   # BINSEC starts at the leaf, so it skips that constructor, and the file gives 0. unisim 0.0.14 has
   # no semantics for exclusive monitors, so it cannot run the LL/SC loop. Set the byte as on a FEAT_LSE
   # host, after the load of `.bss` (BINSEC runs declarations in order). Then each helper runs its real
@@ -362,13 +328,15 @@ def binsec_script(
     # The loader supplies the public capability words. The caller can enter with either PSTATE.DIT value.
     # UNISIM 0.0.14 cannot decode the three DIT instructions in DataIndependentTiming.
     # MRS returns PSTATE.DIT in bit 24 of X8. Each MSR immediate writes only the one-bit state.
-    public_lines.extend([
-      "public global CT_BINSEC_LINUX_HWCAPS",
-      "pstate_dit<1> := nondet",
-      "replace opcode a8 42 3b d5 by x8 := (uext64 pstate_dit) lsl 24; end",
-      "replace opcode 5f 41 03 d5 by pstate_dit := 1; end",
-      "replace opcode 5f 40 03 d5 by pstate_dit := 0; end",
-    ])
+    public_lines.extend(
+      [
+        "public global CT_BINSEC_LINUX_HWCAPS",
+        "pstate_dit<1> := nondet",
+        "replace opcode a8 42 3b d5 by x8 := (uext64 pstate_dit) lsl 24; end",
+        "replace opcode 5f 41 03 d5 by pstate_dit := 1; end",
+        "replace opcode 5f 40 03 d5 by pstate_dit := 0; end",
+      ]
+    )
   for public in kernel.get("public", []):
     if public.get("kind") == "global":
       public_lines.append(f"public global {public['name']}")
@@ -465,15 +433,9 @@ def main() -> int:
   parser.add_argument("--timeout", default="120", help="BINSEC timeout in seconds")
   parser.add_argument("--smt-timeout", default=None, help="SMT solver timeout in seconds; defaults to --timeout")
   parser.add_argument(
-    "--smt-solver",
-    default=os.environ.get("BINSEC_SMT_SOLVER", "bitwuzla:builtin"),
-    help="BINSEC SMT solver backend; default: BINSEC_SMT_SOLVER or bitwuzla:builtin",
+    "--smt-solver", default=os.environ.get("BINSEC_SMT_SOLVER", "bitwuzla:builtin"), help="BINSEC SMT solver backend; default: BINSEC_SMT_SOLVER or bitwuzla:builtin"
   )
-  parser.add_argument(
-    "--allow-missing-binsec",
-    action="store_true",
-    help="write blocked reports instead of failing when binsec is absent",
-  )
+  parser.add_argument("--allow-missing-binsec", action="store_true", help="write blocked reports instead of failing when binsec is absent")
   args = parser.parse_args()
 
   target = args.target or rustc_host()
@@ -503,10 +465,7 @@ def main() -> int:
     binsec_sha256 = sha256_file(Path(binsec).resolve())
 
   if binsec is None and not args.allow_missing_binsec:
-    print(
-      "binsec not found; install BINSEC/Rel or pass --allow-missing-binsec to emit blocked reports",
-      file=sys.stderr,
-    )
+    print("binsec not found; install BINSEC/Rel or pass --allow-missing-binsec to emit blocked reports", file=sys.stderr)
     return 2
 
   if args.kernel is None and out_root.exists():
@@ -628,11 +587,7 @@ def main() -> int:
     artifacts["driver.disasm"] = sha256_file(disasm)
 
     cfg = out_dir / "checkct.cfg"
-    cfg.write_text(
-      binsec_script(
-        kernel, start_symbol=start_symbol, done_symbol=done_symbol, load_sections=load_sections, symbols=names
-      )
-    )
+    cfg.write_text(binsec_script(kernel, start_symbol=start_symbol, done_symbol=done_symbol, load_sections=load_sections, symbols=names))
     artifacts["checkct.cfg"] = sha256_file(cfg)
 
     stats = out_dir / "binsec-stats.toml"

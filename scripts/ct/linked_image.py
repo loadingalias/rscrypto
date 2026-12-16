@@ -1,4 +1,3 @@
-#!/usr/bin/env -S uv run python
 """Describe linked-binary data addresses independently of their placement.
 
 The assembly scanner binds each reviewed function to an instruction identity.
@@ -270,8 +269,7 @@ class LinkedImage:
       if self.slots:
         pointer = slot.address if slot is not None and slot.address is not None else None
       target = self.section_at(pointer) if pointer is not None else None
-      if (target is not None and not target.executable and not target.writable and line >= 1 and column >= 1
-          and 0 < length <= MAX_LOCATION_PATH):
+      if pointer is not None and target is not None and not target.executable and not target.writable and line >= 1 and column >= 1 and 0 < length <= MAX_LOCATION_PATH:
         name = self.read(pointer, length)
         if name is not None and name.endswith(b".rs") and b"\0" not in name:
           try:
@@ -482,8 +480,7 @@ def assembly_merge_units(text: str, little_endian: bool) -> list[AssemblyUnit]:
         raise ValueError(f"global-merge unit {name} has an object at +{offset} with an unknown or overlapping size")
       covered[offset : offset + size] = b"\1" * size
     padding = [position for position, used in enumerate(covered) if not used]
-    if any(contents[position] for position in padding) or any(
-        not covered[offset] for offset, width in relocated for offset in range(offset, offset + width)):
+    if any(contents[position] for position in padding) or any(not covered[offset] for offset, width in relocated for offset in range(offset, offset + width)):
       raise ValueError(f"global-merge unit {name} has contents that no object holds")
     units.append(AssemblyUnit(name, bytes(contents), tuple(relocated), tuple(members)))
   return units
@@ -511,15 +508,13 @@ def merge_unit_members(image: LinkedImage, units: list[AssemblyUnit]) -> list[tu
     if not found:
       raise ValueError(f"no assembly member table matches the global-merge unit at 0x{start:x}")
     if len({unit.members for unit in found}) != 1:
-      raise ValueError(f"assembly units {', '.join(unit.name for unit in found)} have the bytes of the global-merge "
-                       f"unit at 0x{start:x} but different member tables")
+      raise ValueError(f"assembly units {', '.join(unit.name for unit in found)} have the bytes of the global-merge unit at 0x{start:x} but different member tables")
     for unit in found:
       matched.setdefault(unit.name, []).append(start)
     members.extend((start + offset, start + offset + size) for offset, size in found[0].members)
   for name, starts in matched.items():
     if len(starts) > 1:
-      raise ValueError(f"assembly unit {name} matches the global-merge units at "
-                       f"{', '.join(f'0x{start:x}' for start in starts)}")
+      raise ValueError(f"assembly unit {name} matches the global-merge units at {', '.join(f'0x{start:x}' for start in starts)}")
   return members
 
 
@@ -604,8 +599,7 @@ def load_elf(data: bytes, artifact_dir: Path, binary: Path) -> LinkedImage:
   phentsize, phnum, shentsize, shnum, shstrndx = struct.unpack_from(order + "HHHHH", data, 0x36)
   relro: list[tuple[int, int]] = []
   for index in range(phnum):
-    p_type, _flags, _offset, vaddr, _paddr, _filesz, memsz = struct.unpack_from(
-      order + "IIQQQQQ", data, phoff + index * phentsize)
+    p_type, _flags, _offset, vaddr, _paddr, _filesz, memsz = struct.unpack_from(order + "IIQQQQQ", data, phoff + index * phentsize)
     if p_type == 0x6474E552:
       relro.append((vaddr, vaddr + memsz))
   headers = [struct.unpack_from(order + "IIQQQQIIQQ", data, shoff + index * shentsize) for index in range(shnum)]
@@ -708,20 +702,19 @@ def load_pe(data: bytes, artifact_dir: Path, binary: Path) -> LinkedImage:
   from symbolize_linked_binary import demangle_table
 
   pe = struct.unpack_from("<I", data, 0x3C)[0]
-  number, = struct.unpack_from("<H", data, pe + 6)
-  optional_size, = struct.unpack_from("<H", data, pe + 20)
+  (number,) = struct.unpack_from("<H", data, pe + 6)
+  (optional_size,) = struct.unpack_from("<H", data, pe + 20)
   optional = pe + 24
-  image_base, = struct.unpack_from("<Q", data, optional + 24)
+  (image_base,) = struct.unpack_from("<Q", data, optional + 24)
   reloc_rva, reloc_size = struct.unpack_from("<II", data, optional + 112 + 5 * 8)
   sections = []
   for index in range(number):
     header = optional + optional_size + index * 40
     name = data[header : header + 8].rstrip(b"\0").decode(errors="replace")
     virtual_size, rva, raw_size, raw_offset = struct.unpack_from("<IIII", data, header + 8)
-    characteristics, = struct.unpack_from("<I", data, header + 36)
+    (characteristics,) = struct.unpack_from("<I", data, header + 36)
     size = max(virtual_size, raw_size) if virtual_size == 0 else virtual_size
-    sections.append(Section(name, image_base + rva, size, raw_offset if raw_size else None,
-                            bool(characteristics & 0x20000000), bool(characteristics & 0x80000000)))
+    sections.append(Section(name, image_base + rva, size, raw_offset if raw_size else None, bool(characteristics & 0x20000000), bool(characteristics & 0x80000000)))
   image = LinkedImage(data, sections, True)
   starts = msvc_link_map_starts(artifact_dir / f"{binary.stem}.link-map.txt", demangle_table(artifact_dir))
   slots: dict[int, Slot] = {}
@@ -855,7 +848,7 @@ def macho_binds(data: bytes, start: int, size: int, segments: list[int]) -> dict
 
 
 def load_macho(data: bytes, artifact_dir: Path, binary: Path) -> LinkedImage:
-  ncmds, = struct.unpack_from("<I", data, 16)
+  (ncmds,) = struct.unpack_from("<I", data, 16)
   position = 32
   sections: list[Section] = []
   segments: list[int] = []
@@ -864,26 +857,27 @@ def load_macho(data: bytes, artifact_dir: Path, binary: Path) -> LinkedImage:
     cmd, cmdsize = struct.unpack_from("<II", data, position)
     if cmd == 0x19:
       segname = data[position + 8 : position + 24].rstrip(b"\0").decode()
-      vmaddr, _vmsize, _fileoff, _filesize, _maxprot, initprot, nsects, flags = struct.unpack_from(
-        "<QQQQiiII", data, position + 24)
+      vmaddr, _vmsize, _fileoff, _filesize, _maxprot, initprot, nsects, flags = struct.unpack_from("<QQQQiiII", data, position + 24)
       segments.append(vmaddr)
       read_only_after_fixups = segname == "__DATA_CONST" or bool(flags & 0x10)
       for index in range(nsects):
         header = position + 72 + index * 80
         sectname = data[header : header + 16].rstrip(b"\0").decode()
         address, size, offset = struct.unpack_from("<QQI", data, header + 32)
-        section_flags, = struct.unpack_from("<I", data, header + 64)
+        (section_flags,) = struct.unpack_from("<I", data, header + 64)
         section_type = section_flags & 0xFF
-        sections.append(Section(
-          name=f"{segname},{sectname}",
-          address=address,
-          size=size,
-          offset=None if section_type in {0x1, 0xC, 0x12} else offset,
-          executable=bool(section_flags & 0x80000400),
-          writable=bool(initprot & 0x2) and not read_only_after_fixups,
-          slot_table=section_type in {0x6, 0x7},
-          element={0x2: 0, 0x3: 4, 0x4: 8, 0xE: 16}.get(section_type),
-        ))
+        sections.append(
+          Section(
+            name=f"{segname},{sectname}",
+            address=address,
+            size=size,
+            offset=None if section_type in {0x1, 0xC, 0x12} else offset,
+            executable=bool(section_flags & 0x80000400),
+            writable=bool(initprot & 0x2) and not read_only_after_fixups,
+            slot_table=section_type in {0x6, 0x7},
+            element={0x2: 0, 0x3: 4, 0x4: 8, 0xE: 16}.get(section_type),
+          )
+        )
     elif cmd == 0x2:
       symtab = struct.unpack_from("<IIII", data, position + 8)
     elif cmd in {0x22, 0x80000022}:
@@ -919,8 +913,7 @@ def load_macho(data: bytes, artifact_dir: Path, binary: Path) -> LinkedImage:
     if section is not None and not section.executable and size > 0:
       starts.setdefault(start, None)
       extents.append((start, start + size, None))
-  return LinkedImage(data, sections, True, starts=starts, extents=extents, slots=slots, bounded_by_starts=not extents,
-                     padded_units=bool(extents))
+  return LinkedImage(data, sections, True, starts=starts, extents=extents, slots=slots, bounded_by_starts=not extents, padded_units=bool(extents))
 
 
 def ld64_map_atoms(path: Path) -> list[tuple[int, int]]:
@@ -982,7 +975,7 @@ def ir_functions(artifact_dir: Path) -> tuple[dict[str, frozenset[tuple[str, ...
       demangled = names.get(name) or names.get(f"_{name}") or name
       found.setdefault(demangled, set()).add(split_ir_parameters(line, match.end()))
       if line.startswith("define"):
-        group = re.search(r" (#\d+) ", line[match.end():])
+        group = re.search(r" (#\d+) ", line[match.end() :])
         definitions[demangled] = definitions.get(demangled, True) and group is not None and group[1] in noreturn
   return {name: frozenset(signatures) for name, signatures in found.items()}, {n for n, flag in definitions.items() if flag}
 

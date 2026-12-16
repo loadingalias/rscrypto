@@ -1,4 +1,3 @@
-#!/usr/bin/env -S uv run python
 """Review secret-worker stack depth in linked release artifacts.
 
 A secret worker runs below a public frame, and the scrub that follows it
@@ -30,7 +29,6 @@ from __future__ import annotations
 
 import argparse
 import bisect
-import hashlib
 import json
 import os
 import platform
@@ -39,13 +37,21 @@ import shutil
 import struct
 import subprocess
 import sys
-from datetime import datetime, timezone
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import NotRequired, TypedDict
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+from evidence_bundle import digest as sha256
+
 CRATE = ROOT / "tools" / "frame-review"
 BINARY = "rscrypto-frame-review"
+
+
+def mnemonics(names: str) -> frozenset[str]:
+  return frozenset(names.split())
 
 
 @dataclass(frozen=True)
@@ -167,8 +173,7 @@ EXTERNAL_LEAVES = {"memcpy", "memmove", "memset", "memcmp", "bcmp"}
 # (`sysdeps/unix/sysv/linux/syscalls.list`, `sysdeps/unix/syscalls.list`, and
 # `sysdeps/unix/sysv/linux/mmap64.c`). Any other import, including IFUNC
 # relocations, remains unresolved.
-DECLARED_LIBC = {"calloc", "malloc", "free", "memcpy", "memmove", "memset", "memcmp", "bcmp", "getauxval", "getpid",
-                 "mmap", "madvise"}
+DECLARED_LIBC = {"calloc", "malloc", "free", "memcpy", "memmove", "memset", "memcmp", "bcmp", "getauxval", "getpid", "mmap", "madvise"}
 
 HEADER = re.compile(r"^([0-9a-f]+) <(.+)>:$")
 INSTRUCTION = re.compile(r"^\s*([0-9a-f]+):\s+(\S+)(?:\s+(.*))?$")
@@ -220,12 +225,8 @@ class Program:
 
 
 def llvm_tool(name: str) -> Path:
-  sysroot = subprocess.run(
-    ["rustc", "--print", "sysroot"], check=True, capture_output=True, text=True, cwd=ROOT
-  ).stdout.strip()
-  host = subprocess.run(
-    ["rustc", "--print", "host-tuple"], check=True, capture_output=True, text=True, cwd=ROOT
-  ).stdout.strip()
+  sysroot = subprocess.run(["rustc", "--print", "sysroot"], check=True, capture_output=True, text=True, cwd=ROOT).stdout.strip()
+  host = subprocess.run(["rustc", "--print", "host-tuple"], check=True, capture_output=True, text=True, cwd=ROOT).stdout.strip()
   path = Path(sysroot) / "lib" / "rustlib" / host / "bin" / name
   if not path.is_file():
     raise SystemExit(f"{name} is missing from the pinned toolchain; install the llvm-tools component")
@@ -296,7 +297,7 @@ def classify(target: str, mnemonic: str, operands: str) -> str | None:
   if arch == "powerpc64le":
     if mnemonic in {"bl", "bla"}:
       return "call"
-    if mnemonic.endswith("ctrl") or mnemonic.endswith("lrl"):
+    if mnemonic.endswith(("ctrl", "lrl")):
       return "indirect-call"
     if mnemonic in {"bctr", "bcctr"} or (mnemonic.endswith("ctr") and mnemonic.startswith("b")):
       return "indirect-jump"
@@ -319,7 +320,7 @@ def classify(target: str, mnemonic: str, operands: str) -> str | None:
     if mnemonic in {"jal", "c.jal"}:
       first = operands.split(",", 1)[0].strip()
       return "branch" if first == "zero" else "call"
-    if mnemonic in {"j", "c.j"} or mnemonic.startswith("b") or mnemonic.startswith("c.b"):
+    if mnemonic in {"j", "c.j"} or mnemonic.startswith(("b", "c.b")):
       return "branch"
     return None
   raise ValueError(f"unsupported target {target}")
@@ -358,18 +359,20 @@ X86_CALL_CLOBBERED = {"%rax", "%rcx", "%rdx", "%rsi", "%rdi", "%r8", "%r9", "%r1
 # Instructions whose only general-register write is their explicit last operand.
 # Any other instruction may write a caller-saved register implicitly (`mul`,
 # `cqto`, string operations, `syscall`, ...), so it ends every caller-saved proof.
-X86_EXPLICIT_WRITES = {
-  "movq", "movl", "movw", "movb", "movabsq", "movzbl", "movzwl", "movzbq", "movzwq", "movsbl", "movswl",
-  "movsbq", "movswq", "movslq", "leaq", "leal", "xorl", "xorq", "addl", "addq", "subl", "subq", "andl",
-  "andq", "orl", "orq", "cmpb", "cmpw", "cmpl", "cmpq", "testb", "testw", "testl", "testq", "incl", "incq",
-  "decl", "decq", "negl", "negq", "notl", "notq", "shll", "shlq", "shrl", "shrq", "sarl", "sarq", "nop",
-  "nopl", "nopw", "pushq", "popq", "movups", "movaps", "movdqu", "movdqa", "xorps", "pxor", "vmovups",
-  "vmovaps", "vmovdqu", "vmovdqa", "vxorps", "vpxor",
-}
+X86_EXPLICIT_WRITES = mnemonics("""
+movq movl movw movb movabsq movzbl movzwl movzbq movzwq movsbl movswl movsbq movswq movslq leaq leal xorl xorq addl
+addq subl subq andl andq orl orq cmpb cmpw cmpl cmpq testb testw testl testq incl incq decl decq negl negq notl
+notq shll shlq shrl shrq sarl sarq nop nopl nopw pushq popq movups movaps movdqu movdqa xorps pxor vmovups vmovaps
+vmovdqu vmovdqa vxorps vpxor
+""")
 X86_LEGACY_REGISTERS = {
-  "%rax": ("%eax", "%ax", "%al", "%ah"), "%rbx": ("%ebx", "%bx", "%bl", "%bh"),
-  "%rcx": ("%ecx", "%cx", "%cl", "%ch"), "%rdx": ("%edx", "%dx", "%dl", "%dh"),
-  "%rsi": ("%esi", "%si", "%sil"), "%rdi": ("%edi", "%di", "%dil"), "%rbp": ("%ebp", "%bp", "%bpl"),
+  "%rax": ("%eax", "%ax", "%al", "%ah"),
+  "%rbx": ("%ebx", "%bx", "%bl", "%bh"),
+  "%rcx": ("%ecx", "%cx", "%cl", "%ch"),
+  "%rdx": ("%edx", "%dx", "%dl", "%dh"),
+  "%rsi": ("%esi", "%si", "%sil"),
+  "%rdi": ("%edi", "%di", "%dil"),
+  "%rbp": ("%ebp", "%bp", "%bpl"),
   "%rsp": ("%esp", "%sp", "%spl"),
 }
 X86_PARENT_REGISTER = {alias: parent for parent, aliases in X86_LEGACY_REGISTERS.items() for alias in aliases}
@@ -429,9 +432,8 @@ def x86_import_calls(rows, imports: dict[int, str | int]) -> dict[int, str | int
         if mnemonic.startswith(("xchg", "xadd", "mulx", "cmpxchg", "cpuid", "leave", "enter")):
           state.clear()  # implicit or multiple destinations; no partial proof
         load = GOT_LOAD.match(operands)
-        if mnemonic == "movq" and load and load.group(1) in X86_PRESERVED_IMPORTS | X86_CALL_CLOBBERED:
-          if (value := imports.get(int(load.group(2), 16))) is not None:
-            state[load.group(1)] = value
+        if mnemonic == "movq" and load and load.group(1) in X86_PRESERVED_IMPORTS | X86_CALL_CLOBBERED and (value := imports.get(int(load.group(2), 16))) is not None:
+          state[load.group(1)] = value
       successors = []
       if mnemonic.startswith("j"):
         destination = target_address(operands)
@@ -476,10 +478,7 @@ class AssemblyRegion:
 
 
 def instruction_rows(function: Function) -> list[tuple[int, str, str]]:
-  return [
-    (address, mnemonic, operands)
-    for address, (mnemonic, operands) in zip(sorted(function.instruction_addresses), function.instructions, strict=True)
-  ]
+  return [(address, mnemonic, operands) for address, (mnemonic, operands) in zip(sorted(function.instruction_addresses), function.instructions, strict=True)]
 
 
 def frameless_assembly(program: Program, function: Function) -> bool:
@@ -494,9 +493,7 @@ def falls_through(program: Program, function: Function) -> bool:
   branch targets them.
   """
   rows = instruction_rows(function)
-  while rows and rows[-1][0] not in program.branch_targets and (
-    ALIGNMENT_PADDING.match(rows[-1][1]) or DATA_DIRECTIVE.search(rows[-1][2])
-  ):
+  while rows and rows[-1][0] not in program.branch_targets and (ALIGNMENT_PADDING.match(rows[-1][1]) or DATA_DIRECTIVE.search(rows[-1][2])):
     rows.pop()
   if not rows:
     return True
@@ -528,17 +525,19 @@ def x86_immediate(operand: str) -> int | None:
 
 
 # Loads that read their memory source and write only their register destination.
-X86_REGISTER_LOADS = {
-  "movq", "movl", "movw", "movb", "movzbl", "movzbw", "movzbq", "movzwl", "movzwq",
-  "movsbl", "movsbw", "movsbq", "movswl", "movswq", "movslq",
-}
+X86_REGISTER_LOADS = mnemonics("""
+movq movl movw movb movzbl movzbw movzbq movzwl movzwq movsbl movsbw movsbq movswl movswq movslq
+""")
 
 
 def x86_register_load(mnemonic: str, parts: list[str]) -> bool:
   """Whether the instruction loads its memory source into a register other than `rsp`."""
   return (
-    mnemonic in X86_REGISTER_LOADS and len(parts) == 2 and X86_RSP_MEMORY.fullmatch(parts[0]) is not None
-    and re.fullmatch(r"%[a-z0-9]+", parts[1]) is not None and parts[1] not in X86_STACK_POINTER_NAMES
+    mnemonic in X86_REGISTER_LOADS
+    and len(parts) == 2
+    and X86_RSP_MEMORY.fullmatch(parts[0]) is not None
+    and re.fullmatch(r"%[a-z0-9]+", parts[1]) is not None
+    and parts[1] not in X86_STACK_POINTER_NAMES
   )
 
 
@@ -625,9 +624,7 @@ def x86_store_width(mnemonic: str, parts: list[str]) -> int | None:
   return None
 
 
-def x86_restore_is_verified(
-  program: Program, rows: list[tuple[int, str, str]], restore: int, offset: int, sources: dict[int, set[int]]
-) -> int | None:
+def x86_restore_is_verified(program: Program, rows: list[tuple[int, str, str]], restore: int, offset: int, sources: dict[int, set[int]]) -> int | None:
   """Prove that `movq OFFSET(%rsp), %rsp` at row `restore` reloads an earlier `rsp`.
 
   The accepted idiom is `movq %rsp, %R`, then only immediate `sub`/`and`
@@ -641,11 +638,7 @@ def x86_restore_is_verified(
   caller also rejects any other escape of the stack address in the region.
   """
   store = next(
-    (
-      index for index in range(restore - 1, -1, -1)
-      if rows[index][1] == "movq" and x86_operands(rows[index][2])[1:] == [f"{offset:#x}(%rsp)" if offset else "(%rsp)"]
-    ),
-    None,
+    (index for index in range(restore - 1, -1, -1) if rows[index][1] == "movq" and x86_operands(rows[index][2])[1:] == [f"{offset:#x}(%rsp)" if offset else "(%rsp)"]), None
   )
   general = (set(X86_LEGACY_REGISTERS) - {"%rsp"}) | {f"%r{n}" for n in range(8, 16)}
   if store is None or x86_operands(rows[store][2])[0] not in general:
@@ -664,7 +657,7 @@ def x86_restore_is_verified(
     return None
   low, high = rows[store][0], rows[restore][0]
   for index in range(store + 1, restore):
-    address, mnemonic, operands = rows[index]
+    _address, mnemonic, operands = rows[index]
     effect = x86_stack_effect(mnemonic, operands, 0)
     if effect is None or effect[0] != "none" or mnemonic.startswith("call"):
       return None
@@ -708,6 +701,8 @@ def assembly_region(program: Program, function: Function) -> AssemblyRegion | No
         return None
       successors.append((program.starts[index], True))
     for address, fallthrough in successors:
+      if address is None:
+        return None
       if address in members:
         continue
       successor = program.functions[address]
@@ -794,14 +789,14 @@ class ElfImage:
       raise ValueError("expected an ELF64 file")
     self.data = data
     self.endian = "<" if data[5] == 1 else ">"
-    phoff, = struct.unpack_from(self.endian + "Q", data, 0x20)
+    (phoff,) = struct.unpack_from(self.endian + "Q", data, 0x20)
     phentsize, phnum = struct.unpack_from(self.endian + "HH", data, 0x36)
     self.segments = []
     for index in range(phnum):
       kind, _, offset, vaddr, _, filesz = struct.unpack_from(self.endian + "IIQQQQ", data, phoff + index * phentsize)
       if kind == 1:  # PT_LOAD
         self.segments.append((vaddr, offset, filesz))
-    shoff, = struct.unpack_from(self.endian + "Q", data, 0x28)
+    (shoff,) = struct.unpack_from(self.endian + "Q", data, 0x28)
     shentsize, shnum = struct.unpack_from(self.endian + "HH", data, 0x3A)
     self.jump_tables: dict[int, int] = {}
     for index in range(shnum):
@@ -831,7 +826,9 @@ class ElfImage:
 JUMP_TABLE_STEPS = 12
 RISCV_STORES = {"sd", "sw", "sh", "sb", "fsd", "fsw", "c.sd", "c.sw", "c.sdsp", "c.swsp", "c.fsd", "c.fsdsp"}
 RISCV_LOADS = {"ld", "lw", "lwu", "lh", "lhu", "lb", "lbu", "c.ld", "c.lw", "c.ldsp", "c.lwsp"}
-S390X_LOADS = {"lg", "lgf", "llgf", "l", "ly", "lh", "lhy", "lgh", "llh", "llgh", "lb", "lgb", "llc", "llgc"}
+S390X_LOADS = mnemonics("""
+lg lgf llgf l ly lh lhy lgh llh llgh lb lgb llc llgc
+""")
 
 
 def x86_jump_table_step(state: dict, mnemonic: str, operands: str) -> bool:
@@ -973,9 +970,7 @@ class UncheckedIndex(dict):
     return super().get(register, ("index", 1, None))
 
 
-def table_jump(
-  program: Program, rows: list[tuple[int, str, str]], start: int, position: int, state: dict, joins_at_start: bool
-) -> tuple | None:
+def table_jump(program: Program, rows: list[tuple[int, str, str]], start: int, position: int, state: dict, joins_at_start: bool) -> tuple | None:
   """The symbolic target of the jump at `rows[position]` after the table steps from `rows[start]`.
 
   None when a branch enters the span, a row is not a step that the target's
@@ -1006,9 +1001,7 @@ def table_jump(
   return value if value is not None and value[0] == "target" else None
 
 
-def jump_table_targets(
-  program: Program, image: ElfImage, function: Function, source: int
-) -> tuple[list[int], bool] | None:
+def jump_table_targets(program: Program, image: ElfImage, function: Function, source: int) -> tuple[list[int], bool] | None:
   """Every destination of the register jump at `source` through a relative jump table, and whether it is checked.
 
   A checked jump follows an unsigned bound check of an index register within
@@ -1032,9 +1025,9 @@ def jump_table_targets(
     return None
   window = range(position - 1, max(position - JUMP_TABLE_STEPS, 0) - 1, -1)
   checks = ((row, bound) for row in window if (bound := jump_table_bound(program.target, rows, row)) is not None)
-  check, bound = next(checks, (None, None))
-  value = None
-  if check is not None:
+  check = value = None
+  if match := next(checks, None):
+    check, bound = match
     value = table_jump(program, rows, check + 1, position, {bound[0]: ("index", 1, bound[1])}, joins_at_start=False)
   if value is None:
     check = None
@@ -1075,9 +1068,11 @@ def resolve_jump_tables(program: Program, image: ElfImage) -> None:
       if resolved is None or not all(target in function.instruction_addresses for target in resolved[0]):
         continue
       targets, checked = resolved
-      name = (f"jump table at {edge.source:#x}, {len(targets)} entries inside the function" if checked else
-              f"unchecked jump table at {edge.source:#x}, {len(targets)} entries of the compiler's table record "
-              "inside the function")
+      name = (
+        f"jump table at {edge.source:#x}, {len(targets)} entries inside the function"
+        if checked
+        else f"unchecked jump table at {edge.source:#x}, {len(targets)} entries of the compiler's table record inside the function"
+      )
       function.edges[position] = Edge("jump-table", edge.source, name=name)
 
 
@@ -1098,13 +1093,7 @@ def parse_dynamic_symbols(text: str) -> dict[int, str | int]:
   return slots
 
 
-def parse_disassembly(
-  target: str,
-  text: str,
-  symbols: dict[int, tuple[str, str]],
-  sizes: dict[str, int],
-  imports: dict[int, str | int] | None = None,
-) -> Program:
+def parse_disassembly(target: str, text: str, symbols: dict[int, tuple[str, str]], sizes: dict[str, int], imports: dict[int, str | int] | None = None) -> Program:
   functions: dict[int, Function] = {}
   for address, (mangled, demangled) in symbols.items():
     functions[address] = Function(address, mangled, demangled, sizes.get(mangled))
@@ -1140,7 +1129,7 @@ def parse_disassembly(
         continue
       slot = target_address(operands)
       value = imports.get(slot) if imports else None
-      following = [(row[2], row[3].strip()) for row in rows[index + 1:index + 3]]
+      following = [(row[2], row[3].strip()) for row in rows[index + 1 : index + 3]]
       if isinstance(value, str) and following == [("lg", "%r1, 0(%r1)"), ("br", "%r1")]:
         entries[address] = Function(address, f"{value}@plt", f"{value}@plt")
     functions.update(entries)
@@ -1158,9 +1147,8 @@ def parse_disassembly(
   branch_targets = set()
   for function, address, mnemonic, operands in rows:
     function.instruction_addresses.add(address)
-    if classify(target, mnemonic, operands) == "branch":
-      if (destination := target_address(operands)) is not None:
-        branch_targets.add(destination)
+    if classify(target, mnemonic, operands) == "branch" and (destination := target_address(operands)) is not None:
+      branch_targets.add(destination)
   program.branch_targets = branch_targets
   upper: dict[str, int] = {}
   previous: Function | None = None
@@ -1254,11 +1242,17 @@ class Declared:
   sites: set[tuple[str, str, str]]  # (caller, call instruction address, callee)
 
 
+class Unbounded(TypedDict):
+  reason: str
+  path: list[str]
+  address: str
+
+
 @dataclass
 class Depth:
   bytes: int
   path: list[str]
-  unbounded: list[dict[str, object]]
+  unbounded: list[Unbounded]
   detection: list[list[str]]
   panic_exits: set[str]
   assumptions: set[str]
@@ -1280,9 +1274,7 @@ def declared_callee(program: Program, callee: Function) -> tuple[str, str] | Non
   return None
 
 
-def depth_of(
-  program: Program, root: Function, *, assume_memory_leaves: bool = True, declared_edges: bool = False
-) -> Depth:
+def depth_of(program: Program, root: Function, *, assume_memory_leaves: bool = True, declared_edges: bool = False) -> Depth:
   """Return the deepest stack use below `root`'s entry and every unresolved path.
 
   With `declared_edges`, traversal stops at each declared libc import. Such an
@@ -1321,13 +1313,8 @@ def depth_of(
         frame = region.frame
         assumptions.add(region.note)
         tail_base = frame
-        edges = [
-          edge
-          for address in sorted(region.members)
-          for edge in program.functions[address].edges
-          if not (edge.kind == "tail" and edge.target in region.members)
-        ]
-      missing = [] if frame is not None else [{"reason": "no frame record", "path": [name], "address": hex(function.address)}]
+        edges = [edge for address in sorted(region.members) for edge in program.functions[address].edges if not (edge.kind == "tail" and edge.target in region.members)]
+      missing: list[Unbounded] = [] if frame is not None else [{"reason": "no frame record", "path": [name], "address": hex(function.address)}]
       # Keep walking when this frame is unknown. Otherwise its allocator
       # callbacks, indirect calls, and cleanup edges disappear from the report.
       # The numeric sum is NOT a bound whenever any path remains unresolved.
@@ -1339,11 +1326,11 @@ def depth_of(
         result.bytes = known_frame + arch.red_zone
       for edge in edges:
         stop = None  # (callee, declared edge name, kind)
+        callee = program.functions[edge.target] if edge.kind in {"call", "tail"} and edge.target is not None else None
         if declared_edges and edge.kind in {"import", "import-tail"} and edge.name in DECLARED_LIBC:
           stop = (str(edge.name), str(edge.name), "libc")
-        elif declared_edges and edge.kind in {"call", "tail"}:
-          if (declared := declared_callee(program, program.functions[edge.target])) is not None:
-            stop = (program.functions[edge.target].demangled, *declared)
+        elif declared_edges and callee is not None and (declared := declared_callee(program, callee)) is not None:
+          stop = (callee.demangled, *declared)
         if stop is not None:
           # Charge only the caller's frame and call slot. The callee's own use,
           # its red zone and callbacks included, belongs to the edge's allowance.
@@ -1366,11 +1353,10 @@ def depth_of(
         if edge.kind == "jump-table":
           result.assumptions.add(f"{name}: {edge.name}")
           continue
-        if edge.kind in {"indirect", "external"}:
+        if callee is None:
           label = edge.name or (f"{edge.target:#x}" if edge.target is not None else "?")
           result.unbounded.append({"reason": edge.kind, "path": [name, label], "address": hex(edge.source)})
           continue
-        callee = program.functions[edge.target]
         if PANIC_EXIT.search(callee.demangled):
           result.panic_exits.add(callee.demangled)
           continue
@@ -1412,7 +1398,34 @@ def scrub_bound(boundary: Boundary) -> int:
   return int(match.group(1)) * 8
 
 
-def review(program: Program, boundaries: list[Boundary] = BOUNDARIES, portable: bool = False) -> dict[str, object]:
+class Report(TypedDict, total=False):
+  target: str
+  boundaries: list[dict]
+  passed: bool
+  whole_calls: list[dict]
+  whole_call_groups: str
+  stack_cap_bytes: int
+  declared_libc_edges: list[str]
+  allowances: Allowances | None
+  allowances_file: dict | None
+  scope: str
+  budget_configuration: str
+  budget_problems: list[str]
+  binary: str
+  portable: bool
+  rustflags: str
+  binary_sha256: str
+  rustc: str
+  source: dict[str, object]
+  source_unchanged: bool
+  host: str
+  generated_at: str
+  command: list[str]
+  build_flags: list[str] | None
+  build_provenance: str
+
+
+def review(program: Program, boundaries: list[Boundary] = BOUNDARIES, portable: bool = False) -> Report:
   arch = ARCHES[program.target]
   results = []
   for boundary in boundaries:
@@ -1438,11 +1451,7 @@ def review(program: Program, boundaries: list[Boundary] = BOUNDARIES, portable: 
     for worker in workers:
       depth = depth_of(program, worker)
       total = depth.bytes + arch.call_slot
-      caller_functions = [
-        function
-        for function in program.functions.values()
-        if any(edge.kind == "call" and edge.target == worker.address for edge in function.edges)
-      ]
+      caller_functions = [function for function in program.functions.values() if any(edge.kind == "call" and edge.target == worker.address for edge in function.edges)]
       callers = sorted(function.demangled for function in caller_functions)
       unscrubbed = []
       tail_scrubbed = []
@@ -1456,9 +1465,7 @@ def review(program: Program, boundaries: list[Boundary] = BOUNDARIES, portable: 
           if function.frame is None:
             worker_problems.append(f"tail-scrubbed caller without a frame record: {function.demangled}")
           elif function.frame + total > bound:
-            worker_problems.append(
-              f"tail-scrubbed caller {function.demangled}: frame {function.frame} + depth {total} exceeds the {bound}-byte scrub"
-            )
+            worker_problems.append(f"tail-scrubbed caller {function.demangled}: frame {function.frame} + depth {total} exceeds the {bound}-byte scrub")
           else:
             tail_scrubbed.append(function.demangled)
           continue
@@ -1492,60 +1499,28 @@ def review(program: Program, boundaries: list[Boundary] = BOUNDARIES, portable: 
       )
     passed = not problems and all(not report["problems"] for report in worker_reports)
     results.append(
-      {
-        "boundary": boundary.name,
-        "bound": bound,
-        "scrub_frame": scrub.frame if scrub is not None else None,
-        "workers": worker_reports,
-        "problems": problems,
-        "passed": passed,
-      }
+      {"boundary": boundary.name, "bound": bound, "scrub_frame": scrub.frame if scrub is not None else None, "workers": worker_reports, "problems": problems, "passed": passed}
     )
   return {"target": program.target, "boundaries": results, "passed": all(item["passed"] for item in results)}
 
 
-PREPARATION_ROOTS = [
-  f"rscrypto_frame_review::prepare_{parameter}_{form}"
-  for parameter in (44, 65, 87)
-  for form in ("in", "borrowed", "owned_lifecycle", "borrowed_lifecycle")
-]
+PREPARATION_ROOTS = [f"rscrypto_frame_review::prepare_{parameter}_{form}" for parameter in (44, 65, 87) for form in ("in", "borrowed", "owned_lifecycle", "borrowed_lifecycle")]
 # Whole-call root groups: each `tools/frame-review` boundary wraps one public operation.
 WHOLE_CALL_GROUPS = {
   "mldsa-preparation": PREPARATION_ROOTS,
   "mldsa-signing": [
-    f"rscrypto_frame_review::{name}"
-    for parameter in (44, 65, 87)
-    for name in (f"sign_{parameter}_deterministic", f"sign_{parameter}_prepared", f"verify_{parameter}")
+    f"rscrypto_frame_review::{name}" for parameter in (44, 65, 87) for name in (f"sign_{parameter}_deterministic", f"sign_{parameter}_prepared", f"verify_{parameter}")
   ],
   "mlkem": [
-    f"rscrypto_frame_review::mlkem_{parameter}_{operation}"
-    for parameter in (512, 768, 1024)
-    for operation in ("generate", "encapsulate", "decapsulate", "prepared_decapsulate")
+    f"rscrypto_frame_review::mlkem_{parameter}_{operation}" for parameter in (512, 768, 1024) for operation in ("generate", "encapsulate", "decapsulate", "prepared_decapsulate")
   ],
   "slhdsa": [f"rscrypto_frame_review::slhdsa_sha2_128s_{operation}" for operation in ("generate", "sign", "verify")],
-  "xwing": [
-    f"rscrypto_frame_review::xwing_{operation}"
-    for operation in ("generate", "encapsulate", "decapsulate", "prepared_decapsulate")
-  ],
-  "hpke": [
-    f"rscrypto_frame_review::hpke_{suite}_{operation}"
-    for suite in ("x25519", "xwing")
-    for operation in ("derive_keypair", "seal", "open")
-  ],
-  "hpke-in": [
-    f"rscrypto_frame_review::hpke_{suite}_{operation}_in"
-    for suite in ("x25519", "xwing")
-    for operation in ("derive_keypair", "sender", "receiver")
-  ],
-  "aead-records": [
-    f"rscrypto_frame_review::{operation}_{cipher}"
-    for cipher in ("aes128gcm", "aes256gcm", "chacha20poly1305")
-    for operation in ("seal", "open")
-  ],
+  "xwing": [f"rscrypto_frame_review::xwing_{operation}" for operation in ("generate", "encapsulate", "decapsulate", "prepared_decapsulate")],
+  "hpke": [f"rscrypto_frame_review::hpke_{suite}_{operation}" for suite in ("x25519", "xwing") for operation in ("derive_keypair", "seal", "open")],
+  "hpke-in": [f"rscrypto_frame_review::hpke_{suite}_{operation}_in" for suite in ("x25519", "xwing") for operation in ("derive_keypair", "sender", "receiver")],
+  "aead-records": [f"rscrypto_frame_review::{operation}_{cipher}" for cipher in ("aes128gcm", "aes256gcm", "chacha20poly1305") for operation in ("seal", "open")],
   "composite": [
-    f"rscrypto_frame_review::composite_{traditional}_{operation}"
-    for traditional in ("ed25519", "p256")
-    for operation in ("sign", "sign_hedged", "sign_prepared", "verify")
+    f"rscrypto_frame_review::composite_{traditional}_{operation}" for traditional in ("ed25519", "p256") for operation in ("sign", "sign_hedged", "sign_prepared", "verify")
   ],
 }
 
@@ -1562,7 +1537,13 @@ def whole_call_roots(groups: str) -> list[str]:
 STACK_CAP = 8 * 1024 * 1024
 
 
-def load_allowances(path: Path) -> dict[str, dict[str, object]]:
+class Allowances(TypedDict):
+  libc: str
+  edges: dict[str, int]
+  evidence: NotRequired[object]
+
+
+def load_allowances(path: Path) -> dict[str, Allowances]:
   """Read measured declared-edge allowances: target -> {libc, edges: {edge: bytes}}.
 
   Each allowance is the stack a declared edge may use below the stack pointer
@@ -1590,9 +1571,7 @@ def load_allowances(path: Path) -> dict[str, dict[str, object]]:
   return data
 
 
-def review_preparation(
-  program: Program, roots: list[str] = PREPARATION_ROOTS, allowances: dict[str, object] | None = None
-) -> dict[str, object]:
+def review_preparation(program: Program, roots: list[str] = PREPARATION_ROOTS, allowances: Allowances | None = None) -> Report:
   """Whole-call accounting; no imported routine is silently assumed frameless.
 
   Each root has two traversals. The whole-call traversal descends everywhere
@@ -1606,8 +1585,7 @@ def review_preparation(
   for name in roots:
     matches = program.named(re.compile(rf"^{re.escape(name)}$"))
     if len(matches) != 1:
-      reports.append({"root": name, "whole_call_bound_bytes": None, "owned_bound_bytes": None, "passed": False,
-                      "problems": [f"expected one linked root, found {len(matches)}"]})
+      reports.append({"root": name, "whole_call_bound_bytes": None, "owned_bound_bytes": None, "passed": False, "problems": [f"expected one linked root, found {len(matches)}"]})
       continue
     root = matches[0]
     depth = depth_of(program, root, assume_memory_leaves=False)
@@ -1616,22 +1594,29 @@ def review_preparation(
     owned_recorded = owned.bytes + arch.call_slot
     owned_bound = None if owned.unbounded else owned_recorded
     declared = []
+    missing = []
+    composed = owned_recorded
     for label, entry in sorted(owned.declared.items()):
       depth_at_entry = entry.entry + arch.call_slot
-      declared.append({
-        "name": label, "kind": entry.kind,
-        # An entry depth is a bound only when every path in the owned graph is.
-        "max_entry_depth_bytes": depth_at_entry if owned_bound is not None else None,
-        "recorded_entry_depth_bytes": depth_at_entry,
-        "allowance_bytes": edges.get(label),
-        "call_sites": [{"caller": caller, "address": address, "callee": callee}
-                       for caller, address, callee in sorted(entry.sites)],
-      })
-    missing = [edge["name"] for edge in declared if edge["allowance_bytes"] is None]
+      if label in edges:
+        composed = max(composed, depth_at_entry + edges[label])
+      else:
+        missing.append(label)
+      declared.append(
+        {
+          "name": label,
+          "kind": entry.kind,
+          # An entry depth is a bound only when every path in the owned graph is.
+          "max_entry_depth_bytes": depth_at_entry if owned_bound is not None else None,
+          "recorded_entry_depth_bytes": depth_at_entry,
+          "allowance_bytes": edges.get(label),
+          "call_sites": [{"caller": caller, "address": address, "callee": callee} for caller, address, callee in sorted(entry.sites)],
+        }
+      )
     if not depth.unbounded:
       bound, basis = recorded, "static: every frame and edge resolved"
     elif owned_bound is not None and not missing:
-      bound = max([owned_bound, *(edge["max_entry_depth_bytes"] + edge["allowance_bytes"] for edge in declared)])
+      bound = composed
       basis = "owned bound composed with measured declared-edge allowances"
     else:
       bound, basis = None, None
@@ -1643,25 +1628,33 @@ def review_preparation(
         problems.append(f"declared edges without a measured allowance: {', '.join(missing)}")
     elif bound > STACK_CAP:
       problems.append("exceeds the 8 MiB worker cap")
-    reports.append({
-      "root": name, "address": hex(root.address), "frame_bytes": root.frame,
-      "whole_call_bound_bytes": bound,
-      "whole_call_bound_basis": basis,
-      "owned_bound_bytes": owned_bound,
-      "owned_recorded_path_bytes": owned_recorded,
-      "owned_path": owned.path,
-      "owned_unresolved": owned.unbounded,
-      "declared_edges": declared,
-      "missing_allowances": missing,
-      "recorded_frame_path_bytes": recorded,
-      "recorded_frame_path": depth.path,
-      "unresolved": depth.unbounded, "capability_detection": depth.detection,
-      "panic_exits_abort": sorted(depth.panic_exits), "assumptions": sorted(depth.assumptions),
-      "passed": bound is not None and bound <= STACK_CAP,
-      "problems": problems,
-    })
+    reports.append(
+      {
+        "root": name,
+        "address": hex(root.address),
+        "frame_bytes": root.frame,
+        "whole_call_bound_bytes": bound,
+        "whole_call_bound_basis": basis,
+        "owned_bound_bytes": owned_bound,
+        "owned_recorded_path_bytes": owned_recorded,
+        "owned_path": owned.path,
+        "owned_unresolved": owned.unbounded,
+        "declared_edges": declared,
+        "missing_allowances": missing,
+        "recorded_frame_path_bytes": recorded,
+        "recorded_frame_path": depth.path,
+        "unresolved": depth.unbounded,
+        "capability_detection": depth.detection,
+        "panic_exits_abort": sorted(depth.panic_exits),
+        "assumptions": sorted(depth.assumptions),
+        "passed": bound is not None and bound <= STACK_CAP,
+        "problems": problems,
+      }
+    )
   return {
-    "target": program.target, "whole_calls": reports, "stack_cap_bytes": STACK_CAP,
+    "target": program.target,
+    "whole_calls": reports,
+    "stack_cap_bytes": STACK_CAP,
     "declared_libc_edges": sorted(DECLARED_LIBC),
     "allowances": allowances,
     "scope": "Linked public-operation wrappers (ML-DSA preparation including owned/borrowed destruction, ML-DSA signing and verification, ML-KEM, X-Wing, AEAD record seal and open, composite ML-DSA signing and verification); not enclosing TLS, worker, signal-handler or arbitrary Allocator callbacks. All syntactically reachable return/error paths are included; abort paths are listed separately. Unknown frames never constitute a bound. Public storage supplied by the caller is outside the borrowed call's frame. Owned bounds cover the artifact's own code and charge each declared libc edge only its caller's frame and call slot; they are not whole-call bounds until every reached declared edge has a measured allowance for the deployed libc.",
@@ -1673,9 +1666,9 @@ ROOT_PREFIX = "rscrypto_frame_review::"
 CONFIGURATIONS = ("native", "portable")
 
 
-def stack_budget(owned: int) -> int:
-  """A root's budget: its owned bound plus 12.5%, rounded up to a whole KiB, and at least 1 KiB."""
-  return max(1024, -(-owned * 9 // (8 * 1024)) * 1024)
+def stack_budget(depth: int) -> int:
+  """Add 12.5% to the stack depth, round up to a whole KiB and allow at least 1 KiB."""
+  return max(1024, -(-depth * 9 // (8 * 1024)) * 1024)
 
 
 def load_budgets(path: Path) -> dict[str, dict[str, dict[str, int]]]:
@@ -1688,17 +1681,12 @@ def load_budgets(path: Path) -> dict[str, dict[str, dict[str, int]]]:
     if target not in ARCHES or not isinstance(configurations, dict) or not set(configurations) <= set(CONFIGURATIONS):
       raise SystemExit(f"{path}: {target!r} must be a reviewed target with native and/or portable budgets")
     for configuration, roots in configurations.items():
-      if not isinstance(roots, dict) or not all(
-        isinstance(name, str) and isinstance(value, int) and not isinstance(value, bool) and value > 0
-        for name, value in roots.items()
-      ):
+      if not isinstance(roots, dict) or not all(isinstance(name, str) and isinstance(value, int) and not isinstance(value, bool) and value > 0 for name, value in roots.items()):
         raise SystemExit(f"{path}: {target} {configuration} budgets must map root names to positive integers")
   return targets
 
 
-def apply_budgets(
-  report: dict[str, object], budgets: dict, configuration: str, complete: bool, whole_calls: bool = False
-) -> list[str]:
+def apply_budgets(report: Report, budgets: dict, configuration: str, complete: bool, whole_calls: bool = False) -> list[str]:
   """Record each root's budget in `report` and return the budget problems.
 
   A root fails when its owned bound is unresolved, it has no budget, or the
@@ -1736,7 +1724,7 @@ def apply_budgets(
   return problems
 
 
-def updated_budgets(existing: dict, reports: list[dict[str, object]], complete: bool) -> dict:
+def updated_budgets(existing: dict, reports: list[Report], complete: bool) -> dict:
   """Budgets from these reports' owned bounds, merged over `existing`; refuses any unresolved bound."""
   targets = json.loads(json.dumps(existing))
   for report in reports:
@@ -1765,24 +1753,31 @@ def load(target: str, binary: Path, evidence: Path | None = None) -> Program:
   program = parse_disassembly(target, disassembly, symbols, sizes, imports)
   resolve_jump_tables(program, ElfImage(binary.read_bytes()))
   if evidence is not None:
-    for name, content in {"symbols.txt": mangled, "symbols-demangled.txt": demangled,
-                          "stack-sizes.txt": stack_sizes, "disassembly.txt": disassembly,
-                          "dynamic-relocations.txt": relocations}.items():
+    for name, content in {
+      "symbols.txt": mangled,
+      "symbols-demangled.txt": demangled,
+      "stack-sizes.txt": stack_sizes,
+      "disassembly.txt": disassembly,
+      "dynamic-relocations.txt": relocations,
+    }.items():
       (evidence / name).write_text(content)
-    graph = [{"address": hex(function.address), "name": function.demangled, "frame_bytes": function.frame,
-              "edges": [{"kind": edge.kind, "source": hex(edge.source),
-                         "target": hex(edge.target) if edge.target is not None else None, "name": edge.name}
-                        for edge in function.edges]}
-             for function in program.functions.values()]
+    graph = [
+      {
+        "address": hex(function.address),
+        "name": function.demangled,
+        "frame_bytes": function.frame,
+        "edges": [{"kind": edge.kind, "source": hex(edge.source), "target": hex(edge.target) if edge.target is not None else None, "name": edge.name} for edge in function.edges],
+      }
+      for function in program.functions.values()
+    ]
     (evidence / "call-graph.json").write_text(json.dumps(graph, indent=2) + "\n")
   return program
 
 
 def cross_linker(target: str) -> str:
   """The pinned Zig when this host has it, otherwise the target's GNU cross compiler."""
-  if subprocess.run([str(ROOT / "scripts" / "tooling" / "zig.sh")], capture_output=True).returncode == 0:
+  if subprocess.run([str(ROOT / "scripts" / "tooling" / "zig.sh")], check=False, capture_output=True).returncode == 0:
     return str(ROOT / "scripts" / "ct" / "zig-cc.sh")
-  sys.path.insert(0, str(ROOT / "scripts" / "lib"))
   import cross_build
 
   compiler = f"{cross_build.LINUX_TARGETS[target][1]}-gcc"
@@ -1811,26 +1806,14 @@ def build(target: str, portable: bool, rustflags: list[str]) -> Path:
   if target != host and f"CARGO_TARGET_{key}_LINKER" not in environment:
     environment[f"CARGO_TARGET_{key}_LINKER"] = cross_linker(target)
     environment["ZIG_CC_TARGET"] = target
-  command = [
-    "cargo",
-    "build",
-    "--locked",
-    "--profile",
-    "release-symbols",
-    "--manifest-path",
-    str(CRATE / "Cargo.toml"),
-    "--target",
-    target,
-    "--target-dir",
-    str(target_dir),
-  ]
+  command = ["cargo", "build", "--locked", "--profile", "release-symbols", "--manifest-path", str(CRATE / "Cargo.toml"), "--target", target, "--target-dir", str(target_dir)]
   if portable:
     command += ["--features", "portable-only"]
   subprocess.run(command, check=True, env=environment, cwd=ROOT)
   return target_dir / target / "release-symbols" / BINARY
 
 
-def markdown(report: dict[str, object]) -> str:
+def markdown(report: Report) -> str:
   lines = [f"## {report['target']}: {'pass' if report['passed'] else 'FAIL'}", ""]
   if "whole_calls" in report:
     allowances = report.get("allowances")
@@ -1842,8 +1825,7 @@ def markdown(report: dict[str, object]) -> str:
 
   for call in report.get("whole_calls", []):
     budget = f" (budget {size(call['owned_budget_bytes'])})" if "owned_budget_bytes" in call else ""
-    lines.append(f"- `{call['root']}`: whole-call bound {size(call['whole_call_bound_bytes'])}, "
-                 f"owned bound {size(call['owned_bound_bytes'])}{budget}")
+    lines.append(f"- `{call['root']}`: whole-call bound {size(call['whole_call_bound_bytes'])}, owned bound {size(call['owned_bound_bytes'])}{budget}")
     if "recorded_frame_path_bytes" in call:
       lines.append(f"  - recorded frame path sum: {call['recorded_frame_path_bytes']} B (not a bound when unresolved)")
     for edge in call.get("declared_edges", []):
@@ -1859,9 +1841,7 @@ def markdown(report: dict[str, object]) -> str:
       lines.append(f"  - whole-call unresolved edges, declared subgraphs included: {len(call['unresolved'])} (see report.json)")
     lines.extend(f"  - problem: {problem}" for problem in call["problems"])
   for boundary in report.get("boundaries", []):
-    lines.append(
-      f"### {boundary['boundary']} (scrub {boundary['bound']} B, scrub frame {boundary['scrub_frame']} B)"
-    )
+    lines.append(f"### {boundary['boundary']} (scrub {boundary['bound']} B, scrub frame {boundary['scrub_frame']} B)")
     lines.extend(f"- problem: {problem}" for problem in boundary["problems"])
     for worker in boundary["workers"]:
       status = "pass" if not worker["problems"] else "FAIL: " + "; ".join(worker["problems"])
@@ -1880,15 +1860,35 @@ def markdown(report: dict[str, object]) -> str:
 
 
 def source_identity() -> dict[str, object]:
-  names = subprocess.check_output(
-    ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--",
-     "Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml", ".cargo", ".config",
-     "src", "tools/frame-review", "scripts/stack", "scripts/ct/zig-cc.sh"], cwd=ROOT
-  ).decode().split("\0")
+  names = (
+    subprocess.check_output(
+      [
+        "git",
+        "ls-files",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "-z",
+        "--",
+        "Cargo.toml",
+        "Cargo.lock",
+        "build.rs",
+        "rust-toolchain.toml",
+        ".cargo",
+        ".config",
+        "src",
+        "tools/frame-review",
+        "scripts/stack",
+        "scripts/ct/zig-cc.sh",
+      ],
+      cwd=ROOT,
+    )
+    .decode()
+    .split("\0")
+  )
   return {
     "commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
-    "files": {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() if (ROOT / name).is_file() else None
-              for name in sorted(set(names) - {""})},
+    "files": {name: sha256(ROOT / name) if (ROOT / name).is_file() else None for name in sorted(set(names) - {""})},
   }
 
 
@@ -1900,7 +1900,11 @@ def main(argv: list[str] | None = None) -> int:
   parser.add_argument("--binary", type=Path, help="review an existing binary (requires one --target)")
   parser.add_argument("--json", type=Path, help="write the full report as JSON")
   parser.add_argument("--mldsa-preparation", action="store_true", help="shorthand for --whole-calls mldsa-preparation")
-  parser.add_argument("--whole-calls", metavar="GROUPS", help=f"review whole public calls instead of scrub boundaries; comma-separated groups from {', '.join(WHOLE_CALL_GROUPS)}, or all; unresolved paths fail")
+  parser.add_argument(
+    "--whole-calls",
+    metavar="GROUPS",
+    help=f"review whole public calls instead of scrub boundaries; comma-separated groups from {', '.join(WHOLE_CALL_GROUPS)}, or all; unresolved paths fail",
+  )
   parser.add_argument("--evidence", type=Path, help="new directory retaining binaries, disassembly, call graphs, source identity and reports")
   parser.add_argument("--allowances", type=Path, help="JSON of measured declared-edge allowances per target and deployed libc (with --whole-calls)")
   parser.add_argument("--all-configurations", action="store_true", help="review both the native and the --portable build of each target")
@@ -1927,7 +1931,7 @@ def main(argv: list[str] | None = None) -> int:
   configurations = list(CONFIGURATIONS) if args.all_configurations else ["portable" if args.portable else "native"]
   budgets = load_budgets(args.budgets) if args.budgets is not None else None
   allowances = load_allowances(args.allowances) if args.allowances is not None else {}
-  allowance_sha256 = hashlib.sha256(args.allowances.read_bytes()).hexdigest() if args.allowances is not None else None
+  allowance_sha256 = sha256(args.allowances) if args.allowances is not None else None
   if args.evidence is not None:
     args.evidence.mkdir(parents=True, exist_ok=False)
   source = source_identity()
@@ -1946,9 +1950,7 @@ def main(argv: list[str] | None = None) -> int:
     if roots is not None:
       report = review_preparation(program, roots, allowances=allowances.get(target))
       report["whole_call_groups"] = groups
-      report["allowances_file"] = (
-        {"path": str(args.allowances), "sha256": allowance_sha256} if args.allowances is not None else None
-      )
+      report["allowances_file"] = {"path": str(args.allowances), "sha256": allowance_sha256} if args.allowances is not None else None
       if evidence is not None and args.allowances is not None:
         shutil.copy2(args.allowances, evidence / "allowances.json")
     else:
@@ -1958,12 +1960,12 @@ def main(argv: list[str] | None = None) -> int:
     report["binary"] = str(binary)
     report["portable"] = portable
     report["rustflags"] = args.rustflags
-    report["binary_sha256"] = hashlib.sha256(binary.read_bytes()).hexdigest()
+    report["binary_sha256"] = sha256(binary)
     report["rustc"] = subprocess.check_output(["rustc", "-Vv"], text=True).strip()
     report["source"] = source
     report["source_unchanged"] = source == source_identity()
     report["host"] = platform.platform()
-    report["generated_at"] = datetime.now(timezone.utc).isoformat()
+    report["generated_at"] = datetime.now(UTC).isoformat()
     report["command"] = sys.argv if argv is None else [sys.argv[0], *argv]
     report["build_flags"] = [*RECORD_FLAGS, *args.rustflags.split()] if args.binary is None else None
     report["build_provenance"] = "built by this invocation" if args.binary is None else "caller-supplied artifact; build/source configuration requires separate evidence"
@@ -1974,17 +1976,14 @@ def main(argv: list[str] | None = None) -> int:
     if evidence is not None:
       (evidence / "report.json").write_text(json.dumps(report, indent=2) + "\n")
       (evidence / "report.md").write_text(markdown(report))
-      (evidence / "SHA256SUMS").write_text("".join(
-        f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n"
-        for path in sorted(evidence.iterdir()) if path.is_file() and path.name != "SHA256SUMS"
-      ))
+      (evidence / "SHA256SUMS").write_text("".join(f"{sha256(path)}  {path.name}\n" for path in sorted(evidence.iterdir()) if path.is_file() and path.name != "SHA256SUMS"))
   if args.json is not None:
     args.json.write_text(json.dumps(reports, indent=2) + "\n")
   if args.write_budgets is not None:
     existing = load_budgets(args.write_budgets) if args.write_budgets.exists() else {}
     document = {
       "rule": "Owned stack bound of each `--whole-calls all` root, 12.5% above the reviewed bound and rounded up to "
-              "1 KiB. Regenerate with `just stack-budgets` after a reviewed stack change.",
+      "1 KiB. Regenerate with `just stack-budgets` after a reviewed stack change.",
       "targets": updated_budgets(existing, reports, complete=groups == "all"),
     }
     args.write_budgets.write_text(json.dumps(document, indent=2) + "\n")
@@ -1992,8 +1991,7 @@ def main(argv: list[str] | None = None) -> int:
       # Every reviewed root had an owned bound, or writing would have stopped.
       return 0 if all(report["source_unchanged"] for report in reports) else 1
   if budgets is not None:
-    failures = [(report["target"], report["budget_configuration"], problem)
-                for report in reports for problem in report["budget_problems"]]
+    failures = [(report["target"], report["budget_configuration"], problem) for report in reports for problem in report["budget_problems"]]
     for target, configuration, problem in failures:
       print(f"budget failure: {target} {configuration}: {problem}")
     if not failures:

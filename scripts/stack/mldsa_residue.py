@@ -1,4 +1,3 @@
-#!/usr/bin/env -S uv run python
 """Qualify native ML-DSA signing residue without instrumenting the measured build.
 
 Capture intermediates in an isolated copy of the selected production source,
@@ -10,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import difflib
-import hashlib
 import json
 import os
 import platform
@@ -18,15 +16,18 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+from evidence_bundle import digest as sha256
+
 BINARY = "rscrypto-mldsa-residue-native"
 CRATE = Path("tools/residue-harness")
 SOURCE = Path("src/auth/mldsa/portable.rs")
 
-CAPTURE_HELPERS = '''
+CAPTURE_HELPERS = """
 // Residue capture only: injected into an isolated source copy. Never present
 // in the measured build. The observer borrows initialized production scratch.
 fn residue_observe(attempt: usize, stage: u32, index: usize, bytes: &[u8]) {
@@ -44,7 +45,7 @@ fn residue_poly(attempt: usize, stage: u32, index: usize, value: &Poly) {
   let bytes = unsafe { core::slice::from_raw_parts(value.0.as_ptr().cast::<u8>(), 1024) };
   residue_observe(attempt, stage, index, bytes);
 }
-'''
+"""
 
 
 def instrument(text: str) -> str:
@@ -52,9 +53,18 @@ def instrument(text: str) -> str:
     ("fn index_byte(index: usize)", CAPTURE_HELPERS + "\nfn index_byte(index: usize)"),
     ("for (z, y) in z.iter_mut().zip(&y) {", "for (i, (z, y)) in z.iter_mut().zip(&y).enumerate() {"),
     ("z.copy_from(y);\n        z.ntt();", "z.copy_from(y);\n        z.ntt();\n        residue_poly(attempt, 1, i, y);\n        residue_poly(attempt, 2, i, z);"),
-    ("    sampling::challenge(&commitment.as_array()[..p.challenge_bytes], p.tau, &mut challenge)?;", "    residue_observe(attempt, 3, 0, &commitment.as_array()[..p.challenge_bytes]);\n    sampling::challenge(&commitment.as_array()[..p.challenge_bytes], p.tau, &mut challenge)?;"),
-    ("    // This is the scheme's aggregate rejection decision, never an error oracle.", "    for (i, response) in z.iter().enumerate() { residue_poly(attempt, 4, i, response); }\n    residue_observe(attempt, 5, 0, &[u8::from(invalid != 0)]);\n    // This is the scheme's aggregate rejection decision, never an error oracle."),
-    ("    if invalid != 0 || count > p.omega {", "    for (i, hints) in w.iter().enumerate() { residue_poly(attempt, 6, i, hints); }\n    residue_observe(attempt, 7, 0, &[u8::from(invalid != 0 || count > p.omega)]);\n    if invalid != 0 || count > p.omega {"),
+    (
+      "    sampling::challenge(&commitment.as_array()[..p.challenge_bytes], p.tau, &mut challenge)?;",
+      "    residue_observe(attempt, 3, 0, &commitment.as_array()[..p.challenge_bytes]);\n    sampling::challenge(&commitment.as_array()[..p.challenge_bytes], p.tau, &mut challenge)?;",
+    ),
+    (
+      "    // This is the scheme's aggregate rejection decision, never an error oracle.",
+      "    for (i, response) in z.iter().enumerate() { residue_poly(attempt, 4, i, response); }\n    residue_observe(attempt, 5, 0, &[u8::from(invalid != 0)]);\n    // This is the scheme's aggregate rejection decision, never an error oracle.",
+    ),
+    (
+      "    if invalid != 0 || count > p.omega {",
+      "    for (i, hints) in w.iter().enumerate() { residue_poly(attempt, 6, i, hints); }\n    residue_observe(attempt, 7, 0, &[u8::from(invalid != 0 || count > p.omega)]);\n    if invalid != 0 || count > p.omega {",
+    ),
   ]
   for before, after in replacements:
     if text.count(before) != 1:
@@ -70,10 +80,6 @@ def command(args: list[str], *, cwd: Path, log: Path, env: dict[str, str] | None
     raise RuntimeError(f"command failed ({result.returncode}); see {log}: {args}")
 
 
-def sha256(path: Path) -> str:
-  return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
 def build(root: Path, target: Path, backend: str, feature: str, log: Path, binary: str = BINARY) -> Path:
   features = [feature]
   if backend == "portable":
@@ -81,16 +87,32 @@ def build(root: Path, target: Path, backend: str, feature: str, log: Path, binar
   env = dict(os.environ)
   env.pop("RUSTFLAGS", None)
   env.pop("CARGO_ENCODED_RUSTFLAGS", None)
-  command([
-    "cargo", "build", "--locked", "--profile", "release-symbols", "--manifest-path", str(root / CRATE / "Cargo.toml"),
-    "--bin", binary, "--features", ",".join(features), "--target-dir", str(target),
-  ], cwd=root, log=log, env=env)
+  command(
+    [
+      "cargo",
+      "build",
+      "--locked",
+      "--profile",
+      "release-symbols",
+      "--manifest-path",
+      str(root / CRATE / "Cargo.toml"),
+      "--bin",
+      binary,
+      "--features",
+      ",".join(features),
+      "--target-dir",
+      str(target),
+    ],
+    cwd=root,
+    log=log,
+    env=env,
+  )
   return target / "release-symbols" / binary
 
 
 def parse(path: Path) -> dict[str, dict]:
   cases = {}
-  current = None
+  current: dict | None = None
   for line in path.read_text().splitlines():
     if line.startswith("case "):
       if current is not None:
@@ -122,13 +144,13 @@ def windows(data: bytes, hints: bool) -> list[tuple[int, bytes]]:
   if not hints:
     if len(data) < 16:
       raise ValueError("short needle")
-    return [(offset, data[offset:offset + 16]) for offset in range(0, len(data) - 15, 16)]
+    return [(offset, data[offset : offset + 16]) for offset in range(0, len(data) - 15, 16)]
   # Four u32 hint coefficients produce low-entropy 16-byte strings that also
   # occur in cleared memory. Use 64 coefficients and at least four set hints.
   selected = []
   for offset in range(0, len(data) - 255, 4):
-    block = data[offset:offset + 256]
-    coefficients = [int.from_bytes(block[i:i + 4], "little") for i in range(0, 256, 4)]
+    block = data[offset : offset + 256]
+    coefficients = [int.from_bytes(block[i : i + 4], "little") for i in range(0, 256, 4)]
     if any(value not in (0, 1) for value in coefficients):
       raise ValueError("noncanonical capture hint")
     if sum(coefficients) >= 4:
@@ -179,14 +201,8 @@ def needles(case: dict) -> tuple[list[dict], dict]:
   for attempt, stage, index, data in records:
     if stage not in names or (stage in (3, 4) and attempt == attempts[-1]):
       continue
-    output.append({
-      "attempt": attempt, "kind": names[stage], "index": index, "data": data,
-      "windows": windows(data, stage == 6), "rejected": attempt != attempts[-1],
-    })
-  return output, {
-    "attempts": len(attempts), "norm_rejections": sum(norm.values()),
-    "hint_rejections": sum(hint.values()),
-  }
+    output.append({"attempt": attempt, "kind": names[stage], "index": index, "data": data, "windows": windows(data, stage == 6), "rejected": attempt != attempts[-1]})
+  return output, {"attempts": len(attempts), "norm_rejections": sum(norm.values()), "hint_rejections": sum(hint.values())}
 
 
 def read_snapshot(path: Path) -> bytes:
@@ -200,7 +216,7 @@ def judge(captured: dict[str, dict], measured: dict[str, dict], directory: Path)
   if captured.keys() != measured.keys():
     raise ValueError("capture/measurement case mismatch")
   rows = []
-  controls = {}
+  controls: dict[str, bytes] = {}
   for name, case in captured.items():
     if case["signature"] != measured[name]["signature"] or measured[name]["capture"]:
       raise ValueError(f"signature mismatch or instrumented measurement: {name}")
@@ -227,11 +243,17 @@ def judge(captured: dict[str, dict], measured: dict[str, dict], directory: Path)
       for offset, window in value["windows"]:
         position = stack.find(window)
         if position >= 0:
-          found.append({
-            "kind": value["kind"], "attempt": value["attempt"], "index": value["index"],
-            "needle_offset": offset, "stack_offset": first + position, "window_bytes": len(window),
-            "rejected": value["rejected"],
-          })
+          found.append(
+            {
+              "kind": value["kind"],
+              "attempt": value["attempt"],
+              "index": value["index"],
+              "needle_offset": offset,
+              "stack_offset": first + position,
+              "window_bytes": len(window),
+              "rejected": value["rejected"],
+            }
+          )
     rows.append({"case": name, **counters, "stack_touched_bytes": touched, "groups": groups, "found": found})
   return {"cases": rows, "passed": all(not row["found"] for row in rows)}, controls
 
@@ -252,27 +274,37 @@ def main(argv: list[str] | None = None) -> int:
   identity = {
     "commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
     "rustc": subprocess.check_output(["rustc", "-vV"], cwd=ROOT, text=True),
-    "platform": platform.platform(), "machine": platform.machine(),
-    "started_utc": datetime.now(timezone.utc).isoformat(),
-    "command": sys.argv, "cases_per_mode": args.cases, "first_message_index": args.start,
+    "platform": platform.platform(),
+    "machine": platform.machine(),
+    "started_utc": datetime.now(UTC).isoformat(),
+    "command": sys.argv,
+    "cases_per_mode": args.cases,
+    "first_message_index": args.start,
     "measurement": "release opt-level=3 lto=fat codegen-units=1 panic=abort overflow-checks=true",
     "features": "alloc,ml-dsa,ml-kem,slh-dsa,std; portable adds portable-only",
     "source_sha256": {str(path.relative_to(ROOT)): sha256(path) for path in sorted((ROOT / "src").rglob("*.rs"))},
     "build_input_sha256": {
-      name: sha256(ROOT / name) for name in [
-        "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml", ".config/target-matrix.json",
-        "tools/Cargo.toml", "tools/Cargo.lock", "tools/residue-harness/Cargo.toml",
-        "tools/residue-harness/src/mldsa_native.rs", "tools/residue-harness/src/native_stack.rs",
+      name: sha256(ROOT / name)
+      for name in [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        ".cargo/config.toml",
+        ".config/target-matrix.json",
+        "tools/Cargo.toml",
+        "tools/Cargo.lock",
+        "tools/residue-harness/Cargo.toml",
+        "tools/residue-harness/src/mldsa_native.rs",
+        "tools/residue-harness/src/native_stack.rs",
         "scripts/stack/mldsa_residue.py",
+        "scripts/lib/evidence_bundle.py",
       ]
     },
   }
   (output / "identity.json").write_text(json.dumps(identity, indent=2) + "\n")
   original = (ROOT / SOURCE).read_text()
   patched = instrument(original)
-  (output / "capture.patch").write_text("".join(difflib.unified_diff(
-    original.splitlines(True), patched.splitlines(True), fromfile="a/" + str(SOURCE), tofile="b/" + str(SOURCE)
-  )))
+  (output / "capture.patch").write_text("".join(difflib.unified_diff(original.splitlines(True), patched.splitlines(True), fromfile="a/" + str(SOURCE), tofile="b/" + str(SOURCE))))
   reports = []
   with tempfile.TemporaryDirectory(prefix="rscrypto-mldsa-residue-capture-") as temporary:
     capture_root = Path(temporary)
@@ -310,27 +342,20 @@ def main(argv: list[str] | None = None) -> int:
       command([str(measured), str(directory), "control=" + str(directory / "control.bin")], cwd=ROOT, log=directory / "control.log")
       planted = read_snapshot(directory / "planted.stack")
       cleared = read_snapshot(directory / "cleared.stack")
-      report["controls"] = {
-        kind: {"bytes": len(value), "planted_detected": value in planted, "cleared_absent": value not in cleared}
-        for kind, value in control_values.items()
-      }
+      report["controls"] = {kind: {"bytes": len(value), "planted_detected": value in planted, "cleared_absent": value not in cleared} for kind, value in control_values.items()}
       report["passed"] &= all(value["planted_detected"] and value["cleared_absent"] for value in report["controls"].values())
       (directory / "report.json").write_text(json.dumps(report, indent=2) + "\n")
       reports.append(report)
       print(f"{backend}: {len(report['cases'])} signatures; residue={'PASS' if report['passed'] else 'FAIL'}", flush=True)
   final_sources = {str(path.relative_to(ROOT)): sha256(path) for path in sorted((ROOT / "src").rglob("*.rs"))}
-  final_inputs = {
-    name: sha256(ROOT / name) if (ROOT / name).is_file() else None for name in identity["build_input_sha256"]
-  }
+  final_inputs = {name: sha256(ROOT / name) if (ROOT / name).is_file() else None for name in identity["build_input_sha256"]}
   changed = {
     name: {"before": before, "after": after}
-    for original_hashes, final_hashes in [
-      (identity["source_sha256"], final_sources), (identity["build_input_sha256"], final_inputs)
-    ]
+    for original_hashes, final_hashes in [(identity["source_sha256"], final_sources), (identity["build_input_sha256"], final_inputs)]
     for name in original_hashes.keys() | final_hashes.keys()
     if (before := original_hashes.get(name)) != (after := final_hashes.get(name))
   }
-  identity["completed_utc"] = datetime.now(timezone.utc).isoformat()
+  identity["completed_utc"] = datetime.now(UTC).isoformat()
   identity["inputs_unchanged"] = not changed
   identity["changed_inputs"] = changed
   (output / "identity.json").write_text(json.dumps(identity, indent=2) + "\n")

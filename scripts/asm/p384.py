@@ -17,84 +17,79 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from generated import check_or_write  # noqa: E402
-
-import p384_aarch64  # noqa: E402
-import p384_simulate  # noqa: E402
-import p384_x86_64  # noqa: E402
+import p384_aarch64
+import p384_simulate
+import p384_x86_64
+from generated import check_or_write
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCES = {
-    'src/auth/p384_x86_64.rs': p384_x86_64.KERNELS,
-    'src/auth/p384_aarch64.rs': p384_aarch64.KERNELS,
-}
+SOURCES = {"src/auth/p384_x86_64.rs": p384_x86_64.KERNELS, "src/auth/p384_aarch64.rs": p384_aarch64.KERNELS}
 TEMPLATE_LINE = re.compile(r'^(\s*)"((?:[^"\\]|\\.)*)",$')
 
 
 def template_span(text, function):
-    """Line range of the template strings that open `function`'s `asm!` block."""
-    lines = text.split('\n')
-    start = next(i for i, line in enumerate(lines) if f'fn {function}(' in line)
-    end = next(i for i in range(start, len(lines)) if lines[i] == '}')
-    opening = next(i for i in range(start, end) if lines[i].strip() == 'core::arch::asm!(')
-    first = opening + 1
-    last = first
-    while TEMPLATE_LINE.match(lines[last]):
-        last += 1
-    if last == first:
-        raise ValueError(f'{function}: no asm! template lines')
-    return lines, first, last
+  """Line range of the template strings that open `function`'s `asm!` block."""
+  lines = text.split("\n")
+  start = next(i for i, line in enumerate(lines) if f"fn {function}(" in line)
+  end = next(i for i in range(start, len(lines)) if lines[i] == "}")
+  opening = next(i for i in range(start, end) if lines[i].strip() == "core::arch::asm!(")
+  first = opening + 1
+  last = first
+  while TEMPLATE_LINE.match(lines[last]):
+    last += 1
+  if last == first:
+    raise ValueError(f"{function}: no asm! template lines")
+  return lines, first, last
 
 
 def regenerate(text, kernels):
-    """Return `text` with every generated block replaced, and the names that changed."""
-    stale = []
-    for function, generator in kernels.items():
-        lines, first, last = template_span(text, function)
-        indent = TEMPLATE_LINE.match(lines[first]).group(1)
-        generated = [f'{indent}"{line}",' for line in generator()[0]]
-        if lines[first:last] != generated:
-            stale.append(function)
-            lines[first:last] = generated
-        text = '\n'.join(lines)
-    return text, stale
+  """Return `text` with every generated block replaced, and the names that changed."""
+  stale = []
+  for function, generator in kernels.items():
+    lines, first, last = template_span(text, function)
+    indent = lines[first].partition('"')[0]
+    generated = [f'{indent}"{line}",' for line in generator()[0]]
+    if lines[first:last] != generated:
+      stale.append(function)
+      lines[first:last] = generated
+    text = "\n".join(lines)
+  return text, stale
 
 
 def regenerate_double(text):
-    head = text[:text.index(p384_x86_64.POINT_DOUBLE_MARKER)]
-    new = head + p384_x86_64.point_double_rust()
-    return new, ([] if new == text else ['point_double_bmi2_adx'])
+  head = text[: text.index(p384_x86_64.POINT_DOUBLE_MARKER)]
+  new = head + p384_x86_64.point_double_rust()
+  return new, ([] if new == text else ["point_double_bmi2_adx"])
 
 
 def sources():
-    for relative, kernels in SOURCES.items():
-        path = ROOT / relative
-        text = path.read_text(encoding='utf-8')
-        new, stale = regenerate(text, kernels)
-        if relative.endswith('p384_x86_64.rs'):
-            new, stale_double = regenerate_double(new)
-            stale += stale_double
-        yield path, text, new, stale
+  for relative, kernels in SOURCES.items():
+    path = ROOT / relative
+    text = path.read_text(encoding="utf-8")
+    new, stale = regenerate(text, kernels)
+    if relative.endswith("p384_x86_64.rs"):
+      new, stale_double = regenerate_double(new)
+      stale += stale_double
+    yield path, text, new, stale
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('mode', nargs='?', choices=('check', 'write', 'simulate'), default='check')
-    parser.add_argument('--cases', type=int, default=3000)
-    args = parser.parse_args()
+  parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+  parser.add_argument("mode", nargs="?", choices=("check", "write", "simulate"), default="check")
+  parser.add_argument("--cases", type=int, default=3000)
+  args = parser.parse_args()
 
-    if args.mode == 'simulate':
-        failures = p384_simulate.simulate(p384_x86_64, p384_aarch64, args.cases)
-        for failure in failures[:20]:
-            print(f'mismatch: {failure}', file=sys.stderr)
-        if failures:
-            return 1
-        print(f'P-384 generated kernels match Python integers ({args.cases} cases per kernel)')
-        return 0
+  if args.mode == "simulate":
+    failures = p384_simulate.simulate(p384_x86_64, p384_aarch64, args.cases)
+    for failure in failures[:20]:
+      print(f"mismatch: {failure}", file=sys.stderr)
+    if failures:
+      return 1
+    print(f"P-384 generated kernels match Python integers ({args.cases} cases per kernel)")
+    return 0
 
-    return check_or_write(args.mode, ROOT, 'scripts/asm/p384.py', sources(),
-                          'P-384 generated assembly matches its generators')
+  return check_or_write(args.mode, ROOT, "scripts/asm/p384.py", sources(), "P-384 generated assembly matches its generators")
 
 
-if __name__ == '__main__':
-    sys.exit(main())
+if __name__ == "__main__":
+  sys.exit(main())

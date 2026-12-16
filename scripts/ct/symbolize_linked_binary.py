@@ -1,4 +1,3 @@
-#!/usr/bin/env -S uv run python
 """Reconstruct named final-binary disassembly from linker and object evidence."""
 
 from __future__ import annotations
@@ -33,9 +32,7 @@ def parse_nm_line(line: str) -> tuple[int, str, str] | None:
 
 def demangle_table(artifact_dir: Path, *, text_only: bool = False) -> dict[str, str]:
   names: dict[str, str] = {}
-  for raw_path in sorted(artifact_dir.glob("*.o.raw-symbols.txt")) + sorted(
-    artifact_dir.glob("*.obj.raw-symbols.txt")
-  ):
+  for raw_path in sorted(artifact_dir.glob("*.o.raw-symbols.txt")) + sorted(artifact_dir.glob("*.obj.raw-symbols.txt")):
     demangled_path = raw_path.with_name(raw_path.name.replace(".raw-symbols.txt", ".symbols.txt"))
     if not demangled_path.is_file():
       raise ValueError(f"demangled object symbol map missing for {raw_path.name}")
@@ -61,27 +58,20 @@ def section_symbol(section: str, known_names: dict[str, str]) -> str | None:
     if name.startswith(prefix):
       name = name.removeprefix(prefix)
       break
-  if name.startswith("ct_entry_") or name in known_names or name.startswith(("_R", "_ZN")):
+  if name.startswith(("ct_entry_", "_R", "_ZN")) or name in known_names:
     return name
   return None
 
 
-def parse_msvc_link_map(
-  text: str, known_names: dict[str, str], object_text_names: dict[str, str],
-) -> list[Symbol]:
+def parse_msvc_link_map(text: str, known_names: dict[str, str], object_text_names: dict[str, str]) -> list[Symbol]:
   groups: list[tuple[int, int, int]] = []
   functions: list[tuple[int, int, int, str]] = []
   import_thunks: list[Symbol] = []
   section_bases: dict[int, int] = {}
   group_row = re.compile(r"^\s*([0-9a-fA-F]+):([0-9a-fA-F]+)\s+([0-9a-fA-F]+)H\s+\S+\s+CODE\s*$")
-  function_row = re.compile(
-    r"^\s*([0-9a-fA-F]+):([0-9a-fA-F]+)\s+(\S+)\s+([0-9a-fA-F]+)(?:\s+(.*))?$"
-  )
+  function_row = re.compile(r"^\s*([0-9a-fA-F]+):([0-9a-fA-F]+)\s+(\S+)\s+([0-9a-fA-F]+)(?:\s+(.*))?$")
   rows = text.splitlines()
-  has_function_flags = any(
-    match is not None and re.match(r"f(?:\s|$)", match.group(5) or "")
-    for line in rows if (match := function_row.match(line)) is not None
-  )
+  has_function_flags = any(match is not None and re.match(r"f(?:\s|$)", match.group(5) or "") for line in rows if (match := function_row.match(line)) is not None)
   for line in rows:
     if match := group_row.match(line):
       section, start, size = (int(value, 16) for value in match.groups())
@@ -94,16 +84,12 @@ def parse_msvc_link_map(
       # it. Require matching object text evidence for that exception; arbitrary
       # CODE labels and object data symbols must not split function bodies.
       # LLD can omit flags throughout the map, leaving CODE groups as authority.
-      if (has_function_flags and re.match(r"f(?:\s|$)", match.group(5) or "") is None
-          and match.group(3) not in object_text_names):
+      if has_function_flags and re.match(r"f(?:\s|$)", match.group(5) or "") is None and match.group(3) not in object_text_names:
         continue
       in_code = any(group[0] == section and group[1] <= offset < group[2] for group in groups)
       # LLD places DLL import thunks after the listed CODE groups. Bind their
       # exact entry addresses, as for Mach-O stubs, without inventing a length.
-      is_import_thunk = (
-        not in_code and any(group[0] == section for group in groups)
-        and (match.group(5) or "").rstrip().lower().endswith(".dll")
-      )
+      is_import_thunk = not in_code and any(group[0] == section for group in groups) and (match.group(5) or "").rstrip().lower().endswith(".dll")
       if not in_code and not is_import_thunk:
         continue
       address = int(match.group(4), 16)
@@ -117,11 +103,7 @@ def parse_msvc_link_map(
 
   # Maps give starts, not function lengths. Bound each function by the next
   # distinct start in its CODE group, or by that group's end. Keep ICF aliases.
-  offsets = {
-    group: sorted({offset for section, offset, _, _ in functions
-                   if section == group[0] and group[1] <= offset < group[2]})
-    for group in groups
-  }
+  offsets = {group: sorted({offset for section, offset, _, _ in functions if section == group[0] and group[1] <= offset < group[2]}) for group in groups}
   symbols = import_thunks
   for section, offset, address, name in functions:
     containing = [group for group in groups if group[0] == section and group[1] <= offset < group[2]]
@@ -135,9 +117,7 @@ def parse_msvc_link_map(
   return symbols
 
 
-def parse_link_map(
-  path: Path, known_names: dict[str, str], *, object_text_names: dict[str, str] | None = None,
-) -> list[Symbol]:
+def parse_link_map(path: Path, known_names: dict[str, str], *, object_text_names: dict[str, str] | None = None) -> list[Symbol]:
   text = path.read_text(errors="replace")
   if "Publics by Value" in text:
     return parse_msvc_link_map(text, known_names, object_text_names or {})
@@ -260,10 +240,7 @@ def parse_dynamic_relocations(path: Path) -> dict[int, tuple[str, str]]:
   return relocations
 
 
-def parse_power_import_thunks(
-  link_map: Path, raw_disassembly: Path, got_contents: Path,
-  relocations: dict[int, tuple[str, str]],
-) -> list[Symbol]:
+def parse_power_import_thunks(link_map: Path, raw_disassembly: Path, got_contents: Path, relocations: dict[int, tuple[str, str]]) -> list[Symbol]:
   """Resolve only the five-instruction ELFv2 little-endian import thunk."""
   raw = raw_disassembly.read_text(errors="replace")
   got = got_contents.read_text(errors="replace")
@@ -272,18 +249,14 @@ def parse_power_import_thunks(
   ranges = [
     (int(match.group(1), 16), int(match.group(3), 16))
     for line in link_map.read_text(errors="replace").splitlines()
-    if (match := re.match(
-      r"^\s*([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s+\d+\s+<internal>:\(\.text\.thunk\)\s*$", line,
-    )) is not None
+    if (match := re.match(r"^\s*([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s+\d+\s+<internal>:\(\.text\.thunk\)\s*$", line)) is not None
   ]
   if not ranges:
     # Other linkers can name import stubs directly. Do not require the LLD
     # synthetic section, and do not invent an alternative symbol identity.
     # Any unresolved section destination still fails the final closure gate.
     return []
-  got_match = re.search(
-    r"Contents of section \.got:\n\s*([0-9a-fA-F]+)\s+([0-9a-fA-F]{8})\s+([0-9a-fA-F]{8})(?:\s|$)", got,
-  )
+  got_match = re.search(r"Contents of section \.got:\n\s*([0-9a-fA-F]+)\s+([0-9a-fA-F]{8})\s+([0-9a-fA-F]{8})(?:\s|$)", got)
   if got_match is None:
     raise ValueError("POWER thunk evidence is missing the .got TOC pointer")
   toc = int.from_bytes(bytes.fromhex(got_match.group(2) + got_match.group(3)), "little")
@@ -303,25 +276,21 @@ def parse_power_import_thunks(
     if size == 0 or size % 20:
       raise ValueError("unsupported POWER import-thunk range size")
     for address in range(start, start + size, 20):
-      words = [instructions.get(address + offset) for offset in range(0, 20, 4)]
+      words = [instructions.get(address + offset, -1) for offset in range(0, 20, 4)]
       # std r2,24(r1); addis r12,r2,hi; ld r12,lo(r12); mtctr r12; bctr.
       # Checking encoded registers, modes, and every instruction prevents an
       # arbitrary indirect transfer from acquiring an external callee identity.
-      if (None in words or words[0] != 0xF8410018 or words[1] & 0xFFFF0000 != 0x3D820000
-          or words[2] & 0xFFFF0003 != 0xE98C0000 or words[3:] != [0x7D8903A6, 0x4E800420]):
+      if words[0] != 0xF8410018 or words[1] & 0xFFFF0000 != 0x3D820000 or words[2] & 0xFFFF0003 != 0xE98C0000 or words[3:] != [0x7D8903A6, 0x4E800420]:
         raise ValueError(f"unsupported POWER import thunk at 0x{address:x}")
       slot = toc + (signed16(words[1] & 0xFFFF) << 16) + signed16(words[2] & 0xFFFC)
       relocation = relocations.get(slot)
-      if (relocation is None or relocation[0] != "R_PPC64_JMP_SLOT"
-          or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(?:@[A-Za-z0-9_.]+)?", relocation[1]) is None):
+      if relocation is None or relocation[0] != "R_PPC64_JMP_SLOT" or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(?:@[A-Za-z0-9_.]+)?", relocation[1]) is None:
         raise ValueError(f"POWER import thunk at 0x{address:x} has no named JMP_SLOT at 0x{slot:x}")
       symbols.append(Symbol(address, 20, relocation[1] + "@plt"))
   return symbols
 
 
-def parse_s390_import_thunks(
-  raw_disassembly: Path, relocations: dict[int, tuple[str, str]] | None,
-) -> list[Symbol]:
+def parse_s390_import_thunks(raw_disassembly: Path, relocations: dict[int, tuple[str, str]] | None) -> list[Symbol]:
   """Resolve the exact s390x PLT load-and-branch path through a named slot."""
   raw = raw_disassembly.read_text(errors="replace")
   if "file format elf64-s390" not in raw:
@@ -344,14 +313,11 @@ def parse_s390_import_thunks(
   for address, first in sorted(instructions.items()):
     # LARL r1,slot; LG r1,0(r1); BR r1. Decode the signed halfword
     # displacement independently of the printed address and symbol annotation.
-    if (len(first) != 6 or first[:2] != b"\xc0\x10"
-        or instructions.get(address + 6) != b"\xe3\x10\x10\x00\x00\x04"
-        or instructions.get(address + 12) != b"\x07\xf1"):
+    if len(first) != 6 or first[:2] != b"\xc0\x10" or instructions.get(address + 6) != b"\xe3\x10\x10\x00\x00\x04" or instructions.get(address + 12) != b"\x07\xf1":
       continue
     slot = address + 2 * int.from_bytes(first[2:], "big", signed=True)
     relocation = relocations.get(slot)
-    if (relocation is None or relocation[0] != "R_390_JMP_SLOT"
-        or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(?:@[A-Za-z0-9_.]+)?", relocation[1]) is None):
+    if relocation is None or relocation[0] != "R_390_JMP_SLOT" or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(?:@[A-Za-z0-9_.]+)?", relocation[1]) is None:
       raise ValueError(f"s390x PLT entry at 0x{address:x} has no named JMP_SLOT at 0x{slot:x}")
     symbols.append(Symbol(address, 14, relocation[1] + "@plt"))
     verified_slots.add(slot)
@@ -361,13 +327,12 @@ def parse_s390_import_thunks(
   return symbols
 
 
-def resolve_x86_got_transfer(
-  line: str, relocations: dict[int, tuple[str, str]], symbols: dict[int, Symbol],
-) -> str:
+def resolve_x86_got_transfer(line: str, relocations: dict[int, tuple[str, str]], symbols: dict[int, Symbol]) -> str:
   """Bind a fixed RIP-relative transfer to its exact dynamic relocation."""
   match = re.match(
     r"^\s*([0-9a-fA-F]+):\s+((?:[0-9a-fA-F]{2}\s+){6})"
-    r"(callq?|jmpq?)\s+\*(-?0x[0-9a-fA-F]+)?\(%rip\)\s*#\s*0x([0-9a-fA-F]+)(?:\s+<.*>)?\s*$", line,
+    r"(callq?|jmpq?)\s+\*(-?0x[0-9a-fA-F]+)?\(%rip\)\s*#\s*0x([0-9a-fA-F]+)(?:\s+<.*>)?\s*$",
+    line,
   )
   if match is None:
     return line
@@ -398,7 +363,7 @@ def resolve_x86_got_transfer(
     return line
   # The marker distinguishes relocation-backed resolution from an incidental
   # raw objdump label for the GOT slot itself. The closure gate requires it.
-  return line[:line.index("#", match.start(3))] + f"# GOT 0x{slot:x} <{name}>"
+  return line[: line.index("#", match.start(3))] + f"# GOT 0x{slot:x} <{name}>"
 
 
 def merged_symbols(nm_symbols: list[Symbol], map_symbols: list[Symbol]) -> list[Symbol]:
@@ -414,11 +379,7 @@ def merged_symbols(nm_symbols: list[Symbol], map_symbols: list[Symbol]) -> list[
 def canonical_symbols(symbols: list[Symbol]) -> list[Symbol]:
   by_address: dict[int, list[Symbol]] = {}
   for symbol in symbols:
-    if (
-      symbol.size > 0
-      and symbol.name != "__mh_execute_header"
-      and not is_local_label(symbol.name)
-    ):
+    if symbol.size > 0 and symbol.name != "__mh_execute_header" and not is_local_label(symbol.name):
       by_address.setdefault(symbol.address, []).append(symbol)
 
   def priority(symbol: Symbol) -> tuple[int, str]:
@@ -442,16 +403,10 @@ def symbolized_target(address: int, starts: list[int], symbols: list[Symbol]) ->
   return symbol.name if offset == 0 else f"{symbol.name}+0x{offset:x}"
 
 
-def recover_function_boundaries(
-  raw_lines: list[str], symbols: list[Symbol], binary: Path, objdump: Path,
-  recovery_path: Path, objdump_args: list[str],
-) -> list[str]:
+def recover_function_boundaries(raw_lines: list[str], symbols: list[Symbol], binary: Path, objdump: Path, recovery_path: Path, objdump_args: list[str]) -> list[str]:
   """Restart decoding where stripped inline data consumed a mapped entrypoint."""
   instruction_address = re.compile(r"^\s*([0-9a-fA-F]+):")
-  addresses = {
-    int(match.group(1), 16) for line in raw_lines
-    if (match := re.match(r"^\s*([0-9a-fA-F]+):\s+(?:[0-9a-fA-F]{2})+(?:\s|$)", line)) is not None
-  }
+  addresses = {int(match.group(1), 16) for line in raw_lines if (match := re.match(r"^\s*([0-9a-fA-F]+):\s+(?:[0-9a-fA-F]{2})+(?:\s|$)", line)) is not None}
   recoveries = []
   for index, symbol in enumerate(symbols):
     if symbol.address in addresses:
@@ -459,34 +414,30 @@ def recover_function_boundaries(
     end = symbol.address + symbol.size
     if index + 1 < len(symbols):
       end = min(end, symbols[index + 1].address)
-    command = [str(objdump), "--disassemble", "--reloc", "--demangle", *objdump_args,
-               f"--start-address=0x{symbol.address:x}", f"--stop-address=0x{end:x}", str(binary)]
+    command = [str(objdump), "--disassemble", "--reloc", "--demangle", *objdump_args, f"--start-address=0x{symbol.address:x}", f"--stop-address=0x{end:x}", str(binary)]
     decoded = subprocess.check_output(command, text=True)
-    rows = [line for line in decoded.splitlines()
-            if (match := instruction_address.match(line)) is not None
-            and symbol.address <= int(match.group(1), 16) < end]
-    if not rows or int(instruction_address.match(rows[0]).group(1), 16) != symbol.address:
+    rows = [line for line in decoded.splitlines() if (match := instruction_address.match(line)) is not None and symbol.address <= int(match.group(1), 16) < end]
+    if not rows or not (first := instruction_address.match(rows[0])) or int(first[1], 16) != symbol.address:
       raise ValueError(f"cannot recover mapped function start: {symbol.name}")
     # Keep the original raw dump intact. Replace all misdecoded instruction and
     # relocation rows in this bounded range, not just its first instruction.
-    replaced = [i for i, line in enumerate(raw_lines)
-                if (match := instruction_address.match(line)) is not None
-                and symbol.address <= int(match.group(1), 16) < end]
+    replaced = [i for i, line in enumerate(raw_lines) if (match := instruction_address.match(line)) is not None and symbol.address <= int(match.group(1), 16) < end]
     if not replaced:
       raise ValueError(f"no raw instruction range for mapped function: {symbol.name}")
-    raw_lines[replaced[0]:replaced[-1] + 1] = rows
-    recoveries.append({"symbol": symbol.name, "start": symbol.address, "end": end,
-                       "command": command, "disassembly": decoded})
-  recovery_path.write_text(json.dumps({
-    "binary": str(binary), "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
-    "recoveries": recoveries,
-  }, indent=2) + "\n")
+    raw_lines[replaced[0] : replaced[-1] + 1] = rows
+    recoveries.append({"symbol": symbol.name, "start": symbol.address, "end": end, "command": command, "disassembly": decoded})
+  recovery_path.write_text(json.dumps({"binary": str(binary), "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(), "recoveries": recoveries}, indent=2) + "\n")
   return raw_lines
 
 
 def symbolize(
-  raw_disassembly: Path, out_path: Path, symbols: list[Symbol], *,
-  binary: Path | None = None, objdump: Path | None = None, objdump_args: list[str] | None = None,
+  raw_disassembly: Path,
+  out_path: Path,
+  symbols: list[Symbol],
+  *,
+  binary: Path | None = None,
+  objdump: Path | None = None,
+  objdump_args: list[str] | None = None,
   dynamic_relocations: dict[int, tuple[str, str]] | None = None,
 ) -> None:
   canonical = canonical_symbols(symbols)
@@ -503,21 +454,12 @@ def symbolize(
   x86_elf = any("file format elf64-x86-64" in line for line in raw_lines)
   if binary is not None and objdump is not None:
     raw_lines = recover_function_boundaries(
-      raw_lines, canonical, binary, objdump,
-      out_path.with_name(out_path.name.replace(".disasm.txt", ".boundary-recovery.json")), objdump_args or [],
+      raw_lines, canonical, binary, objdump, out_path.with_name(out_path.name.replace(".disasm.txt", ".boundary-recovery.json")), objdump_args or []
     )
-  raw_labels = {
-    match.group(2): int(match.group(1), 16)
-    for line in raw_lines
-    if (match := re.match(r"^\s*([0-9a-fA-F]+) <(\.[^<>]+)>:$", line))
-  }
+  raw_labels = {match.group(2): int(match.group(1), 16) for line in raw_lines if (match := re.match(r"^\s*([0-9a-fA-F]+) <(\.[^<>]+)>:$", line))}
   # ELF nm can bound _init by the next named text symbol across .plt. The
   # decoder's exact import entry is stronger evidence than that inferred range.
-  plt_targets = {
-    int(match.group(1), 16): match.group(2)
-    for line in raw_lines
-    if (match := re.match(r"^\s*([0-9a-fA-F]+) <([^<>]+@plt)>:$", line))
-  }
+  plt_targets = {int(match.group(1), 16): match.group(2) for line in raw_lines if (match := re.match(r"^\s*([0-9a-fA-F]+) <([^<>]+@plt)>:$", line))}
   section_target_re = re.compile(r"<(\.[^<>+]+)(?:\+0x([0-9a-fA-F]+))?>$")
   output: list[str] = []
   seen: set[int] = set()
@@ -532,10 +474,7 @@ def symbolize(
       # GNU keeps assembly-local labels that LLD may omit. Within a mapped
       # function they mark offsets, not new bodies; retain every instruction.
       # Unknown boundaries and section labels still terminate the prior body.
-      if (
-        existing_label.group(2).startswith(("L", ".L", "$", "ltmp"))
-        and symbolized_target(address, starts, canonical) is not None
-      ):
+      if existing_label.group(2).startswith(("L", ".L", "$", "ltmp")) and symbolized_target(address, starts, canonical) is not None:
         continue
     instruction = re.match(r"^\s*([0-9a-fA-F]+):", line)
     if instruction is not None:
@@ -559,7 +498,7 @@ def symbolize(
       if base is not None:
         name = symbolized_target(base + int(reference.group(2) or "0", 16), starts, canonical)
         if name is not None:
-          line = line[:reference.start()] + f"<{name}>"
+          line = line[: reference.start()] + f"<{name}>"
     output.append(line)
   missing = sorted(symbol.name for symbol in canonical if symbol.address not in seen)
   if missing:
@@ -589,27 +528,16 @@ def main() -> int:
 
   known_names = demangle_table(args.artifact_dir)
   nm_symbols = parse_final_nm(args.nm_symbols)
-  map_symbols = (parse_link_map(args.link_map, known_names,
-                                object_text_names=demangle_table(args.artifact_dir, text_only=True))
-                 if args.link_map and args.link_map.is_file() else [])
-  indirect_symbols = (
-    parse_indirect_symbols(args.indirect_symbols)
-    if args.indirect_symbols and args.indirect_symbols.is_file()
-    else []
-  )
+  map_symbols = parse_link_map(args.link_map, known_names, object_text_names=demangle_table(args.artifact_dir, text_only=True)) if args.link_map and args.link_map.is_file() else []
+  indirect_symbols = parse_indirect_symbols(args.indirect_symbols) if args.indirect_symbols and args.indirect_symbols.is_file() else []
   relocations = parse_dynamic_relocations(args.dynamic_relocations) if args.dynamic_relocations else None
-  power_symbols = (parse_power_import_thunks(args.link_map, args.raw_disassembly, args.got_contents, relocations)
-                   if args.got_contents else [])
+  power_symbols = parse_power_import_thunks(args.link_map, args.raw_disassembly, args.got_contents, relocations) if args.got_contents and relocations is not None else []
   s390_symbols = parse_s390_import_thunks(args.raw_disassembly, relocations)
   symbols = merged_symbols(nm_symbols, [*map_symbols, *indirect_symbols, *power_symbols, *s390_symbols])
   if not symbols:
     raise ValueError("neither the final binary nor the linker map contains text symbols")
-  args.out_symbols.write_text(
-    "".join(f"{symbol.address:016x} {symbol.size:016x} T {symbol.name}\n" for symbol in symbols)
-  )
-  symbolize(args.raw_disassembly, args.out_disassembly, symbols,
-            binary=args.binary, objdump=args.llvm_objdump, objdump_args=args.objdump_arg,
-            dynamic_relocations=relocations)
+  args.out_symbols.write_text("".join(f"{symbol.address:016x} {symbol.size:016x} T {symbol.name}\n" for symbol in symbols))
+  symbolize(args.raw_disassembly, args.out_disassembly, symbols, binary=args.binary, objdump=args.llvm_objdump, objdump_args=args.objdump_arg, dynamic_relocations=relocations)
   return 0
 
 

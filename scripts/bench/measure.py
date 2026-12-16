@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import math
 import os
-from pathlib import Path
 import shutil
+from pathlib import Path
 
-from execution import execute, read_json, unchanged, write_json
 import settings
+from execution import execute, read_json, unchanged, write_json
 
 
 def positive(value) -> bool:
@@ -20,8 +20,7 @@ def estimates(path: Path) -> None:
   for name in ("mean", "median"):
     estimate = data[name]
     interval = estimate["confidence_interval"]
-    values = [estimate["point_estimate"], estimate["standard_error"],
-              interval["lower_bound"], interval["upper_bound"], interval["confidence_level"]]
+    values = [estimate["point_estimate"], estimate["standard_error"], interval["lower_bound"], interval["upper_bound"], interval["confidence_level"]]
     if not all(type(value) in (int, float) and math.isfinite(value) for value in values):
       raise ValueError(f"invalid estimates: {path}")
     if interval["lower_bound"] > interval["upper_bound"] or not 0 < interval["confidence_level"] < 1:
@@ -77,8 +76,7 @@ def verify(root: Path) -> dict:
 
 
 def measure(root: Path, plan: list[dict], baseline: Path | None, budget: int) -> None:
-  nominal = sum(len(entry["cases"]) * (entry["settings"].get("warmup_ms", 0) + entry["settings"]["measure_ms"]) / 1000
-                for entry in plan)
+  nominal = sum(len(entry["cases"]) * (entry["settings"].get("warmup_ms", 0) + entry["settings"]["measure_ms"]) / 1000 for entry in plan)
   if nominal >= budget - min(5, budget / 10):
     raise ValueError("requested sampling windows exceed the run budget; narrow the selection")
   if baseline:
@@ -103,12 +101,9 @@ def measure(root: Path, plan: list[dict], baseline: Path | None, budget: int) ->
     command = [entry["artifact"]["path"], "--bench", *settings.arguments(entry["settings"])]
     entry["command"] = command
     write_json(root / "plan.json", plan)
-    execute(command, root / "output.txt", env=dict(os.environ) | {
-      "CRITERION_HOME": str(home), "RSCRYPTO_BENCH_CASES": str(cases),
-    })
+    execute(command, root / "output.txt", env=dict(os.environ) | {"CRITERION_HOME": str(home), "RSCRYPTO_BENCH_CASES": str(cases)})
     unchanged(entry["artifact"])
     # The binary exits nonzero unless every measured row passed its output check before timing.
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
       with open(summary, "a", encoding="utf-8") as output:
-        output.write(f"- Output checks: {entry['binary']}, {len(entry['cases'])} of {len(entry['cases'])}"
-                     " measured rows passed\n")
+        output.write(f"- Output checks: {entry['binary']}, {len(entry['cases'])} of {len(entry['cases'])} measured rows passed\n")

@@ -1,4 +1,3 @@
-#!/usr/bin/env -S uv run python
 """Exercise the runner with isolated Cargo and Criterion process fixtures."""
 
 from __future__ import annotations
@@ -8,20 +7,20 @@ import hashlib
 import io
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import tomllib
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from execution import execute, hardware
 
 ROOT = Path(__file__).resolve().parents[2]
 
-CARGO = r'''
+CARGO = r"""
 if sys.argv[1:] == ['-V']:
   print('cargo fixture'); sys.exit(0)
 with open('builds.jsonl', 'a') as log:
@@ -46,9 +45,9 @@ for index, value in enumerate(sys.argv):
   artifact.with_suffix('.features').write_text(features)
   print(json.dumps({'reason': 'compiler-artifact', 'target': {'name': binary, 'kind': ['bench']},
                    'features': features.split(','), 'executable': str(artifact.resolve())}))
-'''
+"""
 
-CRITERION = r'''
+CRITERION = r"""
 if sys.argv[1:2] == ['--rscrypto-filter-cases']:
   request = json.loads(pathlib.Path(sys.argv[2]).read_text())
   with open('filters.jsonl', 'a') as log: log.write(json.dumps(request) + '\n')
@@ -120,30 +119,26 @@ for case in selected:
     import signal; os.kill(os.getppid(), signal.SIGTERM)
 
 sys.exit(int(os.environ.get('MEASURE_STATUS', '0')))
-'''
+"""
 
 
 class HardwareTests(unittest.TestCase):
   def test_power_identity_keeps_model_and_revision_without_clock_noise(self):
-    cpuinfo = (
-      "processor\t: 0\ncpu\t\t: POWER10, altivec supported\n"
-      "revision\t: 2.0 (pvr 0080 0200)\nclock\t\t: 3500.000000MHz\n"
-      "platform\t: PowerNV\nmodel\t\t: IBM,9009-42G\n"
-    )
-    with patch('platform.system', return_value='Linux'), patch('platform.machine', return_value='ppc64le'), \
-         patch('os.cpu_count', return_value=4), patch.object(Path, 'is_file', return_value=True), \
-         patch.object(Path, 'read_text', return_value=cpuinfo) as read:
+    cpuinfo = "processor\t: 0\ncpu\t\t: POWER10, altivec supported\nrevision\t: 2.0 (pvr 0080 0200)\nclock\t\t: 3500.000000MHz\nplatform\t: PowerNV\nmodel\t\t: IBM,9009-42G\n"
+    with (
+      patch("platform.system", return_value="Linux"),
+      patch("platform.machine", return_value="ppc64le"),
+      patch("os.cpu_count", return_value=4),
+      patch.object(Path, "is_file", return_value=True),
+      patch.object(Path, "read_text", return_value=cpuinfo) as read,
+    ):
       identity = hardware()
-      self.assertEqual(identity['cpu'], [
-        'cpu\t\t: POWER10, altivec supported',
-        'model\t\t: IBM,9009-42G',
-        'platform\t: PowerNV',
-        'processor\t: 0',
-        'revision\t: 2.0 (pvr 0080 0200)',
-      ])
-      read.return_value = cpuinfo.replace('3500.000000', '3000.000000')
+      self.assertEqual(
+        identity["cpu"], ["cpu\t\t: POWER10, altivec supported", "model\t\t: IBM,9009-42G", "platform\t: PowerNV", "processor\t: 0", "revision\t: 2.0 (pvr 0080 0200)"]
+      )
+      read.return_value = cpuinfo.replace("3500.000000", "3000.000000")
       self.assertEqual(hardware(), identity)
-      for before, after in [('POWER10', 'POWER9'), ('2.0 (pvr 0080 0200)', '2.1 (pvr 0080 0201)')]:
+      for before, after in [("POWER10", "POWER9"), ("2.0 (pvr 0080 0200)", "2.1 (pvr 0080 0201)")]:
         with self.subTest(change=after):
           read.return_value = cpuinfo.replace(before, after)
           self.assertNotEqual(hardware(), identity)
@@ -158,7 +153,7 @@ class RunnerTests(unittest.TestCase):
     (self.root / "scripts/ct").mkdir()
     shutil.copy2(ROOT / "scripts/ct/provenance.py", self.root / "scripts/ct/provenance.py")
     (self.root / "scripts/lib").mkdir()
-    for name in ("python.sh", "toolchain.py"):
+    for name in ("python.sh", "toolchain.py", "evidence_bundle.py"):
       shutil.copy2(ROOT / "scripts/lib" / name, self.root / "scripts/lib" / name)
     (self.root / ".config").mkdir()
     for name in ("criterion.json", "benchmark-matrix.json"):
@@ -166,20 +161,23 @@ class RunnerTests(unittest.TestCase):
     for name in ("Cargo.toml", "justfile", "rust-toolchain.toml"):
       shutil.copy2(ROOT / name, self.root / name)
     (self.root / "benches").symlink_to(ROOT / "benches", target_is_directory=True)
-    (self.root / 'tools/provider-bench').mkdir(parents=True)
-    shutil.copy2(ROOT / 'tools/provider-bench/Cargo.toml', self.root / 'tools/provider-bench/Cargo.toml')
-    shutil.copy2(ROOT / 'tools/Cargo.toml', self.root / 'tools/Cargo.toml')
-    shutil.copytree(ROOT / 'tools/provider-bench/benches', self.root / 'tools/provider-bench/benches')
+    (self.root / "tools/provider-bench").mkdir(parents=True)
+    shutil.copy2(ROOT / "tools/provider-bench/Cargo.toml", self.root / "tools/provider-bench/Cargo.toml")
+    shutil.copy2(ROOT / "tools/Cargo.toml", self.root / "tools/Cargo.toml")
+    shutil.copytree(ROOT / "tools/provider-bench/benches", self.root / "tools/provider-bench/benches")
     (self.root / "bin").mkdir()
-    self.env = {key: value for key, value in os.environ.items()
-                if not key.startswith(("BENCH_", "CARGO_", "RUST", "DEV_MACHINE_", "RSCRYPTO_", "GIT_"))
-                and key not in {"BASH_ENV", "ENV", "GITHUB_STEP_SUMMARY"}}
-    self.env.update(PATH=f"{self.root / 'bin'}:{os.environ['PATH']}", PYTHON=sys.executable,
-                    GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    self.env = {
+      key: value
+      for key, value in os.environ.items()
+      if not key.startswith(("BENCH_", "CARGO_", "RUST", "DEV_MACHINE_", "RSCRYPTO_", "GIT_")) and key not in {"BASH_ENV", "ENV", "GITHUB_STEP_SUMMARY"}
+    }
+    self.env.update(PATH=f"{self.root / 'bin'}:{os.environ['PATH']}", PYTHON=sys.executable, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
     self.tool("cargo", "with open('toolchains.jsonl', 'a') as log: log.write(json.dumps(os.environ.get('RUSTUP_TOOLCHAIN')) + '\\n')\n" + CARGO)
     self.tool("criterion-fixture", CRITERION)
     self.tool("rustc", "print(os.environ.get('COMPILER', 'rustc fixture')); print('host: ' + os.environ.get('CHECK_HOST', 'x86_64-unknown-linux-gnu'))")
-    self.tool("samply", """
+    self.tool(
+      "samply",
+      """
 if '--version' in sys.argv: print('samply fixture'); sys.exit(0)
 if os.environ.get('FAIL_CAPTURE'): sys.exit(7)
 output = pathlib.Path(sys.argv[sys.argv.index('--output') + 1])
@@ -193,8 +191,11 @@ if os.environ.get('MISSING_CAPTURE_LIBS'): profile['libs'] = []
 if os.environ.get('MALFORMED_CAPTURE'): output.write_text('invalid compressed profile')
 else:
   with gzip.open(output, 'wt') as stream: json.dump(profile, stream)
-""")
-    self.tool("perf", """
+""",
+    )
+    self.tool(
+      "perf",
+      """
 if sys.argv[1:] == ['--version']: print('perf fixture'); sys.exit(0)
 mode = sys.argv[1]
 args = sys.argv[2:]
@@ -235,21 +236,25 @@ if mode == 'report':
   print(' 99.00% criterion-fixture criterion-fixture [.] rscrypto::production_frame')
   sys.exit(0)
 sys.exit(64)
-""")
-    for command in (["git", "init", "-q"], ["git", "add", "scripts", ".config", "Cargo.toml"],
-                    ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]):
+""",
+    )
+    for command in (
+      ["git", "init", "-q"],
+      ["git", "add", "scripts", ".config", "Cargo.toml"],
+      ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"],
+    ):
       subprocess.run(command, cwd=self.root, env=self.env, check=True)
 
   def test_native_toolchains(self):
-    catalog = tomllib.loads((ROOT / '.config/tooling.toml').read_text())
-    hosts = {row['rust-host'] for row in catalog.values() if isinstance(row, dict) and 'rust-host' in row}
-    hosts.add('aarch64-apple-darwin')
-    channel = tomllib.loads((ROOT / 'rust-toolchain.toml').read_text())['toolchain']['channel']
+    catalog = tomllib.loads((ROOT / ".config/tooling.toml").read_text())
+    hosts = {row["rust-host"] for row in catalog.values() if isinstance(row, dict) and "rust-host" in row}
+    hosts.add("aarch64-apple-darwin")
+    channel = tomllib.loads((ROOT / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
     for host in sorted(hosts):
       with self.subTest(host=host):
-        log = self.root / 'toolchains.jsonl'
-        log.write_text('')
-        result = self.bench('sha256', '--list', CHECK_HOST=host, RUSTUP_TOOLCHAIN='wrong-ambient-channel')
+        log = self.root / "toolchains.jsonl"
+        log.write_text("")
+        result = self.bench("sha256", "--list", CHECK_HOST=host, RUSTUP_TOOLCHAIN="wrong-ambient-channel")
         self.assertEqual(result.returncode, 0, result.stderr)
         channels = [json.loads(line) for line in log.read_text().splitlines()]
         self.assertTrue(channels)
@@ -261,10 +266,8 @@ sys.exit(64)
     path.chmod(0o755)
 
   def invoke(self, *args, **env):
-    command = (["--bench", *args[1:]] if args[0] == "bench" else
-               [sys.executable, "scripts/bench/runner.py", *args])
-    return subprocess.run([sys.executable, "scripts/bench/bounded.py", *command],
-                          cwd=self.root, env=self.env | env, text=True, capture_output=True, timeout=30)
+    command = ["--bench", *args[1:]] if args[0] == "bench" else [sys.executable, "scripts/bench/runner.py", *args]
+    return subprocess.run([sys.executable, "scripts/bench/bounded.py", *command], check=False, cwd=self.root, env=self.env | env, text=True, capture_output=True, timeout=30)
 
   def bench(self, *args, **env):
     return self.invoke("bench", *args, **env)
@@ -286,372 +289,400 @@ sys.exit(64)
   def test_grouped_deduplicated_comparison(self):
     self.ok(self.bench("sha256"))
     previous = self.runs()[0]
-    before = {str(path): path.read_bytes() for path in previous.rglob('*') if path.is_file()}
+    before = {str(path): path.read_bytes() for path in previous.rglob("*") if path.is_file()}
     self.ok(self.bench("sha256", "filter=sha256", "filter=sha256/rscrypto", f"baseline={previous}", ESTIMATE="20"))
     current = next(path for path in self.runs() if path != previous)
     self.assertEqual(len(self.calls()), 2)  # One process for both cases in each run.
-    self.assertEqual(self.plan(current)[0]['baselines'], ['sha256/rscrypto/64', 'sha256/other/64'])
-    self.assertEqual((current / 'output.txt').read_text().count('baseline=10.0'), 2)
-    self.assertEqual(before, {str(path): path.read_bytes() for path in previous.rglob('*') if path.is_file()})
+    self.assertEqual(self.plan(current)[0]["baselines"], ["sha256/rscrypto/64", "sha256/other/64"])
+    self.assertEqual((current / "output.txt").read_text().count("baseline=10.0"), 2)
+    self.assertEqual(before, {str(path): path.read_bytes() for path in previous.rglob("*") if path.is_file()})
 
   def test_step_summary_reports_checked_rows(self):
-    summary = self.root / 'summary.md'
-    self.ok(self.bench('sha256', GITHUB_STEP_SUMMARY=str(summary)))
-    self.assertEqual(summary.read_text(), '- Output checks: sha2, 2 of 2 measured rows passed\n')
+    summary = self.root / "summary.md"
+    self.ok(self.bench("sha256", GITHUB_STEP_SUMMARY=str(summary)))
+    self.assertEqual(summary.read_text(), "- Output checks: sha2, 2 of 2 measured rows passed\n")
 
   def test_configuration_and_runtime_compatibility(self):
-    self.ok(self.bench('sha256'))
+    self.ok(self.bench("sha256"))
     previous = self.runs()[0]
-    for env in ({'RAYON_NUM_THREADS': '2'}, {'RSCRYPTO_BLAKE3_BENCH_ISA': 'avx2'},
-                {'RSCRYPTO_BLAKE3_FILE_COLD_MIB_PER_SEC': '80'},
-                {'COMPILER': 'different compiler'}, {'RUSTFLAGS': '-C opt-level=1'}):
+    for env in (
+      {"RAYON_NUM_THREADS": "2"},
+      {"RSCRYPTO_BLAKE3_BENCH_ISA": "avx2"},
+      {"RSCRYPTO_BLAKE3_FILE_COLD_MIB_PER_SEC": "80"},
+      {"COMPILER": "different compiler"},
+      {"RUSTFLAGS": "-C opt-level=1"},
+    ):
       with self.subTest(env=env):
-        result = self.bench('sha256', f'baseline={previous}', **env)
+        result = self.bench("sha256", f"baseline={previous}", **env)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('no matching', result.stderr)
-    (self.root / '.cargo').mkdir()
-    config = self.root / '.cargo/config.toml'
+        self.assertIn("no matching", result.stderr)
+    (self.root / ".cargo").mkdir()
+    config = self.root / ".cargo/config.toml"
     config.write_text('[build]\nrustflags = ["-C", "opt-level=1"]\n')
-    self.assertNotEqual(self.bench('sha256', f'baseline={previous}').returncode, 0)
+    self.assertNotEqual(self.bench("sha256", f"baseline={previous}").returncode, 0)
     config.unlink()
-    manifest = self.root / 'Cargo.toml'; original = manifest.read_text()
-    manifest.write_text(original.replace('[profile.bench]', '[profile.bench]\nopt-level = 1'))
-    self.assertNotEqual(self.bench('sha256', f'baseline={previous}').returncode, 0)
+    manifest = self.root / "Cargo.toml"
+    original = manifest.read_text()
+    manifest.write_text(original.replace("[profile.bench]", "[profile.bench]\nopt-level = 1"))
+    self.assertNotEqual(self.bench("sha256", f"baseline={previous}").returncode, 0)
     manifest.write_text(original)
-    config = self.root / '.config/criterion.json'; data = json.loads(config.read_text())
-    data['max_run_seconds'] = 599; config.write_text(json.dumps(data))
-    self.ok(self.bench('sha256', f'baseline={previous}'))
+    config = self.root / ".config/criterion.json"
+    data = json.loads(config.read_text())
+    data["max_run_seconds"] = 599
+    config.write_text(json.dumps(data))
+    self.ok(self.bench("sha256", f"baseline={previous}"))
 
   def test_external_b3sum_change_cannot_reuse_baseline(self):
-    binary = self.root / 'b3sum'
-    receipt = self.root / 'b3sum.json'
-    binary.write_bytes(b'first executable')
+    binary = self.root / "b3sum"
+    receipt = self.root / "b3sum.json"
+    binary.write_bytes(b"first executable")
     receipt.write_text('{"source": "first"}\n')
-    env = {'RSCRYPTO_BLAKE3_B3SUM': str(binary), 'RSCRYPTO_BLAKE3_B3SUM_RECEIPT': str(receipt)}
-    self.ok(self.bench('sha256', **env))
+    env = {"RSCRYPTO_BLAKE3_B3SUM": str(binary), "RSCRYPTO_BLAKE3_B3SUM_RECEIPT": str(receipt)}
+    self.ok(self.bench("sha256", **env))
     previous = self.runs()[0]
     for path in (binary, receipt):
       original = path.read_bytes()
-      path.write_bytes(original + b'changed')
-      result = self.bench('sha256', f'baseline={previous}', **env)
+      path.write_bytes(original + b"changed")
+      result = self.bench("sha256", f"baseline={previous}", **env)
       self.assertNotEqual(result.returncode, 0)
-      self.assertIn('no matching', result.stderr)
+      self.assertIn("no matching", result.stderr)
       path.write_bytes(original)
 
   def test_split_target_cases_each_belong_to_one_algorithm(self):
     # Explicit run IDs avoid relying on the ordering of random suffixes within one timestamp second.
-    runs = self.root / 'benchmark_results/criterion'
-    self.ok(self.bench('slhdsa-sha2-128s', RSCRYPTO_BENCH_RUN_ID='pure'))
-    pure = [self.plan(runs / f'pure-slhdsa-sha2-128s-{operation}')[0]
-            for operation in ('keygen', 'sign', 'verify', 'import')]
-    self.assertEqual([case for entry in pure for case in entry['cases']], [
-      'slhdsa-sha2-128s/keygen/fixed-seeds/rscrypto',
-      'slhdsa-sha2-128s/sign/deterministic-32/rscrypto', 'slhdsa-sha2-128s/sign/deterministic-32/rustcrypto',
-      'slhdsa-sha2-128s/sign/deterministic-32/fips205', 'slhdsa-sha2-128s/verify/32/rscrypto',
-      'slhdsa-sha2-128s/import/raw-secret/rscrypto'])
-    self.ok(self.bench('hash-slhdsa-sha2-128s', RSCRYPTO_BENCH_RUN_ID='hash'))
-    hashed = [self.plan(runs / f'hash-hash-slhdsa-sha2-128s-{operation}')[0] for operation in ('sign', 'verify')]
-    self.assertEqual([case for entry in hashed for case in entry['cases']],
-                     ['slhdsa-sha2-128s/hash-sign/sha256/deterministic-32/fips205',
-                      'slhdsa-sha2-128s/hash-verify/sha256/32/fips205'])
-    self.ok(self.bench('slhdsa-sha2-128s-sign', RSCRYPTO_BENCH_RUN_ID='sign'))
-    self.assertEqual(self.plan(runs / 'sign')[0]['cases'], [f'slhdsa-sha2-128s/sign/deterministic-32/{implementation}'
-                                                         for implementation in ('rscrypto', 'rustcrypto', 'fips205')])
+    runs = self.root / "benchmark_results/criterion"
+    self.ok(self.bench("slhdsa-sha2-128s", RSCRYPTO_BENCH_RUN_ID="pure"))
+    pure = [self.plan(runs / f"pure-slhdsa-sha2-128s-{operation}")[0] for operation in ("keygen", "sign", "verify", "import")]
+    self.assertEqual(
+      [case for entry in pure for case in entry["cases"]],
+      [
+        "slhdsa-sha2-128s/keygen/fixed-seeds/rscrypto",
+        "slhdsa-sha2-128s/sign/deterministic-32/rscrypto",
+        "slhdsa-sha2-128s/sign/deterministic-32/rustcrypto",
+        "slhdsa-sha2-128s/sign/deterministic-32/fips205",
+        "slhdsa-sha2-128s/verify/32/rscrypto",
+        "slhdsa-sha2-128s/import/raw-secret/rscrypto",
+      ],
+    )
+    self.ok(self.bench("hash-slhdsa-sha2-128s", RSCRYPTO_BENCH_RUN_ID="hash"))
+    hashed = [self.plan(runs / f"hash-hash-slhdsa-sha2-128s-{operation}")[0] for operation in ("sign", "verify")]
+    self.assertEqual(
+      [case for entry in hashed for case in entry["cases"]], ["slhdsa-sha2-128s/hash-sign/sha256/deterministic-32/fips205", "slhdsa-sha2-128s/hash-verify/sha256/32/fips205"]
+    )
+    self.ok(self.bench("slhdsa-sha2-128s-sign", RSCRYPTO_BENCH_RUN_ID="sign"))
+    self.assertEqual(self.plan(runs / "sign")[0]["cases"], [f"slhdsa-sha2-128s/sign/deterministic-32/{implementation}" for implementation in ("rscrypto", "rustcrypto", "fips205")])
     # CI runs each SLH-DSA algorithm on its own, so a case that no algorithm claims would never run there.
-    extra = 'slhdsa-sha2-128s/sign-randomized/32/rscrypto'
-    for selection in ('slhdsa-sha2-128s', 'slhdsa'):
+    extra = "slhdsa-sha2-128s/sign-randomized/32/rscrypto"
+    for selection in ("slhdsa-sha2-128s", "slhdsa"):
       with self.subTest(selection=selection):
-        result = self.bench(selection, '--list', EXTRA_CASE=extra)
+        result = self.bench(selection, "--list", EXTRA_CASE=extra)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn(f'exactly one algorithm: {extra} (no algorithm)', result.stderr)
-    self.ok(self.bench('sha256', '--list', EXTRA_CASE=extra))
+        self.assertIn(f"exactly one algorithm: {extra} (no algorithm)", result.stderr)
+    self.ok(self.bench("sha256", "--list", EXTRA_CASE=extra))
     # Overlapping filters would run a case twice.
     import runner
-    with self.assertRaisesRegex(ValueError, 'case/x \\(first, second\\)'):
-      runner.require_partition(['case/x'], {'first': 'x', 'second': '/x'}, {'x': ['case/x'], '/x': ['case/x']})
+
+    with self.assertRaisesRegex(ValueError, "case/x \\(first, second\\)"):
+      runner.require_partition(["case/x"], {"first": "x", "second": "/x"}, {"x": ["case/x"], "/x": ["case/x"]})
 
   def test_literal_filters_and_zero_matches(self):
-    for pattern in (r'^sha256/rscrypto/\d+$', r'^sha256/rscrypto/[0-9]{1,3}$'):
-      self.ok(self.bench('sha256', 'filter=' + pattern))
-      self.assertEqual(json.loads((self.root / 'filters.jsonl').read_text().splitlines()[-1])['patterns'][-1], pattern)
-    result = self.bench('sha256', 'filter=sha256', 'filter=missing')
+    for pattern in (r"^sha256/rscrypto/\d+$", r"^sha256/rscrypto/[0-9]{1,3}$"):
+      self.ok(self.bench("sha256", "filter=" + pattern))
+      self.assertEqual(json.loads((self.root / "filters.jsonl").read_text().splitlines()[-1])["patterns"][-1], pattern)
+    result = self.bench("sha256", "filter=sha256", "filter=missing")
     self.assertNotEqual(result.returncode, 0)
     self.assertEqual(len(self.calls()), 2)
-    result = self.bench('sha256', 'filter=$(touch injected)')
+    result = self.bench("sha256", "filter=$(touch injected)")
     self.assertNotEqual(result.returncode, 0)
-    self.assertFalse((self.root / 'injected').exists())
-    self.assertNotEqual(self.bench('sha256', '--filter', 'parameter=value').returncode, 0)
-    self.assertEqual(json.loads((self.root / 'filters.jsonl').read_text().splitlines()[-1])['patterns'][-1], 'parameter=value')
+    self.assertFalse((self.root / "injected").exists())
+    self.assertNotEqual(self.bench("sha256", "--filter", "parameter=value").returncode, 0)
+    self.assertEqual(json.loads((self.root / "filters.jsonl").read_text().splitlines()[-1])["patterns"][-1], "parameter=value")
 
   def test_explicit_filters_narrow_algorithm_scope(self):
-    result = self.bench('sha256', 'filter=rscrypto', '--list')
+    result = self.bench("sha256", "filter=rscrypto", "--list")
     self.ok(result)
-    listed = [line.split()[-1] for line in result.stdout.splitlines() if line.startswith('[')]
-    self.assertEqual(listed, ['sha256/rscrypto/64'])
-    self.ok(self.bench('sha256', 'filter=rscrypto'))
-    self.assertEqual(self.plan()[0]['cases'], ['sha256/rscrypto/64'])
-    self.ok(self.bench('sha256', BENCH_FILTER='rscrypto'))
-    self.assertEqual(self.plan()[0]['cases'], ['sha256/rscrypto/64'])
-    result = self.bench('sha256', 'filter=sha512', '--list')
+    listed = [line.split()[-1] for line in result.stdout.splitlines() if line.startswith("[")]
+    self.assertEqual(listed, ["sha256/rscrypto/64"])
+    self.ok(self.bench("sha256", "filter=rscrypto"))
+    self.assertEqual(self.plan()[0]["cases"], ["sha256/rscrypto/64"])
+    self.ok(self.bench("sha256", BENCH_FILTER="rscrypto"))
+    self.assertEqual(self.plan()[0]["cases"], ["sha256/rscrypto/64"])
+    result = self.bench("sha256", "filter=sha512", "--list")
     self.assertNotEqual(result.returncode, 0)
-    self.assertIn('no cases matched', result.stderr)
-    result = self.bench('sha2', 'filter=rscrypto', '--list')
+    self.assertIn("no cases matched", result.stderr)
+    result = self.bench("sha2", "filter=rscrypto", "--list")
     self.ok(result)
-    listed = [line.split()[-1] for line in result.stdout.splitlines() if line.startswith('[')]
-    self.assertEqual(listed, ['sha256/rscrypto/64', 'sha512/rscrypto/64', 'sha512-256/rscrypto/64'])
-    self.ok(self.bench('sha256', 'sha512', 'filter=rscrypto', 'filter=other'))
-    self.assertEqual(set(self.plan()[0]['cases']), {'sha256/rscrypto/64', 'sha256/other/64', 'sha512/rscrypto/64'})
+    listed = [line.split()[-1] for line in result.stdout.splitlines() if line.startswith("[")]
+    self.assertEqual(listed, ["sha256/rscrypto/64", "sha512/rscrypto/64", "sha512-256/rscrypto/64"])
+    self.ok(self.bench("sha256", "sha512", "filter=rscrypto", "filter=other"))
+    self.assertEqual(set(self.plan()[0]["cases"]), {"sha256/rscrypto/64", "sha256/other/64", "sha512/rscrypto/64"})
 
   def test_failed_command_replays_only_its_output(self):
-    log = self.root / 'captured.log'
+    log = self.root / "captured.log"
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as diagnostic:
-      self.assertEqual(execute([sys.executable, '-c', "print('earlier successful output')"], log, capture=True),
-                       'earlier successful output\n')
+      self.assertEqual(execute([sys.executable, "-c", "print('earlier successful output')"], log, capture=True), "earlier successful output\n")
       with self.assertRaises(subprocess.CalledProcessError) as failure:
-        execute([sys.executable, '-c',
-                 "import sys; print('failed stdout'); "
-                 "sys.stderr.buffer.write(b'failed stderr: \\xff\\n'); sys.exit(9)"],
-                log, capture=True)
+        execute([sys.executable, "-c", "import sys; print('failed stdout'); sys.stderr.buffer.write(b'failed stderr: \\xff\\n'); sys.exit(9)"], log, capture=True)
     self.assertEqual(failure.exception.returncode, 9)
-    self.assertNotIn('earlier successful output', diagnostic.getvalue())
-    self.assertIn('failed stdout\n', diagnostic.getvalue())
-    self.assertIn('failed stderr: \ufffd\n', diagnostic.getvalue())
-    self.assertIn('earlier successful output', log.read_text())
-    self.assertIn('failed stderr: \ufffd', log.read_text())
+    self.assertNotIn("earlier successful output", diagnostic.getvalue())
+    self.assertIn("failed stdout\n", diagnostic.getvalue())
+    self.assertIn("failed stderr: \ufffd\n", diagnostic.getvalue())
+    self.assertIn("earlier successful output", log.read_text())
+    self.assertIn("failed stderr: \ufffd", log.read_text())
 
   def test_discovery_rejects_truncated_case_ids(self):
     # Criterion lists an id longer than 100 bytes as its first 100 bytes and "...".
-    truncated = 'slhdsa-sha2-128s/sign/' + 'x' * 78 + '...'
-    result = self.bench('slhdsa-sha2-128s', '--list', EXTRA_CASE=truncated)
+    truncated = "slhdsa-sha2-128s/sign/" + "x" * 78 + "..."
+    result = self.bench("slhdsa-sha2-128s", "--list", EXTRA_CASE=truncated)
     self.assertNotEqual(result.returncode, 0)
-    self.assertIn(f'Criterion truncated a benchmark id over 100 bytes: {truncated}', result.stderr)
+    self.assertIn(f"Criterion truncated a benchmark id over 100 bytes: {truncated}", result.stderr)
     self.assertFalse(self.runs())
 
   def test_discovery_surfaces_failed_command_diagnostics(self):
     for env, code, diagnostic in (
-      ({'FAIL_BUILD': '1'}, 8, 'fixture compiler detail: rejected benchmark source'),
-      ({'FAIL_LIST': '1'}, 6, 'fixture discovery detail: cannot enumerate cases'),
+      ({"FAIL_BUILD": "1"}, 8, "fixture compiler detail: rejected benchmark source"),
+      ({"FAIL_LIST": "1"}, 6, "fixture discovery detail: cannot enumerate cases"),
     ):
       with self.subTest(env=env):
-        result = self.bench('sha256', '--list', **env)
+        result = self.bench("sha256", "--list", **env)
         self.assertEqual(result.returncode, code)
         self.assertIn(diagnostic, result.stderr)
-        if 'FAIL_BUILD' in env:
-          self.assertIn('fixture compiler JSON diagnostic', result.stderr)
+        if "FAIL_BUILD" in env:
+          self.assertIn("fixture compiler JSON diagnostic", result.stderr)
     self.assertFalse(self.runs())
 
   def test_codegen_uses_target_configuration_and_literal_arguments(self):
-    self.tool('cargo', "pathlib.Path('inspection.json').write_text(json.dumps(sys.argv[1:]))")
-    for mode in ('codegen', 'llvm-lines'):
-      self.ok(self.invoke(mode, 'blake3', '--', '--filter', 'symbol with spaces'))
-      command = json.loads((self.root / 'inspection.json').read_text())
-      self.assertEqual(command[-2:], ['--filter', 'symbol with spaces'])
-      self.assertIn('--no-default-features', command)
-      self.assertEqual(command[command.index('--profile') + 1], 'bench')
-      self.assertEqual(command[command.index('--features') + 1], 'blake3,parallel,std')
+    self.tool("cargo", "pathlib.Path('inspection.json').write_text(json.dumps(sys.argv[1:]))")
+    for mode in ("codegen", "llvm-lines"):
+      self.ok(self.invoke(mode, "blake3", "--", "--filter", "symbol with spaces"))
+      command = json.loads((self.root / "inspection.json").read_text())
+      self.assertEqual(command[-2:], ["--filter", "symbol with spaces"])
+      self.assertIn("--no-default-features", command)
+      self.assertEqual(command[command.index("--profile") + 1], "bench")
+      self.assertEqual(command[command.index("--features") + 1], "blake3,parallel,std")
 
   def test_completion_requires_all_measurement_evidence(self):
-    for env in ({'NO_MEASUREMENT': '1'}, {'MISSING_FILE': 'sample.json'}, {'EMPTY_SAMPLES': '1'},
-                {'WRONG_SAMPLE_COUNT': '1'}, {'WRONG_CASE': '1'}, {'BAD_ESTIMATE': '1'}, {'SKIP_CASE': 'sha256/other/64'}):
+    for env in (
+      {"NO_MEASUREMENT": "1"},
+      {"MISSING_FILE": "sample.json"},
+      {"EMPTY_SAMPLES": "1"},
+      {"WRONG_SAMPLE_COUNT": "1"},
+      {"WRONG_CASE": "1"},
+      {"BAD_ESTIMATE": "1"},
+      {"SKIP_CASE": "sha256/other/64"},
+    ):
       with self.subTest(env=env):
-        result = self.bench('sha256', **env)
+        result = self.bench("sha256", **env)
         self.assertNotEqual(result.returncode, 0)
-    self.assertTrue(all('state=failed' in (root / 'status.txt').read_text() for root in self.runs()))
+    self.assertTrue(all("state=failed" in (root / "status.txt").read_text() for root in self.runs()))
 
   def test_baseline_is_not_measurement_evidence(self):
-    self.ok(self.bench('sha256'))
+    self.ok(self.bench("sha256"))
     previous = self.runs()[0]
-    for env in ({'NO_MEASUREMENT': '1'}, {'NO_COMPARISON': '1'}):
-      self.assertNotEqual(self.bench('sha256', f'baseline={previous}', **env).returncode, 0)
+    for env in ({"NO_MEASUREMENT": "1"}, {"NO_COMPARISON": "1"}):
+      self.assertNotEqual(self.bench("sha256", f"baseline={previous}", **env).returncode, 0)
 
   def test_discovery_preserves_evidence_and_build_scope(self):
-    self.ok(self.bench('blake3', '--list'))
-    result = self.bench('crc64-nvme', '--list')
+    self.ok(self.bench("blake3", "--list"))
+    result = self.bench("crc64-nvme", "--list")
     self.ok(result)
-    self.assertIn('crc64-nvme/rscrypto/64', result.stdout)
-    self.assertNotIn('crc64-xz/rscrypto/64', result.stdout)
+    self.assertIn("crc64-nvme/rscrypto/64", result.stdout)
+    self.assertNotIn("crc64-xz/rscrypto/64", result.stdout)
     self.assertFalse(self.runs())
     self.assertFalse(self.calls())
-    self.ok(self.bench('crc', 'sha2'))
+    self.ok(self.bench("crc", "sha2"))
     self.assertEqual(len(self.calls()), 2)
     plan = [entry for root in self.runs() for entry in self.plan(root)]
     self.assertEqual(len(plan), 2)
-    self.assertNotEqual(plan[0]['home'], plan[1]['home'])
-    self.assertTrue(all('--no-default-features' in entry['artifact']['command'] for entry in plan))
-    builds = [json.loads(line) for line in (self.root / 'builds.jsonl').read_text().splitlines()][2:]
-    flags = [json.loads(line) for line in (self.root / 'build-flags.jsonl').read_text().splitlines()][2:]
-    self.assertEqual([row[row.index('--bench') + 1] for row in builds], ['crc', 'crc', 'sha2', 'sha2'])
+    self.assertNotEqual(plan[0]["home"], plan[1]["home"])
+    self.assertTrue(all("--no-default-features" in entry["artifact"]["command"] for entry in plan))
+    builds = [json.loads(line) for line in (self.root / "builds.jsonl").read_text().splitlines()][2:]
+    flags = [json.loads(line) for line in (self.root / "build-flags.jsonl").read_text().splitlines()][2:]
+    self.assertEqual([row[row.index("--bench") + 1] for row in builds], ["crc", "crc", "sha2", "sha2"])
     self.assertEqual(flags[0], flags[1])
     self.assertEqual(flags[2], flags[3])
 
   def test_discovery_runs_once_per_configuration(self):
-    self.ok(self.bench('sha256', 'sha512', 'filter=rscrypto', 'filter=other', '--list'))
+    self.ok(self.bench("sha256", "sha512", "filter=rscrypto", "filter=other", "--list"))
     self.assertEqual(len(self.calls(listing=True)), 1)
-    self.assertEqual(len((self.root / 'filters.jsonl').read_text().splitlines()), 1)
-    self.assertNotIn('--', self.calls(listing=True)[0]['args'])
-    self.ok(self.bench('sha2', 'crc', 'filter=rscrypto', 'filter=64', '--list'))
+    self.assertEqual(len((self.root / "filters.jsonl").read_text().splitlines()), 1)
+    self.assertNotIn("--", self.calls(listing=True)[0]["args"])
+    self.ok(self.bench("sha2", "crc", "filter=rscrypto", "filter=64", "--list"))
     self.assertEqual(len(self.calls(listing=True)), 3)
 
-  @unittest.skipUnless(os.name == 'posix', 'process sessions identify bounded invocations')
+  @unittest.skipUnless(os.name == "posix", "process sessions identify bounded invocations")
   def test_listing_bounds_each_target_in_its_own_invocation(self):
     # A cold listing builds every selected target; one shared budget could not cover all of them.
-    result = self.bench('sha2', 'crc', 'filter=rscrypto', '--list')
+    result = self.bench("sha2", "crc", "filter=rscrypto", "--list")
     self.assertEqual(result.returncode, 0, result.stderr)
-    listed = [line.split()[1:] for line in result.stdout.splitlines() if line.startswith('[')]
-    self.assertEqual(list(dict.fromkeys(binary for binary, _ in listed)), ['sha2', 'crc'])
-    self.assertTrue(all('rscrypto' in case for _, case in listed))
-    sessions = [json.loads(line) for line in (self.root / 'sessions.jsonl').read_text().splitlines()]
+    listed = [line.split()[1:] for line in result.stdout.splitlines() if line.startswith("[")]
+    self.assertEqual(list(dict.fromkeys(binary for binary, _ in listed)), ["sha2", "crc"])
+    self.assertTrue(all("rscrypto" in case for _, case in listed))
+    sessions = [json.loads(line) for line in (self.root / "sessions.jsonl").read_text().splitlines()]
     self.assertEqual(len(sessions), 2)
     self.assertEqual(len(set(sessions)), 2)
     self.assertNotIn(os.getsid(0), sessions)
-    result = self.bench('sha2', '--list-target', 'sha2')
+    result = self.bench("sha2", "--list-target", "sha2")
     self.assertNotEqual(result.returncode, 0)
-    self.assertIn('--list-target applies only to --list', result.stderr)
+    self.assertIn("--list-target applies only to --list", result.stderr)
 
   def test_explicit_options_override_environment(self):
-    self.ok(self.bench('sha256', 'sample_size=12', 'measure_ms=250', BENCH_SAMPLE_SIZE='10', BENCH_MEASURE_MS='333'))
-    self.assertEqual(self.plan()[0]['settings']['sample_size'], 12)
-    self.assertEqual(self.plan()[0]['settings']['measure_ms'], 250)
-    self.assertNotIn('max_run_seconds', self.plan()[0]['settings'])
-    self.assertNotIn('max_comparison_seconds', self.plan()[0]['settings'])
+    self.ok(self.bench("sha256", "sample_size=12", "measure_ms=250", BENCH_SAMPLE_SIZE="10", BENCH_MEASURE_MS="333"))
+    self.assertEqual(self.plan()[0]["settings"]["sample_size"], 12)
+    self.assertEqual(self.plan()[0]["settings"]["measure_ms"], 250)
+    self.assertNotIn("max_run_seconds", self.plan()[0]["settings"])
+    self.assertNotIn("max_comparison_seconds", self.plan()[0]["settings"])
 
   def test_quick_mode_has_distinct_evidence_and_no_performance_baseline(self):
-    self.ok(self.bench('sha256', 'quick=false', BENCH_QUICK='true', RSCRYPTO_BENCH_RUN_ID='regular'))
+    self.ok(self.bench("sha256", "quick=false", BENCH_QUICK="true", RSCRYPTO_BENCH_RUN_ID="regular"))
     regular = self.runs()[0]
     original = self.plan()[0]
-    self.assertNotIn('quick', original['settings'])
-    self.ok(self.bench('--quick', 'sha256', 'measure_ms=10', RSCRYPTO_BENCH_RUN_ID='quick'))
-    quick = self.plan(self.root / 'benchmark_results/criterion/quick')[0]
-    self.assertTrue(quick['settings']['quick'])
-    self.assertNotIn('sample_size', quick['settings'])
-    self.assertNotIn('warmup_ms', quick['settings'])
-    self.assertIn('--quick', quick['command'])
-    self.assertNotIn('--sample-size', quick['command'])
-    self.assertNotEqual(quick['id'], original['id'])
-    result = self.bench('sha256', 'quick=true', f'baseline={regular}')
-    self.assertIn('quick mode does not compare performance baselines', result.stderr)
-    result = self.bench('sha256', '--quick', WRONG_SAMPLE_COUNT='1')
+    self.assertNotIn("quick", original["settings"])
+    self.ok(self.bench("--quick", "sha256", "measure_ms=10", RSCRYPTO_BENCH_RUN_ID="quick"))
+    quick = self.plan(self.root / "benchmark_results/criterion/quick")[0]
+    self.assertTrue(quick["settings"]["quick"])
+    self.assertNotIn("sample_size", quick["settings"])
+    self.assertNotIn("warmup_ms", quick["settings"])
+    self.assertIn("--quick", quick["command"])
+    self.assertNotIn("--sample-size", quick["command"])
+    self.assertNotEqual(quick["id"], original["id"])
+    result = self.bench("sha256", "quick=true", f"baseline={regular}")
+    self.assertIn("quick mode does not compare performance baselines", result.stderr)
+    result = self.bench("sha256", "--quick", WRONG_SAMPLE_COUNT="1")
     self.assertNotEqual(result.returncode, 0)
-    self.assertIn('observed sample count differs', result.stderr)
+    self.assertIn("observed sample count differs", result.stderr)
 
   def test_invalid_requests_do_not_build(self):
     # Target names are plain selectors; the old `bench=` and BENCH_BENCH forms must fail.
-    for args in (('unknown-selector',), ('bench=sha2',), ('--bench', 'sha2'), ('sha256', 'filter='), ('sample_size=9',),
-                 ('diag=typo',), ('quick=typo',), ('sha256', '--quick', 'sample_size=10'),
-                 ('sha256', 'quick=true', 'warmup_ms=10'), ('structural',), ('tls-provider', '--diag')):
+    for args in (
+      ("unknown-selector",),
+      ("bench=sha2",),
+      ("--bench", "sha2"),
+      ("sha256", "filter="),
+      ("sample_size=9",),
+      ("diag=typo",),
+      ("quick=typo",),
+      ("sha256", "--quick", "sample_size=10"),
+      ("sha256", "quick=true", "warmup_ms=10"),
+      ("structural",),
+      ("tls-provider", "--diag"),
+    ):
       self.assertNotEqual(self.bench(*args).returncode, 0)
-    for env in ({'BENCH_UNKNOWN': '1'}, {'BENCH_BENCH': 'sha2'}):
-      self.assertNotEqual(self.bench('sha256', **env).returncode, 0)
-    self.assertFalse((self.root / 'builds.jsonl').exists())
+    for env in ({"BENCH_UNKNOWN": "1"}, {"BENCH_BENCH": "sha2"}):
+      self.assertNotEqual(self.bench("sha256", **env).returncode, 0)
+    self.assertFalse((self.root / "builds.jsonl").exists())
     self.assertFalse(self.runs())
 
   def test_failures_keep_status_and_partial_logs(self):
-    for env, code in (({'FAIL_BUILD': '1'}, 8), ({'FAIL_LIST': '1'}, 6), ({'DUPLICATE_CASES': '1'}, 1), ({'MEASURE_STATUS': '7'}, 7)):
-      self.assertEqual(self.bench('sha256', **env).returncode, code)
-    self.assertTrue(all('state=failed' in (root / 'status.txt').read_text() for root in self.runs()))
+    for env, code in (({"FAIL_BUILD": "1"}, 8), ({"FAIL_LIST": "1"}, 6), ({"DUPLICATE_CASES": "1"}, 1), ({"MEASURE_STATUS": "7"}, 7)):
+      self.assertEqual(self.bench("sha256", **env).returncode, code)
+    self.assertTrue(all("state=failed" in (root / "status.txt").read_text() for root in self.runs()))
 
   def test_excessive_budget_does_not_build(self):
-    path = self.root / '.config/criterion.json'
+    path = self.root / ".config/criterion.json"
     config = json.loads(path.read_text())
-    config['max_run_seconds'] = 601
+    config["max_run_seconds"] = 601
     path.write_text(json.dumps(config))
-    result = self.bench('sha256')
+    result = self.bench("sha256")
     self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-    self.assertIn('cannot exceed 10 minutes', result.stderr)
-    self.assertFalse((self.root / 'builds.jsonl').exists())
+    self.assertIn("cannot exceed 10 minutes", result.stderr)
+    self.assertFalse((self.root / "builds.jsonl").exists())
     self.assertFalse(self.runs())
 
   def test_slow_comparison_carries_budget_without_changing_samples_or_peers(self):
-    self.ok(self.bench('slhdsa-sha2-128s-sign', RSCRYPTO_BENCH_RUN_ID='slow'))
+    self.ok(self.bench("slhdsa-sha2-128s-sign", RSCRYPTO_BENCH_RUN_ID="slow"))
     root = self.runs()[0]
-    entry, = self.plan(root)
-    cases = [f'slhdsa-sha2-128s/sign/deterministic-32/{peer}' for peer in ('rscrypto', 'rustcrypto', 'fips205')]
-    self.assertEqual(set(entry['cases']), set(cases))
-    self.assertEqual(json.loads((root / 'requests.json').read_text())['budget_seconds'], 1800)
-    self.assertEqual(json.loads((root / (entry['id'] + '.cases.json')).read_text()),
-                     {'cases': entry['cases'], 'budget_seconds': 1800})
-    self.assertIn('Benchmark harness budget: 1800s', (root / 'output.txt').read_text())
-    self.assertEqual(entry['settings']['sample_size'], 20)
-    self.assertFalse({'max_run_seconds', 'max_comparison_seconds'} & entry['settings'].keys())
-    samples = list((root / entry['home']).glob('**/new/sample.json'))
+    (entry,) = self.plan(root)
+    cases = [f"slhdsa-sha2-128s/sign/deterministic-32/{peer}" for peer in ("rscrypto", "rustcrypto", "fips205")]
+    self.assertEqual(set(entry["cases"]), set(cases))
+    self.assertEqual(json.loads((root / "requests.json").read_text())["budget_seconds"], 1800)
+    self.assertEqual(json.loads((root / (entry["id"] + ".cases.json")).read_text()), {"cases": entry["cases"], "budget_seconds": 1800})
+    self.assertIn("Benchmark harness budget: 1800s", (root / "output.txt").read_text())
+    self.assertEqual(entry["settings"]["sample_size"], 20)
+    self.assertFalse({"max_run_seconds", "max_comparison_seconds"} & entry["settings"].keys())
+    samples = list((root / entry["home"]).glob("**/new/sample.json"))
     self.assertEqual(len(samples), 3)
-    self.assertTrue(all(len(json.loads(path.read_text())['iters']) == 20 for path in samples))
+    self.assertTrue(all(len(json.loads(path.read_text())["iters"]) == 20 for path in samples))
 
   def test_run_id_and_export_are_immutable(self):
-    self.ok(self.bench('sha256', RSCRYPTO_BENCH_RUN_ID='fixed'))
+    self.ok(self.bench("sha256", RSCRYPTO_BENCH_RUN_ID="fixed"))
     root = self.runs()[0]
-    self.assertFalse((root.parent.parent / '.transfers').exists())
-    self.ok(self.invoke('export', str(root)))
-    archive = root.parent.parent / '.transfers/fixed.tar'
-    self.assertEqual(archive.with_suffix('.tar.sha256').read_text(), f'{hashlib.sha256(archive.read_bytes()).hexdigest()}  fixed.tar\n')
-    self.assertNotEqual(self.invoke('export', str(root)).returncode, 0)
-    self.assertNotEqual(self.bench('sha256', RSCRYPTO_BENCH_RUN_ID='fixed').returncode, 0)
+    self.assertFalse((root.parent.parent / ".transfers").exists())
+    self.ok(self.invoke("export", str(root)))
+    archive = root.parent.parent / ".transfers/fixed.tar"
+    self.assertEqual(archive.with_suffix(".tar.sha256").read_text(), f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  fixed.tar\n")
+    self.assertNotEqual(self.invoke("export", str(root)).returncode, 0)
+    self.assertNotEqual(self.bench("sha256", RSCRYPTO_BENCH_RUN_ID="fixed").returncode, 0)
     shutil.rmtree(root)
-    self.assertNotEqual(self.bench('sha256', RSCRYPTO_BENCH_RUN_ID='fixed').returncode, 0)
+    self.assertNotEqual(self.bench("sha256", RSCRYPTO_BENCH_RUN_ID="fixed").returncode, 0)
 
   def test_timeout_keeps_failed_run(self):
-    path = self.root / '.config/criterion.json'; config = json.loads(path.read_text()); config['max_run_seconds'] = 3
+    path = self.root / ".config/criterion.json"
+    config = json.loads(path.read_text())
+    config["max_run_seconds"] = 3
     path.write_text(json.dumps(config))
     # The build ran in its own bounded step; a stalled measurement keeps its failed run.
-    result = self.bench('sha256', STALL_MEASURE='1')
+    result = self.bench("sha256", STALL_MEASURE="1")
     self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
     self.assertTrue(self.runs())
-    self.assertNotIn('state=complete', (self.runs()[0] / 'status.txt').read_text())
+    self.assertNotIn("state=complete", (self.runs()[0] / "status.txt").read_text())
 
   def test_catalog_rustflags_build_a_separate_configuration(self):
     import runner
     from benchmark_catalog import load_catalog
+
     catalog = load_catalog()
-    rows = [runner.target(catalog, name, False) | {'bench': name, 'scope': '', 'pattern': ''} for name in ('xxh3', 'xxh3_v4')]
-    with patch.dict(os.environ, self.env, clear=True), contextlib.chdir(self.root), \
-         contextlib.redirect_stdout(io.StringIO()):
-      plan = runner.resolve(rows, {'sample_size': 10}, self.root / 'output.txt',
-                            self.env | {'CRITERION_HOME': str(self.root / 'discovery')})
-    self.assertEqual([entry['bench'] for entry in plan], ['xxh3', 'xxh3_v4'])
-    self.assertNotEqual(plan[0]['home'], plan[1]['home'])
-    self.assertNotIn('rustflags', plan[0])
-    self.assertEqual(plan[1]['rustflags'], ['-C', 'target-cpu=x86-64-v4'])
-    self.assertEqual(plan[1]['artifact']['rustflags'], ['-C', 'target-cpu=x86-64-v4'])
+    rows = [runner.target(catalog, name, False) | {"bench": name, "scope": "", "pattern": ""} for name in ("xxh3", "xxh3_v4")]
+    with patch.dict(os.environ, self.env, clear=True), contextlib.chdir(self.root), contextlib.redirect_stdout(io.StringIO()):
+      plan = runner.resolve(rows, {"sample_size": 10}, self.root / "output.txt", self.env | {"CRITERION_HOME": str(self.root / "discovery")})
+    self.assertEqual([entry["bench"] for entry in plan], ["xxh3", "xxh3_v4"])
+    self.assertNotEqual(plan[0]["home"], plan[1]["home"])
+    self.assertNotIn("rustflags", plan[0])
+    self.assertEqual(plan[1]["rustflags"], ["-C", "target-cpu=x86-64-v4"])
+    self.assertEqual(plan[1]["artifact"]["rustflags"], ["-C", "target-cpu=x86-64-v4"])
     # A configuration without catalog flags keeps the identity that earlier baselines recorded.
-    command = plan[0]['artifact']['command']
-    self.assertEqual(plan[0]['id'], runner.identity([command, plan[0]['compatibility'], {'sample_size': 10}]))
-    flags = [json.loads(line) for line in (self.root / 'build-flags.jsonl').read_text().splitlines()]
-    self.assertEqual(flags, [[''], ['-C', 'target-cpu=x86-64-v4']])
+    command = plan[0]["artifact"]["command"]
+    self.assertEqual(plan[0]["id"], runner.identity([command, plan[0]["compatibility"], {"sample_size": 10}]))
+    flags = [json.loads(line) for line in (self.root / "build-flags.jsonl").read_text().splitlines()]
+    self.assertEqual(flags, [[""], ["-C", "target-cpu=x86-64-v4"]])
 
   def test_catalog_rustflags_extend_inherited_flags(self):
     from execution import flagged
-    extra = ['-C', 'target-cpu=x86-64-v4']
-    self.assertEqual(flagged({'RUSTFLAGS': '-C  opt-level=3'}, extra), {'CARGO_ENCODED_RUSTFLAGS': '-C\x1fopt-level=3\x1f-C\x1ftarget-cpu=x86-64-v4'})
+
+    extra = ["-C", "target-cpu=x86-64-v4"]
+    self.assertEqual(flagged({"RUSTFLAGS": "-C  opt-level=3"}, extra), {"CARGO_ENCODED_RUSTFLAGS": "-C\x1fopt-level=3\x1f-C\x1ftarget-cpu=x86-64-v4"})
     # Cargo ignores RUSTFLAGS when the encoded form is set, so only the encoded flags carry forward.
-    self.assertEqual(flagged({'RUSTFLAGS': '-C opt-level=1', 'CARGO_ENCODED_RUSTFLAGS': '--cfg\x1ffixture_cfg'}, extra),
-                     {'CARGO_ENCODED_RUSTFLAGS': '--cfg\x1ffixture_cfg\x1f-C\x1ftarget-cpu=x86-64-v4'})
+    self.assertEqual(
+      flagged({"RUSTFLAGS": "-C opt-level=1", "CARGO_ENCODED_RUSTFLAGS": "--cfg\x1ffixture_cfg"}, extra),
+      {"CARGO_ENCODED_RUSTFLAGS": "--cfg\x1ffixture_cfg\x1f-C\x1ftarget-cpu=x86-64-v4"},
+    )
 
   def test_architecture_limited_configurations(self):
     import runner
     from benchmark_catalog import load_catalog
+
     catalog = load_catalog()
 
     def benches(*selectors, target, every=False):
-      args = runner.parse(['bench', *selectors, '--target', target])
-      return [row['bench'] for row in runner.requests(args, catalog, every_architecture=every)]
+      args = runner.parse(["bench", *selectors, "--target", target])
+      return [row["bench"] for row in runner.requests(args, catalog, every_architecture=every)]
 
-    self.assertIn('xxh3_v4', benches('hashes', target='x86_64-unknown-linux-gnu'))
-    self.assertNotIn('xxh3_v4', benches('hashes', target='riscv64gc-unknown-linux-gnu'))
-    self.assertIn('xxh3_v4', benches('hashes', target='riscv64gc-unknown-linux-gnu', every=True))
-    with self.assertRaisesRegex(ValueError, 'xxh3_v4 does not run on powerpc64'):
-      benches('xxh3_v4', target='powerpc64le-unknown-linux-gnu')
-    for mode in ('profile', 'codegen'):
+    self.assertIn("xxh3_v4", benches("hashes", target="x86_64-unknown-linux-gnu"))
+    self.assertNotIn("xxh3_v4", benches("hashes", target="riscv64gc-unknown-linux-gnu"))
+    self.assertIn("xxh3_v4", benches("hashes", target="riscv64gc-unknown-linux-gnu", every=True))
+    with self.assertRaisesRegex(ValueError, "xxh3_v4 does not run on powerpc64"):
+      benches("xxh3_v4", target="powerpc64le-unknown-linux-gnu")
+    for mode in ("profile", "codegen"):
       with self.subTest(mode=mode):
-        result = self.invoke(*((mode, 'xxh3_v4', '--list') if mode == 'profile' else (mode, 'xxh3_v4')))
+        result = self.invoke(*((mode, "xxh3_v4", "--list") if mode == "profile" else (mode, "xxh3_v4")))
         self.assertNotEqual(result.returncode, 0)
-        self.assertRegex(result.stderr, 'does not run on|catalog rustflags')
+        self.assertRegex(result.stderr, "does not run on|catalog rustflags")
 
   def test_just_preserves_arguments(self):
-    result = subprocess.run(['just', 'bench', 'sha256', r'filter=^sha256/rscrypto/\d+$'], cwd=self.root, env=self.env,
-                            capture_output=True, text=True, timeout=30)
+    result = subprocess.run(["just", "bench", "sha256", r"filter=^sha256/rscrypto/\d+$"], check=False, cwd=self.root, env=self.env, capture_output=True, text=True, timeout=30)
     self.ok(result)
-    self.assertEqual(self.plan()[0]['cases'], ['sha256/rscrypto/64'])
+    self.assertEqual(self.plan()[0]["cases"], ["sha256/rscrypto/64"])
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
   unittest.main()

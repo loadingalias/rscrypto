@@ -13,13 +13,13 @@ ratio = fastest external median / rscrypto median. A ratio above 1 favors rscryp
 from __future__ import annotations
 
 import argparse
-from collections import defaultdict
 import json
 import math
-from pathlib import Path
 import re
 import statistics
 import sys
+from collections import defaultdict
+from pathlib import Path
 
 # Embedded Windows Python omits the script directory from its import path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -57,11 +57,15 @@ def bench_of(catalog: dict, entry: dict) -> str:
   command = entry["artifact"]["command"]
   features = set(command[command.index("--features") + 1].split(","))
   manifest = command[command.index("--manifest-path") + 1] if "--manifest-path" in command else None
-  matches = [name for name, bench in catalog["benches"].items()
-             if bench["kind"] == "criterion" and bench["binary"] == entry["binary"]
-             and bench.get("manifest") == manifest
-             and bench.get("rustflags", []) == entry.get("rustflags", [])
-             and set(bench["features"]) == features]
+  matches = [
+    name
+    for name, bench in catalog["benches"].items()
+    if bench["kind"] == "criterion"
+    and bench["binary"] == entry["binary"]
+    and bench.get("manifest") == manifest
+    and bench.get("rustflags", []) == entry.get("rustflags", [])
+    and set(bench["features"]) == features
+  ]
   if len(matches) != 1:
     raise ComparisonError(f"cannot identify the catalog target of {entry['home']}: {matches}")
   return matches[0]
@@ -84,17 +88,21 @@ def load_platform(catalog: dict, label: str, roots: list[Path]) -> tuple[dict[tu
         key = (bench, case)
         if key in records:
           raise ComparisonError(f"{label}: {bench} {case} was measured by more than one run")
-        records[key] = {"median": median["point_estimate"], "lower": interval["lower_bound"],
-                        "upper": interval["upper_bound"], "binary": entry["binary"], "run": str(root),
-                        "quick": entry["settings"].get("quick", False)}
+        records[key] = {
+          "median": median["point_estimate"],
+          "lower": interval["lower_bound"],
+          "upper": interval["upper_bound"],
+          "binary": entry["binary"],
+          "run": str(root),
+          "quick": entry["settings"].get("quick", False),
+        }
   if any(host != hosts[0] for host in hosts):
     raise ComparisonError(f"{label}: runs come from different hosts")
   machine = hosts[0]["machine"].lower()
   return records, MACHINES.get(machine, machine)
 
 
-def points(catalog: dict, label: str, records: dict, arch: str | None = None,
-           standalone: list[dict] | None = None) -> tuple[list[dict], list[str]]:
+def points(catalog: dict, label: str, records: dict, arch: str | None = None, standalone: list[dict] | None = None) -> tuple[list[dict], list[str]]:
   """Pair each comparison point's canonical rscrypto row with its fastest external row.
 
   With an architecture, a competitor build that applies there but has no rows makes the
@@ -129,27 +137,35 @@ def points(catalog: dict, label: str, records: dict, arch: str | None = None,
         if group["external"] or len(group["rscrypto"]) != 1:
           problems.append(f"{where} is declared standalone on {arch}; expected one rscrypto row and no external rows")
         elif standalone is not None:
-          standalone.append({"platform": label, "comparison": name, "case": group["rscrypto"][0]["case"],
-                             "reason": comparison["availability"]})
+          standalone.append({"platform": label, "comparison": name, "case": group["rscrypto"][0]["case"], "reason": comparison["availability"]})
         continue
       if len(group["rscrypto"]) != 1 or not group["external"]:
-        problems.append(f"{where} needs one rscrypto row and an external row; found "
-                        f"{len(group['rscrypto'])} and {len(group['external'])}")
+        problems.append(f"{where} needs one rscrypto row and an external row; found {len(group['rscrypto'])} and {len(group['external'])}")
         continue
       ours = group["rscrypto"][0]
       best = min(group["external"], key=lambda record: record["median"])
       ratio = best["median"] / ours["median"]
-      rows.append({
-        "platform": label, "comparison": name, "family": comparison["family"],
-        "headline": comparison["headline"], "variant": variant, "input": item,
-        "rscrypto_case": ours["case"], "rscrypto_ns": ours["median"],
-        "external": best["implementation"], "external_case": best["case"], "external_ns": best["median"],
-        "ratio": ratio,
-        # Bounds from the two medians' confidence intervals; wider than either alone.
-        "ratio_lower": best["lower"] / ours["upper"], "ratio_upper": best["upper"] / ours["lower"],
-        "class": classify(ratio),
-        "externals": sorted(record["implementation"] for record in group["external"]),
-      })
+      rows.append(
+        {
+          "platform": label,
+          "comparison": name,
+          "family": comparison["family"],
+          "headline": comparison["headline"],
+          "variant": variant,
+          "input": item,
+          "rscrypto_case": ours["case"],
+          "rscrypto_ns": ours["median"],
+          "external": best["implementation"],
+          "external_case": best["case"],
+          "external_ns": best["median"],
+          "ratio": ratio,
+          # Bounds from the two medians' confidence intervals; wider than either alone.
+          "ratio_lower": best["lower"] / ours["upper"],
+          "ratio_upper": best["upper"] / ours["lower"],
+          "class": classify(ratio),
+          "externals": sorted(record["implementation"] for record in group["external"]),
+        }
+      )
   return rows, problems
 
 
@@ -168,10 +184,15 @@ def undeclared(catalog: dict, cases: dict[str, set[str]]) -> list[str]:
         if part != CANONICAL:
           continue
         # A sibling row that differs only in the implementation segment makes this a comparison.
-        siblings = [other for other in ordinary if other != case
-                    and (other_parts := other.split("/"))[:index] == parts[:index]
-                    and other_parts[index + 1:] == parts[index + 1:] and len(other_parts) == len(parts)
-                    and not other_parts[index].startswith(CANONICAL)]
+        siblings = [
+          other
+          for other in ordinary
+          if other != case
+          and (other_parts := other.split("/"))[:index] == parts[:index]
+          and other_parts[index + 1 :] == parts[index + 1 :]
+          and len(other_parts) == len(parts)
+          and not other_parts[index].startswith(CANONICAL)
+        ]
         if siblings and not any(pattern.fullmatch(case) for pattern in claims[binary]):
           missing.append(f"{binary}: {case} has external rows but no catalog comparison")
   return missing
@@ -196,9 +217,12 @@ def validate_cases(catalog: dict, cases: dict[str, set[str]], arch: str | None =
     if binary not in cases:
       continue
     # A listing names binaries, not builds, so each source sees every case of its binary.
-    records = {(source, case): {"median": 1.0, "lower": 1.0, "upper": 1.0}
-               for source in [comparison["bench"], *comparison.get("competitor_benches", [])]
-               for case in cases.get(binaries[source], ()) if re.fullmatch(comparison["cases"], case)}
+    records = {
+      (source, case): {"median": 1.0, "lower": 1.0, "upper": 1.0}
+      for source in [comparison["bench"], *comparison.get("competitor_benches", [])]
+      for case in cases.get(binaries[source], ())
+      if re.fullmatch(comparison["cases"], case)
+    }
     if not records:
       problems.append(f"{name} matches no {binary} case")
       continue
@@ -233,8 +257,7 @@ def report(rows: list[dict], platforms: list[str]) -> str:
       continue
     ratios = [row["ratio"] for row in selected]
     counts = {name: sum(row["class"] == name for row in selected) for name in ("faster", "tie", "slower")}
-    summary.append([platform, str(len(selected)), str(counts["faster"]), str(counts["tie"]), str(counts["slower"]),
-                    f"{statistics.median(ratios):.2f}x", f"{geomean(ratios):.2f}x"])
+    summary.append([platform, str(len(selected)), str(counts["faster"]), str(counts["tie"]), str(counts["slower"]), f"{statistics.median(ratios):.2f}x", f"{geomean(ratios):.2f}x"])
   other = [row for row in rows if not row["headline"]]
   sections = [
     "## Headline comparisons",
@@ -244,8 +267,7 @@ def report(rows: list[dict], platforms: list[str]) -> str:
     table(["Family", *platforms], families(headline, platforms)),
   ]
   if other:
-    sections += ["## Other comparisons: geometric mean by family (points)",
-                 table(["Family", *platforms], families(other, platforms))]
+    sections += ["## Other comparisons: geometric mean by family (points)", table(["Family", *platforms], families(other, platforms))]
   return "\n\n".join(sections) + "\n"
 
 
@@ -263,11 +285,9 @@ def main(arguments: list[str]) -> int:
   parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
   parser.add_argument("runs", nargs="*", metavar="PLATFORM=RUN_DIRECTORY")
   parser.add_argument("--cases", type=Path, help="validate declarations against `just bench --list` output")
-  parser.add_argument("--architecture", choices=sorted(ARCHITECTURES),
-                      help="architecture of --cases (default: this host); retained runs carry their own")
+  parser.add_argument("--architecture", choices=sorted(ARCHITECTURES), help="architecture of --cases (default: this host); retained runs carry their own")
   parser.add_argument("--json", type=Path, help="write every comparison point as JSON")
-  parser.add_argument("--partial", action="store_true",
-                      help="report incomplete points as notes, for runs whose case filter cut comparison groups")
+  parser.add_argument("--partial", action="store_true", help="report incomplete points as notes, for runs whose case filter cut comparison groups")
   args = parser.parse_args(arguments)
   catalog = load_catalog()
   if args.cases:
@@ -282,8 +302,7 @@ def main(arguments: list[str]) -> int:
       print(f"error: {problem}", file=sys.stderr)
     binaries = {name: bench["binary"] for name, bench in catalog["benches"].items()}
     checked = sum(binaries[comparison["bench"]] in cases for comparison in catalog["comparisons"].values())
-    print(f"{checked} of {len(catalog['comparisons'])} comparisons checked against {args.cases}; "
-          "the others measure binaries absent from the listing")
+    print(f"{checked} of {len(catalog['comparisons'])} comparisons checked against {args.cases}; the others measure binaries absent from the listing")
     return 1 if problems else 0
   if not args.runs:
     raise ComparisonError("give at least one PLATFORM=RUN_DIRECTORY")
@@ -313,17 +332,14 @@ def main(arguments: list[str]) -> int:
   if len(modes) != 1:
     raise ComparisonError("cannot combine quick and regular benchmark runs")
   quick = modes == {True}
-  result = ({"mode": "quick", "partial": args.partial, "coverage": coverage} if quick else
-            {"tie": TIE, "partial": args.partial, "points": rows})
+  result = {"mode": "quick", "partial": args.partial, "coverage": coverage} if quick else {"tie": TIE, "partial": args.partial, "points": rows}
   if standalone:
     result["standalone"] = standalone
   if args.json:
     args.json.write_text(json.dumps(result, indent=2) + "\n")
   if quick:
-    print("## Quick benchmark validation\n\nEvery selected row ran its output check. "
-          "Quick estimates do not establish performance rankings.\n")
-    print(table(["Platform", "Cases", "Comparison points"],
-                [[row["platform"], str(row["cases"]), str(row["comparison_points"])] for row in coverage]))
+    print("## Quick benchmark validation\n\nEvery selected row ran its output check. Quick estimates do not establish performance rankings.\n")
+    print(table(["Platform", "Cases", "Comparison points"], [[str(row["platform"]), str(row["cases"]), str(row["comparison_points"])] for row in coverage]))
   else:
     print(report(rows, platforms), end="")
   for row in standalone:

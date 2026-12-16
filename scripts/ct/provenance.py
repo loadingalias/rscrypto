@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+
 def run(args: list[str], *, cwd: Path) -> str:
   return subprocess.check_output(args, cwd=cwd, text=True, stderr=subprocess.STDOUT)
 
@@ -25,7 +26,7 @@ def run(args: list[str], *, cwd: Path) -> str:
 def optional_version(args: list[str], *, cwd: Path) -> str | None:
   try:
     return run(args, cwd=cwd).strip() or None
-  except (OSError, subprocess.CalledProcessError):
+  except OSError, subprocess.CalledProcessError:
     return None
 
 
@@ -35,11 +36,8 @@ def load_toml(path: Path) -> dict[str, Any]:
 
 
 def sha256_file(path: Path) -> str:
-  h = hashlib.sha256()
   with path.open("rb") as fh:
-    for chunk in iter(lambda: fh.read(1024 * 1024), b""):
-      h.update(chunk)
-  return h.hexdigest()
+    return hashlib.file_digest(fh, "sha256").hexdigest()
 
 
 def parse_rustc_verbose(text: str) -> dict[str, str]:
@@ -152,8 +150,7 @@ def zig_executable(root: Path) -> Path | None:
   if os.name == "nt":
     found = shutil.which("zig")
   else:
-    selected = subprocess.run([str(root / "scripts" / "tooling" / "zig.sh")], cwd=root, text=True,
-                              stdout=subprocess.PIPE, check=False)
+    selected = subprocess.run([str(root / "scripts" / "tooling" / "zig.sh")], cwd=root, text=True, stdout=subprocess.PIPE, check=False)
     found = selected.stdout.strip() if selected.returncode == 0 else None
   return Path(found).resolve() if found else None
 
@@ -179,8 +176,7 @@ def resolved_linker_version(path: Path | None, configured_linker: str, root: Pat
   if path.name.lower() == "link.exe":
     # MSVC prints its version with help but returns the usage status 1100.
     try:
-      result = subprocess.run([str(path), "/?"], cwd=root, text=True, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, check=False)
+      result = subprocess.run([str(path), "/?"], cwd=root, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
     except OSError:
       return None
     if result.returncode not in (0, 1100):
@@ -242,15 +238,7 @@ def artifact_records(artifact_dir: Path) -> list[dict[str, Any]]:
   for path in sorted(artifact_dir.iterdir()):
     if not path.is_file():
       continue
-    records.append(
-      {
-        "path": f"artifacts/{path.name}",
-        "name": path.name,
-        "kind": artifact_kind(path),
-        "sha256": sha256_file(path),
-        "bytes": path.stat().st_size,
-      }
-    )
+    records.append({"path": f"artifacts/{path.name}", "name": path.name, "kind": artifact_kind(path), "sha256": sha256_file(path), "bytes": path.stat().st_size})
   return records
 
 
@@ -272,30 +260,17 @@ def component_lockfiles(root: Path) -> list[dict[str, str]]:
 
 def report_records(out_dir: Path) -> list[dict[str, Any]]:
   reports = []
-  for name, kind in (
-    ("asm-heuristics.json", "asm_heuristics"),
-    ("asm-heuristics.md", "asm_heuristics_summary"),
-  ):
+  for name, kind in (("asm-heuristics.json", "asm_heuristics"), ("asm-heuristics.md", "asm_heuristics_summary")):
     path = out_dir / name
     if path.exists():
-      reports.append(
-        {
-          "path": name,
-          "name": name,
-          "kind": kind,
-          "sha256": sha256_file(path),
-          "bytes": path.stat().st_size,
-        }
-      )
+      reports.append({"path": name, "name": name, "kind": kind, "sha256": sha256_file(path), "bytes": path.stat().st_size})
   return reports
 
 
 def ct_function_symbols(path: Path) -> list[str]:
   symbols = []
   for line in path.read_text().splitlines():
-    match = re.fullmatch(
-      r"\s*[0-9a-fA-F]+(?:\s+[0-9a-fA-F]+)?\s+[tTwW]\s+_?(ct_entry_[A-Za-z0-9_]+)\s*", line
-    )
+    match = re.fullmatch(r"\s*[0-9a-fA-F]+(?:\s+[0-9a-fA-F]+)?\s+[tTwW]\s+_?(ct_entry_[A-Za-z0-9_]+)\s*", line)
     if match:
       symbols.append(match.group(1))
   return symbols
@@ -308,12 +283,7 @@ def symbol_objects(artifact_dir: Path) -> dict[str, list[dict[str, str]]]:
   for path in symbol_maps:
     object_name = path.name.removesuffix(".symbols.txt")
     for symbol in ct_function_symbols(path):
-      symbols.setdefault(symbol, []).append(
-        {
-          "object": object_name,
-          "symbol_map": f"artifacts/{path.name}",
-        }
-      )
+      symbols.setdefault(symbol, []).append({"object": object_name, "symbol_map": f"artifacts/{path.name}"})
   return symbols
 
 
@@ -324,13 +294,7 @@ def primitive_evidence(ct: dict[str, Any], symbol_map: dict[str, list[dict[str, 
     symbol_rows = []
     for symbol in harness.get("symbols", []):
       locations = symbol_map.get(symbol, [])
-      symbol_rows.append(
-        {
-          "name": symbol,
-          "present": bool(locations),
-          "locations": locations,
-        }
-      )
+      symbol_rows.append({"name": symbol, "present": bool(locations), "locations": locations})
     rows.append(
       {
         "id": primitive.get("id"),
@@ -342,11 +306,7 @@ def primitive_evidence(ct: dict[str, Any], symbol_map: dict[str, list[dict[str, 
         "may_leak": primitive.get("may_leak", []),
         "must_not_leak": primitive.get("must_not_leak", []),
         "must_not_leak_ref": primitive.get("must_not_leak_ref"),
-        "harness": {
-          "status": harness.get("status"),
-          "coverage": harness.get("coverage"),
-          "symbols": symbol_rows,
-        },
+        "harness": {"status": harness.get("status"), "coverage": harness.get("coverage"), "symbols": symbol_rows},
       }
     )
   return rows
@@ -381,9 +341,7 @@ def main() -> int:
   rustc_verbose = parse_rustc_verbose(rustc_verbose_text)
   rust_src = Path(run(["rustc", "--print", "sysroot"], cwd=root).strip()) / "lib/rustlib/src/rust/library"
 
-  configured_rustflags, environment_rustflags, effective_rustflags, rustflags_source = resolved_rustflags(
-    root, args.target
-  )
+  configured_rustflags, environment_rustflags, effective_rustflags, rustflags_source = resolved_rustflags(root, args.target)
   target_cfg_text = run(["rustc", "--print", "cfg", "--target", args.target, *effective_rustflags], cwd=root)
   linker, linker_source = resolve_linker(root, args.target)
   linker_path = resolve_executable(linker, root)
@@ -420,10 +378,7 @@ def main() -> int:
     "rustc_commit_hash": rustc_verbose.get("commit_hash"),
     "rustc_commit_date": rustc_verbose.get("commit_date"),
     "rustc_host": rustc_verbose.get("host"),
-    "rust_src": {
-      "path": str(rust_src),
-      "std_lib_sha256": sha256_file(rust_src / "std/src/lib.rs"),
-    },
+    "rust_src": {"path": str(rust_src), "std_lib_sha256": sha256_file(rust_src / "std/src/lib.rs")},
     "llvm_version": rustc_verbose.get("LLVM version"),
     "tools": {
       "python": sys.version,

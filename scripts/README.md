@@ -131,8 +131,8 @@ It does not download upstream archives.
 | `test/test-miri.sh`      | `just test-miri` |
 | `test/test-fuzz.sh`      | `just test-fuzz` |
 | `test/test-fuzz-asan.sh` | `just test-fuzz-asan` |
-| `test/test-coverage.py`  | `just test-coverage` |
-| `test/coverage_run.py`   | Coverage-only nextest target runner, invoked by `test-coverage.py` |
+| `test/coverage_report.py` | `just test-coverage` |
+| `test/coverage_run.py`   | Coverage-only nextest target runner, invoked by `coverage_report.py` |
 | `test/test-rsa-asm.sh`   | `just test-rsa-linux-asm`, `just test-rsa-macos-asm` |
 
 - `just test-scripts` runs each `scripts/**/*_test.py` outside `scripts/ct`, with substitute executors.
@@ -391,6 +391,7 @@ They do not detect a compromised producer that forges its own metadata.
 | ---------------------- | ------ |
 | `ct/zig-cc.sh`         | `ct/artifacts.sh`, `ct/binsec.py`, `stack/frames.py` |
 | `ct/test.sh`           | `just ct-test` |
+| `ct/build-tools.sh`    | `ct/artifacts.sh` and `ct/dudect.sh` share Cargo target variables and LLVM tool lookup. |
 | `ct/artifacts.sh`      | `just ct-artifacts`, `ct/full.py` |
 | `ct/dudect.sh`         | `just ct-dudect`, `ct/full.py` (preparation only) |
 | `ct/dudect_execute.py` | `ct/dudect.sh`, `ct/full.py`, `ct/replay.py` |
@@ -887,7 +888,7 @@ registers or the other parameter sets.
 | `bench/execution.py`  | Shared Cargo build, discovery, and provenance for measurement and profiling |
 | `bench/measure.py`    | Runner: measurement and completion verification |
 | `bench/file_cache.py` | Optional BLAKE3 file harness: file-scoped Linux cache conditioning and residency evidence |
-| `bench/profile.py`    | Runner: exact-case local Samply capture, or transferred native `perf` capture |
+| `bench/profile_runner.py` | Captures one case with Samply locally or with `perf` on a native host. |
 | `bench/profile_ci.py` | Validation and dispatch of manual CI profile requests |
 | `bench/evidence.py`   | Shared build and runtime environment collector |
 | `bench/settings.py`   | Measurement, profiling, and watchdog settings |
@@ -989,16 +990,25 @@ Check, Miri, and fuzz commands run independently of that plan.
 | `lib/evidence_bundle.py`               | Source binding, sealing, and transfer integrity for cross-compiled tests, tools, and CT |
 | `lib/cross_build.py`                   | Explicit target identities and the cross-compiler environment for test, tool, and CT preparation |
 
-Every Python command runs through uv: `lib/python.sh` runs `uv run`,
-and scripts start with `#!/usr/bin/env -S uv run python`.
-uv provides the interpreter that [`.python-version`](../.python-version) names,
-and [`uv.lock`](../uv.lock) pins the packages of [`pyproject.toml`](../pyproject.toml); a stale lock refuses.
-`lib/python.sh` always selects the project of its own checkout.
+The recipes use `lib/python.sh` to select the uv project in this checkout.
+Executable Python scripts use `#!/usr/bin/env -S uv run python`.
+uv selects the interpreter in [`.python-version`](../.python-version).
+[`uv.lock`](../uv.lock) pins the packages in [`pyproject.toml`](../pyproject.toml).
+The wrapper rejects a stale lock file.
 The staged check and Mac qualification also remove the caller's `uv run` variables and virtual environment,
 so each worktree runs its own lock.
 Checks and benchmarks use only the standard library.
-The `tooling` group holds the libraries of the catalog and workflow tests;
-`lib/python.sh --group tooling` selects it.
+The catalog and workflow tests use the `tooling` group.
+`just test-scripts` selects its interpreter once and runs each test file in a separate process.
+To check the scripts with installed Ruff and ty, run these commands in the repository root.
+
+```sh
+uv run --locked --group tooling ruff format --check
+uv run --locked --group tooling ruff check
+uv run --locked --group tooling ty check
+```
+
+To apply formatting, omit `--check` from the first command.
 The installers install the catalog's pinned uv.
 On the Apple Silicon Mac, `lib/python.sh` runs the catalog's `aarch64-macos` uv, which `tooling/uv.sh` installs under `~/.local/share/rscrypto-tooling/uv/` on first use;
 a uv on PATH, such as Homebrew's, is neither used nor changed.

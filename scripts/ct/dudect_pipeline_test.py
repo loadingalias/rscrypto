@@ -1,20 +1,18 @@
-#!/usr/bin/env -S uv run python
 """Exercise shared preparation and isolated measurements through CT orchestration."""
 
-import json
 import io
-from contextlib import redirect_stdout, redirect_stderr
+import json
 import os
 import subprocess
 import sys
 import tempfile
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
 import full
-from manifest import dudect_confirmation_policy
 from dudect_report import write_report
-
+from manifest import dudect_confirmation_policy
 
 # The source identity the fixture preparation records, as `dudect_report` does.
 SOURCE = {"commit": "fixture", "sha256": "fixture"}
@@ -27,7 +25,9 @@ def main():
   with tempfile.TemporaryDirectory() as temporary:
     root = Path(temporary)
     runner = root / "runner.py"
-    runner.write_text(f"#!{sys.executable}\n" + '''
+    runner.write_text(
+      f"#!{sys.executable}\n"
+      + """
 import os, sys
 from pathlib import Path
 assert sys.argv[1:] == ['--test-threads=1', '--ignored', '--exact', 'ct_tests::dudect::measure', '--nocapture']
@@ -58,19 +58,17 @@ t = {'timing': '+20.00', 'noise': '+20.00' if attempt == 1 else '+1.00',
 print('timer tick ' + ('50' if mode == 'coarse' else '1') + ' ns')
 print(f'bench {name} ... : n == +0.01M, max t = {t}, max tau = +0.01, (5/tau)^2 = 250000')
 print(f'bench {name} timed 1 calls per sample')
-''')
+"""
+    )
     runner.chmod(0o755)
     executable = runner
     if os.name == "nt":
       executable = root / "runner.cmd"
       executable.write_text(f'@"{sys.executable}" "{runner}" %*\n')
     (root / "runner-path").write_text(executable.name)
-    cases = [
-      {"name": "manifest_" + name, "filter": name, "primitive": "fixture", "samples": 4}
-      for name in ("alpha", "beta")
-    ]
+    cases = [{"name": "manifest_" + name, "filter": name, "primitive": "fixture", "samples": 4} for name in ("alpha", "beta")]
     prep = root / "prepare.py"
-    prep.write_text('''
+    prep.write_text("""
 import hashlib, json, shutil, sys
 from pathlib import Path
 with Path('preparations').open('a') as log:
@@ -86,14 +84,15 @@ metadata = {'binary': {'path': str(binary), 'sha256': hashlib.sha256(binary.read
             'source': {'commit': 'fixture', 'sha256': 'fixture'}}
 manifest = {'manifest_' + name: {'primitive': 'fixture', 'gate': 'required', 'left_class': 'left', 'right_class': 'right'} for name in ('alpha', 'beta')}
 (shared / 'prepared.json').write_text(json.dumps({'metadata': metadata, 'manifest_cases': manifest, 'min_median_ticks': 100}))
-''')
+""")
 
     def invoke(mode):
       (root / "mode").write_text(mode)
       for counter in root.glob("runs-*"):
         counter.unlink()
-      with patch.object(full, "shell_script", return_value=[sys.executable, str(prep)]), patch.object(
-        full, "python_script", return_value=[sys.executable, str(repository / "scripts/ct/dudect_execute.py")],
+      with (
+        patch.object(full, "shell_script", return_value=[sys.executable, str(prep)]),
+        patch.object(full, "python_script", return_value=[sys.executable, str(repository / "scripts/ct/dudect_execute.py")]),
       ):
         return full.run_dudect_cases(root, root / "out", root / "logs", "fixture", "release", cases, 10.0, 10, SOURCE, CONFIRMATION)
 
@@ -106,7 +105,7 @@ manifest = {'manifest_' + name: {'primitive': 'fixture', 'gate': 'required', 'le
     for row in rows:
       assert Path(row["report"]).parent.name.startswith(row["name"] + "-")
       assert {item["name"] for item in row["artifacts"]} == {"dudect-report.json", "dudect-raw.csv", "dudect.stdout.txt"}
-    snapshot = {str(path): path.read_bytes() for path in run.rglob('*') if path.is_file()}
+    snapshot = {str(path): path.read_bytes() for path in run.rglob("*") if path.is_file()}
     for mode in ("failure", "missing", "partial"):
       console = io.StringIO()
       with redirect_stdout(console), redirect_stderr(console):
@@ -138,18 +137,20 @@ manifest = {'manifest_' + name: {'primitive': 'fixture', 'gate': 'required', 'le
     assert not interrupted.exists()
     records = full.collect_artifact_records((root / "out").resolve(), run)
     assert len([record for record in records if Path(record["path"]).name == executable.name]) == 1
-    assert all(str(run.relative_to((root / 'out').resolve())) in record['path'] for record in records)
-    preparations_before = (root / 'preparations').read_bytes()
-    with patch.object(full, 'shell_script', side_effect=AssertionError('transferred binary must not rebuild')), \
-         patch.object(full, 'python_script', return_value=[sys.executable, str(repository / 'scripts/ct/dudect_execute.py')]):
+    assert all(str(run.relative_to((root / "out").resolve())) in record["path"] for record in records)
+    preparations_before = (root / "preparations").read_bytes()
+    with (
+      patch.object(full, "shell_script", side_effect=AssertionError("transferred binary must not rebuild")),
+      patch.object(full, "python_script", return_value=[sys.executable, str(repository / "scripts/ct/dudect_execute.py")]),
+    ):
       transferred_run, transferred_preparation, transferred_rows = full.run_dudect_cases(
-        root, root / 'out', root / 'logs', 'fixture', 'release', cases, 10.0, 10, SOURCE, CONFIRMATION,
-        transferred=run / 'shared/prepared.json')
+        root, root / "out", root / "logs", "fixture", "release", cases, 10.0, 10, SOURCE, CONFIRMATION, transferred=run / "shared/prepared.json"
+      )
     assert transferred_run == run
-    assert transferred_preparation.status == 'pass'
-    assert [row['status'] for row in transferred_rows] == ['pass', 'pass']
-    assert transferred_rows[0]['binary'] == rows[0]['binary']
-    assert (root / 'preparations').read_bytes() == preparations_before
+    assert transferred_preparation.status == "pass"
+    assert [row["status"] for row in transferred_rows] == ["pass", "pass"]
+    assert transferred_rows[0]["binary"] == rows[0]["binary"]
+    assert (root / "preparations").read_bytes() == preparations_before
     console = io.StringIO()
     with redirect_stdout(console), redirect_stderr(console):
       _, _, failed = invoke("timing")
@@ -197,54 +198,48 @@ manifest = {'manifest_' + name: {'primitive': 'fixture', 'gate': 'required', 'le
 
     # Clear passes and diagnostic cases are not measured again.
     assert full.dudect_confirmation_reason({"status": "pass", "abs_max_t": 7.4, "threshold_abs_max_t": 10.0}, 0.75) is None
-    assert full.dudect_confirmation_reason(
-      {"gate": "diagnostic", "status": "diagnostic-fail", "abs_max_t": 30.0, "threshold_abs_max_t": 10.0}, 0.75
-    ) is None
+    assert full.dudect_confirmation_reason({"gate": "diagnostic", "status": "diagnostic-fail", "abs_max_t": 30.0, "threshold_abs_max_t": 10.0}, 0.75) is None
 
 
 def test_utf8_child_process():
   with tempfile.TemporaryDirectory() as temporary:
     root = Path(temporary)
     (root / "source.rs").write_text("// Unicode arrow: \u2190\n", encoding="utf-8")
-    (root / "probe.py").write_text(
-      "import sys\nfrom pathlib import Path\nassert sys.flags.utf8_mode == 1\n"
-      "assert '\\u2190' in Path('source.rs').read_text()\n", encoding="utf-8",
-    )
-    subprocess.run(full.python_script(root, "probe.py"), cwd=root, check=True,
-                   env={**os.environ, "PYTHONUTF8": "0"})
+    (root / "probe.py").write_text("import sys\nfrom pathlib import Path\nassert sys.flags.utf8_mode == 1\nassert '\\u2190' in Path('source.rs').read_text()\n", encoding="utf-8")
+    subprocess.run(full.python_script(root, "probe.py"), cwd=root, check=True, env={**os.environ, "PYTHONUTF8": "0"})
     launcher = Path(__file__).resolve().parents[2] / "scripts/lib/python.sh"
-    subprocess.run(["bash", str(launcher), str(root / "probe.py")], cwd=root, check=True,
-                   env={**os.environ, "PYTHONUTF8": "0", "PYTHON": sys.executable})
+    subprocess.run(["bash", str(launcher), str(root / "probe.py")], cwd=root, check=True, env={**os.environ, "PYTHONUTF8": "0", "PYTHON": sys.executable})
 
 
 def test_windows_shell_entry_paths():
   root = Path("C:/actions-runner/_work/rscrypto/rscrypto")
   with patch.object(full.os, "name", "nt"), patch.object(full.shutil, "which", return_value="C:/tools/git/bin/bash.exe"):
-    assert full.shell_script(root, "scripts/ct/artifacts.sh", "--profile", "release") == [
-      "C:/tools/git/bin/bash.exe", "scripts/ct/artifacts.sh", "--profile", "release",
-    ]
-    assert full.shell_script(root, "scripts/ct/dudect.sh", "--prepare-only") == [
-      "C:/tools/git/bin/bash.exe", "scripts/ct/dudect.sh", "--prepare-only",
-    ]
+    assert full.shell_script(root, "scripts/ct/artifacts.sh", "--profile", "release") == ["C:/tools/git/bin/bash.exe", "scripts/ct/artifacts.sh", "--profile", "release"]
+    assert full.shell_script(root, "scripts/ct/dudect.sh", "--prepare-only") == ["C:/tools/git/bin/bash.exe", "scripts/ct/dudect.sh", "--prepare-only"]
 
 
 def test_proof_failure_stops_timing():
   with tempfile.TemporaryDirectory() as temporary:
     root = Path(temporary)
+
     def command(_root, _logs, name, args, **kwargs):
       failed = name == "ct-binsec"
-      return full.CommandResult(name, args, "fail" if failed else "pass", int(failed),
-                                "", "", "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00", 0)
+      return full.CommandResult(name, args, "fail" if failed else "pass", int(failed), "", "", "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00", 0)
+
     manifest = {"target": [{"name": "x86_64-unknown-linux-gnu", "binsec": "required", "memcheck": "required"}]}
     console = io.StringIO()
     summary = root / "step-summary.md"
-    with redirect_stdout(console), patch.object(full, "__file__", str(root / "scripts/ct/full.py")), \
-         patch.object(full, "load_toml", return_value=manifest), \
-         patch.object(full, "host_target", return_value="x86_64-unknown-linux-gnu"), \
-         patch.object(full.subprocess, "check_output", return_value="fixture") as selector, \
-         patch.object(full, "run_command", side_effect=command), \
-         patch.object(full, "run_dudect_cases") as timing, \
-         patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(summary)), patch.object(sys, "argv", ["full.py"]):
+    with (
+      redirect_stdout(console),
+      patch.object(full, "__file__", str(root / "scripts/ct/full.py")),
+      patch.object(full, "load_toml", return_value=manifest),
+      patch.object(full, "host_target", return_value="x86_64-unknown-linux-gnu"),
+      patch.object(full.subprocess, "check_output", return_value="fixture") as selector,
+      patch.object(full, "run_command", side_effect=command),
+      patch.object(full, "run_dudect_cases") as timing,
+      patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(summary)),
+      patch.object(sys, "argv", ["full.py"]),
+    ):
       assert full.main() == 1
       timing.assert_not_called()
       assert selector.call_args_list[0].args[0] == [sys.executable, "-X", "utf8", str(root.resolve() / "scripts/lib/toolchain.py")]
@@ -262,39 +257,45 @@ def test_artifact_failure_reports_child_output():
   for failed_step in ("ct-artifacts", "ct-validate-artifacts", "ct-zeroization-sentinel"):
     with tempfile.TemporaryDirectory() as temporary:
       root = Path(temporary)
-      def command(_root, logs, name, args, **kwargs):
+
+      def command(root, logs, name, args, *, failed_step=failed_step, **kwargs):
         if name == failed_step:
-          return execute(root, logs, name, [sys.executable, "-c",
-                         "import sys; print('artifact build context'); "
-                         "print('specific preparation error', file=sys.stderr); sys.exit(17)"])
-        return full.CommandResult(name, args, "pass", 0, "", "",
-                                  "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00", 0)
+          return execute(
+            root, logs, name, [sys.executable, "-c", "import sys; print('artifact build context'); print('specific preparation error', file=sys.stderr); sys.exit(17)"]
+          )
+        return full.CommandResult(name, args, "pass", 0, "", "", "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00", 0)
+
       manifest = {"target": [{"name": "x86_64-unknown-linux-gnu", "binsec": "required"}]}
       console = io.StringIO()
-      with redirect_stdout(console), redirect_stderr(console), \
-           patch.object(full, "__file__", str(root / "scripts/ct/full.py")), \
-           patch.object(full, "load_toml", return_value=manifest), \
-           patch.object(full, "host_target", return_value="x86_64-unknown-linux-gnu"), \
-           patch.object(full.subprocess, "check_output", return_value="fixture"), \
-           patch.object(full, "run_command", side_effect=command), \
-           patch.object(full, "run_dudect_cases") as timing, \
-           patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(root / "summary.md")), \
-           patch.object(sys, "argv", ["full.py"]):
+      with (
+        redirect_stdout(console),
+        redirect_stderr(console),
+        patch.object(full, "__file__", str(root / "scripts/ct/full.py")),
+        patch.object(full, "load_toml", return_value=manifest),
+        patch.object(full, "host_target", return_value="x86_64-unknown-linux-gnu"),
+        patch.object(full.subprocess, "check_output", return_value="fixture"),
+        patch.object(full, "run_command", side_effect=command),
+        patch.object(full, "run_dudect_cases") as timing,
+        patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(root / "summary.md")),
+        patch.object(sys, "argv", ["full.py"]),
+      ):
         assert full.main() == 1
         timing.assert_not_called()
       assert f"stopping after failed gate-one step {failed_step}" in console.getvalue()
       assert "artifact build context" in console.getvalue()
       assert "specific preparation error" in console.getvalue()
       report = json.loads((root / "target/ct/x86_64-unknown-linux-gnu/release/ct-report.json").read_text())
-      failure, = [step for step in report["steps"] if step["status"] == "fail"]
+      (failure,) = [step for step in report["steps"] if step["status"] == "fail"]
       assert failure["name"] == failed_step and failure["returncode"] == 17
       assert Path(failure["stderr"]).read_text() == "specific preparation error\n"
 
 
 def test_target_timing_policy():
   # A target that ct.toml does not time runs no case, so it cannot miss DudeCT evidence.
-  ct = {"target": [{"name": "scan-only", "physical_timing": "unsupported"}, {"name": "timed", "physical_timing": "required"}],
-        "primitive": [{"id": "every"}, {"id": "some", "physical_timing_unsupported_targets": ["timed"]}]}
+  ct = {
+    "target": [{"name": "scan-only", "physical_timing": "unsupported"}, {"name": "timed", "physical_timing": "required"}],
+    "primitive": [{"id": "every"}, {"id": "some", "physical_timing_unsupported_targets": ["timed"]}],
+  }
   assert not full.physically_timed(ct, "every", "scan-only")
   assert full.physically_timed(ct, "every", "timed") and not full.physically_timed(ct, "some", "timed")
   assert full.physically_timed(ct, "every", "unlisted-host")
@@ -302,9 +303,7 @@ def test_target_timing_policy():
 
 def test_confirmation_policy():
   rationale = "fixture"
-  assert dudect_confirmation_policy(
-    {"dudect_confirmation": {"sample_factor": 4, "review_fraction": 0.75, "rationale": rationale}}
-  ) == (4, 0.75)
+  assert dudect_confirmation_policy({"dudect_confirmation": {"sample_factor": 4, "review_fraction": 0.75, "rationale": rationale}}) == (4, 0.75)
   for policy in (
     None,
     {"sample_factor": 1, "review_fraction": 0.75, "rationale": rationale},
@@ -335,8 +334,7 @@ def test_exact_case_selection():
 
 def test_shard_partition():
   budgets = (10800, 10800, 7200, 3600, 3600, 1800, None, None, None)
-  cases = [{"name": f"case{index}", **({} if budget is None else {"timeout_seconds": budget})}
-           for index, budget in enumerate(budgets)]
+  cases = [{"name": f"case{index}", **({} if budget is None else {"timeout_seconds": budget})} for index, budget in enumerate(budgets)]
   shards = [[case["name"] for case in full.shard_dudect_cases(cases, (index, 2), 300, "fixture")] for index in (1, 2)]
   # Every case runs in exactly one shard, and the two longest cases run in parallel.
   assert sorted(shards[0] + shards[1]) == sorted(case["name"] for case in cases)

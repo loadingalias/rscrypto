@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import sys
 import csv
 import json
 import math
@@ -14,8 +13,9 @@ import shlex
 import shutil
 import statistics
 import subprocess
+import sys
 import tomllib
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -27,15 +27,11 @@ import evidence_bundle as bundle
 from manifest import dudect_min_median_ticks, resolve_dudect_case
 from provenance import cfg_target_features, codegen_value, codegen_values, dudect_runner_sources, resolved_rustflags, sha256_file
 
-
 SEED_RE = re.compile(r"^bench\s+(?P<name>\S+)\s+seeded with (?P<seed>0x[0-9a-fA-F]+)$")
 TICK_RE = re.compile(r"^timer tick (?P<tick>[0-9]+) ns$")
 CALLS_RE = re.compile(r"^bench (?P<name>\S+) timed (?P<calls>[0-9]+) calls per sample$")
 # Parallel libtest in archived runs could print its progress inside a pending result line.
-LIBTEST_PROGRESS_RE = re.compile(
-  r"^(bench \S+[ \t]+\.\.\. )test ct_tests::dudect::measure has been running for over [0-9]+ seconds\n(?=: n == )",
-  re.MULTILINE,
-)
+LIBTEST_PROGRESS_RE = re.compile(r"^(bench \S+[ \t]+\.\.\. )test ct_tests::dudect::measure has been running for over [0-9]+ seconds\n(?=: n == )", re.MULTILINE)
 RESULT_RE = re.compile(
   r"^bench (?P<name>\S+)\s+\.\.\. : n == (?P<n>[+-]?[0-9.]+)M, "
   r"max t = (?P<t>[+-]?[0-9.]+), max tau = (?P<tau>[+-]?[0-9.]+), "
@@ -79,10 +75,7 @@ def dudect_case_rows(
     raise ValueError(f"DudeCT filter {filter_value!r} selects no manifest cases")
   completed = set(results)
   if completed != requested:
-    raise ValueError(
-      f"DudeCT completed case set does not match selection: "
-      f"missing={sorted(requested - completed)}, unexpected={sorted(completed - requested)}"
-    )
+    raise ValueError(f"DudeCT completed case set does not match selection: missing={sorted(requested - completed)}, unexpected={sorted(completed - requested)}")
   if set(raw_rows) != requested:
     raise ValueError("DudeCT raw CSV case set does not match selection")
   cases = []
@@ -129,7 +122,7 @@ def dudect_case_rows(
 def rustc_verbose() -> str:
   try:
     return subprocess.check_output(["rustc", "-vV"], text=True).strip()
-  except (OSError, subprocess.CalledProcessError):
+  except OSError, subprocess.CalledProcessError:
     return "unavailable"
 
 
@@ -193,10 +186,7 @@ def raw_csv_rows(path: Path) -> dict[str, dict]:
   return rows
 
 
-def owner_symbol_evidence(
-  symbols_text: str,
-  expected_symbols: set[str],
-) -> tuple[dict[str, int], dict[int, str]]:
+def owner_symbol_evidence(symbols_text: str, expected_symbols: set[str]) -> tuple[dict[str, int], dict[int, str]]:
   counts = {symbol: 0 for symbol in sorted(expected_symbols)}
   addresses: dict[int, str] = {}
   definition = re.compile(r"^\s*([0-9a-fA-F]+)\s+\S\s+_?(ct_entry_owner_eq_[0-9]+)\s*$")
@@ -229,17 +219,11 @@ X86_REGISTERS = {
 X86_CALLEE_SAVED = {"rbx", "rbp", "rsp", "r12", "r13", "r14", "r15"}
 
 
-def owner_call_site_counts(
-  disassembly_text: str,
-  expected_symbols: set[str],
-  symbols_by_address: dict[int, str],
-) -> dict[str, int]:
+def owner_call_site_counts(disassembly_text: str, expected_symbols: set[str], symbols_by_address: dict[int, str]) -> dict[str, int]:
   counts = {symbol: 0 for symbol in sorted(expected_symbols)}
   relative_relocations: dict[int, int] = {}
   coff_call_relocations: set[int] = set()
-  relative_relocation = re.compile(
-    r"^\s*([0-9a-fA-F]+)\s+R_[A-Z0-9_]+_RELATIVE\s+\*ABS\*\+0x([0-9a-fA-F]+)\s*$"
-  )
+  relative_relocation = re.compile(r"^\s*([0-9a-fA-F]+)\s+R_[A-Z0-9_]+_RELATIVE\s+\*ABS\*\+0x([0-9a-fA-F]+)\s*$")
   for line in disassembly_text.splitlines():
     if match := relative_relocation.match(line):
       relative_relocations[int(match.group(1), 16)] = int(match.group(2), 16)
@@ -253,9 +237,7 @@ def owner_call_site_counts(
   function_label = re.compile(r"^[0-9a-fA-F]+ <(.+)>:$")
   instruction_pattern = re.compile(r"\b(?:bl|brasl|call|callq|jal|jalr)\b")
   instruction_address = re.compile(r"^\s*([0-9a-fA-F]+):")
-  coff_owner_relocation = re.compile(
-    r"^\s*([0-9a-fA-F]+):\s+IMAGE_REL_AMD64_REL32\s+_?(ct_entry_owner_eq_[0-9]+)\s*$"
-  )
+  coff_owner_relocation = re.compile(r"^\s*([0-9a-fA-F]+):\s+IMAGE_REL_AMD64_REL32\s+_?(ct_entry_owner_eq_[0-9]+)\s*$")
   for line in disassembly_text.splitlines():
     if match := function_label.match(line.strip()):
       current_symbol = match.group(1).removeprefix("_")
@@ -271,11 +253,7 @@ def owner_call_site_counts(
       continue
     if match := coff_owner_relocation.match(line):
       symbol = match.group(2)
-      if (
-        symbol in expected_symbols
-        and int(match.group(1), 16) in coff_call_relocations
-        and current_symbol != symbol
-      ):
+      if symbol in expected_symbols and int(match.group(1), 16) in coff_call_relocations and current_symbol != symbol:
         counts[symbol] += 1
       continue
     instruction = instruction_pattern.search(line)
@@ -296,18 +274,18 @@ def owner_call_site_counts(
     for symbol in expected_symbols:
       if re.search(rf"<_?{re.escape(symbol)}(?:\+[^>]*)?>", line):
         called.add(symbol)
-    if instruction.group(0) != "jalr" and (
-      target := re.search(r"\b0x([0-9a-fA-F]+)\b", line[instruction.end() :])
+    if (
+      instruction.group(0) != "jalr" and (target := re.search(r"\b0x([0-9a-fA-F]+)\b", line[instruction.end() :])) and (symbol := symbols_by_address.get(int(target.group(1), 16)))
     ):
-      if symbol := symbols_by_address.get(int(target.group(1), 16)):
-        called.add(symbol)
-    if slot := re.search(r"\*[^#]*#\s*0x([0-9a-fA-F]+)\b", line[instruction.end() :]):
-      if target_address := relative_relocations.get(int(slot.group(1), 16)):
-        if symbol := symbols_by_address.get(target_address):
-          called.add(symbol)
-    if (target := register_call.search(line)) and (register := X86_REGISTERS.get(target.group(1))):
-      if symbol := loaded.get(register):
-        called.add(symbol)
+      called.add(symbol)
+    if (
+      (slot := re.search(r"\*[^#]*#\s*0x([0-9a-fA-F]+)\b", line[instruction.end() :]))
+      and (target_address := relative_relocations.get(int(slot.group(1), 16)))
+      and (symbol := symbols_by_address.get(target_address))
+    ):
+      called.add(symbol)
+    if (target := register_call.search(line)) and (register := X86_REGISTERS.get(target.group(1))) and (symbol := loaded.get(register)):
+      called.add(symbol)
     for symbol in called:
       if current_symbol != symbol:
         counts[symbol] += 1
@@ -353,14 +331,7 @@ def linker_driver(command: str) -> str:
 
 def linker_version(linker: Path) -> str:
   version_argument = "/?" if linker.name.lower() == "link.exe" else "--version"
-  result = subprocess.run(
-    [str(linker), version_argument],
-    cwd=linker.parent,
-    text=True,
-    stdout=subprocess.PIPE,
-    stderr=subprocess.STDOUT,
-    check=False,
-  )
+  result = subprocess.run([str(linker), version_argument], cwd=linker.parent, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
   version = result.stdout.strip()
   if not version:
     raise ValueError(f"DudeCT linker version output is empty: {linker}")
@@ -404,14 +375,8 @@ def prepare_report(args):
   dudect_lockfile_path = root / "Cargo.lock"
   with (root / "Cargo.toml").open("rb") as source:
     package_manifest = tomllib.load(source)
-  configured_rustflags, environment_rustflags, effective_rustflags, rustflags_source = resolved_rustflags(
-    root, args.target
-  )
-  target_cfg = subprocess.check_output(
-    ["rustc", "--print", "cfg", "--target", args.target, *effective_rustflags],
-    cwd=root,
-    text=True,
-  )
+  configured_rustflags, environment_rustflags, effective_rustflags, rustflags_source = resolved_rustflags(root, args.target)
+  target_cfg = subprocess.check_output(["rustc", "--print", "cfg", "--target", args.target, *effective_rustflags], cwd=root, text=True)
   expected_owner_symbols = {f"ct_entry_owner_eq_{width}" for width in release_binary["formal_owner_widths"]}
   evidence_paths = [args.binary, args.binary_disassembly, args.binary_symbols, args.linker_command_log]
   if args.binary_object is not None:
@@ -420,30 +385,16 @@ def prepare_report(args):
     if not path.is_file():
       raise ValueError(f"DudeCT evidence artifact missing: {path}")
 
-  symbol_counts, owner_symbols_by_address = owner_symbol_evidence(
-    args.binary_symbols.read_text(),
-    expected_owner_symbols,
-  )
+  symbol_counts, owner_symbols_by_address = owner_symbol_evidence(args.binary_symbols.read_text(), expected_owner_symbols)
   wrong_symbol_counts = {symbol: count for symbol, count in symbol_counts.items() if count != 1}
   if wrong_symbol_counts:
     raise ValueError(f"DudeCT binary owner equality symbols must occur exactly once: {wrong_symbol_counts}")
-  owner_call_sites = owner_call_site_counts(
-    args.binary_disassembly.read_text(errors="replace"),
-    expected_owner_symbols,
-    owner_symbols_by_address,
-  )
+  owner_call_sites = owner_call_site_counts(args.binary_disassembly.read_text(errors="replace"), expected_owner_symbols, owner_symbols_by_address)
   missing_call_sites = {symbol: count for symbol, count in owner_call_sites.items() if count < 1}
   if missing_call_sites:
     raise ValueError(f"DudeCT binary does not call every owner equality symbol: {missing_call_sites}")
 
-  linker_command = next(
-    (
-      line
-      for line in args.linker_command_log.read_text().splitlines()
-      if '"-o"' in line or '"/OUT:' in line
-    ),
-    "",
-  )
+  linker_command = next((line for line in args.linker_command_log.read_text().splitlines() if '"-o"' in line or '"/OUT:' in line), "")
   linker = linker_driver(linker_command)
   linker_path_text = shutil.which(linker)
   if linker_path_text is None:
@@ -461,7 +412,7 @@ def prepare_report(args):
     "git_dirty": bool(git_status),
     "git_status": git_status,
     "source": bundle.source_identity(root),
-    "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+    "generated_at_utc": datetime.now(UTC).isoformat(),
     "target": args.target,
     "target_triple": args.target,
     "profile": args.profile,
@@ -503,29 +454,11 @@ def prepare_report(args):
       if args.binary_object is not None
       else None
     ),
-    "binary_disassembly": {
-      "path": str(args.binary_disassembly),
-      "sha256": sha256_file(args.binary_disassembly),
-      "bytes": args.binary_disassembly.stat().st_size,
-    },
-    "binary_symbols": {
-      "path": str(args.binary_symbols),
-      "sha256": sha256_file(args.binary_symbols),
-      "bytes": args.binary_symbols.stat().st_size,
-    },
-    "linker_command_log": {
-      "path": str(args.linker_command_log),
-      "sha256": sha256_file(args.linker_command_log),
-      "bytes": args.linker_command_log.stat().st_size,
-    },
+    "binary_disassembly": {"path": str(args.binary_disassembly), "sha256": sha256_file(args.binary_disassembly), "bytes": args.binary_disassembly.stat().st_size},
+    "binary_symbols": {"path": str(args.binary_symbols), "sha256": sha256_file(args.binary_symbols), "bytes": args.binary_symbols.stat().st_size},
+    "linker_command_log": {"path": str(args.linker_command_log), "sha256": sha256_file(args.linker_command_log), "bytes": args.linker_command_log.stat().st_size},
     "rustc_verbose": rustc_verbose(),
-    "host": {
-      "system": platform.system(),
-      "release": platform.release(),
-      "machine": platform.machine(),
-      "processor": platform.processor(),
-      "python": platform.python_version(),
-    },
+    "host": {"system": platform.system(), "release": platform.release(), "machine": platform.machine(), "processor": platform.processor(), "python": platform.python_version()},
     "notes": [
       "DudeCT is empirical timing evidence, not a proof.",
       "A pass means no leakage was detected for this configuration, host, and input classification.",
@@ -554,7 +487,7 @@ def case_report(prepared, args):
 
   return {
     **prepared["metadata"],
-    "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+    "generated_at_utc": datetime.now(UTC).isoformat(),
     "threshold_abs_max_t": args.threshold,
     "requested_samples": args.samples,
     "filter": args.filter,
@@ -585,10 +518,7 @@ def main() -> int:
   # Validate measurements before collecting the (more expensive) binary provenance.
   with (Path(__file__).resolve().parents[2] / "ct.toml").open("rb") as source:
     ct = tomllib.load(source)
-  measurement = case_report(
-    {"metadata": {}, "manifest_cases": manifest_dudect_cases(ct, args.target), "min_median_ticks": dudect_min_median_ticks(ct)},
-    args,
-  )
+  measurement = case_report({"metadata": {}, "manifest_cases": manifest_dudect_cases(ct, args.target), "min_median_ticks": dudect_min_median_ticks(ct)}, args)
   report = {**prepare_report(args)["metadata"], **measurement}
   write_report(args.out, report)
   print(f"dudect report: {args.out}")

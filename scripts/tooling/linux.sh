@@ -26,7 +26,7 @@ profile=ci
 proof=false
 case "${1:-}" in
   --ct-proof) proof=true; shift ;;
-  --ci-ct-full) ci=true; profile=ci-ct; proof=true; shift ;;
+  --ci-ct-full) ci=true; profile="ci-ct"; proof=true; shift ;;
   --ci) ci=true; shift ;;
   --ci-compat|--ci-package|--ci-fuzz|--ci-miri|--ci-ct|--ci-bench|--ci-stack|--ci-cross-build|--ci-cross-run) ci=true; profile="${1#--}"; shift ;;
 esac
@@ -143,7 +143,7 @@ install_archives() {
 publish_environment() {
   {
     if [[ "$proof" == true && ( "$platform" == x86_64-linux || "$platform" == aarch64-linux ) ]]; then
-      printf 'eval "$(opam env --root=%q --switch=ct --shell=bash)"\n' "$OPAMROOT"
+      printf "eval \"\$(opam env --root=%q --switch=ct --shell=bash)\"\n" "$OPAMROOT"
     fi
     printf "export PATH=%q:\"\$PATH\"\n" "$path_prefix"
     if [[ -n "${LIBCLANG_PATH:-}" ]]; then printf 'export LIBCLANG_PATH=%q\n' "$LIBCLANG_PATH"; fi
@@ -314,10 +314,16 @@ if ! "$python" "$SCRIPT_DIR/catalog.py" require rustup >/dev/null 2>&1; then
   chmod +x "$temporary/rustup-init"
   "$temporary/rustup-init" -y --no-modify-path --default-host "$host" --default-toolchain none
 fi
-components=()
-if [[ "$ci" == false ]]; then mapfile -t components < <(catalog_get "$platform" components); fi
 component_args=()
-for component in "${components[@]}"; do component_args+=(--component "$component"); done
+component_source=""
+case "$profile" in
+  ci-fuzz|ci-miri|ci-ct|ci-bench|ci-stack) component_source="$profile" ;;
+  *) if [[ "$ci" == false ]]; then component_source="$platform"; fi ;;
+esac
+if [[ -n "$component_source" ]]; then
+  mapfile -t components < <(catalog_get "$component_source" components)
+  for component in "${components[@]}"; do component_args+=(--component "$component"); done
+fi
 if [[ "$profile" == ci-cross-build ]]; then
   rustup toolchain install "$channel" --profile minimal --component rustfmt --component clippy --component llvm-tools
   rustup target add --toolchain "$channel" "$cross_target"
@@ -329,10 +335,7 @@ elif [[ "$profile" == ci-compat ]]; then
   "$python" "$REPO_ROOT/scripts/check/compat.py" --install
 elif [[ "$profile" == ci-package ]]; then
   "$python" "$REPO_ROOT/scripts/check/package.py" --install
-elif [[ "$profile" == ci-fuzz || "$profile" == ci-miri || "$profile" == ci-ct || "$profile" == ci-bench || "$profile" == ci-stack ]]; then
-  mapfile -t components < <(catalog_get "$profile" components)
-  component_args=()
-  for component in "${components[@]}"; do component_args+=(--component "$component"); done
+elif [[ "$ci" == true && -n "$component_source" ]]; then
   rustup toolchain install "$channel" --profile minimal "${component_args[@]}"
   if [[ "$profile" == ci-stack ]]; then
     mapfile -t stack_targets < <(catalog_get ci-stack targets)
@@ -351,7 +354,8 @@ export RUSTUP_TOOLCHAIN="$channel"
 install_archives
 if [[ "$proof" == true && ( "$platform" == x86_64-linux || "$platform" == aarch64-linux ) ]]; then
   opam init --bare --no-setup --no-opamrc --yes default "$(catalog_get ci-ct-proof opam-repository)"
-  if ! opam switch list --short | grep -Fxq ct; then
+  switches="$(opam switch list --short)"
+  if ! grep -Fxq ct <<<"$switches"; then
     opam switch create ct "$(catalog_get ci-ct-proof compiler)" --yes --no-depexts
   fi
   mapfile -t proof_tools < <(catalog_get ci-ct-proof opam)

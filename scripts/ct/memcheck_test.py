@@ -1,9 +1,9 @@
 """A declared site accepts only its own reports, up to its count; any other report fails the root."""
 
-from pathlib import Path
 import tempfile
 import unittest
-import xml.etree.ElementTree as ElementTree
+from pathlib import Path
+from xml.etree import ElementTree
 
 import memcheck
 
@@ -45,8 +45,7 @@ class Accepted(unittest.TestCase):
     self.assertEqual(memcheck.accepted([message, state], [site]), ([message], [state]))
 
   def test_a_copy_count_belongs_to_one_caller_and_object(self):
-    site = {"kind": "UninitCondition", "symbol": "memmove", "caller": "decode", "max_count": 1,
-            "max_count_by_object": {"copy.so": 2}}
+    site = {"kind": "UninitCondition", "symbol": "memmove", "caller": "decode", "max_count": 1, "max_count_by_object": {"copy.so": 2}}
     first, second, third = [report("UninitCondition", "memmove", ip) for ip in ("0x10", "0x20", "0x30")]
     self.assertEqual(memcheck.accepted([first], [site]), ([], [first]))
     for row in (first, second, third):
@@ -80,8 +79,9 @@ class Errors(unittest.TestCase):
 
   def test_only_an_allocation_origin_is_plain_uninitialized_memory(self):
     def origin(auxwhat):
-      xml = (f"<error><kind>UninitCondition</kind><stack><frame><ip>0x1</ip></frame></stack>{auxwhat}</error>")
+      xml = f"<error><kind>UninitCondition</kind><stack><frame><ip>0x1</ip></frame></stack>{auxwhat}</error>"
       return memcheck.origin(ElementTree.fromstring(xml))
+
     created = "<auxwhat>Uninitialised value was created{}</auxwhat>"
     self.assertEqual(origin(created.format(" by a client request")), "secret")
     self.assertEqual(origin(created.format(" by a stack allocation")), "uninitialized")

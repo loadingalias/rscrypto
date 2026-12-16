@@ -3,74 +3,29 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Miri Memory Safety Tests for rscrypto
-#
-# Miri interprets Rust code and checks for undefined behavior, memory safety
-# violations, and data races. By default this script runs the explicit Miri
-# surface only: deterministic shadow invariants plus Miri-only tests for paths
-# with real UB risk. Correctness/vector/property coverage belongs to nextest and
-# fuzz replay; re-running hundreds of safe correctness tests under an interpreter
-# wastes interpreter time.
-#
-# How it works:
-#   - Code uses #[cfg(miri)] guards to fall back to portable implementations
-#   - SIMD intrinsics that Miri can't interpret are automatically bypassed
-#   - Integration proptests run in the regular `just test` lane
-#   - Boundary-heavy shadow tests and Miri-only tests validate the same unsafe
-#     invariants under interpreter isolation
-#   - No special RUSTFLAGS needed - works on ARM and x86 identically
-#
-# Usage:
-#   ./scripts/test/test-miri.sh           # Run focused Miri surface
-#   ./scripts/test/test-miri.sh --rsa     # Run the focused RSA Miri proof surface
-#   ./scripts/test/test-miri.sh --all     # Run exhaustive lib tests under Miri
-#   RSCRYPTO_MIRI_SCOPE=exhaustive ./scripts/test/test-miri.sh
-
-echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-echo "Running Memory Safety Tests via Miri..."
-echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-echo ""
-
+# Miri covers unsafe operations and shadow invariants. Nextest and fuzzing cover ordinary inputs.
 RUSTUP_TOOLCHAIN=$("$SCRIPT_DIR/../lib/toolchain.sh")
 export RUSTUP_TOOLCHAIN
 export CARGO_RAIL_CACHE=off
 export CARGO_PROFILE_TEST_OPT_LEVEL=0
 
-# Single-crate layout: run Miri on the whole rscrypto crate.
-# The #[cfg(miri)] guards in dispatch/SIMD modules ensure portable code is used.
-
 MIRI_FEATURES="${RSCRYPTO_MIRI_FEATURES:-full}"
 MIRI_SCOPE="${RSCRYPTO_MIRI_SCOPE:-focused}"
 
+usage="Usage: $0 [--focused|--rsa|--aead-gather|--all]"
 case "${1:-}" in
-  --all | exhaustive)
-    MIRI_SCOPE="exhaustive"
-    shift
-    ;;
-  --aead-gather | aead-gather)
-    MIRI_SCOPE="aead-gather"
-    shift
-    ;;
-  --rsa | rsa)
-    MIRI_SCOPE="rsa"
-    shift
-    ;;
-  --focused | focused)
-    MIRI_SCOPE="focused"
-    shift
-    ;;
-  "")
-    ;;
+  --all | exhaustive) MIRI_SCOPE=exhaustive; shift ;;
+  --aead-gather | aead-gather | --rsa | rsa | --focused | focused) MIRI_SCOPE="${1#--}"; shift ;;
+  "") ;;
   *)
-    echo "Usage: $0 [--focused|--rsa|--aead-gather|--all]"
+    echo "$usage"
     echo "Set RSCRYPTO_MIRI_FEATURES to override the default feature set: $MIRI_FEATURES"
     exit 2
     ;;
 esac
-
-if [ "$#" -ne 0 ]; then
+if [[ $# -ne 0 ]]; then
   echo "Unexpected extra arguments: $*"
-  echo "Usage: $0 [--focused|--rsa|--aead-gather|--all]"
+  echo "$usage"
   exit 2
 fi
 
@@ -84,28 +39,20 @@ run_miri_lib_filter() {
 }
 
 run_miri_filter_features() {
-  local label="$1"
-  local filter="$2"
-  local features="$3"
-  local expected_count="$4"
-  local listing
-  local count
+  local label=$1 filter=$2 features=$3 expected_count=$4 listing count
   shift 4
+  if [[ $# -eq 0 ]]; then set -- --lib; fi
 
   echo ""
   echo "━━━ $label ━━━"
   listing=$(cargo miri test --locked "$@" --features "$features" "$filter" -- --list)
   printf '%s\n' "$listing"
-  count=$(printf '%s\n' "$listing" | awk '/: test$/ { count++ } END { print count + 0 }')
+  count=$(awk '/: test$/ { count++ } END { print count + 0 }' <<<"$listing")
   if [ "$count" -ne "$expected_count" ]; then
     echo "Expected $expected_count Miri tests matching '$filter'; found $count" >&2
     return 1
   fi
   cargo miri test --locked "$@" --features "$features" "$filter"
-}
-
-run_miri_lib_filter_features() {
-  run_miri_filter_features "$@" --lib
 }
 
 run_miri_test_target() {
@@ -118,7 +65,15 @@ run_miri_test_target() {
   cargo miri test --locked --test "$target" --features "$features"
 }
 
-# Run Miri Tests
+run_gather() {
+  run_miri_filter_features "AEAD gather output initialization and cleanup under Miri" \
+    "aead::gather::tests::miri_" \
+    "std,aes-gcm,chacha20poly1305" \
+    2
+  run_miri_filter_features "Initialized gather adapter against a deinitializing external implementation" \
+    "gather_initialized_adapter_reinitializes_after_an_external_implementation" \
+    "aead" 1 --test aead_foundations
+}
 
 echo "Testing: rscrypto"
 echo "Mode: $MIRI_SCOPE"
@@ -138,45 +93,25 @@ case "$MIRI_SCOPE" in
       "auth::p256_ecdh::tests::miri_uses_portable_p256_ecdh_path"
     run_miri_lib_filter "P-384 ECDH portable path under Miri" \
       "auth::p384_ecdh::tests::miri_uses_portable_p384_ecdh_path"
-    run_miri_lib_filter_features "ML-KEM portable round trip and rejection under Miri" \
-      "auth::mlkem::operations::tests::miri_mlkem512_portable_round_trip_and_rejection" \
-      "ml-kem" \
-      1
+    run_miri_filter_features "ML-KEM portable round trip and rejection under Miri" \
+      "auth::mlkem::operations::tests::miri_mlkem512_portable_round_trip_and_rejection" "ml-kem" 1
     run_miri_test_target "Argon2 MatrixView/portable kernel under Miri" "argon2_miri" "argon2"
-    run_miri_lib_filter_features "scrypt caller work-memory byte view under Miri" \
-      "auth::scrypt::tests::caller_memory" \
-      "scrypt" \
-      2
-    run_miri_lib_filter_features "BLAKE3 reader initialized-prefix storage under Miri" \
-      "hashes::crypto::blake3::io::tests::miri_" \
-      "blake3,std" \
-      2
-    run_miri_lib_filter_features "AEAD gather output initialization and cleanup under Miri" \
-      "aead::gather::tests::miri_" \
-      "std,aes-gcm,chacha20poly1305" \
-      2
-    run_miri_filter_features "Initialized gather adapter against a deinitializing external implementation" \
-      "gather_initialized_adapter_reinitializes_after_an_external_implementation" \
-      "aead" 1 --test aead_foundations
+    run_miri_filter_features "scrypt caller work-memory byte view under Miri" \
+      "auth::scrypt::tests::caller_memory" "scrypt" 2
+    run_miri_filter_features "BLAKE3 reader initialized-prefix storage under Miri" \
+      "hashes::crypto::blake3::io::tests::miri_" "blake3,std" 2
+    run_gather
     ;;
   aead-gather)
     echo "Scope: gather output initialization, spare capacity, bounds and unwind cleanup"
-    run_miri_lib_filter_features "AEAD gather output initialization and cleanup under Miri" \
-      "aead::gather::tests::miri_" \
-      "std,aes-gcm,chacha20poly1305" \
-      2
-    run_miri_filter_features "Initialized gather adapter against a deinitializing external implementation" \
-      "gather_initialized_adapter_reinitializes_after_an_external_implementation" \
-      "aead" 1 --test aead_foundations
+    run_gather
     ;;
   rsa)
     echo "Scope: RSA volatile fixed-window reads, private scratch/clearing layouts, and small-number Miller-Rabin"
     echo "Full-size import, private operations, rejection, keygen, vectors, leakage, and assembly stay in native lanes"
 
-    run_miri_lib_filter_features "RSA focused unsafe-boundary proofs under Miri" \
-      "rsa_miri_proof_" \
-      "rsa" \
-      3
+    run_miri_filter_features "RSA focused unsafe-boundary proofs under Miri" \
+      "rsa_miri_proof_" "rsa" 3
     ;;
   exhaustive)
     echo "Scope: exhaustive lib tests under Miri"
@@ -189,7 +124,4 @@ case "$MIRI_SCOPE" in
     ;;
 esac
 
-echo ""
-echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo "All Miri tests passed"
-echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"

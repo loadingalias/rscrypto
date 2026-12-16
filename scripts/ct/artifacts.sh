@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-TOOLCHAIN="$(dirname "${BASH_SOURCE[0]}")/../lib/toolchain.sh"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=build-tools.sh
+source "$SCRIPT_DIR/build-tools.sh"
+TOOLCHAIN="$SCRIPT_DIR/../lib/toolchain.sh"
 
 usage() {
   cat <<'EOF'
@@ -18,18 +21,9 @@ TARGET="$("$TOOLCHAIN" --print-host)"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --target)
-      TARGET="$2"
-      shift 2
-      ;;
-    --profile)
-      PROFILE="$2"
-      shift 2
-      ;;
-    -h|--help)
-      usage
-      exit 0
-      ;;
+    --target) TARGET="$2"; shift 2 ;;
+    --profile) PROFILE="$2"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
     *)
       echo "unknown argument: $1" >&2
       usage >&2
@@ -50,20 +44,13 @@ ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 
 HOST="$(rustc -vV | awk '/^host:/ { print $2 }')"
-target_env_name() {
-  local suffix="$1"
-  local upper_target="${TARGET^^}"
-  upper_target="${upper_target//-/_}"
-  printf 'CARGO_TARGET_%s_%s\n' "$upper_target" "$suffix"
-}
-
-rustflags_env="$(target_env_name RUSTFLAGS)"
+rustflags_env="$(target_env_name "$TARGET" RUSTFLAGS)"
 if [[ -z "${!rustflags_env:-}" && "$TARGET" == "s390x-unknown-linux-gnu" ]]; then
   export "$rustflags_env=-C target-feature=+vector"
 fi
 
 if [[ "$TARGET" != "$HOST" && "$TARGET" == *linux* ]]; then
-  linker_env="$(target_env_name LINKER)"
+  linker_env="$(target_env_name "$TARGET" LINKER)"
 
   if [[ -z "${!linker_env:-}" && "$TARGET" == *-linux-musl && "$(uname -m)" == "${TARGET%%-*}" ]] \
     && command -v musl-gcc >/dev/null 2>&1; then
@@ -93,27 +80,10 @@ if [[ ! -f "$SYSROOT/lib/rustlib/src/rust/library/std/src/lib.rs" ]]; then
   exit 1
 fi
 LLVM_BIN="$SYSROOT/lib/rustlib/$HOST/bin"
-resolve_tool() {
-  local tool="$1"
-  if [[ -x "$tool" ]]; then
-    printf '%s\n' "$tool"
-  elif [[ -x "$tool.exe" ]]; then
-    printf '%s\n' "$tool.exe"
-  else
-    printf '%s\n' "$tool"
-  fi
-}
+LLVM_OBJDUMP="$(llvm_tool "${LLVM_OBJDUMP:-$LLVM_BIN/llvm-objdump}")"
+LLVM_NM="$(llvm_tool "${LLVM_NM:-$LLVM_BIN/llvm-nm}")"
+LLVM_SIZE="$(llvm_tool "${LLVM_SIZE:-$LLVM_BIN/llvm-size}")"
 
-LLVM_OBJDUMP="$(resolve_tool "${LLVM_OBJDUMP:-$LLVM_BIN/llvm-objdump}")"
-LLVM_NM="$(resolve_tool "${LLVM_NM:-$LLVM_BIN/llvm-nm}")"
-LLVM_SIZE="$(resolve_tool "${LLVM_SIZE:-$LLVM_BIN/llvm-size}")"
-
-for tool in "$LLVM_OBJDUMP" "$LLVM_NM" "$LLVM_SIZE"; do
-  if [[ ! -x "$tool" ]]; then
-    echo "missing LLVM tool: $tool" >&2
-    exit 1
-  fi
-done
 
 PYTHON="$("$ROOT/scripts/lib/python.sh" --print)"
 
@@ -173,7 +143,7 @@ LINK_LOG="$ARTIFACT_DIR/linker-command.txt"
 LINK_MAP="$ARTIFACT_DIR/rscrypto-ct-evidence.link-map.txt"
 FINAL_LINK_ARGS=()
 if [[ "$TARGET" == *linux* ]]; then
-  linker_env="$(target_env_name LINKER)"
+  linker_env="$(target_env_name "$TARGET" LINKER)"
   if [[ "${!linker_env:-}" == "$ROOT/scripts/ct/zig-cc.sh" ]]; then
     export RSCRYPTO_CT_LINK_MAP="$LINK_MAP"
     FINAL_LINK_ARGS+=("-C" "link-arg=-Wl,--print-map")

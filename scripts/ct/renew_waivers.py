@@ -1,4 +1,3 @@
-#!/usr/bin/env -S uv run python
 """Prepare the review of asm waivers that no longer match.
 
 A waiver binds the backward slice of the branch condition it reviewed (`slice_sha256`). The gate keeps a
@@ -61,8 +60,7 @@ def scan_new(target: str, artifact_dir: Path) -> tuple[list[dict[str, Any]], set
   """Run the gate's scanner and return its findings and the indexes of stale waivers."""
   with tempfile.TemporaryDirectory() as out_dir:
     saved = sys.argv
-    sys.argv = ["asm_heuristics.py", "--target", target, "--profile", "release", "--artifact-dir", str(artifact_dir),
-                "--out-dir", out_dir]
+    sys.argv = ["asm_heuristics.py", "--target", target, "--profile", "release", "--artifact-dir", str(artifact_dir), "--out-dir", out_dir]
     try:
       status = scanner.main()
     finally:
@@ -71,7 +69,11 @@ def scan_new(target: str, artifact_dir: Path) -> tuple[list[dict[str, Any]], set
     if not report_path.exists():
       raise SystemExit(f"the scanner stopped before writing its report (status {status}); fix that failure first")
     report = json.loads(report_path.read_text())
-  stale = {int(re.match(r"asm_waiver\[(\d+)\]", message).group(1)) for message in report["stale_waivers"]}
+  stale = set()
+  for message in report["stale_waivers"]:
+    if not (match := re.match(r"asm_waiver\[(\d+)\]", message)):
+      raise ValueError(f"invalid stale waiver: {message}")
+    stale.add(int(match[1]))
   return report["findings"], stale
 
 
@@ -87,14 +89,17 @@ class Slicer:
       self.analyses[symbol] = FunctionSlices(self.target, self.functions[symbol], self.image, set(self.functions))
     analysis = self.analyses[symbol]
     # A re-encoding runs this method with the reviewed scanner too, whose findings carry no table loads.
-    result = analysis.slice(finding["line"], frozenset(analysis.index_by_line[line] for line in finding["table_loads"])) \
-      if finding.get("table_loads") else analysis.slice(finding["line"])
+    result = (
+      analysis.slice(finding["line"], frozenset(analysis.index_by_line[line] for line in finding["table_loads"])) if finding.get("table_loads") else analysis.slice(finding["line"])
+    )
     return {
-      "line": finding["line"], "offset": finding["offset"], "text": finding["text"], "canonical": result.canonical,
+      "line": finding["line"],
+      "offset": finding["offset"],
+      "text": finding["text"],
+      "canonical": result.canonical,
       "reasons": result.reasons,
       # The slice without its instruction identities: the offset, edges, and effect kind of each node.
-      "structure": [[node["offset"], sorted(node["inputs"].items()), node["load"], node["call"], node["unknown"]]
-                    for node in result.nodes],
+      "structure": [[node["offset"], sorted(node["inputs"].items()), node["load"], node["call"], node["unknown"]] for node in result.nodes],
       "slice_sha256": scanner.condition_identity(result.canonical, result.reasons, finding["function_sha256"]),
     }
 
@@ -104,8 +109,7 @@ class Slicer:
     if body is None:
       return []
     rows = []
-    for finding in scanner.scan_symbol(self.target, waiver["symbol"], body, set(self.functions), scope="review",
-                                       primitive_ids=[waiver["primitive"]], roots=[], image=self.image):
+    for finding in scanner.scan_symbol(self.target, waiver["symbol"], body, set(self.functions), scope="review", primitive_ids=[waiver["primitive"]], roots=[], image=self.image):
       if finding["kind"] != waiver["kind"] or (lines is not None and finding["line"] not in lines):
         continue
       record = self.record(waiver["symbol"], finding)
@@ -118,8 +122,7 @@ class Slicer:
     body = self.functions.get(waiver["symbol"])
     if body is None:
       return None
-    for finding in scanner.scan_symbol(self.target, waiver["symbol"], body, set(self.functions), scope="review",
-                                       primitive_ids=[waiver["primitive"]], roots=[], image=self.image):
+    for finding in scanner.scan_symbol(self.target, waiver["symbol"], body, set(self.functions), scope="review", primitive_ids=[waiver["primitive"]], roots=[], image=self.image):
       if finding["kind"] == waiver["kind"]:
         record = self.record(waiver["symbol"], finding)
         if record["slice_sha256"] == waiver["slice_sha256"]:
@@ -145,19 +148,21 @@ def function_changes(reviewed: Slicer, new: Slicer, symbol: str) -> dict[str, An
     fill = scanner.alignment_fill(body)
     return [strip_offset(identity) for number, identity in identities.items() if number not in fill]
 
-  diff = [line for line in difflib.unified_diff(lines(reviewed), lines(new), lineterm="", n=0)
-          if not line.startswith(("---", "+++", "@@"))]
+  diff = [line for line in difflib.unified_diff(lines(reviewed), lines(new), lineterm="", n=0) if not line.startswith(("---", "+++", "@@"))]
   return {"changed_lines": len(diff), "diff": diff[:FUNCTION_CHANGE_LIMIT]}
 
 
-def candidates(waiver: dict[str, Any], findings: list[dict[str, Any]], reviewed: dict[str, Any] | None,
-               slicer: Slicer) -> list[dict[str, Any]]:
+def candidates(waiver: dict[str, Any], findings: list[dict[str, Any]], reviewed: dict[str, Any] | None, slicer: Slicer) -> list[dict[str, Any]]:
   """Unwaived new findings of the waiver's kind in its function; `unchanged` marks the reviewed slice."""
   rows = []
   for finding in findings:
     # Only linked-binary findings carry a condition identity.
-    if (finding["symbol"], finding["kind"]) != (waiver["symbol"], waiver["kind"]) or finding.get("waived") \
-        or waiver["primitive"] not in finding.get("primitive_ids", []) or "slice_sha256" not in finding:
+    if (
+      (finding["symbol"], finding["kind"]) != (waiver["symbol"], waiver["kind"])
+      or finding.get("waived")
+      or waiver["primitive"] not in finding.get("primitive_ids", [])
+      or "slice_sha256" not in finding
+    ):
       continue
     record = slicer.record(finding["symbol"], finding)
     record["unchanged"] = reviewed is not None and record["canonical"] == reviewed["canonical"]
@@ -169,10 +174,11 @@ def unwaived_enforced_findings(findings: list[dict[str, Any]], slicer: Slicer) -
   """Each select-shaped finding that fails the gate, with each primitive that reaches it without a waiver.
 
   An enforced primitive makes the row fail, and then each primitive that reaches it needs its own waiver."""
-  return [{"symbol": finding["symbol"], "primitives": finding["unresolved_primitive_ids"],
-           **slicer.record(finding["symbol"], finding)}
-          for finding in findings
-          if finding["kind"] == "select_branch" and "slice_sha256" in finding and scanner.fails_verdict(finding)]
+  return [
+    {"symbol": finding["symbol"], "primitives": finding["unresolved_primitive_ids"], **slicer.record(finding["symbol"], finding)}
+    for finding in findings
+    if finding["kind"] == "select_branch" and "slice_sha256" in finding and scanner.fails_verdict(finding)
+  ]
 
 
 def reencoding(old: list[dict[str, Any]], new: list[dict[str, Any]]) -> tuple[str, str]:
@@ -213,8 +219,8 @@ def apply_identities(text: str, changes: dict[int, tuple[str, str]]) -> str:
     nonlocal position
     whole = match.group()
     trailer = re.search(r"(?m)(?:^[ \t]*(?:#[^\n]*)?\n)+\Z", whole)
-    block = whole[:trailer.start()] if trailer else whole
-    record, = tomllib.loads(block)["asm_waiver"]
+    block = whole[: trailer.start()] if trailer else whole
+    (record,) = tomllib.loads(block)["asm_waiver"]
     members = scanner.expanded_waivers([record])
     start = position
     position += len(members)
@@ -226,22 +232,20 @@ def apply_identities(text: str, changes: dict[int, tuple[str, str]]) -> str:
 
     blocks = []
     for identity, indices in itertools.groupby(range(len(members)), key=digest):
-      updated, count = re.subn(r"""^([ \t]*slice_sha256[ \t]*=[ \t]*)["'][^"'\n]+["']""",
-                               lambda m: m[1] + json.dumps(identity), block, flags=re.M)
+      updated, count = re.subn(r"""^([ \t]*slice_sha256[ \t]*=[ \t]*)["'][^"'\n]+["']""", lambda m, identity=identity: m[1] + json.dumps(identity), block, flags=re.MULTILINE)
       if count != 1:
         raise SystemExit(f"asm_waiver[{start}] requires one slice_sha256 line")
       if "primitives" in record:
         names = [members[i]["primitive"] for i in indices]
         field = "primitive = " + json.dumps(names[0]) if len(names) == 1 else "primitives = " + json.dumps(names)
-        updated, count = re.subn(r"^[ \t]*primitives[ \t]*=[ \t]*\[(?:[^\]#]|#[^\n]*\n)*\]",
-                                 lambda _: field, updated, flags=re.M)
+        updated, count = re.subn(r"^[ \t]*primitives[ \t]*=[ \t]*\[(?:[^\]#]|#[^\n]*\n)*\]", lambda _, field=field: field, updated, flags=re.MULTILINE)
         if count != 1:
           raise SystemExit(f"asm_waiver[{start}] requires one primitives line")
       blocks.append(updated)
     return "\n".join(blocks) + (trailer.group() if trailer else "")
 
   # Stop at the next table header. A primitive list can span several lines.
-  updated = re.sub(r"^\[\[asm_waiver\]\][^\n]*\n.*?(?=^\[+[A-Za-z_]|\Z)", update, text, flags=re.M | re.S)
+  updated = re.sub(r"^\[\[asm_waiver\]\][^\n]*\n.*?(?=^\[+[A-Za-z_]|\Z)", update, text, flags=re.MULTILINE | re.DOTALL)
   after = scanner.expanded_waivers(tomllib.loads(updated)["asm_waiver"])
   for index, (waiver, changed) in enumerate(zip(before, after, strict=True)):
     if index in changes:
@@ -262,30 +266,36 @@ def reviewed_slices(commit: str, target: str, artifact_dir: Path, requests: list
   """`slices_of` with the scanner of `commit`: this tool runs on that commit's `scripts/ct`."""
   with tempfile.TemporaryDirectory() as temporary:
     root = Path(temporary)
-    archive = subprocess.run(["git", "-C", str(ROOT), "archive", commit, "scripts/ct"], check=True,
-                             capture_output=True).stdout
+    archive = subprocess.run(["git", "-C", str(ROOT), "archive", commit, "scripts/ct"], check=True, capture_output=True).stdout
     subprocess.run(["tar", "-x", "-C", str(root)], input=archive, check=True)
     tool = root / "scripts" / "ct" / Path(__file__).name
     tool.write_bytes(Path(__file__).read_bytes())
     (root / "requests.json").write_text(json.dumps(requests))
-    subprocess.run([sys.executable, str(tool), "--target", target, "--slices-of", str(artifact_dir),
-                    "--requests", str(root / "requests.json"), "--out", str(root / "slices.json")], check=True)
+    subprocess.run(
+      [sys.executable, str(tool), "--target", target, "--slices-of", str(artifact_dir), "--requests", str(root / "requests.json"), "--out", str(root / "slices.json")], check=True
+    )
     return json.loads((root / "slices.json").read_text())
 
 
 def reencode(args: argparse.Namespace, configured: list[dict[str, Any]]) -> int:
-  requests = [{"index": index, "waiver": waiver} for index, waiver in enumerate(configured)
-              if waiver["target"] == args.target]
+  requests = [{"index": index, "waiver": waiver} for index, waiver in enumerate(configured) if waiver["target"] == args.target]
   old = reviewed_slices(args.reencode_from, args.target, args.reviewed_artifacts, requests)
-  new = slices_of(args.target, args.reviewed_artifacts, [
-    dict(request, lines=[record["line"] for record in old[str(request["index"])]]) for request in requests])
-  rows = []
+  new = slices_of(args.target, args.reviewed_artifacts, [dict(request, lines=[record["line"] for record in old[str(request["index"])]]) for request in requests])
+  rows: list[dict[str, Any]] = []
   for request in requests:
     key = str(request["index"])
     status, value = reencoding(old[key], new[key])
-    rows.append({"index": request["index"], "waiver": request["waiver"], "status": status,
-                 "identity": value if status != "refused" else None, "reason": value if status == "refused" else None,
-                 "reviewed": old[key], "current": new[key]})
+    rows.append(
+      {
+        "index": request["index"],
+        "waiver": request["waiver"],
+        "status": status,
+        "identity": value if status != "refused" else None,
+        "reason": value if status == "refused" else None,
+        "reviewed": old[key],
+        "current": new[key],
+      }
+    )
   counts = collections.Counter(row["status"] for row in rows)
   record = {
     "kind": "rscrypto.ct.waiver-reencoding",
@@ -302,8 +312,7 @@ def reencode(args: argparse.Namespace, configured: list[dict[str, Any]]) -> int:
   (args.out / "reencoding-record.md").write_text(reencoding_markdown(record))
   print(f"{args.target}: {dict(counts)}")
   if args.apply:
-    changes = {row["index"]: (row["waiver"]["slice_sha256"], row["identity"]) for row in rows
-               if row["status"] == "re-encoded"}
+    changes = {row["index"]: (row["waiver"]["slice_sha256"], row["identity"]) for row in rows if row["status"] == "re-encoded"}
     manifest = ROOT / "ct.toml"
     manifest.write_text(apply_identities(manifest.read_text(), changes))
     print(f"{args.target}: changed {len(changes)} waiver identities in ct.toml")
@@ -336,8 +345,9 @@ def reencoding_markdown(record: dict[str, Any]) -> str:
       current = by_line.get(reviewed["line"])
       if current is None:
         continue
-      diff = [line for line in difflib.unified_diff(reviewed["canonical"].splitlines(), current["canonical"].splitlines(),
-                                                    lineterm="", n=0) if not line.startswith(("---", "+++", "@@"))]
+      diff = [
+        line for line in difflib.unified_diff(reviewed["canonical"].splitlines(), current["canonical"].splitlines(), lineterm="", n=0) if not line.startswith(("---", "+++", "@@"))
+      ]
       lines.extend([f"Slice at +0x{reviewed['offset']:x}:", "", "```diff", *diff, "```", ""])
   return "\n".join(lines)
 
@@ -345,12 +355,10 @@ def reencoding_markdown(record: dict[str, Any]) -> str:
 def main() -> int:
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("--target", required=True)
-  parser.add_argument("--reviewed-artifacts", type=Path,
-                      help="artifact directory that the current waivers were reviewed against")
+  parser.add_argument("--reviewed-artifacts", type=Path, help="artifact directory that the current waivers were reviewed against")
   mode = parser.add_mutually_exclusive_group()
   mode.add_argument("--artifacts", type=Path, help="new artifact directory")
-  mode.add_argument("--reencode-from", metavar="COMMIT",
-                    help="move the waivers from the identities of COMMIT's scanner to the current ones")
+  mode.add_argument("--reencode-from", metavar="COMMIT", help="move the waivers from the identities of COMMIT's scanner to the current ones")
   mode.add_argument("--slices-of", type=Path, help=argparse.SUPPRESS)
   parser.add_argument("--apply", action="store_true", help="with --reencode-from, change the identities in ct.toml")
   parser.add_argument("--requests", type=Path, help=argparse.SUPPRESS)
@@ -379,19 +387,26 @@ def main() -> int:
   reviewed_slicer = Slicer(args.target, old_functions, old_image)
   new_slicer = Slicer(args.target, new_functions, new_image)
 
-  rows = []
+  rows: list[dict[str, Any]] = []
   for index in sorted(stale):
     waiver = configured[index]
     reviewed = reviewed_slicer.reviewed(waiver)
-    rows.append({"index": index, "waiver": waiver, "reviewed": reviewed,
-                 "function_changes": function_changes(reviewed_slicer, new_slicer, waiver["symbol"]),
-                 "candidates": candidates(waiver, findings, reviewed, new_slicer)})
+    rows.append(
+      {
+        "index": index,
+        "waiver": waiver,
+        "reviewed": reviewed,
+        "function_changes": function_changes(reviewed_slicer, new_slicer, waiver["symbol"]),
+        "candidates": candidates(waiver, findings, reviewed, new_slicer),
+      }
+    )
 
   unwaived = unwaived_enforced_findings(findings, new_slicer)
 
   counts = collections.Counter(
-    "unchanged slice" if any(candidate["unchanged"] for candidate in row["candidates"]) else
-    ("not in reviewed artifacts" if row["reviewed"] is None else "changed slice") for row in rows)
+    "unchanged slice" if any(candidate["unchanged"] for candidate in row["candidates"]) else ("not in reviewed artifacts" if row["reviewed"] is None else "changed slice")
+    for row in rows
+  )
   record = {
     "kind": "rscrypto.ct.waiver-review",
     "schema_version": 3,
@@ -430,8 +445,7 @@ def markdown(record: dict[str, Any]) -> str:
   ]
   for row in record["waivers"]:
     waiver = row["waiver"]
-    lines.extend([f"## asm_waiver[{row['index']}] `{waiver['primitive']}` `{waiver['symbol']}`", "",
-                  f"- Classification: {waiver['classification']}; source: `{waiver['source']}`"])
+    lines.extend([f"## asm_waiver[{row['index']}] `{waiver['primitive']}` `{waiver['symbol']}`", "", f"- Classification: {waiver['classification']}; source: `{waiver['source']}`"])
     if row["reviewed"] is None:
       lines.append("- The reviewed artifacts do not contain this condition.")
     else:
@@ -443,8 +457,7 @@ def markdown(record: dict[str, Any]) -> str:
     elif changes is not None:
       shown = len(changes["diff"])
       more = f", first {shown} shown" if shown < changes["changed_lines"] else ""
-      lines.extend(["", f"Function instruction identity changes ({changes['changed_lines']} lines{more}):", "",
-                    "```diff", *changes["diff"], "```"])
+      lines.extend(["", f"Function instruction identity changes ({changes['changed_lines']} lines{more}):", "", "```diff", *changes["diff"], "```"])
     for candidate in row["candidates"]:
       state = "unchanged slice" if candidate["unchanged"] else "changed slice"
       lines.extend(["", f"Candidate +0x{candidate['offset']:x} ({state}): `{candidate['slice_sha256']}`"])
@@ -455,10 +468,19 @@ def markdown(record: dict[str, Any]) -> str:
   if record["unwaived_enforced_findings"]:
     lines.extend([f"## Enforced findings without a waiver ({len(record['unwaived_enforced_findings'])})", ""])
     for finding in record["unwaived_enforced_findings"]:
-      lines.extend([f"### `{finding['symbol']}` +0x{finding['offset']:x}", "",
-                    f"- `slice_sha256 = \"{finding['slice_sha256']}\"` for {', '.join(finding['primitives'])}",
-                    *[f"- Open leaf: {reason}" for reason in finding["reasons"]],
-                    "", "```text", finding["canonical"], "```", ""])
+      lines.extend(
+        [
+          f"### `{finding['symbol']}` +0x{finding['offset']:x}",
+          "",
+          f'- `slice_sha256 = "{finding["slice_sha256"]}"` for {", ".join(finding["primitives"])}',
+          *[f"- Open leaf: {reason}" for reason in finding["reasons"]],
+          "",
+          "```text",
+          finding["canonical"],
+          "```",
+          "",
+        ]
+      )
   return "\n".join(lines)
 
 

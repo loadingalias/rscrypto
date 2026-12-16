@@ -1,4 +1,3 @@
-#!/usr/bin/env -S uv run python
 """Measure moved-copy residue of secret owners under QEMU.
 
 Boots `tools/residue-harness` on the RV32 `virt` and Cortex-M3 `mps2-an385`
@@ -25,6 +24,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TypedDict
 
 ROOT = Path(__file__).resolve().parents[2]
 CRATE = ROOT / "tools" / "residue-harness"
@@ -40,16 +40,8 @@ class Board:
 
 
 BOARDS = {
-  "riscv32-virt": Board(
-    target="riscv32imac-unknown-none-elf",
-    script="riscv32-virt.x",
-    command=("qemu-system-riscv32", "-machine", "virt", "-bios", "none", "-m", "64M"),
-  ),
-  "thumb-mps2-an385": Board(
-    target="thumbv6m-none-eabi",
-    script="thumb-mps2-an385.x",
-    command=("qemu-system-arm", "-machine", "mps2-an385", "-cpu", "cortex-m3"),
-  ),
+  "riscv32-virt": Board(target="riscv32imac-unknown-none-elf", script="riscv32-virt.x", command=("qemu-system-riscv32", "-machine", "virt", "-bios", "none", "-m", "64M")),
+  "thumb-mps2-an385": Board(target="thumbv6m-none-eabi", script="thumb-mps2-an385.x", command=("qemu-system-arm", "-machine", "mps2-an385", "-cpu", "cortex-m3")),
 }
 BACKENDS = ("native", "portable")
 EXPECTATIONS = {"none", "report", "stack", "arena"}
@@ -172,7 +164,15 @@ def found_bytes(needle: bytes, views: list[bytes]) -> int:
   return sum(covered)
 
 
-def judge(run: Run) -> dict[str, object]:
+class ResidueReport(TypedDict):
+  board: str
+  backend: str
+  scenarios: list[dict]
+  problems: list[str]
+  passed: bool
+
+
+def judge(run: Run) -> ResidueReport:
   problems = []
   if run.panic is not None:
     problems.append(f"harness panicked: {run.panic}")
@@ -189,16 +189,12 @@ def judge(run: Run) -> dict[str, object]:
     results = {}
     views = {region: word_views(base, data) for region, (base, data) in scenario.regions.items()}
     for needle_name, needle in scenario.needles.items():
-      results[needle_name] = {
-        "bytes": len(needle),
-        "found": {region: found_bytes(needle, region_views) for region, region_views in views.items()},
-        "copies": sum(view.count(needle) for region_views in views.values() for view in region_views),
-      }
-    for needle_name, result in results.items():
-      total = sum(result["found"].values())
+      found = {region: found_bytes(needle, region_views) for region, region_views in views.items()}
+      results[needle_name] = {"bytes": len(needle), "found": found, "copies": sum(view.count(needle) for region_views in views.values() for view in region_views)}
+      total = sum(found.values())
       if scenario.expect == "none" and total:
         problems.append(f"{scenario.name}: {total} bytes of {needle_name} remain")
-      if scenario.expect in {"stack", "arena"} and result["found"].get(scenario.expect) != result["bytes"]:
+      if scenario.expect in {"stack", "arena"} and found.get(scenario.expect) != len(needle):
         problems.append(f"{scenario.name}: control {needle_name} not found in full in {scenario.expect}")
     stack = scenario.regions.get("stack", (0, b""))[1]
     rows.append({"scenario": scenario.name, "expect": scenario.expect, "stack_used": len(stack), "needles": results})
@@ -210,19 +206,7 @@ def build(board: Board, backend: str) -> Path:
   environment = dict(os.environ)
   environment.pop("RUSTFLAGS", None)
   environment["CARGO_ENCODED_RUSTFLAGS"] = f"-Clink-arg=-T{CRATE / 'link' / board.script}"
-  command = [
-    "cargo",
-    "build",
-    "--locked",
-    "--profile",
-    "release-symbols",
-    "--manifest-path",
-    str(CRATE / "Cargo.toml"),
-    "--target",
-    board.target,
-    "--target-dir",
-    str(target_dir),
-  ]
+  command = ["cargo", "build", "--locked", "--profile", "release-symbols", "--manifest-path", str(CRATE / "Cargo.toml"), "--target", board.target, "--target-dir", str(target_dir)]
   if backend == "portable":
     command += ["--features", "portable-only"]
   subprocess.run(command, check=True, env=environment, cwd=ROOT)
@@ -258,14 +242,10 @@ def boot(board: Board, binary: Path, timeout: float) -> str:
   return output.decode(errors="replace")
 
 
-def markdown(report: dict[str, object]) -> str:
+def markdown(report: ResidueReport) -> str:
   lines = [f"## {report['board']} {report['backend']}: {'pass' if report['passed'] else 'FAIL'}", ""]
   lines.extend(f"- problem: {problem}" for problem in report["problems"])
-  lines += [
-    "",
-    "| Scenario | Expect | Stack used | Needle | Bytes | Stack | Heap | Arena | Whole copies |",
-    "|---|---|---:|---|---:|---:|---:|---:|---:|",
-  ]
+  lines += ["", "| Scenario | Expect | Stack used | Needle | Bytes | Stack | Heap | Arena | Whole copies |", "|---|---|---:|---|---:|---:|---:|---:|---:|"]
   for row in report["scenarios"]:
     for name, result in row["needles"].items():
       found = result["found"]

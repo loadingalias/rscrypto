@@ -1,16 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-cd "$REPO_ROOT"
-
 # shellcheck source=../lib/fuzz.sh
-source "$SCRIPT_DIR/../lib/fuzz.sh"
-
-RUSTUP_TOOLCHAIN=$("$SCRIPT_DIR/../lib/toolchain.sh")
-export RUSTUP_TOOLCHAIN
-export CARGO_RAIL_CACHE=off
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/fuzz.sh"
+cd "$REPO_ROOT"
 
 usage() {
   cat >&2 <<EOF
@@ -40,7 +33,8 @@ export RUSTFLAGS="${RUSTFLAGS:-} -Zsanitizer=address -Cforce-frame-pointers=yes"
 # The rebuilt AArch64 std calls an instrumented outline-atomic helper during
 # __asan_init, before shadow memory exists. Use inline LL/SC atomics so the
 # standard library and corpus tests can retain their address instrumentation.
-if [[ "$(fuzz_host_target)" == "aarch64-unknown-linux-gnu" ]]; then
+host="$(fuzz_host_target)"
+if [[ "$host" == "aarch64-unknown-linux-gnu" ]]; then
   export RUSTFLAGS="$RUSTFLAGS -Ctarget-feature=-outline-atomics"
 fi
 export RUSTDOCFLAGS="${RUSTDOCFLAGS:-} -Zsanitizer=address"
@@ -64,7 +58,7 @@ cargo_test=(cargo test
   --locked
   -Zbuild-std
   --config 'profile.test.package.rscrypto.opt-level=1'
-  --target "$(fuzz_host_target)"
+  --target "$host"
   --manifest-path "$FUZZ_ROOT/Cargo.toml"
   --all-features
   --test corpus_replay)

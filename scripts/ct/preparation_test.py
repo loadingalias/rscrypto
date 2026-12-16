@@ -1,4 +1,3 @@
-#!/usr/bin/env -S uv run python
 """Verify CT preparation preserves measurements and rejects unmatched selectors."""
 
 import contextlib
@@ -32,10 +31,11 @@ def snapshot(root):
 
 class PreparationTests(unittest.TestCase):
   def test_artifacts_preserve_evidence_on_success_and_failure(self):
-    for target, failure in ((target, failure)
-                            for target in (TARGET, "x86_64-pc-windows-msvc", "riscv64gc-unknown-linux-gnu",
-                                           "s390x-unknown-linux-gnu")
-                            for failure in ("", "--release", "-Zpanic-abort-tests", "rust-src")):
+    for target, failure in (
+      (target, failure)
+      for target in (TARGET, "x86_64-pc-windows-msvc", "riscv64gc-unknown-linux-gnu", "s390x-unknown-linux-gnu")
+      for failure in ("", "--release", "-Zpanic-abort-tests", "rust-src")
+    ):
       with self.subTest(target=target, failure=failure), tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
         commands = root / "commands"
@@ -46,29 +46,36 @@ class PreparationTests(unittest.TestCase):
           (rust_src / "std/src").mkdir(parents=True)
           (rust_src / "std/src/lib.rs").write_bytes(b"// fixture rust-src\n")
         host = TARGET if target.startswith(("riscv64", "s390x")) else target
-        executable(commands / "rustc", f"#!/bin/sh\n" +
-                   f"if [ \"$*\" = '--print sysroot' ]; then echo '{sysroot}'; else echo 'host: {host}'; fi\n")
+        executable(commands / "rustc", "#!/bin/sh\n" + f"if [ \"$*\" = '--print sysroot' ]; then echo '{sysroot}'; else echo 'host: {host}'; fi\n")
         llvm_bin = sysroot / "lib/rustlib" / host / "bin"
         for tool in ("llvm-objdump", "llvm-nm", "llvm-size"):
           executable(llvm_bin / tool, f"#!/bin/sh\necho 'sysroot {tool}'\n")
         objdump = commands / "custom tools/objdump"
         nm = commands / "custom tools/nm.exe"
-        executable(objdump, f"#!{sys.executable}\n" + '''
+        executable(
+          objdump,
+          f"#!{sys.executable}\n"
+          + """
 import json, os, sys
 from pathlib import Path
 with Path(os.environ['OBJDUMP_CALLS']).open('a') as log:
   log.write(json.dumps(sys.argv[1:]) + '\\n')
 print('override objdump')
-''')
+""",
+        )
         executable(nm, "#!/bin/sh\necho 'override nm'\n")
         executable(commands / "cc", "#!/bin/sh\necho 'fixture linker'\n")
         executable(root / "scripts/lib/python.sh", f"#!/bin/sh\necho '{commands / 'reporter'}'\n")
-        executable(commands / "reporter", f"#!{sys.executable}\n" + '''
+        executable(
+          commands / "reporter",
+          f"#!{sys.executable}\n"
+          + """
 import os, sys
 if sys.argv[1:3] == ['-X', 'utf8']: del sys.argv[1:3]
 if os.path.basename(sys.argv[1]) in ('provenance.py', 'library_harness.py'):
   os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
-''')
+""",
+        )
         (root / "scripts/ct").mkdir()
         shutil.copy2(ROOT / "scripts/ct/provenance.py", root / "scripts/ct/provenance.py")
         shutil.copy2(ROOT / "scripts/ct/library_harness.py", root / "scripts/ct/library_harness.py")
@@ -82,7 +89,10 @@ if os.path.basename(sys.argv[1]) in ('provenance.py', 'library_harness.py'):
           lockfile.parent.mkdir(parents=True, exist_ok=True)
           lockfile.touch()
         (root / "ct.toml").write_text('[equality_evidence.release_binary]\nfeatures = ["std", "full", "parallel", "os-entropy"]\n')
-        executable(commands / "cargo", f"#!{sys.executable}\n" + '''
+        executable(
+          commands / "cargo",
+          f"#!{sys.executable}\n"
+          + """
 import json, os, sys
 from pathlib import Path
 args = sys.argv[1:]
@@ -117,7 +127,8 @@ if linked:
     flag = next(arg for arg in args if arg.startswith('link-arg=-Wl,--Map='))
     Path(flag.split('=', 2)[2]).write_text('map')
     print('linker "-o" binary')
-''')
+""",
+        )
         output = root / "target/ct" / target / "release"
         retained = output / "dudect/runs/historical"
         retained.mkdir(parents=True)
@@ -125,8 +136,7 @@ if linked:
         (output / "binsec").mkdir()
         (output / "binsec/report.json").write_text('{"status":"secure"}')
         before = snapshot(output)
-        current_reports = ("provenance.json", "artifact-hashes.txt", "evidence-index.json",
-                           "asm-heuristics.json", "asm-heuristics.md")
+        current_reports = ("provenance.json", "artifact-hashes.txt", "evidence-index.json", "asm-heuristics.json", "asm-heuristics.md")
         for name in current_reports:
           (output / name).write_text("stale report")
         artifacts = output / "artifacts"
@@ -136,18 +146,13 @@ if linked:
         build.mkdir(parents=True)
         (build / "stale-build").write_text("stale")
         before_preflight = snapshot(output)
-        env = {key: value for key, value in os.environ.items()
-               if key not in {"BASH_ENV", "ENV"} and not key.startswith("BASH_FUNC_")}
+        env = {key: value for key, value in os.environ.items() if key not in {"BASH_ENV", "ENV"} and not key.startswith("BASH_FUNC_")}
         env.update(PATH=str(commands) + os.pathsep + os.environ["PATH"], FAIL_BUILD=failure)
         env.update(LLVM_OBJDUMP=str(objdump), LLVM_NM=str(nm.with_suffix("")))
         env["OBJDUMP_CALLS"] = str(root / "objdump-calls.jsonl")
-        env['EXPECTED_TOOLCHAIN'] = subprocess.check_output(
-          [str(ROOT / 'scripts/lib/toolchain.sh')], text=True).strip()
+        env["EXPECTED_TOOLCHAIN"] = subprocess.check_output([str(ROOT / "scripts/lib/toolchain.sh")], text=True).strip()
         env.pop("LLVM_SIZE", None)
-        result = subprocess.run(
-          [shutil.which("bash"), str(ROOT / "scripts/ct/artifacts.sh"), "--target", target],
-          cwd=root, env=env, capture_output=True, text=True,
-        )
+        result = subprocess.run(["bash", str(ROOT / "scripts/ct/artifacts.sh"), "--target", target], check=False, cwd=root, env=env, capture_output=True, text=True)
         if failure == "rust-src":
           self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
           self.assertIn("missing rust-src", result.stderr)
@@ -168,8 +173,7 @@ if linked:
           elif path.exists():
             self.assertNotEqual(path.read_text(), "stale report", name)
         if not failure:
-          disassemblies = [json.loads(line) for line in (root / "objdump-calls.jsonl").read_text().splitlines()
-                           if "--disassemble" in json.loads(line)]
+          disassemblies = [json.loads(line) for line in (root / "objdump-calls.jsonl").read_text().splitlines() if "--disassemble" in json.loads(line)]
           self.assertEqual(len(disassemblies), 1)  # The final linked binary.
           for command in disassemblies:
             self.assertEqual("--mattr=+vector,+message-security-assist-extension4" in command, target == "s390x-unknown-linux-gnu", command)
@@ -178,10 +182,7 @@ if linked:
           binary = "rscrypto-ct-evidence.exe" if "windows" in target else "rscrypto-ct-evidence"
           self.assertEqual((artifacts / binary).read_text(), "binary")
           provenance = json.loads((output / "provenance.json").read_text())
-          self.assertEqual(provenance["rust_src"], {
-            "path": str(rust_src),
-            "std_lib_sha256": hashlib.sha256(b"// fixture rust-src\n").hexdigest(),
-          })
+          self.assertEqual(provenance["rust_src"], {"path": str(rust_src), "std_lib_sha256": hashlib.sha256(b"// fixture rust-src\n").hexdigest()})
           tools = provenance["tools"]
           for tool, output_name, expected in (
             ("llvm_objdump", f"{binary}.binary.raw-disasm.txt", "override objdump"),
@@ -193,15 +194,18 @@ if linked:
 
   def test_binsec_selection_preserves_unrelated_results(self):
     manifest = {
-      "target": [{"name": TARGET, "claim": "ct-claimed", "binsec": "required"},
-                 {"name": "unsupported", "binsec": "unsupported"}],
+      "target": [{"name": TARGET, "claim": "ct-claimed", "binsec": "required"}, {"name": "unsupported", "binsec": "unsupported"}],
       "binsec_kernel": [{"id": "known", "symbol": "known_symbol", "targets": [TARGET]}],
     }
     for selector, target, expected in (
-      ("typo", TARGET, 2), ("known", "unsupported", 2),
-      ("typo", "unsupported", 2), ("", TARGET, 2),
-      ("known", TARGET, 0), ("known_symbol", TARGET, 0),
-      (None, TARGET, 1), (None, "unsupported", 0),
+      ("typo", TARGET, 2),
+      ("known", "unsupported", 2),
+      ("typo", "unsupported", 2),
+      ("", TARGET, 2),
+      ("known", TARGET, 0),
+      ("known_symbol", TARGET, 0),
+      (None, TARGET, 1),
+      (None, "unsupported", 0),
     ):
       with self.subTest(selector=selector, target=target), tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
@@ -213,10 +217,15 @@ if linked:
         args = ["binsec.py", "--target", target, "--allow-missing-binsec"]
         if selector is not None:
           args += ["--kernel", selector]
-        with patch.object(binsec, "ROOT", root), patch.object(binsec, "load_manifest", return_value=ct), \
-             patch.object(binsec, "find_binsec", return_value=None) as probe, \
-             patch.object(binsec, "candidate_identity", return_value={}), patch.object(sys, "argv", args), \
-             contextlib.redirect_stderr(io.StringIO()) as stderr, contextlib.redirect_stdout(io.StringIO()):
+        with (
+          patch.object(binsec, "ROOT", root),
+          patch.object(binsec, "load_manifest", return_value=ct),
+          patch.object(binsec, "find_binsec", return_value=None) as probe,
+          patch.object(binsec, "candidate_identity", return_value={}),
+          patch.object(sys, "argv", args),
+          contextlib.redirect_stderr(io.StringIO()) as stderr,
+          contextlib.redirect_stdout(io.StringIO()),
+        ):
           try:
             status = binsec.main()
           except SystemExit as error:
