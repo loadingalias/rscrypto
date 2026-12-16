@@ -1,6 +1,37 @@
 # Changelog
 
 
+## [0.15.0](https://github.com/loadingalias/rscrypto/compare/v0.14.0...v0.15.0) - 2026-12-15
+- Add direct AEGIS-256 and XChaCha20-Poly1305 seal and open operations for caller-owned buffers.
+
+- Batch independent BLAKE3 inputs of different lengths on AVX-512. Reduce single-pair merge and XOF overhead. Start serial BLAKE3 reader batches at 64 KiB on native AMD x86-64. The first read stays at 1 KiB. A reader panic can leave the current batch unabsorbed.
+
+- Clear sensitive buffers with a zero fill and a compiler read barrier on supported native targets.
+  Keep volatile stores on other targets and under Miri.
+  Keep portable BLAKE3 compression inside its block loops.
+  Give each admitted worker a subtree in parallel BLAKE3 hashing.
+
+- Hash independent messages in order with Blake2b256::digest_batch and Blake2b512::digest_batch. Both methods accept mixed lengths and need no allocation.
+
+- Reduce BLAKE3 streaming scratch work and Bao decoder setup. Tune parallel hashing on Zen 5 Linux and Intel Windows. Select final-block compressors directly on x86-64.
+
+- Reduce ML-DSA signing stack use by reusing two polynomial buffers after their last reads.
+
+- Reduce temporary key copies in BLAKE3 hashing and batches.
+  Use the eight-word compression result for portable chunk chaining.
+  Avoid streaming hasher construction when Bao checks subtree ranges.
+  Validate a single pair once in `Blake3Tree::merge_level`.
+  Hashes and verification results stay the same.
+
+- Reduce the work per SHA-256 round on AArch64. Use three-input XOR instructions for AEGIS-256 on x86-64 with AVX-512VL. Keep AEGIS-256 block operations inline on RISC-V and in vector registers on POWER.
+
+- Remove secret-dependent branches that Valgrind Memcheck found. P-384 field inversion, the ML-DSA field arithmetic, the portable ML-KEM base-case multiplication, and the Poly1305 block functions no longer use checked arithmetic on secret values. RSA private operations range-check and reduce secret representatives without branches, including the RSA-2048 AArch64 Montgomery reduction. P-256 and P-384 key generation checks each candidate scalar without an early exit. The Ed25519 and X25519 base-point multiplication and the portable P-256 and P-384 ECDH multiplication recode the secret scalar without checked arithmetic. The portable X25519 public-key derivation maps the Edwards point to its Montgomery coordinate without a branch. On AArch64, ECDSA secret-key import and key generation check the scalar range with data-independent timing set. Results are unchanged.
+
+- Speed up AES-128-GCM and AES-256-GCM key construction. A new key computes only the GHASH powers that short messages use: 16 with AVX-512 on x86-64, four on other x86-64 CPUs, and eight on AArch64 macOS and Linux. The first message that reaches a wider batch kernel computes the powers of its window. The context is built in the caller's storage on every target. Ciphertexts and tags are unchanged.
+
+- Speed up BLAKE3 one-shot hashing, keyed hashing, key derivation, and XOF absorption of inputs longer than one chunk. Each tree level now compresses its parent nodes in full-width batches, and only the levels next to the root use narrow batches. On AArch64 Linux and macOS, the assembly and SVE2 kernels now accept input at any address, so an input that does not start on an 8-byte boundary no longer falls back to a slower per-block path. When a one-shot input or a streaming update ends in a partial chunk, its last complete chunks and the partial chunk share one SIMD pass where that costs less: four, eight, or sixteen lanes with AVX-512, and four lanes with NEON. `Blake3Tree::merge_level` no longer fills and clears 1,536 bytes of scratch on each call, and it merges a single pair with one compression. Keyed and derive-key trees clear only the slots and copies that a call uses; plain trees hold chaining values of public input and skip those clears. The Bao decoder hashes each chunk directly instead of through a streaming subtree. Outputs are unchanged.
+
+- The [v0.15 benchmark record](https://github.com/loadingalias/rscrypto/blob/v0.15.0/benchmark_results/OVERVIEW.md#ratios-by-operation) lists all 1,165 medians that missed the 3% target across five platforms. In 1,113 of 11,186 comparisons, the full ratio interval fell below 0.97. Another 52 missed the target on the median alone. During v0.15 development, BLAKE3 losses fell from 825 to 75. TLS 1.3 handshake losses rose from 39 to 55.
 ## [0.14.0](https://github.com/loadingalias/rscrypto/compare/v0.13.0...v0.14.0) - 2026-12-10
 - Existing `ChaCha20Poly1305::seal_random*` calls now fail at compile time.
   Move a fresh key into `ChaCha20Poly1305SealingKey`. Its 12-byte nonces work with existing receivers.

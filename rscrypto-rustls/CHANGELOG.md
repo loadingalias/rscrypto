@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.0] - 2026-12-15
+- Use a static group list in `post_quantum_required_provider()` to avoid allocating and filtering the default list. The provider still requires `X25519MLKEM768` and uses rustls `=0.24.0-dev.3`.
+
+### 📦 Dependencies
+
+- updated rscrypto to 0.15.0
 ## [0.2.0] - 2026-12-10
 - Add cnsa2_provider(), which follows the CNSA 2.0 profile for TLS 1.3 (draft-becker-cnsa2-tls-profile-07): TLS_AES_256_GCM_SHA384, ML-KEM-1024 key establishment, ML-DSA-87 signatures and certificate paths, and ML-DSA-87 signing keys only. Peers and keys outside the profile fail closed.
 
