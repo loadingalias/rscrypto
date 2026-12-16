@@ -3,51 +3,83 @@
 [![Crates.io](https://img.shields.io/crates/v/rscrypto.svg)](https://crates.io/crates/rscrypto)
 [![Docs.rs](https://docs.rs/rscrypto/badge.svg)](https://docs.rs/rscrypto)
 [![MSRV 1.100.0](https://img.shields.io/badge/MSRV-1.100.0-blue)](Cargo.toml)
-[![License: Apache-2.0](https://img.shields.io/crates/l/rscrypto)](#license)
+[![License: Apache-2.0 AND ISC](https://img.shields.io/crates/l/rscrypto)](#license)
 
-`rscrypto` implements ML-KEM, ML-DSA, and SLH-DSA alongside classical cryptography, hashes, and checksums.
-Use the [migration guide](docs/cryptographic-resilience.md) to choose a profile.
-Run the [primitive examples](examples/README.md#workflows) or the [TLS migration example](rscrypto-rustls/README.md#require-post-quantum-key-exchange-and-authentication).
+`rscrypto` is a Rust library for cryptography, hashing, and checksums.
+It includes ML-KEM, ML-DSA, and SLH-DSA alongside classical algorithms.
+The companion [`rscrypto-rustls`](#tls-and-quic-provider) supplies TLS and QUIC cryptography.
 
-Portable Rust is the reference implementation.
-SIMD and assembly backends make it faster on supported targets.
-The shipped crates compile no C or C++ code. CPU detection and optional operating-system randomness use platform services.
+Portable Rust defines the output of each primitive.
+On supported CPUs, `rscrypto` can select SIMD or assembly implementations.
+Neither shipped crate compiles C or C++.
 
-The `rscrypto` crate supplies primitives.
-The companion [`rscrypto-rustls`](#tls-and-quic-provider) supplies TLS and QUIC cryptographic adapters.
+[Quick start](#quick-start) · [Feature guide](docs/features.md) · [Post-quantum migration](docs/cryptographic-resilience.md) · [Assurance](#assurance) · [Performance](#performance)
 
 ## Install
 
-`rscrypto` needs Rust 1.100 or later.
-Some accelerated POWER, IBM Z, and RISC-V backends need a nightly compiler;
-builds without their features, and `portable-only` builds, support the declared MSRV.
-See [Toolchain](docs/platforms.md#toolchain).
+Use Rust 1.100 or later. Some accelerated backends on POWER, IBM Z, and RISC-V [require nightly Rust](docs/platforms.md#toolchain).
 
-Minimal `no_std` build with SHA-2 only:
+The default feature, `std`, enables `alloc` but no cryptographic primitives, hashes, or checksums.
+
+- Choose a single feature such as `sha2` or a [family](#primitives-and-features) such as `crypto-hashes`.
+- For `no_std`, set `default-features = false`. Some primitives still require `alloc`.
+- To enable every family below, choose `full`. Add `os-entropy` for APIs that get randomness from the operating system.
+
+## Quick start
+
+Choose one example. Add its dependency to `Cargo.toml` and copy the Rust code into `src/main.rs`.
+Run `cargo run` in your binary crate. Each program exits silently on success.
+
+### Hash a message
+
+Use SHA-256 for a complete message or feed it one chunk at a time.
 
 ```toml
 [dependencies]
 rscrypto = { version = "0.15", default-features = false, features = ["sha2"] }
 ```
 
-All primitives, with operating-system randomness:
+```rust
+use rscrypto::Sha256;
+
+fn main() {
+  let digest = Sha256::digest(b"hello world");
+  let mut hasher = Sha256::new();
+  hasher.update(b"hello ");
+  hasher.update(b"world");
+  assert_eq!(hasher.finalize(), digest);
+}
+```
+
+### Hash independent messages with BLAKE2b
+
+`digest_batch` hashes each message separately and keeps the input order.
+Messages can have different lengths. The operation needs neither `alloc` nor `std`.
 
 ```toml
 [dependencies]
-rscrypto = { version = "0.15", features = ["full", "os-entropy"] }
+rscrypto = { version = "0.15", default-features = false, features = ["blake2b"] }
 ```
 
-The default feature is `std`.
-Set `default-features = false` to remove it.
-Enable `os-entropy` only for the APIs that get randomness from the operating system,
-such as key generation, nonces, salts, hedged signing, ML-KEM and X-Wing encapsulation, and RSA blinding.
-It reads the operating system directly and adds no dependency.
-The [feature guide](docs/features.md) explains how to select features.
-[`Cargo.toml`](Cargo.toml) defines the exact feature graph.
+```rust
+use rscrypto::{Blake2Error, Blake2b256};
 
-## Quick start
+fn main() -> Result<(), Blake2Error> {
+  let messages: [&[u8]; 3] = [b"one", b"", b"three"];
+  let mut digests = [[0; 32]; 3];
+  Blake2b256::digest_batch(&messages, &mut digests)?;
+  assert_eq!(digests[2], Blake2b256::digest(b"three"));
+  Ok(())
+}
+```
+
+Use `Blake2b512` with 64 bytes per digest for BLAKE2b-512.
+If the input and output counts differ, both methods return `Blake2Error::OutputLengthMismatch` and leave the outputs unchanged.
 
 ### Encrypt a message and read it back
+
+XChaCha20-Poly1305 authenticates the associated data (`aad`) without encrypting it.
+This example uses the operating system to generate a key and a random nonce.
 
 ```toml
 [dependencies]
@@ -69,43 +101,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Store the returned nonce with the ciphertext. Keep the key secret.
-Use the same key and associated data to decrypt later. The [runnable example](examples/aead_seal_open.rs) uses this workflow.
+Keep the key secret. Store the returned nonce with the ciphertext.
+Use the same key and associated data to decrypt later.
 
-### Hash a message
-
-```rust
-use rscrypto::Sha256;
-
-let one_shot = Sha256::digest(b"hello world");
-
-let mut hasher = Sha256::new();
-hasher.update(b"hello ");
-hasher.update(b"world");
-
-assert_eq!(hasher.finalize(), one_shot);
-```
-
-Hash types support one-shot and streaming use.
-[`examples/README.md`](examples/README.md) has runnable examples for AEAD, signatures, RSA, P-256 and P-384 ECDH,
-X25519, ML-KEM, password hashing, and backend introspection.
+See the [runnable examples](examples/README.md#workflows) for signatures, key exchange, password hashing, and more.
 
 ## Primitives and features
 
-| Family | Primitives | Feature |
+| Family | Primitives | Family feature |
 | --- | --- | --- |
-| Checksums | CRC-16, CRC-24, CRC-32, CRC-32C, CRC-64/XZ, CRC-64/NVMe, Adler-32 | `checksums` or a leaf feature |
-| Cryptographic hashes | SHA-2, SHA-3, SHAKE, cSHAKE, BLAKE2, BLAKE3, Ascon-Hash/XOF/CXOF | `crypto-hashes` or a leaf feature |
-| Fast hashes | XXH3-64/128, XXH32, XXH64, RapidHash V3-64 | `fast-hashes` or a leaf feature |
-| MACs and KDFs | HMAC-SHA-2/SHA-3, KMAC128/256, Poly1305, SipHash-1-3/2-4 (flood-resistant hash tables), HKDF-SHA-2, PBKDF2-HMAC-SHA-2 | `macs`, `kdfs`, or a leaf feature |
-| Password hashing | Argon2d/i/id, scrypt, bounded PHC password records | `password-hashing` or a leaf feature |
-| Signatures and RSA | ECDSA P-256/P-384, Ed25519, [ML-DSA-44/65/87](docs/mldsa.md), [SLH-DSA](docs/slhdsa.md) (all 12 FIPS 205 sets, pure and HashSLH-DSA), composite ML-DSA-65 with Ed25519 or ECDSA P-256 (draft-ietf-lamps-pq-composite-sigs-19), RSA signing, verification, encryption, and key generation | `signatures` or a leaf feature |
-| Key exchange and KEMs | P-256 ECDH, P-384 ECDH, X25519, ML-KEM-512/768/1024, X-Wing (ML-KEM-768 + X25519, draft-connolly-cfrg-xwing-kem-11), HPKE Base mode (RFC 9180) with the DHKEM(X25519) + AES-128-GCM and X-Wing + ChaCha20Poly1305 suites | `key-exchange` or a leaf feature |
-| AEADs | AES-GCM, AES-GCM-SIV, AES-SIV-CMAC, ChaCha20-Poly1305, XChaCha20-Poly1305, AEGIS-256, Ascon-AEAD128 | `aead` or a leaf feature |
-| Random generation | `ChaCha20Rng` | `chacha20-rng` (included in `full`) |
+| Checksums | CRC-16, CRC-24, CRC-32, CRC-32C, CRC-64/XZ, CRC-64/NVMe, Adler-32 | `checksums` |
+| Cryptographic hashes | SHA-2, SHA-3, SHAKE, cSHAKE, BLAKE2b, BLAKE2s, BLAKE3, Ascon-Hash/XOF/CXOF | `crypto-hashes` |
+| Fast hashes | XXH3-64/128, XXH32, XXH64, RapidHash V3-64 | `fast-hashes` |
+| MACs | HMAC-SHA-2/SHA-3, KMAC128/256, Poly1305, SipHash-1-3/2-4 for flood-resistant hash tables | `macs` |
+| Key derivation | HKDF-SHA-2, PBKDF2-HMAC-SHA-2 | `kdfs` |
+| Password hashing | Argon2d/i/id, scrypt, bounded PHC password records | `password-hashing` |
+| Signatures and RSA | ECDSA P-256/P-384, Ed25519, [ML-DSA-44/65/87](docs/mldsa.md), [SLH-DSA](docs/slhdsa.md) (all 12 FIPS 205 sets, pure and HashSLH-DSA), composite ML-DSA-65 with Ed25519 or ECDSA P-256 (draft-ietf-lamps-pq-composite-sigs-19), RSA signing, verification, encryption, and key generation | `signatures` |
+| Key exchange and KEMs | P-256 ECDH, P-384 ECDH, X25519, ML-KEM-512/768/1024, X-Wing (ML-KEM-768 + X25519, draft-connolly-cfrg-xwing-kem-11), HPKE Base mode (RFC 9180) with the DHKEM(X25519) + AES-128-GCM and X-Wing + ChaCha20Poly1305 suites | `key-exchange` |
+| AEADs | AES-GCM, AES-GCM-SIV, AES-SIV-CMAC, ChaCha20-Poly1305, XChaCha20-Poly1305, AEGIS-256, Ascon-AEAD128 | `aead` |
+| Random generation | `ChaCha20Rng` | `chacha20-rng` |
 
 `ChaCha20Rng` accepts a caller-supplied seed and works without `std` or `alloc`.
-`rand_core` adds generator traits; `os-entropy` adds operating-system seeding.
+`rand_core` adds generator traits. With `os-entropy`, the operating system can supply the seed.
 
 Signature and KEM keys import and export standard DER (PKCS #8 and SubjectPublicKeyInfo)
 for ECDSA, Ed25519, RSA, ML-DSA, composite ML-DSA, ML-KEM, and SLH-DSA.
@@ -128,77 +145,55 @@ The [API compatibility notes](docs/api-compatibility.md) cover the migration fro
 
 ## TLS and QUIC provider
 
-The `rscrypto-rustls` companion connects these primitives to rustls:
+Use [`rscrypto-rustls` 0.3](rscrypto-rustls/README.md#install) with `rscrypto` 0.15 and `std`.
+If you depend on rustls directly, pin it to `=0.24.0-dev.3` so the configuration types match the [provider](rscrypto-rustls/Cargo.toml).
+The [provider quick start](rscrypto-rustls/README.md#quick-start) shows how to prefer or require hybrid key exchange.
 
 | Capability | Coverage |
 | --- | --- |
-| TLS | TLS 1.3; opt-in TLS 1.2 ECDHE suites |
+| TLS | TLS 1.3 and opt-in TLS 1.2 ECDHE suites |
 | Client privacy | [Encrypted Client Hello](rscrypto-rustls/README.md#connect-with-encrypted-client-hello) with X25519, HKDF-SHA256, and AES-128-GCM |
-| Key exchange | X25519MLKEM768 hybrid (preferred), X25519, P-256, P-384; opt-in SecP256r1MLKEM768, SecP384r1MLKEM1024, MLKEM768, MLKEM1024 |
-| Authentication | ECDSA P-256/P-384, Ed25519, RSA; opt-in ML-DSA-44/65/87 (`ml-dsa`) and composite ML-DSA-65 with Ed25519 or ECDSA P-256 at provisional draft codepoints (`mldsa65-ed25519`, `mldsa65-ecdsa-p256`) |
-| QUIC | QUIC v1 and v2 packet and header protection through rustls's QUIC API; Initial keys, Retry tags, connection IDs, and reset and address tokens for any transport |
+| Key exchange | X25519MLKEM768 (preferred), X25519, P-256, P-384. Optional groups include SecP256r1MLKEM768, SecP384r1MLKEM1024, MLKEM768, and MLKEM1024. |
+| Authentication | ECDSA P-256/P-384, Ed25519, RSA. Opt in to [ML-DSA-44/65/87](rscrypto-rustls/README.md#require-post-quantum-key-exchange-and-authentication) with `ml-dsa`. The composite features `mldsa65-ed25519` and `mldsa65-ecdsa-p256` use provisional code points. |
+| QUIC | Packet and header protection for QUIC v1 and v2 through rustls. Any transport can use Initial keys, Retry tags, connection IDs, and reset and address tokens. |
 
 The provider supports mutual authentication, session resumption, stateless tickets, and caller-supplied entropy.
-rustls owns the TLS protocol and rustls-webpki validates certificate paths. The QUIC transport belongs to the application.
-
-Use `rscrypto-rustls` 0.3 with `rscrypto` 0.15. The companion requires `std`.
-Its [manifest](rscrypto-rustls/Cargo.toml) pins rustls to the crates.io development release `=0.24.0-dev.3`.
-A later companion release moves the pin to rustls 0.24.0. Consumers must depend on the same rustls version.
-See the [provider guide](rscrypto-rustls/README.md) for configuration, feature requirements, and limits.
+rustls implements TLS. rustls-webpki validates certificate paths. Your application supplies the QUIC transport.
 
 ## Platforms and dispatch
 
-The portable Rust implementation defines the correct output, byte for byte.
-Every accelerated backend must give the same output.
-At compile time, the target sets which backends are available.
-With `std`, `rscrypto` also detects CPU features at run time and selects a backend.
-If no accelerated backend is available, the portable implementation runs.
+The build target determines which backends can run.
+With `std`, `rscrypto` also detects CPU features at run time.
+If no accelerated backend applies, it uses portable Rust.
 
 The [platform guide](docs/platforms.md) lists supported targets, `no_std` behavior, and the limits of `portable-only`.
-To see which kernel handles a given input length, run the [introspection example](docs/platforms.md#inspect-one-build).
+Run the [introspection example](docs/platforms.md#inspect-one-build) to see which kernel handles a given input length.
 
 ## Assurance
 
-A security claim exists only while its evidence passes.
-Missing or old evidence removes the claim; it never weakens a gate.
-
-- **Correctness:** NIST, RFC, upstream, and Wycheproof vectors, independent implementations,
-  property tests, negative tests, and Miri.
-- **Fuzzing:** fuzz targets run the production code across primitives, parsers, state machines,
-  and trait boundaries.
-  Minimized inputs replay as tests.
-  A separate lane runs them with sanitizers.
-- **Backends:** differential tests compare each accelerated backend with portable Rust.
-  They cover lengths, alignments, tails, state transitions, dispatch,
-  and fallback on native targets.
-- **TLS and QUIC:** provider tests compare with ring and AWS-LC.
-  Separate runners exercise OpenSSL and Go TLS peers, quic-go QUIC peers,
-  and a declared BoGo TLS 1.2/1.3 profile.
-  The [provider test commands](scripts/README.md#test-entry-points) document campaign scope and exclusions.
-- **Constant time:** [`ct.toml`](ct.toml) lists the exact operations under test.
-  The evidence combines inspection of optimized linked binaries,
-  BINSEC proofs for fixed-shape kernels, DudeCT timing tests for end-to-end operations,
-  and Valgrind Memcheck runs that follow each secret input through the linked binary on Linux.
-- **Secrets:** types that own secrets hide their contents in `Debug` output
-  and clear their initialized storage on drop.
-  Copy rules vary by type; for example, keyed BLAKE2 and BLAKE3 state supports `Clone`.
-  The [secret ownership inventory](docs/secret-ownership.md) lists each type.
-- **Failures:** verification failures do not tell why they failed.
-  A failed AEAD open clears the unauthenticated plaintext.
-
-A constant-time claim applies only to the target, features, compiler, profile,
-and operation that its evidence covers.
-Source code that looks branchless is not proof.
-
-For details, see the [test evidence](docs/test-vector-coverage.md), the [constant-time model](docs/constant-time.md), the [secret lifecycle](docs/secret-lifecycle.md),
-and the [threat model](THREAT_MODEL.md).
-
-`rscrypto` has not had a third-party security audit.
-The project cannot pay for one now, and automated evidence does not replace it.
-`rscrypto` does not claim to be audited, FIPS 140-3 validated, formally verified,
-or constant time as a whole crate.
-
+**`rscrypto` has not had a third-party security audit.**
+The project makes no claim of FIPS 140-3 validation, formal verification, or constant time for the whole crate.
 [Report a vulnerability privately](https://github.com/loadingalias/rscrypto/security/policy).
+
+A security claim applies only while its evidence passes. Missing or stale evidence removes the claim.
+
+- **Correctness.** Tests use NIST, RFC, upstream, and Wycheproof vectors, independent implementations, property tests, negative tests, and Miri.
+- **Fuzzing.** Fuzz targets exercise production primitives, parsers, state machines, and trait boundaries.
+  Tests replay minimized inputs. A separate job runs them with sanitizers.
+- **Backends.** Differential tests compare accelerated backends with portable Rust on native targets.
+  They cover lengths, alignments, tails, state transitions, dispatch, and fallback.
+- **TLS and QUIC.** Provider tests compare results with ring and AWS-LC.
+  [Interoperability tests](scripts/README.md#test-entry-points) use OpenSSL, Go TLS, quic-go, and a defined BoGo TLS 1.2/1.3 profile.
+- **Constant time.** [`ct.toml`](ct.toml) lists the operations under test.
+  Checks include linked binary inspection, BINSEC proofs for fixed-shape kernels, DudeCT timing tests, and Valgrind Memcheck on Linux.
+  Each claim covers only the tested operation, target, features, compiler, and profile.
+  Branchless source alone cannot establish constant-time execution.
+- **Secrets.** Secret owners redact `Debug` output and clear initialized storage on drop.
+  [Copy rules](docs/secret-ownership.md) vary by type. For example, keyed BLAKE2 and BLAKE3 states support `Clone`.
+- **Failures.** Verification errors hide the reason for failure. A failed AEAD open clears unauthenticated plaintext.
+
+See the [threat model](THREAT_MODEL.md), [test evidence](docs/test-vector-coverage.md),
+[constant-time model](docs/constant-time.md), and [secret lifecycle](docs/secret-lifecycle.md).
 
 ## Performance
 
