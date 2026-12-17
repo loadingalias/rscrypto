@@ -2,6 +2,7 @@
 name = "rscrypto-windows-runtime-tests"
 version = "0.0.0"
 edition = "2024"
+license = "Apache-2.0"
 publish = false
 
 # Run the repository's consumer-facing tests with only their production dependencies.
