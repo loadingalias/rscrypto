@@ -96,8 +96,8 @@ class Replay(unittest.TestCase):
       with patch.object(replay, "snapshot", return_value={"cpu": 2}), patch.object(replay, "measure", side_effect=[1, 0, 0]) as measure:
         self.assertEqual(replay.repeat(prepared, args, 2), 1)
       self.assertEqual(measure.call_count, 3)
-      for index, call in enumerate(measure.call_args_list, 1):
-        invocation = call.args[1]
+      for index, measured in enumerate(measure.call_args_list, 1):
+        invocation = measured.args[1]
         self.assertEqual((invocation.samples, invocation.threshold, invocation.timeout), (20000, 10.0, 7200))
         self.assertEqual(invocation.evidence_dir, out / f"repetition-{index}")
         self.assertTrue((invocation.evidence_dir / "after.json").is_file())
