@@ -384,7 +384,7 @@ fn root_surface_rsa_exports_compile() {
   assert_eq!(policy.max_modulus_bits(), 8192);
   let _exponent_policy = RsaPublicExponentPolicy::Common65537;
   let _key_error = RsaKeyError::InvalidModulus;
-  let _generation_error = RsaKeyGenerationError::InvalidModulusBits;
+  let _generation_error = RsaKeyGenerationError::<core::convert::Infallible>::InvalidModulusBits;
   let _encryption_error = RsaEncryptionError::InvalidLength;
   let _private_op_error = RsaPrivateOpError::InvalidLength;
   let _public_op_error = RsaPublicOpError::RepresentativeOutOfRange;

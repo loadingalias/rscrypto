@@ -3,7 +3,8 @@
 use super::*;
 
 impl RsaPrivateKey {
-  /// Generate a new RSA private key with public exponent `65537`.
+  /// Generate a new RSA private key with public exponent `65537` from the
+  /// operating system's randomness.
   ///
   /// New key material uses the default policy: 3072 through 8192 modulus
   /// bits. Use imported legacy RSA-2048 keys only for compatibility.
@@ -20,19 +21,14 @@ impl RsaPrivateKey {
   /// search fails.
   #[cfg(feature = "os-entropy")]
   #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
-  pub fn generate(modulus_bits: usize) -> Result<Self, RsaKeyGenerationError> {
+  pub fn generate(modulus_bits: usize) -> Result<Self, RsaKeyGenerationError<crate::EntropyError>> {
     Self::generate_with_policy(modulus_bits, &RsaPublicKeyPolicy::modulus_3072_to_8192())
   }
 
-  /// Generate a new RSA private key with an explicit modulus policy.
+  /// Generate a new RSA private key from the operating system's randomness with
+  /// an explicit modulus policy.
   ///
-  /// The generated exponent is always `65537`; the policy only controls
-  /// accepted modulus size. This is mainly for tests and deployments that must
-  /// mint RSA-2048 compatibility keys.
-  ///
-  /// Generation follows [`Self::GENERATION_CONTRACT`]: FIPS 186-5 Appendix
-  /// A.1.3 probable-prime RSA generation in code. This is not a CMVP/FIPS 140-3
-  /// validation claim.
+  /// This is [`Self::try_generate_with`] with [`crate::entropy::fill`].
   ///
   /// # Errors
   ///
@@ -40,8 +36,52 @@ impl RsaPrivateKey {
   /// entropy is unavailable, or bounded prime search fails.
   #[cfg(feature = "os-entropy")]
   #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
-  pub fn generate_with_policy(modulus_bits: usize, policy: &RsaPublicKeyPolicy) -> Result<Self, RsaKeyGenerationError> {
-    generate_rsa_private_key(modulus_bits, policy).map(|components| Self { components })
+  pub fn generate_with_policy(
+    modulus_bits: usize,
+    policy: &RsaPublicKeyPolicy,
+  ) -> Result<Self, RsaKeyGenerationError<crate::EntropyError>> {
+    Self::try_generate_with(modulus_bits, policy, crate::entropy::fill)
+  }
+
+  /// Generate a new RSA private key from caller-supplied randomness.
+  ///
+  /// `fill` runs once, after `policy` accepts `modulus_bits`. It must fill its
+  /// 48 bytes from a cryptographic random source: they seed the internal
+  /// HMAC_DRBG that supplies every candidate and test base. Store the key, not
+  /// these bytes. Another release can derive a different key from them.
+  ///
+  /// The generated exponent is always `65537`; the policy only controls
+  /// accepted modulus size. [`RsaPublicKeyPolicy::modulus_2048_to_8192`] is for
+  /// tests and deployments that must mint RSA-2048 compatibility keys.
+  ///
+  /// Generation follows [`Self::GENERATION_CONTRACT`]: FIPS 186-5 Appendix
+  /// A.1.3 probable-prime RSA generation in code. This is not a CMVP/FIPS 140-3
+  /// validation claim.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`RsaKeyGenerationError::InvalidModulusBits`] if the requested size
+  /// is outside policy, [`RsaKeyGenerationError::Random`] with the error of
+  /// `fill`, or another [`RsaKeyGenerationError`] if bounded prime search fails.
+  pub fn try_generate_with<E>(
+    modulus_bits: usize,
+    policy: &RsaPublicKeyPolicy,
+    fill: impl FnOnce(&mut [u8]) -> Result<(), E>,
+  ) -> Result<Self, RsaKeyGenerationError<E>> {
+    if !(policy.min_modulus_bits.max(MIN_RSA_MODULUS_BITS)..=policy.max_modulus_bits).contains(&modulus_bits)
+      || !modulus_bits.is_multiple_of(2)
+      || !policy.exponent_policy.accepts(RSA_KEYGEN_PUBLIC_EXPONENT)
+    {
+      return Err(RsaKeyGenerationError::InvalidModulusBits);
+    }
+
+    let mut seed = SecretBigEndianBuffer::zeroed(RSA_KEYGEN_SEED_BYTES);
+    fill(seed.as_mut_slice()).map_err(RsaKeyGenerationError::Random)?;
+    match generate_rsa_private_key(modulus_bits, policy, seed.as_slice()) {
+      Ok(components) => Ok(Self { components }),
+      Err(RsaKeygenFailure::PrimeSearch) => Err(RsaKeyGenerationError::PrimeSearchFailed),
+      Err(RsaKeygenFailure::Arithmetic) => Err(RsaKeyGenerationError::ArithmeticFailure),
+    }
   }
 
   /// Parse a PKCS #1 `RSAPrivateKey` DER object with the default policy.
@@ -656,9 +696,26 @@ fn private_import_is_probable_prime(candidate: &[u8]) -> Result<bool, RsaKeyErro
   if has_small_prime_factor(candidate) {
     return Ok(false);
   }
+  passes_miller_rabin(candidate, |round, _, base| {
+    let bytes = RSA_IMPORT_MILLER_RABIN_BASES[round].to_be_bytes();
+    let offset = base.len().strict_sub(bytes.len());
+    base[offset..].copy_from_slice(&bytes);
+    true
+  })
+  .map_err(|_| RsaKeyError::InvalidModulus)
+}
 
+/// Return whether the odd `candidate` passes `RSA_MILLER_RABIN_ROUNDS` Miller-Rabin rounds.
+///
+/// `write_base` gets the round, `candidate - 1`, and a base buffer that starts as zero and keeps
+/// its bytes between rounds. It returns false when it finds no base.
+fn passes_miller_rabin(
+  candidate: &[u8],
+  mut write_base: impl FnMut(usize, &[u8], &mut [u8]) -> bool,
+) -> Result<bool, RsaPrivateOpError> {
   let mut n_minus_one = SecretBigEndianBuffer::zeroed(candidate.len());
-  private_import_decrement_unsigned_be_to_fixed(candidate, n_minus_one.as_mut_slice())?;
+  private_import_decrement_unsigned_be_to_fixed(candidate, n_minus_one.as_mut_slice())
+    .map_err(|_| RsaPrivateOpError::RepresentativeOutOfRange)?;
   let mut odd_part = SecretBigEndianBuffer::zeroed(candidate.len());
   odd_part.as_mut_slice().copy_from_slice(n_minus_one.as_slice());
   let mut powers_of_two = 0usize;
@@ -667,29 +724,22 @@ fn private_import_is_probable_prime(candidate: &[u8]) -> Result<bool, RsaKeyErro
     powers_of_two = powers_of_two.strict_add(1);
   }
 
-  let modulus = private_component_modulus(candidate).map_err(|_| RsaKeyError::InvalidModulus)?;
-  for base_value in RSA_IMPORT_MILLER_RABIN_BASES {
-    let mut base = vec![0u8; candidate.len()];
-    let base_bytes = base_value.to_be_bytes();
-    let offset = base.len().strict_sub(base_bytes.len());
-    let Some(base_suffix) = base.get_mut(offset..) else {
-      return Err(RsaKeyError::InvalidModulus);
-    };
-    base_suffix.copy_from_slice(&base_bytes);
-    let accepted = miller_rabin_accepts_base(
+  let modulus = private_component_modulus(candidate)?;
+  let mut base = SecretBigEndianBuffer::zeroed(candidate.len());
+  for round in 0..RSA_MILLER_RABIN_ROUNDS {
+    if !write_base(round, n_minus_one.as_slice(), base.as_mut_slice()) {
+      return Err(RsaPrivateOpError::RepresentativeOutOfRange);
+    }
+    if !miller_rabin_accepts_base(
       &modulus,
       odd_part.as_slice(),
       powers_of_two,
       n_minus_one.as_slice(),
-      &base,
-    )
-    .map_err(|_| RsaKeyError::InvalidModulus)?;
-    ct::zeroize(&mut base);
-    if !accepted {
+      base.as_slice(),
+    )? {
       return Ok(false);
     }
   }
-
   Ok(true)
 }
 
@@ -709,31 +759,18 @@ fn validate_private_crt_component(component: &[u8], upper_bound: &[u8]) -> Resul
   Ok(())
 }
 
-#[cfg(feature = "os-entropy")]
 impl RsaKeygenDrbg {
-  fn from_os_entropy() -> Result<Self, RsaKeyGenerationError> {
-    let mut seed = [0u8; RSA_KEYGEN_DRBG_ENTROPY_BYTES + RSA_KEYGEN_DRBG_NONCE_BYTES];
-    if crate::entropy::fill(&mut seed).is_err() {
-      ct::zeroize(&mut seed);
-      return Err(RsaKeyGenerationError::EntropyUnavailable);
-    }
-
-    let drbg = Self::new(&seed, RSA_KEYGEN_DRBG_PERSONALIZATION);
-    ct::zeroize(&mut seed);
-    Ok(drbg)
-  }
-
   pub(super) fn new(entropy_and_nonce: &[u8], personalization: &[u8]) -> Self {
     let mut drbg = Self {
-      key: [0u8; RSA_KEYGEN_DRBG_KEY_BYTES],
-      value: [1u8; RSA_KEYGEN_DRBG_OUT_BYTES],
+      key: [0u8; HMAC_SHA256_OUT_BYTES],
+      value: [1u8; HMAC_SHA256_OUT_BYTES],
     };
     drbg.update(&[entropy_and_nonce, personalization]);
     drbg
   }
 
   pub(super) fn fill(&mut self, out: &mut [u8]) {
-    for chunk in out.chunks_mut(RSA_KEYGEN_DRBG_OUT_BYTES) {
+    for chunk in out.chunks_mut(HMAC_SHA256_OUT_BYTES) {
       self.value = hmac_sha256_parts(&self.key, [self.value.as_slice()]);
       chunk.copy_from_slice(&self.value[..chunk.len()]);
     }
@@ -753,7 +790,6 @@ impl RsaKeygenDrbg {
   }
 }
 
-#[cfg(feature = "os-entropy")]
 impl Drop for RsaKeygenDrbg {
   fn drop(&mut self) {
     ct::zeroize(&mut self.key);
@@ -761,13 +797,12 @@ impl Drop for RsaKeygenDrbg {
   }
 }
 
-#[cfg(feature = "os-entropy")]
 fn keygen_drbg_update_key(
-  key: &[u8; RSA_KEYGEN_DRBG_KEY_BYTES],
-  value: &[u8; RSA_KEYGEN_DRBG_OUT_BYTES],
+  key: &[u8; HMAC_SHA256_OUT_BYTES],
+  value: &[u8; HMAC_SHA256_OUT_BYTES],
   domain: u8,
   seed_material: &[&[u8]],
-) -> [u8; RSA_KEYGEN_DRBG_OUT_BYTES] {
+) -> [u8; HMAC_SHA256_OUT_BYTES] {
   let domain = [domain];
   hmac_sha256_parts(
     key,
@@ -777,204 +812,145 @@ fn keygen_drbg_update_key(
   )
 }
 
-#[cfg(feature = "os-entropy")]
+/// A failure of key generation after the caller supplied the seed.
+#[derive(Debug)]
+enum RsaKeygenFailure {
+  PrimeSearch,
+  Arithmetic,
+}
+
+impl From<RsaKeyError> for RsaKeygenFailure {
+  fn from(_: RsaKeyError) -> Self {
+    Self::Arithmetic
+  }
+}
+
+impl From<RsaPrivateOpError> for RsaKeygenFailure {
+  fn from(_: RsaPrivateOpError) -> Self {
+    Self::Arithmetic
+  }
+}
+
 fn generate_rsa_private_key(
   modulus_bits: usize,
   policy: &RsaPublicKeyPolicy,
-) -> Result<RsaPrivateKeyComponents, RsaKeyGenerationError> {
-  if policy.min_modulus_bits > policy.max_modulus_bits
-    || modulus_bits < policy.min_modulus_bits
-    || modulus_bits > policy.max_modulus_bits
-    || modulus_bits < MIN_RSA_MODULUS_BITS
-    || !modulus_bits.is_multiple_of(2)
-    || !policy.exponent_policy.accepts(RSA_KEYGEN_PUBLIC_EXPONENT)
-    || !keygen_public_exponent_is_fips_valid(RSA_KEYGEN_PUBLIC_EXPONENT)
-  {
-    return Err(RsaKeyGenerationError::InvalidModulusBits);
-  }
-
-  let mut drbg = RsaKeygenDrbg::from_os_entropy()?;
-  let prime_p_bits = modulus_bits / 2;
-  let prime_q_bits = modulus_bits / 2;
+  seed: &[u8],
+) -> Result<RsaPrivateKeyComponents, RsaKeygenFailure> {
+  let mut drbg = RsaKeygenDrbg::new(seed, RSA_KEYGEN_DRBG_PERSONALIZATION);
   for _ in 0..RSA_KEYGEN_PAIR_ATTEMPTS {
-    let prime_p = keygen_generate_prime(&mut drbg, prime_p_bits, modulus_bits, None, modulus_bits.strict_mul(5))?;
-    let prime_q = match keygen_generate_prime(
-      &mut drbg,
-      prime_q_bits,
-      modulus_bits,
-      Some(prime_p.as_slice()),
-      modulus_bits.strict_mul(10),
-    ) {
-      Ok(prime_q) => prime_q,
-      Err(err) => {
-        let mut prime_p = prime_p;
-        ct::zeroize(&mut prime_p);
-        return Err(err);
-      }
-    };
-    if let Some(components) = keygen_build_private_key_from_primes(modulus_bits, policy, prime_p, prime_q)? {
+    let prime_p = keygen_generate_prime(&mut drbg, modulus_bits, None, modulus_bits.strict_mul(5))?;
+    let prime_p = prime_p.as_slice();
+    let prime_q = keygen_generate_prime(&mut drbg, modulus_bits, Some(prime_p), modulus_bits.strict_mul(10))?;
+    if let Some(components) = keygen_build_private_key_from_primes(modulus_bits, policy, prime_p, prime_q.as_slice())? {
       return Ok(components);
     }
   }
-
-  Err(RsaKeyGenerationError::PrimeSearchFailed)
+  Err(RsaKeygenFailure::PrimeSearch)
 }
 
-#[cfg(feature = "os-entropy")]
-const fn keygen_public_exponent_is_fips_valid(exponent: u64) -> bool {
-  exponent > (1u64 << 16) && exponent % 2 == 1
-}
-
-#[cfg(feature = "os-entropy")]
 fn keygen_build_private_key_from_primes(
   modulus_bits: usize,
   policy: &RsaPublicKeyPolicy,
-  prime_p: Vec<u8>,
-  prime_q: Vec<u8>,
-) -> Result<Option<RsaPrivateKeyComponents>, RsaKeyGenerationError> {
-  let prime_p = SecretBigEndianBuffer::new(prime_p);
-  let prime_q = SecretBigEndianBuffer::new(prime_q);
-
-  if prime_p.as_slice() == prime_q.as_slice() {
-    return Ok(None);
-  }
-  if keygen_conflicts_with_public_exponent(prime_p.as_slice())
-    || keygen_conflicts_with_public_exponent(prime_q.as_slice())
+  prime_p: &[u8],
+  prime_q: &[u8],
+) -> Result<Option<RsaPrivateKeyComponents>, RsaKeygenFailure> {
+  if keygen_conflicts_with_public_exponent(prime_p)
+    || keygen_conflicts_with_public_exponent(prime_q)
+    || !keygen_prime_distance_is_sufficient(prime_p, prime_q, modulus_bits)
   {
     return Ok(None);
   }
-  if !keygen_prime_distance_is_sufficient(prime_p.as_slice(), prime_q.as_slice(), modulus_bits) {
-    return Ok(None);
-  }
 
-  let modulus = private_import_product_unsigned_be(prime_p.as_slice(), prime_q.as_slice())
-    .ok_or(RsaKeyGenerationError::ArithmeticFailure)?;
+  let modulus = private_import_product_unsigned_be(prime_p, prime_q)?;
   if unsigned_be_bit_len(modulus.as_slice()) != modulus_bits {
     return Ok(None);
   }
 
-  let p_minus_one =
-    private_import_decrement_unsigned_be(prime_p.as_slice()).map_err(|_| RsaKeyGenerationError::ArithmeticFailure)?;
-  let q_minus_one =
-    private_import_decrement_unsigned_be(prime_q.as_slice()).map_err(|_| RsaKeyGenerationError::ArithmeticFailure)?;
+  let mut p_minus_one = SecretBigEndianBuffer::zeroed(prime_p.len());
+  private_import_decrement_unsigned_be_to_fixed(prime_p, p_minus_one.as_mut_slice())?;
+  let mut q_minus_one = SecretBigEndianBuffer::zeroed(prime_q.len());
+  private_import_decrement_unsigned_be_to_fixed(prime_q, q_minus_one.as_mut_slice())?;
   let Some(private_exponent) = keygen_private_exponent(p_minus_one.as_slice(), q_minus_one.as_slice(), modulus_bits)
   else {
     return Ok(None);
   };
-  let exponent_p = private_import_unsigned_be_mod(private_exponent.as_slice(), p_minus_one.as_slice());
-  let exponent_q = private_import_unsigned_be_mod(private_exponent.as_slice(), q_minus_one.as_slice());
-  let coefficient = SecretBigEndianBuffer::new(keygen_prime_mod_inverse(prime_q.as_slice(), prime_p.as_slice())?);
+  let exponent_p = private_import_unsigned_be_mod(private_exponent.as_slice(), p_minus_one.as_slice())?;
+  let exponent_q = private_import_unsigned_be_mod(private_exponent.as_slice(), q_minus_one.as_slice())?;
+  let coefficient = keygen_prime_mod_inverse(prime_q, prime_p)?;
 
   let public_exponent = RsaPublicExponent(RSA_KEYGEN_PUBLIC_EXPONENT);
   let generated = RsaPrivateKeyDerComponents {
     modulus: modulus.as_slice(),
     public_exponent,
     private_exponent: private_exponent.as_slice(),
-    prime_p: prime_p.as_slice(),
-    prime_q: prime_q.as_slice(),
+    prime_p,
+    prime_q,
     exponent_p: exponent_p.as_slice(),
     exponent_q: exponent_q.as_slice(),
     coefficient: coefficient.as_slice(),
   };
-  validate_private_key_components(&generated).map_err(|_| RsaKeyGenerationError::ArithmeticFailure)?;
-  let checked_modulus_bits =
-    validate_modulus(modulus.as_slice(), policy).map_err(|_| RsaKeyGenerationError::ArithmeticFailure)?;
+  validate_private_key_components(&generated)?;
+  let checked_modulus_bits = validate_modulus(modulus.as_slice(), policy)?;
   let public = RsaPublicKey {
     modulus: RsaPublicModulus::new_with_montgomery_r2(modulus.as_slice(), checked_modulus_bits),
     exponent: public_exponent,
   };
-  let prime_p_modulus =
-    private_component_modulus(prime_p.as_slice()).map_err(|_| RsaKeyGenerationError::ArithmeticFailure)?;
-  let prime_q_modulus =
-    private_component_modulus(prime_q.as_slice()).map_err(|_| RsaKeyGenerationError::ArithmeticFailure)?;
-  let prime_p_bytes = prime_p_modulus.bytes.len();
-  let prime_q_bytes = prime_q_modulus.bytes.len();
   let modulus_bytes = public.modulus().len();
 
   Ok(Some(RsaPrivateKeyComponents {
     public,
-    private_exponent: SecretBigEndianInteger::new_fixed_width(private_exponent.as_slice(), modulus_bytes)
-      .map_err(|_| RsaKeyGenerationError::ArithmeticFailure)?,
-    prime_p: SecretBigEndianInteger::from_vec(prime_p.into_vec())
-      .map_err(|_| RsaKeyGenerationError::ArithmeticFailure)?,
-    prime_q: SecretBigEndianInteger::from_vec(prime_q.into_vec())
-      .map_err(|_| RsaKeyGenerationError::ArithmeticFailure)?,
-    prime_p_modulus,
-    prime_q_modulus,
-    exponent_p: SecretBigEndianInteger::new_fixed_width(exponent_p.as_slice(), prime_p_bytes)
-      .map_err(|_| RsaKeyGenerationError::ArithmeticFailure)?,
-    exponent_q: SecretBigEndianInteger::new_fixed_width(exponent_q.as_slice(), prime_q_bytes)
-      .map_err(|_| RsaKeyGenerationError::ArithmeticFailure)?,
-    coefficient: SecretBigEndianInteger::new_fixed_width(coefficient.as_slice(), prime_p_bytes)
-      .map_err(|_| RsaKeyGenerationError::ArithmeticFailure)?,
+    private_exponent: SecretBigEndianInteger::new_fixed_width(private_exponent.as_slice(), modulus_bytes)?,
+    prime_p: SecretBigEndianInteger::new(prime_p)?,
+    prime_q: SecretBigEndianInteger::new(prime_q)?,
+    prime_p_modulus: private_component_modulus(prime_p)?,
+    prime_q_modulus: private_component_modulus(prime_q)?,
+    exponent_p: SecretBigEndianInteger::new_fixed_width(exponent_p.as_slice(), prime_p.len())?,
+    exponent_q: SecretBigEndianInteger::new_fixed_width(exponent_q.as_slice(), prime_q.len())?,
+    coefficient: SecretBigEndianInteger::new_fixed_width(coefficient.as_slice(), prime_p.len())?,
   }))
 }
 
-#[cfg(feature = "os-entropy")]
+/// Search for a prime of `modulus_bits / 2` bits, at most `tested_candidate_limit` candidates.
 fn keygen_generate_prime(
   drbg: &mut RsaKeygenDrbg,
-  bits: usize,
   modulus_bits: usize,
   other_prime: Option<&[u8]>,
   tested_candidate_limit: usize,
-) -> Result<Vec<u8>, RsaKeyGenerationError> {
-  if bits < 2 {
-    return Err(RsaKeyGenerationError::InvalidModulusBits);
-  }
-
+) -> Result<SecretBigEndianBuffer, RsaKeygenFailure> {
+  let bits = modulus_bits / 2;
   let mut tested_candidates = 0usize;
   while tested_candidates < tested_candidate_limit {
-    let candidate = keygen_random_odd_candidate(drbg, bits);
-    if !keygen_probable_prime_meets_fips_lower_bound(&candidate, bits)
-      || other_prime.is_some_and(|prime| !keygen_prime_distance_is_sufficient(&candidate, prime, modulus_bits))
+    let buffer = keygen_random_odd_candidate(drbg, bits);
+    let candidate = buffer.as_slice();
+    if !keygen_probable_prime_meets_fips_lower_bound(candidate, bits)
+      || other_prime.is_some_and(|prime| !keygen_prime_distance_is_sufficient(candidate, prime, modulus_bits))
     {
-      let mut candidate = candidate;
-      ct::zeroize(&mut candidate);
       continue;
     }
 
     tested_candidates = tested_candidates.strict_add(1);
     // Trial division rejects obvious composites before the expensive B.3 Miller-Rabin work.
-    if has_small_prime_factor(&candidate) || keygen_conflicts_with_public_exponent(&candidate) {
-      let mut candidate = candidate;
-      ct::zeroize(&mut candidate);
-      continue;
-    }
-    match keygen_is_probable_prime(drbg, &candidate) {
-      Ok(true) => return Ok(candidate),
-      Ok(false) => {
-        let mut candidate = candidate;
-        ct::zeroize(&mut candidate);
-      }
-      Err(err) => {
-        let mut candidate = candidate;
-        ct::zeroize(&mut candidate);
-        return Err(err);
-      }
+    if !has_small_prime_factor(candidate)
+      && !keygen_conflicts_with_public_exponent(candidate)
+      && keygen_is_probable_prime(drbg, candidate)?
+    {
+      return Ok(buffer);
     }
   }
-
-  Err(RsaKeyGenerationError::PrimeSearchFailed)
+  Err(RsaKeygenFailure::PrimeSearch)
 }
 
-#[cfg(feature = "os-entropy")]
-const fn keygen_miller_rabin_rounds(_candidate_bits: usize) -> usize {
-  RSA_KEYGEN_MILLER_RABIN_ROUNDS
-}
-
-#[cfg(feature = "os-entropy")]
-fn keygen_random_odd_candidate(drbg: &mut RsaKeygenDrbg, bits: usize) -> Vec<u8> {
-  let len = bits.strict_add(7) / 8;
-  let mut candidate = vec![0u8; len];
-  drbg.fill(&mut candidate);
-  keygen_mask_unused_top_bits(&mut candidate, bits);
-  if let Some(last) = candidate.last_mut() {
+fn keygen_random_odd_candidate(drbg: &mut RsaKeygenDrbg, bits: usize) -> SecretBigEndianBuffer {
+  let mut candidate = SecretBigEndianBuffer::zeroed(bits.div_ceil(8));
+  let bytes = candidate.as_mut_slice();
+  drbg.fill(bytes);
+  keygen_mask_unused_top_bits(bytes, bits);
+  if let Some(last) = bytes.last_mut() {
     *last |= 1;
   }
   candidate
 }
 
-#[cfg(feature = "os-entropy")]
 fn keygen_probable_prime_meets_fips_lower_bound(candidate: &[u8], bits: usize) -> bool {
   if bits.is_multiple_of(8)
     && let Some(prefix) = candidate.get(..RSA_KEYGEN_SQRT2_HALF_TOP64.len())
@@ -987,11 +963,9 @@ fn keygen_probable_prime_meets_fips_lower_bound(candidate: &[u8], bits: usize) -
   }
 
   private_import_product_unsigned_be(candidate, candidate)
-    .as_ref()
-    .is_some_and(|square| unsigned_be_bit_len(square.as_slice()) >= bits.strict_mul(2))
+    .is_ok_and(|square| unsigned_be_bit_len(square.as_slice()) >= bits.strict_mul(2))
 }
 
-#[cfg(feature = "os-entropy")]
 fn keygen_mask_unused_top_bits(bytes: &mut [u8], bits: usize) {
   let used_top_bits = bits % 8;
   if used_top_bits == 0 {
@@ -1005,121 +979,41 @@ fn keygen_mask_unused_top_bits(bytes: &mut [u8], bits: usize) {
 fn has_small_prime_factor(candidate: &[u8]) -> bool {
   RSA_SMALL_PRIMES
     .iter()
-    .any(|&prime| unsigned_be_mod_u64(candidate, u64::from(prime)) == 0)
+    .any(|&prime| unsigned_be_mod_small(candidate, u64::from(prime)) == 0)
 }
 
-#[cfg(feature = "os-entropy")]
 fn keygen_conflicts_with_public_exponent(candidate: &[u8]) -> bool {
-  unsigned_be_mod_u64(candidate, RSA_KEYGEN_PUBLIC_EXPONENT) == 1
+  unsigned_be_mod_small(candidate, RSA_KEYGEN_PUBLIC_EXPONENT) == 1
 }
 
-#[cfg(feature = "os-entropy")]
+/// Return whether `|p - q| > 2^(modulus_bits / 2 - 100)`, as FIPS 186-5 A.1.3 requires.
 fn keygen_prime_distance_is_sufficient(prime_p: &[u8], prime_q: &[u8], modulus_bits: usize) -> bool {
-  let Some(min_distance_bits) = (modulus_bits / 2).checked_sub(RSA_KEYGEN_MIN_PRIME_DISTANCE_SECURITY_MARGIN_BITS)
-  else {
-    return true;
+  assert_eq!(prime_p.len(), prime_q.len(), "RSA prime factors share one width");
+  let minimum_bits = (modulus_bits / 2).strict_sub(RSA_KEYGEN_MIN_PRIME_DISTANCE_SECURITY_MARGIN_BITS);
+  let (larger, smaller) = if prime_p > prime_q {
+    (prime_p, prime_q)
+  } else {
+    (prime_q, prime_p)
   };
-
-  let (larger, smaller) = match unsigned_be_cmp(prime_p, prime_q) {
-    core::cmp::Ordering::Less => (prime_q, prime_p),
-    core::cmp::Ordering::Equal => return false,
-    core::cmp::Ordering::Greater => (prime_p, prime_q),
-  };
-  let Ok(distance) = private_sub_unsigned_be_to_len(larger, smaller, larger.len()) else {
-    return false;
-  };
-  unsigned_be_bit_len(distance.as_slice()) > min_distance_bits
+  // The initial borrow gives `|p - q| - 1`, so a distance equal to the bound fails.
+  let mut distance = SecretBigEndianBuffer::zeroed(larger.len());
+  let mut borrow = true;
+  for ((out, &large), &small) in distance.as_mut_slice().iter_mut().zip(larger).zip(smaller).rev() {
+    (*out, borrow) = large.borrowing_sub(small, borrow);
+  }
+  !borrow && unsigned_be_bit_len(distance.as_slice()) > minimum_bits
 }
 
-#[cfg(feature = "os-entropy")]
-fn keygen_is_probable_prime(drbg: &mut RsaKeygenDrbg, candidate: &[u8]) -> Result<bool, RsaKeyGenerationError> {
-  let n_minus_one =
-    private_import_decrement_unsigned_be(candidate).map_err(|_| RsaKeyGenerationError::ArithmeticFailure)?;
-  let mut n_minus_one_fixed = vec![0u8; candidate.len()];
-  if let Err(err) = keygen_left_pad(n_minus_one.as_slice(), &mut n_minus_one_fixed) {
-    ct::zeroize(&mut n_minus_one_fixed);
-    return Err(err);
-  }
-
-  let mut odd_part = n_minus_one.as_slice().to_vec();
-  let mut powers_of_two = 0usize;
-  while odd_part.last().is_some_and(|byte| byte & 1 == 0) {
-    shift_right_one_unsigned_be(&mut odd_part);
-    odd_part = keygen_canonical_vec(odd_part);
-    powers_of_two = powers_of_two.strict_add(1);
-  }
-  let odd_part = SecretBigEndianBuffer::new(odd_part);
-  let mut odd_part_fixed = SecretBigEndianBuffer::zeroed(candidate.len());
-  if let Err(err) = keygen_left_pad(odd_part.as_slice(), odd_part_fixed.as_mut_slice()) {
-    ct::zeroize(&mut n_minus_one_fixed);
-    return Err(err);
-  }
-
-  let result = (|| {
-    let modulus = private_component_modulus(candidate).map_err(|_| RsaKeyGenerationError::ArithmeticFailure)?;
-    for _ in 0..keygen_miller_rabin_rounds(unsigned_be_bit_len(candidate)) {
-      let mut base = keygen_random_miller_rabin_base(drbg, candidate, &n_minus_one_fixed)?;
-      let accepted = keygen_miller_rabin_accepts_base(
-        &modulus,
-        odd_part_fixed.as_slice(),
-        powers_of_two,
-        &n_minus_one_fixed,
-        &base,
-      );
-      ct::zeroize(&mut base);
-      if !accepted? {
-        return Ok(false);
-      }
-    }
-    Ok(true)
-  })();
-
-  ct::zeroize(&mut n_minus_one_fixed);
-  result
-}
-
-#[cfg(feature = "os-entropy")]
-fn keygen_random_miller_rabin_base(
-  drbg: &mut RsaKeygenDrbg,
-  candidate: &[u8],
-  n_minus_one_fixed: &[u8],
-) -> Result<Vec<u8>, RsaKeyGenerationError> {
-  let mut n_minus_two = n_minus_one_fixed.to_vec();
-  keygen_sub_one_fixed(&mut n_minus_two)?;
-  let mut two = vec![0u8; candidate.len()];
-  if let Some(last) = two.last_mut() {
-    *last = 2;
-  }
-
-  for _ in 0..128 {
-    let mut base = vec![0u8; candidate.len()];
-    drbg.fill(&mut base);
-    keygen_mask_unused_top_bits(&mut base, unsigned_be_bit_len(candidate));
-    if unsigned_be_cmp(&base, &two) != core::cmp::Ordering::Less
-      && unsigned_be_cmp(&base, &n_minus_two) != core::cmp::Ordering::Greater
-    {
-      ct::zeroize(&mut n_minus_two);
-      ct::zeroize(&mut two);
-      return Ok(base);
-    }
-    ct::zeroize(&mut base);
-  }
-
-  ct::zeroize(&mut n_minus_two);
-  ct::zeroize(&mut two);
-  Err(RsaKeyGenerationError::PrimeSearchFailed)
-}
-
-#[cfg(feature = "os-entropy")]
-fn keygen_miller_rabin_accepts_base(
-  modulus: &RsaPublicModulus,
-  odd_part: &[u8],
-  powers_of_two: usize,
-  n_minus_one_fixed: &[u8],
-  base: &[u8],
-) -> Result<bool, RsaKeyGenerationError> {
-  miller_rabin_accepts_base(modulus, odd_part, powers_of_two, n_minus_one_fixed, base)
-    .map_err(|_| RsaKeyGenerationError::ArithmeticFailure)
+fn keygen_is_probable_prime(drbg: &mut RsaKeygenDrbg, candidate: &[u8]) -> Result<bool, RsaPrivateOpError> {
+  let bits = unsigned_be_bit_len(candidate);
+  passes_miller_rabin(candidate, |_, n_minus_one, base| {
+    // FIPS 186-5 B.3.1 draws again unless `1 < base < n - 1`.
+    (0..128).any(|_| {
+      drbg.fill(base);
+      keygen_mask_unused_top_bits(base, bits);
+      &*base < n_minus_one && !is_zero_unsigned_be(base) && !is_one_fixed(base)
+    })
+  })
 }
 
 fn miller_rabin_accepts_base(
@@ -1129,62 +1023,46 @@ fn miller_rabin_accepts_base(
   n_minus_one_fixed: &[u8],
   base: &[u8],
 ) -> Result<bool, RsaPrivateOpError> {
-  let mut x = vec![0u8; modulus.bytes.len()];
-  if let Err(err) = private_exponentiate_representative(modulus, odd_part, base, &mut x) {
-    ct::zeroize(&mut x);
-    return Err(err);
-  }
+  let mut x = SecretBigEndianBuffer::zeroed(modulus.bytes.len());
+  private_exponentiate_representative(modulus, odd_part, base, x.as_mut_slice())?;
+  let is_minus_one = |x: &SecretBigEndianBuffer| ct::public_len_eq(x.as_slice(), n_minus_one_fixed).declassify();
 
-  let mut accepted = is_one_fixed(&x) || ct::public_len_eq(&x, n_minus_one_fixed).declassify();
+  let mut accepted = is_one_fixed(x.as_slice()) || is_minus_one(&x);
+  let mut squared = SecretBigEndianBuffer::zeroed(modulus.bytes.len());
   for _ in 1..powers_of_two {
     if accepted {
       break;
     }
-    let mut squared = vec![0u8; modulus.bytes.len()];
-    if let Err(err) = mod_mul_representatives(modulus, &x, &x, &mut squared) {
-      ct::zeroize(&mut squared);
-      ct::zeroize(&mut x);
-      return Err(err);
-    }
-    x.copy_from_slice(&squared);
-    ct::zeroize(&mut squared);
-    accepted = ct::public_len_eq(&x, n_minus_one_fixed).declassify();
+    mod_mul_representatives(modulus, x.as_slice(), x.as_slice(), squared.as_mut_slice())?;
+    core::mem::swap(&mut x, &mut squared);
+    accepted = is_minus_one(&x);
   }
-
-  ct::zeroize(&mut x);
   Ok(accepted)
 }
 
-#[cfg(feature = "os-entropy")]
-fn keygen_prime_mod_inverse(value: &[u8], prime_modulus: &[u8]) -> Result<Vec<u8>, RsaKeyGenerationError> {
-  let modulus = private_component_modulus(prime_modulus).map_err(|_| RsaKeyGenerationError::ArithmeticFailure)?;
-  let value_mod = private_import_unsigned_be_mod(value, prime_modulus);
-  let mut value_fixed = vec![0u8; prime_modulus.len()];
-  if let Err(err) = keygen_left_pad(value_mod.as_slice(), &mut value_fixed) {
-    ct::zeroize(&mut value_fixed);
-    return Err(err);
-  }
+/// Return `value⁻¹ mod prime` as `value^(prime - 2) mod prime`.
+fn keygen_prime_mod_inverse(value: &[u8], prime: &[u8]) -> Result<SecretBigEndianBuffer, RsaKeygenFailure> {
+  let mut reduced = SecretBigEndianBuffer::zeroed(prime.len());
+  private_import_unsigned_be_mod_to_len(value, prime, reduced.as_mut_slice())?;
+  let mut p_minus_one = SecretBigEndianBuffer::zeroed(prime.len());
+  private_import_decrement_unsigned_be_to_fixed(prime, p_minus_one.as_mut_slice())?;
+  let mut p_minus_two = SecretBigEndianBuffer::zeroed(prime.len());
+  private_import_decrement_unsigned_be_to_fixed(p_minus_one.as_slice(), p_minus_two.as_mut_slice())?;
 
-  let mut p_minus_two = SecretBigEndianBuffer::new(prime_modulus.to_vec());
-  keygen_sub_one_fixed(p_minus_two.as_mut_slice())?;
-  keygen_sub_one_fixed(p_minus_two.as_mut_slice())?;
-  let mut inverse = vec![0u8; prime_modulus.len()];
-  let result =
-    if private_exponentiate_representative(&modulus, p_minus_two.as_slice(), &value_fixed, &mut inverse).is_ok() {
-      Ok(keygen_canonical_vec(inverse))
-    } else {
-      ct::zeroize(&mut inverse);
-      Err(RsaKeyGenerationError::ArithmeticFailure)
-    };
-  ct::zeroize(&mut value_fixed);
-  result
+  let mut inverse = SecretBigEndianBuffer::zeroed(prime.len());
+  private_exponentiate_representative(
+    &private_component_modulus(prime)?,
+    p_minus_two.as_slice(),
+    reduced.as_slice(),
+    inverse.as_mut_slice(),
+  )?;
+  Ok(private_import_canonical_unsigned_be(inverse.as_slice()))
 }
 
 /// Return the FIPS 186-5 private exponent `d = e⁻¹ mod lcm(p - 1, q - 1)` as a modulus-width
 /// big-endian value, or `None` when `d ≤ 2^(modulus_bits / 2)`.
 ///
 /// The work depends only on the public widths of `p - 1` and `q - 1`.
-#[cfg(feature = "os-entropy")]
 fn keygen_private_exponent(
   p_minus_one: &[u8],
   q_minus_one: &[u8],
@@ -1213,7 +1091,6 @@ fn keygen_private_exponent(
 ///
 /// Write `gcd(a, b) = 2^s·h` with `h` odd, and `a = 2^s·a'`. Then `lcm(a, b) = (a' / h)·b`.
 /// Loop counts and indices depend only on `L`, and each choice is a mask.
-#[cfg(feature = "os-entropy")]
 fn keygen_lcm(a: &[u64], b: &[u64]) -> SecretLimbs {
   let limbs = a.len();
   let bits = limbs.strict_mul(64);
@@ -1276,7 +1153,6 @@ fn keygen_lcm(a: &[u64], b: &[u64]) -> SecretLimbs {
 /// Write `lambda = e·Q + r`. The `k < e` with `k·r ≡ -1 (mod e)` gives
 /// `e⁻¹ mod lambda = (1 + k·lambda) / e = k·Q + (1 + k·r) / e`. A masked scan over each `k`
 /// finds `k` and `(1 + k·r) / e`, so no step divides by a secret value.
-#[cfg(feature = "os-entropy")]
 fn keygen_invert_public_exponent(lambda: &mut [u64]) {
   const E: u64 = RSA_KEYGEN_PUBLIC_EXPONENT;
   let mut remainder = 0u64;
@@ -1311,14 +1187,12 @@ fn keygen_invert_public_exponent(lambda: &mut [u64]) {
   }
 }
 
-#[cfg(feature = "os-entropy")]
 fn keygen_ct_mask(choice: u64) -> u64 {
   // SECURITY: An opaque mask keeps LLVM from turning a secret selection into a branch.
   ct::opaque(0u64.wrapping_sub(choice & 1))
 }
 
 /// Swap `left` and `right` when `choice` is 1.
-#[cfg(feature = "os-entropy")]
 fn keygen_ct_swap(left: &mut [u64], right: &mut [u64], choice: u64) {
   let mask = keygen_ct_mask(choice);
   for (left, right) in left.iter_mut().zip(right) {
@@ -1329,7 +1203,6 @@ fn keygen_ct_swap(left: &mut [u64], right: &mut [u64], choice: u64) {
 }
 
 /// Halve `value` when `choice` is 1.
-#[cfg(feature = "os-entropy")]
 fn keygen_ct_halve(value: &mut [u64], choice: u64) {
   let mask = keygen_ct_mask(choice);
   let mut above = 0u64;
@@ -1340,44 +1213,11 @@ fn keygen_ct_halve(value: &mut [u64], choice: u64) {
   }
 }
 
-#[cfg(feature = "os-entropy")]
-fn keygen_sub_one_fixed(bytes: &mut [u8]) -> Result<(), RsaKeyGenerationError> {
-  for byte in bytes.iter_mut().rev() {
-    if *byte == 0 {
-      *byte = 0xff;
-    } else {
-      *byte = byte.strict_sub(1);
-      return Ok(());
-    }
-  }
-  Err(RsaKeyGenerationError::ArithmeticFailure)
-}
-
 fn is_one_fixed(bytes: &[u8]) -> bool {
   bytes.last() == Some(&1)
     && bytes
       .get(..bytes.len().saturating_sub(1))
       .is_some_and(|prefix| prefix.iter().all(|&byte| byte == 0))
-}
-
-#[cfg(feature = "os-entropy")]
-fn keygen_left_pad(src: &[u8], out: &mut [u8]) -> Result<(), RsaKeyGenerationError> {
-  if src.len() > out.len() {
-    return Err(RsaKeyGenerationError::ArithmeticFailure);
-  }
-  out.fill(0);
-  let offset = out.len().strict_sub(src.len());
-  let Some(dst) = out.get_mut(offset..) else {
-    return Err(RsaKeyGenerationError::ArithmeticFailure);
-  };
-  dst.copy_from_slice(src);
-  Ok(())
-}
-
-#[cfg(feature = "os-entropy")]
-fn keygen_canonical_vec(bytes: Vec<u8>) -> Vec<u8> {
-  let canonical = private_import_canonical_unsigned_be(bytes);
-  canonical.as_slice().to_vec()
 }
 
 pub(super) fn unsigned_be_bit_len(bytes: &[u8]) -> usize {
@@ -1395,13 +1235,14 @@ pub(super) fn unsigned_be_bit_len(bytes: &[u8]) -> usize {
     .strict_add(first.bit_width() as usize)
 }
 
-fn unsigned_be_mod_u64(bytes: &[u8], modulus: u64) -> u64 {
-  let mut remainder = 0u128;
-  let modulus = u128::from(modulus);
-  for &byte in bytes {
-    remainder = (remainder << 8).strict_add(u128::from(byte)).rem_euclid(modulus);
-  }
-  split_u128(remainder).0
+/// Return `bytes mod modulus` for a modulus of at most `2^32`.
+fn unsigned_be_mod_small(bytes: &[u8], modulus: u64) -> u64 {
+  assert!(modulus <= 1 << 32, "a remainder and the next word must fit u64");
+  let (head, words) = bytes.as_rchunks::<4>();
+  let head = head.iter().fold(0, |value, &byte| (value << 8) | u64::from(byte));
+  words.iter().fold(head.strict_rem(modulus), |remainder, word| {
+    ((remainder << 32) | u64::from(u32::from_be_bytes(*word))).strict_rem(modulus)
+  })
 }
 
 pub(super) fn parse_spki_der(der: &[u8]) -> Result<(&[u8], &[u8]), RsaKeyError> {
@@ -1530,38 +1371,11 @@ fn ct_eq_left_padded_unsigned_be(value: &[u8], expected: &[u8]) -> bool {
   eq.declassify()
 }
 
-#[cfg(feature = "os-entropy")]
-fn private_import_product_unsigned_be(left: &[u8], right: &[u8]) -> Option<SecretBigEndianBuffer> {
-  let left = SecretLimbs::from_be(left);
-  let right = SecretLimbs::from_be(right);
-  let mut product = SecretLimbs::zeroed(left.as_slice().len().strict_add(right.as_slice().len()));
-
-  for (left_index, &left_limb) in left.as_slice().iter().enumerate() {
-    let mut carry = 0u64;
-    for (right_index, &right_limb) in right.as_slice().iter().enumerate() {
-      let index = left_index.strict_add(right_index);
-      let limb = product.as_mut_slice().get_mut(index)?;
-      let acc = u128::from(*limb)
-        .strict_add(u128::from(left_limb).strict_mul(u128::from(right_limb)))
-        .strict_add(u128::from(carry));
-      let (acc_low, acc_high) = split_u128(acc);
-      *limb = acc_low;
-      carry = acc_high;
-    }
-
-    let index = left_index.strict_add(right.as_slice().len());
-    for limb in product.as_mut_slice().get_mut(index..)?.iter_mut() {
-      let acc = u128::from(*limb).strict_add(u128::from(carry));
-      let (acc_low, acc_high) = split_u128(acc);
-      *limb = acc_low;
-      carry = acc_high;
-    }
-    if carry != 0 {
-      return None;
-    }
-  }
-
-  Some(private_import_limbs_to_canonical_be(product.as_slice()))
+fn private_import_product_unsigned_be(left: &[u8], right: &[u8]) -> Result<SecretBigEndianBuffer, RsaKeyError> {
+  let limbs = left.len().div_ceil(8).strict_add(right.len().div_ceil(8));
+  let mut product = SecretBigEndianBuffer::zeroed(limbs.strict_mul(8));
+  private_import_product_unsigned_be_to_fixed(left, right, product.as_mut_slice())?;
+  Ok(private_import_canonical_unsigned_be(product.as_slice()))
 }
 
 fn private_import_product_unsigned_be_to_fixed(left: &[u8], right: &[u8], out: &mut [u8]) -> Result<(), RsaKeyError> {
@@ -1626,13 +1440,6 @@ fn private_import_product_unsigned_be_to_fixed(left: &[u8], right: &[u8], out: &
   Ok(())
 }
 
-#[cfg(feature = "os-entropy")]
-fn private_import_decrement_unsigned_be(bytes: &[u8]) -> Result<SecretBigEndianBuffer, RsaKeyError> {
-  let mut out = vec![0u8; bytes.len()];
-  private_import_decrement_unsigned_be_to_fixed(bytes, &mut out)?;
-  Ok(private_import_canonical_unsigned_be(out))
-}
-
 fn private_import_decrement_unsigned_be_to_fixed(bytes: &[u8], out: &mut [u8]) -> Result<(), RsaKeyError> {
   if bytes.is_empty() || bytes.len() != out.len() || is_zero_unsigned_be(bytes) || bytes == [1] {
     return Err(RsaKeyError::InvalidModulus);
@@ -1653,22 +1460,10 @@ fn private_import_decrement_unsigned_be_to_fixed(bytes: &[u8], out: &mut [u8]) -
   }
 }
 
-#[cfg(feature = "os-entropy")]
-fn private_import_unsigned_be_mod(value: &[u8], modulus: &[u8]) -> SecretBigEndianBuffer {
-  if is_zero_unsigned_be(modulus) {
-    return SecretBigEndianBuffer::new(vec![0]);
-  }
-
-  let modulus = SecretLimbs::from_be(modulus);
-  let mut remainder = SecretLimbs::zeroed(modulus.as_slice().len());
-  for &byte in value {
-    for bit in (0..8).rev() {
-      double_mod_in_place(remainder.as_mut_slice(), modulus.as_slice());
-      add_bit_mod_in_place(remainder.as_mut_slice(), modulus.as_slice(), (byte >> bit) & 1);
-    }
-  }
-
-  private_import_limbs_to_canonical_be(remainder.as_slice())
+fn private_import_unsigned_be_mod(value: &[u8], modulus: &[u8]) -> Result<SecretBigEndianBuffer, RsaKeyError> {
+  let mut remainder = SecretBigEndianBuffer::zeroed(modulus.len());
+  private_import_unsigned_be_mod_to_len(value, modulus, remainder.as_mut_slice())?;
+  Ok(private_import_canonical_unsigned_be(remainder.as_slice()))
 }
 
 #[inline(never)]
@@ -1718,23 +1513,13 @@ pub(super) fn private_import_unsigned_be_mod_to_fixed(
   Ok(())
 }
 
-#[cfg(feature = "os-entropy")]
-fn private_import_limbs_to_canonical_be(limbs: &[u64]) -> SecretBigEndianBuffer {
-  let mut bytes = vec![0u8; limbs.len().strict_mul(8)];
-  limbs_to_be(limbs, &mut bytes);
-  private_import_canonical_unsigned_be(bytes)
-}
-
-#[cfg(feature = "os-entropy")]
-pub(super) fn private_import_canonical_unsigned_be(mut bytes: Vec<u8>) -> SecretBigEndianBuffer {
-  let first_nonzero = bytes.iter().position(|&byte| byte != 0);
-  let canonical = match first_nonzero {
-    Some(0) => core::mem::take(&mut bytes),
-    Some(index) => bytes.get(index..).map_or_else(|| vec![0], <[u8]>::to_vec),
-    None => vec![0],
-  };
-  ct::zeroize(&mut bytes);
-  SecretBigEndianBuffer::new(canonical)
+/// Copy `bytes` without leading zero bytes. Zero stays one zero byte.
+fn private_import_canonical_unsigned_be(bytes: &[u8]) -> SecretBigEndianBuffer {
+  let first = bytes
+    .iter()
+    .position(|&byte| byte != 0)
+    .unwrap_or_else(|| bytes.len().strict_sub(1));
+  SecretBigEndianBuffer::new(bytes[first..].to_vec())
 }
 
 impl MalformedDer for RsaKeyError {

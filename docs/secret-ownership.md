@@ -67,6 +67,14 @@ The caller clears each returned derivation block after use. The selected
 plaintext or synthetic message is copied into caller-owned `out`; its cleanup
 is the caller's responsibility. See [cleanup boundaries](secret-lifecycle.md#rsa-implicit-rejection).
 
+### RSA key generation
+
+`RsaPrivateKey::try_generate_with` lends a zeroed 48-byte buffer to the caller's `fill`. That seed
+starts a private HMAC_DRBG with a 32-byte key and a 32-byte value. The seed, the generator, and each
+prime candidate and test base belong to the operation, which exports and formats none of them. The key
+owns copies of the two accepted primes and the same other components as an imported key.
+See [cleanup boundaries](secret-lifecycle.md#caller-filled-owners).
+
 ### RSA signing workspace
 
 `RsaSigningWorkspace` owns a clearing `RsaPrivateScratch` and the blinding

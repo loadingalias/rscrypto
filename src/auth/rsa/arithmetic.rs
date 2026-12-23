@@ -499,50 +499,6 @@ pub(super) fn private_sub_mod_unsigned_be_to_fixed(
   Ok(())
 }
 
-#[cfg(feature = "os-entropy")]
-pub(super) fn private_sub_unsigned_be_to_len(
-  left: &[u8],
-  right: &[u8],
-  len: usize,
-) -> Result<SecretBigEndianBuffer, RsaPrivateOpError> {
-  if left.len() > len.strict_add(1) || right.len() > len || unsigned_be_cmp(left, right) == core::cmp::Ordering::Less {
-    return Err(RsaPrivateOpError::InvalidLength);
-  }
-
-  let mut out = vec![0u8; len.strict_add(1)];
-  let mut borrow = 0i16;
-  for index in 0..out.len() {
-    let left_byte = left
-      .len()
-      .checked_sub(index.strict_add(1))
-      .and_then(|src| left.get(src))
-      .copied()
-      .unwrap_or(0);
-    let right_byte = right
-      .len()
-      .checked_sub(index.strict_add(1))
-      .and_then(|src| right.get(src))
-      .copied()
-      .unwrap_or(0);
-    let mut difference = i16::from(left_byte)
-      .strict_sub(i16::from(right_byte))
-      .strict_sub(borrow);
-    if difference < 0 {
-      difference = difference.strict_add(256);
-      borrow = 1;
-    } else {
-      borrow = 0;
-    }
-    let dst = out.len().strict_sub(index).strict_sub(1);
-    out[dst] = difference.to_le_bytes()[0];
-  }
-
-  if borrow != 0 {
-    return Err(RsaPrivateOpError::InvalidLength);
-  }
-  Ok(private_import_canonical_unsigned_be(out))
-}
-
 pub(super) fn private_valid_blinding_factor(factor: &[u8], modulus: &[u8]) -> bool {
   if factor.len() != modulus.len() {
     return false;

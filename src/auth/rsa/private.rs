@@ -22,14 +22,11 @@ impl RsaPrivateKey {
 }
 
 impl RsaPrivateKey {
-  /// Key-generation contract used by [`Self::generate`] and
-  /// [`Self::generate_with_policy`].
+  /// Key-generation contract used by [`Self::try_generate_with`].
   ///
   /// The contract is intentionally explicit: generated keys use probable-prime
   /// RSA generation following FIPS 186-5 Appendix A.1.3 in code. This is not a
   /// CMVP/FIPS 140-3 validation claim.
-  #[cfg(feature = "os-entropy")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   pub const GENERATION_CONTRACT: RsaKeyGenerationContract = RsaKeyGenerationContract::Fips1865A13ProbablePrime;
 
   /// Allocate reusable scratch space for private operations.

@@ -123,7 +123,7 @@ the [WASM SIMD128 record](https://github.com/loadingalias/rscrypto/blob/50c708b2
 | SLH-DSA private work | See [SLH-DSA](#slh-dsa). |
 | Argon2 and scrypt | See [Argon2 and scrypt](#argon2-and-scrypt). |
 | Secret parsing and generation | RAII owners cover success, parse failure, entropy failure, and early return. |
-| Caller-filled secret owners, P-256 and P-384 ECDH generation, and ECDSA blinding | See [Caller-filled owners](#caller-filled-owners). |
+| Caller-filled secret owners, P-256 and P-384 ECDH generation, RSA key generation, and ECDSA blinding | See [Caller-filled owners](#caller-filled-owners). |
 
 ### RSA private arithmetic
 
@@ -441,6 +441,8 @@ erasure of every compiler-created copy, register, or spill.
 - If the ECDSA callback fails, the operation returns before message hashing
   and before private scalar arithmetic.
 - If the ECDH callback fails, the operation returns before public derivation and before agreement.
+- If the RSA key-generation callback fails, the operation returns before it seeds the generator.
+  The generator and each prime candidate and test base also clear on drop.
 
 ### rustls symmetric adapters
 

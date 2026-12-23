@@ -41,9 +41,9 @@
 //! through [`RsaPrivateKey`] and [`RsaPublicKey`]. Legacy RSAES-PKCS1-v1_5
 //! decryption, with implicit rejection, is the explicit opt-in
 //! [`expert::RsaPkcs1v15Decrypt`]. Private operations
-//! are blinded and fault-checked. Callers can provide signing entropy with the
-//! `rsa` feature alone; OS-backed convenience APIs and key generation require
-//! the `os-entropy` feature.
+//! are blinded and fault-checked. With the `rsa` feature alone, the caller
+//! supplies the randomness for signing and key generation. The `os-entropy`
+//! feature adds forms that read the operating system.
 
 mod arithmetic;
 mod exponentiation;
@@ -175,25 +175,21 @@ const MIN_RSA_MODULUS_BITS: usize = 2048;
 
 const PRIVATE_FIXED_WINDOW_TABLE_ENTRIES: usize = 16;
 
-#[cfg(feature = "os-entropy")]
 const RSA_KEYGEN_PUBLIC_EXPONENT: u64 = 65_537;
 
-#[cfg(feature = "os-entropy")]
-const RSA_KEYGEN_MILLER_RABIN_ROUNDS: usize = 32;
+const RSA_MILLER_RABIN_ROUNDS: usize = 32;
 
-const RSA_IMPORT_MILLER_RABIN_BASES: [u16; 32] = [
+const RSA_IMPORT_MILLER_RABIN_BASES: [u16; RSA_MILLER_RABIN_ROUNDS] = [
   2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103, 107, 109,
   113, 127, 131,
 ];
 
-#[cfg(feature = "os-entropy")]
 const RSA_KEYGEN_PAIR_ATTEMPTS: usize = 64;
 
-#[cfg(feature = "os-entropy")]
 const RSA_KEYGEN_MIN_PRIME_DISTANCE_SECURITY_MARGIN_BITS: usize = 100;
 
-#[cfg(feature = "os-entropy")]
-const RSA_KEYGEN_DRBG_ENTROPY_BYTES: usize = 32;
+/// SP 800-90A Rev. 1 HMAC_DRBG seed: 32 bytes of entropy input, then a 16-byte nonce.
+const RSA_KEYGEN_SEED_BYTES: usize = 48;
 
 const HMAC_SHA256_OUT_BYTES: usize = 32;
 
@@ -202,19 +198,8 @@ const HMAC_SHA256_BLOCK_BYTES: usize = 64;
 /// draft-irtf-cfrg-rsa-guidance-10 section 7.2: 128 two-octet candidate lengths.
 const IMPLICIT_REJECTION_CANDIDATE_BYTES: usize = 256;
 
-#[cfg(feature = "os-entropy")]
-const RSA_KEYGEN_DRBG_NONCE_BYTES: usize = 16;
-
-#[cfg(feature = "os-entropy")]
-const RSA_KEYGEN_DRBG_OUT_BYTES: usize = 32;
-
-#[cfg(feature = "os-entropy")]
-const RSA_KEYGEN_DRBG_KEY_BYTES: usize = 32;
-
-#[cfg(feature = "os-entropy")]
 const RSA_KEYGEN_DRBG_PERSONALIZATION: &[u8] = b"rscrypto RSA FIPS 186-5 A.1.3 HMAC_DRBG";
 
-#[cfg(feature = "os-entropy")]
 const RSA_KEYGEN_SQRT2_HALF_TOP64: [u8; 8] = [0xb5, 0x04, 0xf3, 0x33, 0xf9, 0xde, 0x64, 0x84];
 
 const RSA_SMALL_PRIMES: &[u16] = &[
@@ -306,37 +291,49 @@ impl fmt::Display for RsaEncryptionError {
 impl core::error::Error for RsaEncryptionError {}
 
 /// Errors returned by RSA private-key generation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// `E` is the error of the random source.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub enum RsaKeyGenerationError {
+pub enum RsaKeyGenerationError<E> {
   /// Requested modulus length is outside the key-generation policy.
   ///
-  /// `RsaPrivateKey::generate` accepts even lengths from 3072 through 8192
-  /// bits. To mint an RSA-2048 compatibility key, call
-  /// `RsaPrivateKey::generate_with_policy` with
+  /// The default policy accepts even lengths from 3072 through 8192 bits. To
+  /// mint an RSA-2048 compatibility key, use
   /// [`RsaPublicKeyPolicy::modulus_2048_to_8192`]. Odd lengths and lengths
   /// below 2048 bits are always rejected.
   InvalidModulusBits,
-  /// The platform entropy source was unavailable.
-  EntropyUnavailable,
+  /// The random source failed.
+  Random(E),
   /// Prime search exhausted its bounded retry budget.
   PrimeSearchFailed,
   /// Internal big-integer arithmetic failed while deriving key components.
   ArithmeticFailure,
 }
 
-impl fmt::Display for RsaKeyGenerationError {
+impl<E> fmt::Debug for RsaKeyGenerationError<E> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(match self {
+      Self::InvalidModulusBits => "InvalidModulusBits",
+      Self::Random(_) => "Random(..)",
+      Self::PrimeSearchFailed => "PrimeSearchFailed",
+      Self::ArithmeticFailure => "ArithmeticFailure",
+    })
+  }
+}
+
+impl<E> fmt::Display for RsaKeyGenerationError<E> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.write_str(match self {
       Self::InvalidModulusBits => "invalid RSA key-generation modulus length",
-      Self::EntropyUnavailable => "RSA key-generation entropy source unavailable",
+      Self::Random(_) => "RSA key-generation random source failed",
       Self::PrimeSearchFailed => "RSA key-generation prime search failed",
       Self::ArithmeticFailure => "RSA key-generation arithmetic failed",
     })
   }
 }
 
-impl core::error::Error for RsaKeyGenerationError {}
+impl<E> core::error::Error for RsaKeyGenerationError<E> where E: core::error::Error + 'static {}
 
 /// RSA private-key generation contract exposed by this crate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -344,7 +341,7 @@ impl core::error::Error for RsaKeyGenerationError {}
 pub enum RsaKeyGenerationContract {
   /// Probable-prime generation following FIPS 186-5 Appendix A.1.3 in code.
   ///
-  /// The implementation uses an internal HMAC_DRBG seeded from operating-system entropy,
+  /// The implementation seeds an internal HMAC_DRBG with 48 bytes from the random source,
   /// applies the FIPS A.1.1/A.1.3 prime constraints, and derives `d` modulo
   /// `lcm(p - 1, q - 1)`. This is an algorithmic conformance statement only;
   /// this crate is not a CMVP-validated FIPS 140-3 cryptographic module.
@@ -1026,17 +1023,6 @@ impl SecretBigEndianInteger {
     })
   }
 
-  #[cfg(feature = "os-entropy")]
-  fn from_vec(mut bytes: Vec<u8>) -> Result<Self, RsaKeyError> {
-    if is_zero_unsigned_be(&bytes) {
-      ct::zeroize(&mut bytes);
-      return Err(RsaKeyError::InvalidModulus);
-    }
-    Ok(Self {
-      bytes: bytes.into_boxed_slice(),
-    })
-  }
-
   fn new_fixed_width(bytes: &[u8], width: usize) -> Result<Self, RsaKeyError> {
     if is_zero_unsigned_be(bytes) || bytes.len() > width {
       return Err(RsaKeyError::InvalidModulus);
@@ -1075,7 +1061,6 @@ struct SecretBigEndianBuffer {
 }
 
 impl SecretBigEndianBuffer {
-  #[cfg(feature = "os-entropy")]
   fn new(bytes: Vec<u8>) -> Self {
     Self { bytes }
   }
@@ -1092,11 +1077,6 @@ impl SecretBigEndianBuffer {
   #[inline]
   fn as_mut_slice(&mut self) -> &mut [u8] {
     &mut self.bytes
-  }
-
-  #[cfg(feature = "os-entropy")]
-  fn into_vec(mut self) -> Vec<u8> {
-    core::mem::take(&mut self.bytes)
   }
 }
 
@@ -1140,7 +1120,6 @@ impl SecretLimbs {
     Self { limbs: vec![0; len] }
   }
 
-  #[cfg(feature = "os-entropy")]
   fn from_limbs(limbs: &[u64]) -> Self {
     Self { limbs: limbs.to_vec() }
   }
@@ -1614,10 +1593,9 @@ struct RsaPrivateKeyDerComponents<'a> {
   coefficient: &'a [u8],
 }
 
-#[cfg(feature = "os-entropy")]
 struct RsaKeygenDrbg {
-  key: [u8; RSA_KEYGEN_DRBG_KEY_BYTES],
-  value: [u8; RSA_KEYGEN_DRBG_OUT_BYTES],
+  key: [u8; HMAC_SHA256_OUT_BYTES],
+  value: [u8; HMAC_SHA256_OUT_BYTES],
 }
 
 /// HMAC-SHA256 over the concatenation of `data`, shared by the key-generation

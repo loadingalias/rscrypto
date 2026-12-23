@@ -34,6 +34,12 @@ Existing receivers open these messages with `ChaCha20Poly1305`.
 For random nonces, use XChaCha20-Poly1305 on both peers. Its nonce has 24 bytes.
 Generic code that calls `seal_random*` needs the `RandomNonceAead` bound.
 
+## RSA key-generation errors since v0.15
+
+`RsaKeyGenerationError` is generic over the error of the random source. Match `Random(_)` in place of `EntropyUnavailable`.
+`RsaPrivateKey::generate` and `generate_with_policy` return `RsaKeyGenerationError<EntropyError>`.
+To supply the random bytes, call `RsaPrivateKey::try_generate_with`. It does not need `os-entropy`.
+
 ## Gather encryption output since v0.15
 
 `AeadGather` encryption can write plaintext to the output and encrypt it there.

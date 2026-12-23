@@ -250,8 +250,8 @@ limited_call_count = 0
 
 [[public_len_comparison]]
 id = "rsa.public_modulus_and_profile_shapes"
-sources = { "src/auth/rsa/keys.rs" = 5, "src/auth/rsa/private.rs" = 3, "src/auth/rsa/oaep.rs" = 1, "src/auth/rsa/pkcs1v15.rs" = 2, "src/auth/rsa/pss.rs" = 1 }
-call_count = 12
+sources = { "src/auth/rsa/keys.rs" = 4, "src/auth/rsa/private.rs" = 3, "src/auth/rsa/oaep.rs" = 1, "src/auth/rsa/pkcs1v15.rs" = 2, "src/auth/rsa/pss.rs" = 1 }
+call_count = 11
 operations = [
   "rsa.private_key_import_export_and_generation",
   "rsa.private_sign_and_decrypt",
@@ -267,8 +267,8 @@ evidence_symbols = [
   "ct_entry_rsa_pkcs1v15_decrypt_fixed_blinding",
 ]
 evidenced_call_count = 3
-limited_call_count = 9
-limitation = "The retained release equality roots reach the two comparisons in private_operation_from_scratch_encoded and the OAEP label-hash comparison. The other nine are not reachable from them: two Miller-Rabin key-generation comparisons, three public verification comparisons, three private-key import validation comparisons that only the diagnostic ct_entry_rsa_private_key_pkcs8_roundtrip root reaches, and the stored-blinding private operation, which the fixed-blinding harness roots do not call. Their lengths remain public and their source traversal is audited, but T3.3 does not convert that source review into linked-binary evidence."
+limited_call_count = 8
+limitation = "The retained release equality roots reach the two comparisons in private_operation_from_scratch_encoded and the OAEP label-hash comparison. The other eight are not reachable from them: the Miller-Rabin comparison, three public verification comparisons, three private-key import validation comparisons that only the diagnostic ct_entry_rsa_private_key_pkcs8_roundtrip root reaches, and the stored-blinding private operation, which the fixed-blinding harness roots do not call. Their lengths remain public and their source traversal is audited, but T3.3 does not convert that source review into linked-binary evidence."
 
 [[public_len_comparison]]
 id = "mlkem.parameter_set_shapes"
@@ -3583,8 +3583,8 @@ name = "x86_64-unknown-linux-gnu"
 group = "linux"
 backend = "llvm"
 linker = "platform-default-unpinned"
-compiler_api_item_count = 3835
-compiler_api_sha256 = "6769568f0a14c5909cb7f9497b9ab3f3d7291de9ac1f2c9cb1385077681fcc5b"
+compiler_api_item_count = 3836
+compiler_api_sha256 = "dafd23e3d1abeb5723673595fb93a43c04a0927ce69d3afa6a2d912ec9630edb"
 claim = "ct-intended"
 physical_timing = "required"
 binsec = "required"
@@ -3595,8 +3595,8 @@ name = "aarch64-unknown-linux-gnu"
 group = "linux"
 backend = "llvm"
 linker = "platform-default-unpinned"
-compiler_api_item_count = 3835
-compiler_api_sha256 = "6769568f0a14c5909cb7f9497b9ab3f3d7291de9ac1f2c9cb1385077681fcc5b"
+compiler_api_item_count = 3836
+compiler_api_sha256 = "dafd23e3d1abeb5723673595fb93a43c04a0927ce69d3afa6a2d912ec9630edb"
 claim = "ct-intended"
 physical_timing = "required"
 binsec = "required"
@@ -3620,8 +3620,8 @@ name = "aarch64-unknown-linux-musl"
 group = "linux"
 backend = "llvm"
 linker = "platform-default-unpinned"
-compiler_api_item_count = 3835
-compiler_api_sha256 = "6769568f0a14c5909cb7f9497b9ab3f3d7291de9ac1f2c9cb1385077681fcc5b"
+compiler_api_item_count = 3836
+compiler_api_sha256 = "dafd23e3d1abeb5723673595fb93a43c04a0927ce69d3afa6a2d912ec9630edb"
 claim = "ct-intended"
 physical_timing = "unsupported"
 physical_timing_reason = "The AArch64 Linux CT job scans the artifacts of this target without timing. Its code differs from GNU's in 253 functions, because five GNU-only gates select other AES-GCM and clearing paths, so the GNU timing evidence does not cover them."
@@ -3635,8 +3635,8 @@ group = "win"
 backend = "llvm"
 linker = "msvc-link-unpinned"
 claim = "ct-intended"
-compiler_api_item_count = 3835
-compiler_api_sha256 = "6769568f0a14c5909cb7f9497b9ab3f3d7291de9ac1f2c9cb1385077681fcc5b"
+compiler_api_item_count = 3836
+compiler_api_sha256 = "dafd23e3d1abeb5723673595fb93a43c04a0927ce69d3afa6a2d912ec9630edb"
 physical_timing = "required"
 binsec = "unsupported"
 binsec_reason = "BINSEC PE/Windows evidence is not part of the current release evidence gate."
@@ -3661,8 +3661,8 @@ name = "aarch64-apple-darwin"
 group = "macos"
 backend = "llvm"
 linker = "apple-ld-unpinned"
-compiler_api_item_count = 3835
-compiler_api_sha256 = "6769568f0a14c5909cb7f9497b9ab3f3d7291de9ac1f2c9cb1385077681fcc5b"
+compiler_api_item_count = 3836
+compiler_api_sha256 = "dafd23e3d1abeb5723673595fb93a43c04a0927ce69d3afa6a2d912ec9630edb"
 claim = "ct-intended"
 physical_timing = "required"
 binsec = "unsupported"
@@ -3675,8 +3675,8 @@ name = "s390x-unknown-linux-gnu"
 group = "ibm"
 backend = "llvm"
 linker = "platform-default-unpinned"
-compiler_api_item_count = 3835
-compiler_api_sha256 = "6769568f0a14c5909cb7f9497b9ab3f3d7291de9ac1f2c9cb1385077681fcc5b"
+compiler_api_item_count = 3836
+compiler_api_sha256 = "dafd23e3d1abeb5723673595fb93a43c04a0927ce69d3afa6a2d912ec9630edb"
 claim = "ct-intended"
 physical_timing = "required"
 binsec = "unsupported"
@@ -3688,8 +3688,8 @@ name = "powerpc64le-unknown-linux-gnu"
 group = "ibm"
 backend = "llvm"
 linker = "platform-default-unpinned"
-compiler_api_item_count = 3835
-compiler_api_sha256 = "6769568f0a14c5909cb7f9497b9ab3f3d7291de9ac1f2c9cb1385077681fcc5b"
+compiler_api_item_count = 3836
+compiler_api_sha256 = "dafd23e3d1abeb5723673595fb93a43c04a0927ce69d3afa6a2d912ec9630edb"
 claim = "ct-intended"
 physical_timing = "required"
 binsec = "unsupported"
@@ -3701,8 +3701,8 @@ name = "riscv64gc-unknown-linux-gnu"
 group = "linux"
 backend = "llvm"
 linker = "platform-default-unpinned"
-compiler_api_item_count = 3835
-compiler_api_sha256 = "6769568f0a14c5909cb7f9497b9ab3f3d7291de9ac1f2c9cb1385077681fcc5b"
+compiler_api_item_count = 3836
+compiler_api_sha256 = "dafd23e3d1abeb5723673595fb93a43c04a0927ce69d3afa6a2d912ec9630edb"
 claim = "ct-intended"
 physical_timing = "required"
 binsec = "unsupported"
@@ -4911,14 +4911,15 @@ limitation = "No DudeCT or BINSEC case measures PKCS #8 or SEC1 import and expor
 [[operation]]
 id = "rsa.private_key_import_export_and_generation"
 api = [
-  "rscrypto::RsaPrivateKey::{from_components,from_pkcs1_der*,from_pkcs8_der*,to_pkcs1_der,to_pkcs8_der,generate*}",
+  "rscrypto::RsaPrivateKey::{from_components,from_pkcs1_der*,from_pkcs8_der*,to_pkcs1_der,to_pkcs8_der,generate*,try_generate_with}",
   "rscrypto::RsaPrivateKey::{modulus_bits,public_key}",
 ]
-features = ["rsa", "alloc", "os-entropy for generation"]
+features = ["rsa", "alloc", "os-entropy for generate and generate_with_policy"]
 targets = ["all-supported"]
 secret_inputs = [
   "private components",
   "private DER",
+  "generation seed",
   "generated prime candidates",
   "exported secret DER",
 ]

@@ -1,7 +1,6 @@
 use super::*;
 use crate::auth::rsa::tests::*;
 
-#[cfg(feature = "os-entropy")]
 const CAVP_KEYGEN_186_3_PROBABLE_PRIME: &str = include_str!(concat!(
   env!("CARGO_MANIFEST_DIR"),
   "/testdata/rsa/nist_cavp/rsa_keygen_186_3_probable_prime_subset.json"
@@ -629,28 +628,18 @@ fn raw_private_components_reject_noncanonical_leading_zeroes() {
   );
 }
 
-#[cfg(feature = "os-entropy")]
-#[test]
-fn keygen_contract_is_explicitly_fips_186_5_a1_3_probable_prime() {
-  assert_eq!(
-    RsaPrivateKey::GENERATION_CONTRACT,
-    RsaKeyGenerationContract::Fips1865A13ProbablePrime
-  );
-}
-
-#[cfg(feature = "os-entropy")]
 #[test]
 fn keygen_random_candidate_has_fips_a1_3_raw_shape() {
   let mut drbg = test_keygen_drbg(b"candidate-shape");
   for bits in [2usize, 3, 9, 128, 1024] {
     let candidate = keygen_random_odd_candidate(&mut drbg, bits);
+    let candidate = candidate.as_slice();
     assert_eq!(candidate.len(), bits.strict_add(7) / 8);
     assert_eq!(candidate.last().copied().unwrap_or_default() & 1, 1);
-    assert!(unsigned_be_bit_len(&candidate) <= bits);
+    assert!(unsigned_be_bit_len(candidate) <= bits);
   }
 }
 
-#[cfg(feature = "os-entropy")]
 #[test]
 fn keygen_fips_a1_3_lower_bound_matches_square_test_at_boundary() {
   let below = [0xb5, 0x04, 0xf3, 0x33, 0xf9, 0xde, 0x64, 0x83];
@@ -661,27 +650,26 @@ fn keygen_fips_a1_3_lower_bound_matches_square_test_at_boundary() {
   assert_eq!(
     keygen_probable_prime_meets_fips_lower_bound(&at_or_above, 64),
     private_import_product_unsigned_be(&at_or_above, &at_or_above)
-      .as_ref()
-      .is_some_and(|square| unsigned_be_bit_len(square.as_slice()) >= 128)
+      .is_ok_and(|square| unsigned_be_bit_len(square.as_slice()) >= 128)
   );
   assert!(keygen_probable_prime_meets_fips_lower_bound(&above, 64));
 }
 
-#[cfg(feature = "os-entropy")]
 #[test]
 fn keygen_generated_prime_satisfies_fips_a1_3_prime_constraints() {
   let mut drbg = test_keygen_drbg(b"generated-prime-constraints");
-  let prime = keygen_generate_prime(&mut drbg, 128, 256, None, 256usize.strict_mul(5))
+  let prime = keygen_generate_prime(&mut drbg, 256, None, 256usize.strict_mul(5))
     .expect("deterministic prime search must complete");
+  let prime = prime.as_slice();
 
-  assert!(keygen_probable_prime_meets_fips_lower_bound(&prime, 128));
+  assert_eq!(unsigned_be_bit_len(prime), 128);
+  assert!(keygen_probable_prime_meets_fips_lower_bound(prime, 128));
   assert_eq!(prime.last().copied().unwrap_or_default() & 1, 1);
-  assert!(!has_small_prime_factor(&prime));
-  assert!(!keygen_conflicts_with_public_exponent(&prime));
-  assert!(keygen_is_probable_prime(&mut drbg, &prime).expect("generated prime must pass a valid primality test"));
+  assert!(!has_small_prime_factor(prime));
+  assert!(!keygen_conflicts_with_public_exponent(prime));
+  assert!(keygen_is_probable_prime(&mut drbg, prime).expect("generated prime must pass a valid primality test"));
 }
 
-#[cfg(feature = "os-entropy")]
 #[test]
 fn keygen_private_exponent_matches_euclid_and_bigint_inverse() {
   // Oracle: Euclid's algorithm for the LCM and num-bigint for the modular inverse.
@@ -739,34 +727,32 @@ fn keygen_private_exponent_matches_euclid_and_bigint_inverse() {
   }
 }
 
-#[cfg(feature = "os-entropy")]
 #[test]
 fn keygen_candidate_shape_helper_tracks_fips_search_acceptance_shape() {
   let mut drbg = test_keygen_drbg(b"accepted-candidate-shape");
   let mut accepted = None;
   while accepted.is_none() {
     let candidate = keygen_random_odd_candidate(&mut drbg, 128);
-    if keygen_probable_prime_meets_fips_lower_bound(&candidate, 128) {
+    if keygen_probable_prime_meets_fips_lower_bound(candidate.as_slice(), 128) {
       accepted = Some(candidate);
     }
   }
   let candidate = accepted.expect("deterministic search must find a FIPS-shaped candidate");
+  let candidate = candidate.as_slice();
   assert_eq!(
-    unsigned_be_bit_len(&candidate),
+    unsigned_be_bit_len(candidate),
     128,
     "accepted FIPS A.1.3 candidate must be full-width"
   );
   assert_eq!(candidate.last().copied().unwrap_or_default() & 1, 1);
 }
 
-#[cfg(feature = "os-entropy")]
 #[test]
 fn keygen_prefilter_rejects_small_prime_factors_without_rejecting_larger_prime() {
   assert!(has_small_prime_factor(&999u16.to_be_bytes()));
   assert!(!has_small_prime_factor(&1009u16.to_be_bytes()));
 }
 
-#[cfg(feature = "os-entropy")]
 #[test]
 fn keygen_public_exponent_conflict_detects_p_minus_one_not_coprime_to_e() {
   let conflicting = RSA_KEYGEN_PUBLIC_EXPONENT.strict_add(1).to_be_bytes();
@@ -776,25 +762,12 @@ fn keygen_public_exponent_conflict_detects_p_minus_one_not_coprime_to_e() {
   ));
 }
 
-#[cfg(feature = "os-entropy")]
-#[test]
-fn keygen_miller_rabin_uses_fixed_round_count_above_fips_table_minimums() {
-  assert_eq!(keygen_miller_rabin_rounds(1024), 32);
-  assert_eq!(keygen_miller_rabin_rounds(1536), 32);
-  assert_eq!(keygen_miller_rabin_rounds(2048), 32);
-
-  assert!(keygen_miller_rabin_rounds(1024) >= 5);
-  assert!(keygen_miller_rabin_rounds(1536) >= 4);
-  assert!(keygen_miller_rabin_rounds(2048) >= 4);
-}
-
-#[cfg(feature = "os-entropy")]
 #[test]
 fn keygen_miller_rabin_accepts_prime_and_rejects_composite_for_fixed_bases() {
   let prime = 1009u16.to_be_bytes();
   let prime_modulus = private_component_modulus(&prime).expect("nonzero prime fixture must define a modulus");
   assert!(
-    keygen_miller_rabin_accepts_base(&prime_modulus, &[0, 63], 4, &1008u16.to_be_bytes(), &[0, 11])
+    miller_rabin_accepts_base(&prime_modulus, &[0, 63], 4, &1008u16.to_be_bytes(), &[0, 11])
       .expect("valid prime fixture must admit a Miller-Rabin round"),
     "1009 must pass a direct Miller-Rabin round for base 11"
   );
@@ -803,21 +776,20 @@ fn keygen_miller_rabin_accepts_prime_and_rejects_composite_for_fixed_bases() {
   let composite_modulus =
     private_component_modulus(&composite).expect("nonzero composite fixture must define a modulus");
   assert!(
-    !keygen_miller_rabin_accepts_base(&composite_modulus, &[0, 85], 2, &340u16.to_be_bytes(), &[0, 2])
+    !miller_rabin_accepts_base(&composite_modulus, &[0, 85], 2, &340u16.to_be_bytes(), &[0, 2])
       .expect("valid composite fixture must admit a Miller-Rabin round"),
     "341 must fail a direct Miller-Rabin round for base 2"
   );
 }
 
-#[cfg(feature = "os-entropy")]
 #[test]
 fn keygen_derives_private_components_from_fixture_primes_end_to_end() {
   let modulus = rsa_private_modulus();
   let components = keygen_build_private_key_from_primes(
     unsigned_be_bit_len(&modulus),
     &RsaPublicKeyPolicy::modulus_2048_to_8192(),
-    rsa_private_prime_p(),
-    rsa_private_prime_q(),
+    &rsa_private_prime_p(),
+    &rsa_private_prime_q(),
   )
   .expect("fixture primes must derive without arithmetic failure")
   .expect("fixture primes must produce the requested modulus width");
@@ -890,7 +862,6 @@ fn keygen_derives_private_components_from_fixture_primes_end_to_end() {
 
 /// Probable primes from a key generation run whose `d` is below `2^(2048 - 8)`, so its
 /// modulus-width encoding starts with a zero byte. About 1 key in 20 has such a `d`.
-#[cfg(feature = "os-entropy")]
 #[test]
 fn keygen_accepts_a_private_exponent_shorter_than_the_modulus() {
   let prime_p = hex_to_vec(
@@ -922,7 +893,7 @@ fn keygen_accepts_a_private_exponent_shorter_than_the_modulus() {
   );
 
   let policy = RsaPublicKeyPolicy::modulus_2048_to_8192();
-  let components = keygen_build_private_key_from_primes(2048, &policy, prime_p, prime_q)
+  let components = keygen_build_private_key_from_primes(2048, &policy, &prime_p, &prime_q)
     .expect("a short private exponent is valid")
     .expect("fixture primes produce a 2048-bit modulus");
   let key = RsaPrivateKey { components };
@@ -953,7 +924,6 @@ fn keygen_accepts_a_private_exponent_shorter_than_the_modulus() {
     .expect("the signature verifies");
 }
 
-#[cfg(feature = "os-entropy")]
 #[test]
 fn keygen_derives_private_components_from_nist_cavp_probable_primes() {
   let suite: Value = serde_json::from_str(CAVP_KEYGEN_186_3_PROBABLE_PRIME).expect("CAVP keygen JSON must parse");
@@ -973,8 +943,8 @@ fn keygen_derives_private_components_from_nist_cavp_probable_primes() {
     let components = keygen_build_private_key_from_primes(
       modulus_bits,
       &policy,
-      hex_to_vec(json_field(test, "p")),
-      hex_to_vec(json_field(test, "q")),
+      &hex_to_vec(json_field(test, "p")),
+      &hex_to_vec(json_field(test, "q")),
     )
     .expect("CAVP probable-prime candidates must derive cleanly")
     .expect("CAVP probable-prime candidates must produce the requested modulus width");
@@ -1069,6 +1039,69 @@ fn keygen_derives_private_components_from_nist_cavp_probable_primes() {
   }
 
   assert_eq!(covered, [2048, 3072]);
+}
+
+/// NIST CAVP `HMAC_DRBG.rsp`, SHA-256 without prediction resistance: 256-bit entropy, 128-bit
+/// nonce, no personalization, count 0. The vector gives the second 1,024-bit output.
+#[test]
+fn keygen_drbg_matches_the_nist_cavp_hmac_drbg_vector() {
+  let seed = hex_to_vec(concat!(
+    "ca851911349384bffe89de1cbdc46e6831e44d34a4fb935ee285dd14b71a7488",
+    "659ba96c601dc69fc902940805ec0ca8",
+  ));
+  let mut drbg = RsaKeygenDrbg::new(&seed, &[]);
+  let mut output = [0u8; 128];
+  drbg.fill(&mut output);
+  drbg.fill(&mut output);
+  assert_eq!(
+    output.as_slice(),
+    hex_to_vec(concat!(
+      "e528e9abf2dece54d47c7e75e5fe302149f817ea9fb4bee6f4199697d04d5b89",
+      "d54fbb978a15b5c443c9ec21036d2460b6f73ebad0dc2aba6e624abf07745bc1",
+      "07694bb7547bb0995f70de25d6b29e2d3011bb19d27676c07162c8b5ccde0668",
+      "961df86803482cb37ed6d5c0bb8d50cf1f50d476aa0458bdaba806f48be9dcb8",
+    ))
+  );
+}
+
+#[test]
+fn keygen_draws_the_key_from_every_caller_byte() {
+  let policy = RsaPublicKeyPolicy::modulus_2048_to_8192();
+  let generate = |last| {
+    RsaPrivateKey::try_generate_with(2048, &policy, |seed| {
+      *seed.last_mut().ok_or("the seed request is empty")? = last;
+      Ok::<_, &str>(())
+    })
+    .expect("a filled seed generates a key")
+  };
+  assert_ne!(generate(1).public_key(), generate(2).public_key());
+}
+
+#[test]
+fn keygen_reports_the_fill_error_and_rejects_a_size_before_the_fill() {
+  let modern = RsaPublicKeyPolicy::modulus_3072_to_8192();
+  let failing =
+    |modulus_bits, policy| RsaPrivateKey::try_generate_with(modulus_bits, policy, |_| Err("source failed")).err();
+  assert_eq!(
+    failing(3072, &modern),
+    Some(RsaKeyGenerationError::Random("source failed"))
+  );
+
+  let inverted = modern.with_min_modulus_bits(4096).with_max_modulus_bits(3072);
+  let below_the_minimum = modern.with_min_modulus_bits(1024);
+  for (modulus_bits, policy) in [
+    (2048, &modern),
+    (3073, &modern),
+    (8194, &modern),
+    (4096, &inverted),
+    (1024, &below_the_minimum),
+  ] {
+    assert_eq!(
+      failing(modulus_bits, policy),
+      Some(RsaKeyGenerationError::InvalidModulusBits),
+      "{modulus_bits} bits"
+    );
+  }
 }
 
 #[cfg(feature = "os-entropy")]
@@ -1233,45 +1266,13 @@ fn keygen_generate_default_modern_key_produces_usable_private_key_end_to_end() {
   assert_eq!(&decrypted[..decrypted_len], pkcs1v15_plaintext);
 }
 
-#[cfg(feature = "os-entropy")]
-#[test]
-fn keygen_generate_rejects_policy_disallowed_sizes_before_entropy() {
-  assert_eq!(
-    RsaPrivateKey::generate(2048).err(),
-    Some(RsaKeyGenerationError::InvalidModulusBits)
-  );
-  assert_eq!(
-    RsaPrivateKey::generate(3071).err(),
-    Some(RsaKeyGenerationError::InvalidModulusBits)
-  );
-  assert_eq!(
-    RsaPrivateKey::generate(8193).err(),
-    Some(RsaKeyGenerationError::InvalidModulusBits)
-  );
-
-  let impossible_policy = RsaPublicKeyPolicy::modulus_2048_to_8192()
-    .with_min_modulus_bits(4096)
-    .with_max_modulus_bits(3072);
-  assert_eq!(
-    RsaPrivateKey::generate_with_policy(4096, &impossible_policy).err(),
-    Some(RsaKeyGenerationError::InvalidModulusBits)
-  );
-
-  let undersized_policy = RsaPublicKeyPolicy::modulus_2048_to_8192().with_min_modulus_bits(3072);
-  assert_eq!(
-    RsaPrivateKey::generate_with_policy(2048, &undersized_policy).err(),
-    Some(RsaKeyGenerationError::InvalidModulusBits)
-  );
-}
-
-#[cfg(feature = "os-entropy")]
 #[test]
 fn keygen_build_private_key_from_primes_rejects_duplicate_and_wrong_width_candidates() {
   let modulus_bits = unsigned_be_bit_len(&rsa_private_modulus());
   let policy = RsaPublicKeyPolicy::modulus_2048_to_8192();
 
   assert!(
-    keygen_build_private_key_from_primes(modulus_bits, &policy, rsa_private_prime_p(), rsa_private_prime_p())
+    keygen_build_private_key_from_primes(modulus_bits, &policy, &rsa_private_prime_p(), &rsa_private_prime_p())
       .expect("duplicate prime fixtures must complete validation")
       .is_none()
   );
@@ -1279,8 +1280,8 @@ fn keygen_build_private_key_from_primes_rejects_duplicate_and_wrong_width_candid
     keygen_build_private_key_from_primes(
       modulus_bits.strict_sub(1),
       &policy,
-      rsa_private_prime_p(),
-      rsa_private_prime_q()
+      &rsa_private_prime_p(),
+      &rsa_private_prime_q()
     )
     .expect("undersized modulus candidates must complete validation")
     .is_none()
@@ -1289,8 +1290,8 @@ fn keygen_build_private_key_from_primes_rejects_duplicate_and_wrong_width_candid
     keygen_build_private_key_from_primes(
       modulus_bits.strict_add(1),
       &policy,
-      rsa_private_prime_p(),
-      rsa_private_prime_q()
+      &rsa_private_prime_p(),
+      &rsa_private_prime_q()
     )
     .expect("oversized modulus candidates must complete validation")
     .is_none()
@@ -1312,13 +1313,13 @@ fn keygen_build_private_key_from_primes_rejects_duplicate_and_wrong_width_candid
     "key generation must reject dangerously close prime candidates"
   );
   assert!(
-    keygen_build_private_key_from_primes(modulus_bits, &policy, rsa_private_prime_p(), close_prime_q)
+    keygen_build_private_key_from_primes(modulus_bits, &policy, &rsa_private_prime_p(), &close_prime_q)
       .expect("close-prime candidates must complete validation")
       .is_none()
   );
 
   let mut public_exponent_conflict = rsa_private_prime_p();
-  let remainder = unsigned_be_mod_u64(&public_exponent_conflict, RSA_KEYGEN_PUBLIC_EXPONENT);
+  let remainder = unsigned_be_mod_small(&public_exponent_conflict, RSA_KEYGEN_PUBLIC_EXPONENT);
   let mut delta = (RSA_KEYGEN_PUBLIC_EXPONENT.strict_add(1).strict_sub(remainder)) % RSA_KEYGEN_PUBLIC_EXPONENT;
   for byte in public_exponent_conflict.iter_mut().rev() {
     if delta == 0 {
@@ -1334,25 +1335,10 @@ fn keygen_build_private_key_from_primes_rejects_duplicate_and_wrong_width_candid
     "test candidate must conflict with RSA key-generation public exponent"
   );
   assert!(
-    keygen_build_private_key_from_primes(modulus_bits, &policy, public_exponent_conflict, rsa_private_prime_q())
+    keygen_build_private_key_from_primes(modulus_bits, &policy, &public_exponent_conflict, &rsa_private_prime_q())
       .expect("public-exponent-conflicting candidates must complete validation")
       .is_none()
   );
-}
-
-#[cfg(feature = "os-entropy")]
-#[test]
-fn keygen_random_prime_search_returns_probable_prime() {
-  let mut drbg = test_keygen_drbg(b"random-prime-search");
-  let prime = keygen_generate_prime(&mut drbg, 128, 256, None, 256usize.strict_mul(5))
-    .expect("deterministic prime search must complete");
-
-  assert_eq!(unsigned_be_bit_len(&prime), 128);
-  assert_eq!(prime.last().copied().unwrap_or_default() & 1, 1);
-  assert!(!has_small_prime_factor(&prime));
-  assert!(!keygen_conflicts_with_public_exponent(&prime));
-  assert!(keygen_probable_prime_meets_fips_lower_bound(&prime, 128));
-  assert!(keygen_is_probable_prime(&mut drbg, &prime).expect("generated prime must admit a primality test"));
 }
 
 #[test]

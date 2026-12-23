@@ -69,7 +69,6 @@ const fn hex_value(byte: u8) -> Option<u8> {
   }
 }
 
-#[cfg(feature = "os-entropy")]
 pub(super) fn json_field<'a>(value: &'a Value, name: &'static str) -> &'a str {
   value
     .get(name)
@@ -77,9 +76,8 @@ pub(super) fn json_field<'a>(value: &'a Value, name: &'static str) -> &'a str {
     .expect("the CAVP fixture field must be a string")
 }
 
-#[cfg(feature = "os-entropy")]
 pub(super) fn test_keygen_drbg(label: &'static [u8]) -> RsaKeygenDrbg {
-  let mut seed = [0u8; RSA_KEYGEN_DRBG_ENTROPY_BYTES.strict_add(RSA_KEYGEN_DRBG_NONCE_BYTES)];
+  let mut seed = [0u8; RSA_KEYGEN_SEED_BYTES];
   for (index, byte) in seed.iter_mut().enumerate() {
     *byte = u8::try_from(index)
       .expect("the RSA keygen DRBG fixture seed length must fit in one byte")
