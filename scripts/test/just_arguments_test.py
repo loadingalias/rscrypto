@@ -148,9 +148,10 @@ if os.environ.get('ENV_LOG'):
       assert env_log.read_text().splitlines() == ['"1"'], (recipe, env_log.read_text())
     env.pop("ENV_LOG")
     env.pop("HOME", None)
-    # `check` runs check.sh, dependency policy, every script test outside scripts/ct, then `ct-test`.
+    # `check` runs check.sh, dependency policy, every script test outside scripts/ct, `ct-test`, then the ct.toml check.
     tests = sorted(name for name in scripts if name.endswith("_test.py") and not name.startswith("scripts/ct/"))
-    run("check", [], [["check"], [], ["--group", "tooling", "--print"], *(["-X", "utf8", test] for test in tests), []])
+    manifest = ["scripts/ct/validate.py", "--manifest-only"]
+    run("check", [], [["check"], [], ["--group", "tooling", "--print"], *(["-X", "utf8", test] for test in tests), [], manifest])
     covered = set(prefixes) | {"ssh", "ssh-create", "ssh-just", "ssh-cargo"}
     assert set(re.findall(r"^([\w-]+).*\*args:", source, re.MULTILINE)) == covered
   print("Just argument forwarding regressions passed")

@@ -109,8 +109,8 @@ release-check bump="auto":
 release bump="auto":
     @scripts/lib/python.sh scripts/release/release.py publish "$1"
 
-# Repair (rustfmt and Clippy fixes), validate this Mac, and run the CI tooling checks. CI validates the other targets.
-check: && test-scripts ct-test
+# Repair (rustfmt and Clippy fixes), validate this Mac and ct.toml, and run the CI tooling checks. CI validates the other targets.
+check: && test-scripts ct-test (ct-validate "--manifest-only")
     @scripts/check/check.sh check
     @scripts/check/dependencies.sh
 
