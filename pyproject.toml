@@ -31,4 +31,4 @@ skip-magic-trailing-comma = true
 root = ["."]
 python-platform = "all"
 # Match the script entry points and the directories they add to sys.path.
-extra-paths = ["scripts/lib", "scripts/check", "scripts/stack", ".github/azure"]
+extra-paths = ["scripts/lib", "scripts/check", "scripts/stack"]

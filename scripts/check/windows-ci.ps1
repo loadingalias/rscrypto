@@ -1,18 +1,7 @@
-param(
-    [Parameter(Mandatory)][ValidateSet('x86_64-win', 'aarch64-win')][string]$Platform,
-    [switch]$RequireBakedTools,
-    [switch]$RequireWarmCache
-)
+param([Parameter(Mandatory)][ValidateSet('x86_64-win', 'aarch64-win')][string]$Platform)
 $ErrorActionPreference = 'Stop'
-if ($Platform -eq 'x86_64-win') { & ./scripts/tooling/windows_download_test.ps1 }
-$installer = "./scripts/tooling/$Platform.ps1"
-$expected = if ($Platform -eq 'aarch64-win') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
-if ($RequireBakedTools) {
-    & $installer -Ci | Tee-Object -Variable receipt | Out-Host
-    if (-not ($receipt -match '^Tooling fingerprint [0-9a-f]{64} matches;')) {
-        throw 'The job account did not find the baked installer fingerprint.'
-    }
-} elseif ($Platform -eq 'aarch64-win') {
+if ($Platform -eq 'aarch64-win') {
+    $expected = 'aarch64-pc-windows-msvc'
     if ((Get-CimInstance Win32_Processor | Select-Object -First 1).Architecture -ne 12) {
         throw 'The Windows ARM64 runtime tests require Arm hardware.'
     }
@@ -36,21 +25,15 @@ if ($RequireBakedTools) {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     Write-Output "Native Visual Studio $vc linker at $linker"
 } else {
-    & $installer -Ci
+    $expected = 'x86_64-pc-windows-msvc'
+    & ./scripts/tooling/windows_download_test.ps1
+    & ./scripts/tooling/x86_64-win.ps1 -Ci
 }
 $compiler = rustc -vV
 if ($LASTEXITCODE -ne 0 -or $compiler -notcontains "host: $expected") {
     throw "Expected native $expected rustc. Got $compiler"
 }
 Write-Output "Windows CI: $expected as $([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
-if ($RequireBakedTools) {
-    if (-not $env:DEV_MACHINE_WINDOWS_CACHE) { throw 'The gallery image lacks the Windows CI cache.' }
-    if (Test-Path "target/$expected/release") { throw 'The initial cache measurement needs a fresh build directory.' }
-    & $env:DEV_MACHINE_WINDOWS_CACHE -Phase start -RequireHits:$RequireWarmCache
-    cargo build --locked --release -p rscrypto --lib --features rand_core,serde --target $expected
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    & $env:DEV_MACHINE_WINDOWS_CACHE -Phase probe -RequireHits:$RequireWarmCache
-}
 if ($Platform -eq 'aarch64-win') {
     cargo test --locked --release --manifest-path tools/Cargo.toml -p rscrypto-windows-runtime-tests --target $expected
     exit $LASTEXITCODE
