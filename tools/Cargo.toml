@@ -10,7 +10,6 @@ members = [
   "mldsa-tail",
   "portable-aes",
   "provider-bench",
-  "provider-size",
   "residue-harness",
   "stack-paint",
   "wasm-runtime-vectors",
@@ -49,11 +48,6 @@ inherits = "release"
 lto = false
 strip = false
 overflow-checks = false
-
-# The provider size measures a consumer's binary: top-secret's release profile, which unwinds.
-[profile.consumer]
-inherits = "release"
-panic = "unwind"
 
 # The WebAssembly vector runs keep Cargo's default release settings.
 [profile.wasm-vectors]

@@ -33,9 +33,7 @@ Keyed BLAKE3 batches clear the decoded key on drop. Derive-key batches borrow th
 Both clear temporary digests. The AVX-512 path also clears the padded final blocks of each group of sixteen inputs.
 The [batch inventory](secret-ownership.md#blake3-mixed-batches) describes these buffers.
 In keyed and derive-key modes, `merge_level` clears the child and parent slots it uses.
-These guards cover normal return and ordinary unwinding after population. The
-delivery evidence (`benchmark_results/blake3-delivery-20261008T185226Z/report.md`, local)
-predates the AVX-512 mixed-length path. Existing Portable state, outer
+These guards cover normal return and ordinary unwinding after population. Existing Portable state, outer
 by-value keys, native fallbacks, plain-array unwind, returned outputs and
 compiler/register/spill copies remain separate limitations.
 
@@ -63,9 +61,8 @@ extend cleanup claims to the caller's reader, operating-system caches, or
 compiler-created copies.
 
 The Linux AArch64 plain parallel reader clears its named 64-byte `ParentBlock`
-on normal return and unwinding after construction. The
-ordinary native review (`benchmark_results/blake3-linux-reader-20261008T074000Z/cleanup-review/arm64-review/report.md`, local)
-retains emitted clears and fences for this owner and for the fixed input
+on normal return and unwinding after construction. A review of the native code
+found the clears and fences of this owner, and of the fixed input
 allocation that preceded the current reader storage. The current storage clears
 through the same `ct::zeroize` and has no separate machine-code review.
 The recursive return copy, caller-side CV argument and recursive plain arrays
@@ -76,8 +73,7 @@ The BLAKE3 SIMD128 backend clears its named vector, tail, parent, and output scr
 and derive-key modes. Its plain tiny-input specialization adds no secret route. The
 [WASM backend record](https://github.com/loadingalias/rscrypto/blob/50c708b29905bb3221e7b22b9c7cce8fcc700818/benchmark_results/OVERVIEW.md#2026-10-06-blake3-wasm-four-lane-backend)
 retains source-bound cleanup evidence and the separate pre-existing Portable state-owner gap.
-The parent caller review (`benchmark_results/blake3-wasm-parent-cost-20261006T063400Z/secret-review/key-borrow-follow-up.md`, local)
-also records existing outer by-value key copies without explicit cleanup. The parent SIMD
+The parent caller also has outer by-value key copies without explicit cleanup. The parent SIMD
 borrow introduces no key-copy owner and preserves explicit clears; differing stack placement is not proof
 of identical post-return residue. These outer copies remain a separate cleanup follow-up.
 The [state-owner reduction](https://github.com/loadingalias/rscrypto/blob/50c708b29905bb3221e7b22b9c7cce8fcc700818/benchmark_results/OVERVIEW.md#2026-10-06-blake3-wasm-state-ownership)
@@ -620,7 +616,6 @@ A guard-removal control leaves the input uncleared. A separate, uninstrumented
 O3/fat-LTO/panic-abort artifact retains volatile writes through the vector's
 full capacity before deallocation. This evidence covers the owned input
 allocation, not earlier caller copies, parsed keys, registers, or abort cleanup.
-The local record is `benchmark_results/provider-entropy-closure-20261011T152551Z/`.
 Key loading and signers retain the selected entropy source; partial failures
 produce no signature and never select an OS fallback. Regression tests exercise
 ECDSA import, every signing family, and recovery through the same signer.
@@ -739,8 +734,7 @@ with `nightly-2026-10-24` (LLVM 23.1.4) on Apple Silicon. Linked O3 fat-LTO code
 initialized reader stack prefix and full initialized heap wipe, including reader errors and ordinary
 unwind, and the reviewed scalar, NEON, and portable state and local-array wipes. Separate optimized
 unwind, portable-only, and parallel consumers built and executed. The x86 IFMA powers and squares
-have compile-only evidence. No missing wipe was established in that scope. The retained report is
-`benchmark_results/qualification-v013-20261024/zeroization/report/final-report.md`.
+have compile-only evidence. No missing wipe was established in that scope.
 This covers named storage on the reviewed paths; it excludes registers, compiler spills, moved-from
 copies, aborts, and arbitrary internal invariant panics. It is not a memory-residue or timing claim.
 
@@ -767,7 +761,6 @@ on `nightly-2026-09-30` and QEMU 11.1.2, before the change was committed:
 - By-value expanded import leaves `K` and `s1`, `s2`, and `t0`:
   three whole copies on RV32, and four on Cortex-M3.
 - `Seed::from_pkcs8_der` returns its owner by value and leaves one copy of the 32-byte seed.
-- Raw results: `benchmark_results/mldsa-pkcs8-residue-20261009/` (local).
 
 The ML-KEM PKCS #8 scenarios ran the same way:
 
@@ -777,7 +770,6 @@ The ML-KEM PKCS #8 scenarios ran the same way:
 - By-value expanded import leaves all of `dk_pke` except one 16-byte window, and two or three copies of `z`,
   as by-value raw import does.
 - `Seed::from_pkcs8_der` returns its owner by value and leaves copies of the seed.
-- Raw results: `benchmark_results/mlkem-pkix-residue-20261009/` (local).
 
 On 2026-11-12 the ML-KEM scenarios moved from constant-byte seeds to a non-repeating stream, so the
 `z` needle no longer matches any run of one byte. In the run that checked the SHAKE fix below, the
@@ -794,7 +786,6 @@ SLH-DSA code instantiation:
   for every measured set, both boards, and both backends. The scenarios now require this.
 - By-value key generation and PKCS #8 import leave three whole copies of SK.seed and SK.prf
   on RV32, and two or three on Cortex-M3; raw import leaves two on RV32, and one or two on Cortex-M3.
-- Raw results: `benchmark_results/slhdsa-residue-20261010-final/` (local; `SHA256SUMS` inside).
 
 On 2026-11-12, with `just stack-residue` on `nightly-2026-10-24` and QEMU 11.1.3, SHAKE-192f
 pre-hash signing left all 24 bytes of SK.seed on the stack, on both boards and both backends, also at
@@ -808,14 +799,11 @@ serves HMAC-SHA3 and the SHA-3 hashers.
   (and the next commit's ML-KEM scenario seeds), every scenario passes on both boards and both
   backends, including deterministic, hedged, and pre-hash signing for every SLH-DSA set.
 - Limits: emulated RV32 and Cortex-M3, the dead stack and two allocator arenas, not registers.
-- The raw logs were not retained; their `report.json` had SHA-256
-  `c4fcca0ffc69d925431c2cc89d634ab90fe9b029cf3779d09c41a50339dfa173`.
 
 On 2026-11-18 the QEMU judge also searched each region with each aligned 4-byte and 8-byte word
-reversed, the order of SHA-256 and SHA-512 words in little-endian memory. The raw logs of a
-`just stack-residue` run at `58663fa7`, on `nightly-2026-10-24` and QEMU 11.1.3, pass every
+reversed, the order of SHA-256 and SHA-512 words in little-endian memory. A
+`just stack-residue` run at `58663fa7`, on `nightly-2026-10-24` and QEMU 11.1.3, passes every
 scenario under that judge on both boards and both backends, including all 49 SLH-DSA scenarios.
-Raw results: `benchmark_results/qemu-residue-20261118/` (local; `SHA256SUMS` inside).
 
 On 2026-11-18 `just stack-residue --native-slhdsa` measured SLH-DSA-SHA2-128s at `58663fa7` plus
 the uncommitted harness, on `nightly-2026-10-24` and macOS 27.2.1 on Apple Silicon. It ran two keys
@@ -832,7 +820,6 @@ builds use the ARMv8 SHA-256 kernel. The oracle found every revealed value of ea
   leave no secret byte.
 - No call allocates. The private stack reaches 2,608 B in key generation, 2,736 B in import, 3,840 B in
   hedged signing, and 5,952 B in deterministic and pre-hash signing.
-- Raw results: `benchmark_results/slhdsa-native-residue-20261118/` (local; `SHA256SUMS` inside).
 
 The same command ran on 2026-11-18 at `d095c9e6` on ephemeral Linux hosts (glibc 2.43): x86-64 on
 an AWS c8i (Intel, SHA-NI) and AArch64 on an AWS c8g (Graviton4, SHA2). There the `portable-only`
@@ -841,9 +828,6 @@ derived secret remains, the failure paths leave no secret byte, and no call allo
 reaches 5,736 B native and 6,064 B portable on x86-64, and 5,936 B and 6,096 B on AArch64.
 
 - Limits: the dead stack only, not registers; no Windows run.
-- Raw results: the reports and identities in
-  `benchmark_results/slhdsa-native-residue-linux-20261118/` (local); the hosts and their snapshots
-  were deleted after each run.
 
 On 2026-11-28 the same command measured SLH-DSA-SHA2-128s at `7fa71640` plus the uncommitted
 harness, on `nightly-2026-10-24` and macOS 27.2.1 on Apple Silicon. The harness now also runs
@@ -890,7 +874,6 @@ on `nightly-2026-10-14` and QEMU 11.1.2. Each scenario searches for the PRK and 
   prefix states for every hash, board, and backend. The prefix states are as sensitive as the PRK.
 - After the fix, extract leaves no PRK or prefix-state bytes for any hash, board, or backend.
   The scenarios now require this.
-- Raw results: `benchmark_results/hkdf-extract-residue-20261016/` (local).
 
 On 2026-11-12 the harness added BLAKE3 keyed hashing and key derivation, and HMAC with keys longer
 than the block, at `22206ab9` plus these scenarios, on `nightly-2026-10-24` and QEMU 11.1.3:

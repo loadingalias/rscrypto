@@ -934,14 +934,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rscrypto-provider-size"
-version = "0.0.0"
-dependencies = [
- "rscrypto-rustls",
- "rustls",
-]
-
-[[package]]
 name = "rscrypto-residue-harness"
 version = "0.0.0"
 dependencies = [

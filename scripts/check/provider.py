@@ -28,7 +28,7 @@ def runtime_matrix():
     ("tls-x25519-mldsa-chacha", ["os-entropy", "hkdf", "chacha20poly1305", "x25519", "ml-dsa"]),
     # Composite ML-DSA alone, without stand-alone ML-DSA or a traditional signature feature.
     ("tls-hybrid-composite-aes", ["os-entropy", "hkdf", "aes-gcm", "x25519", "ml-kem", "mldsa65-ed25519", "mldsa65-ecdsa-p256"]),
-    # The top-secret client: caller entropy, so no os-entropy.
+    # A client that supplies its own entropy, so no os-entropy.
     ("tls-caller-entropy", ["sha2", "hmac", "hkdf", "aes-gcm", "chacha20poly1305", "x25519", "ml-kem", "p256-ecdh", "p384-ecdh", "ecdsa-p256", "ecdsa-p384", "ed25519", "rsa"]),
     # Transport-neutral QUIC endpoint keys alone: no TLS bundle or os-entropy.
     ("quic-endpoint", ["aes-gcm", "hkdf"]),

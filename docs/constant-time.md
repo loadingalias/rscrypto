@@ -664,8 +664,7 @@ harness output pointer and the alignment tail of its fixed-size shared-result cl
 
 The manifest retains 456 waivers. The new Apple scan reports no stale waiver, blocking finding, or unwaived
 failure. This is compiled-code review, not native timing evidence. Full Constant-Time qualification of the
-updated source was pending at that point. The local review decisions and linked disassembly identities are retained in
-`benchmark_results/qualification-v013-20261024/apple-ct-renewal/`.
+updated source was pending at that point.
 
 ### Final-source condition review, 2026-10-24
 
@@ -679,10 +678,7 @@ construction follows public-point validation and does not feed that condition.
 
 The manifest now has 457 waivers. This changes exact artifact identities and adds that one public
 point-validation condition; primitive claims, exclusions, allowed disclosures, and gate thresholds
-stay unchanged. The review inputs, individual decisions, linked binaries, and fresh scanner reports
-are retained in `benchmark_results/qualification-v013-20261024/ct-*-renewal/` and its `zeroization/`
-subdirectory. The Linux x86-64 probe retains its dirty transfer provenance; its production Rust source
-matches the final source, while omitted benchmark records and fuzz corpora were not build inputs.
+stay unchanged. The production Rust source of the Linux x86-64 probe matches the final source.
 These static reviews do not substitute for the complete native Constant-Time workflow.
 
 ### Final CI artifact binding, 2026-10-24
@@ -701,29 +697,20 @@ four duplicate cleanup identities. All 43 conditions were reviewed against the a
 Fresh scans of both targets have no stale waiver or unresolved enforced finding. There are still
 457 waivers; primitive claims, required cases, thresholds and disclosures are unchanged.
 
-The final-source record is
-`benchmark_results/qualification-v013-20261024/ct-final-baseline/manifest.json`.
-It owns the pass/fail verdict, exact source and execution commits, manifest hash, compiler, native
-workflow/child runs, report completeness and archive hashes for the six required targets. Qualification
-requires a complete all-target workflow with RISC-V required and passing full reports, not collection
-job status alone. Individual condition reviews and their scope remain in the same campaign's
-`ct-ci-*-renewal/` and `zeroization/ct-ci-cleanup-renewal/` records.
+Qualification requires a complete all-target workflow with RISC-V required and passing full reports,
+not collection job status alone.
 
 ### Completed final-source qualification, 2026-10-24
 
 [Constant-Time 40135118601](https://github.com/loadingalias/rscrypto/actions/runs/40135118601) passes the full report gate at `2622c4a9`, with RISC-V required.
 The [RISC-V child](https://github.com/loadingalias/rscrypto/actions/runs/40135843390) also passes.
-All six full native reports are complete, have zero failures,
-and retain verified compiled artifacts, raw timing CSVs and stdout.
+All six full native reports are complete and have zero failures.
 Their 793 required target/case results pass: 133 per target except POWER, which requires 128.
-The canonical baseline manifest above retains each archive, report,
-linked-binary and provenance hash with the exact compiler and source identity.
 
 Two supplemental physical Apple Silicon Poly1305 cases also pass at that source:
 64-byte and 16 KiB authentication with zero versus random one-time keys,
 20,000 samples each at threshold 10.
 The owner accepted the recorded host load and noise.
-The retained binary, disassembly, raw samples and host observations are in `benchmark_results/qualification-v013-20261024/apple-poly1305-ct/`.
 These cases do not constitute full Apple CT qualification,
 cover arbitrary secret messages or standalone verification,
 or promote Poly1305 beyond its existing best-effort inventory.
@@ -742,16 +729,11 @@ validation pass on the same binary, with zero stale waivers and zero unwaived bl
 All 457 waivers remain; claim scopes, required cases, thresholds, and other targets are unchanged.
 This is static evidence for `aarch64-apple-darwin`, the pinned compiler, and this effective source.
 Final native timing, Linux execution, whole-call stack bounds, and composed secret-lifecycle
-qualification remain open. The source patch, input hashes, individual decisions, original failure,
-unchanged compiled artifacts, and passing reports are retained in
-`benchmark_results/provider-ct-review-20261026/`.
+qualification remain open.
 
 The subsequent native Apple capture passes the three required paired RSA CRT cases:
 fixed versus random exponents, fixed versus random inputs, and exponent high-byte classes.
-Each retained stderr identifies `neon-pair`. The exact executable
-(`526dc6265606a0c5522cc61915e4d36bbcc03af56323dd67216e594f5e0e5510`), disassembly,
-raw samples, complete reports and compiler provenance are retained in
-`benchmark_results/provider-gap2-g1d-20261026/mac-core-ct/`.
+Each run identifies `neon-pair`.
 This supplies the scoped paired-kernel timing evidence. Later AES-GCM changes still require
 fresh combined qualification; this capture does not qualify the current working tree.
 
@@ -761,10 +743,7 @@ The isolated AES-GCM correction checkpoint passes the complete 133-case Apple CT
 zero blocking findings. Its 16 RSA condition bindings were renewed after comparing all seven
 affected instruction streams byte for byte. The 20 differing resolved `Location` constants
 change only the checkout filename prefix; source suffixes, lines and columns match. Claim
-scopes, required cases and thresholds are unchanged. The individual decisions, decoded constants,
-artifacts and complete reports are retained in
-`benchmark_results/provider-gap2-g1d-20261026/cleanup/borrowed-state/mac-ct-renewal/` and
-`benchmark_results/provider-gap2-g1d-20261026/cleanup/borrowed-state/mac-ct-qualified/`.
+scopes, required cases and thresholds are unchanged.
 
 This checkpoint precedes the final safety-comment placement and x86 test-fixture correction.
 The final provider resource executable, LLVM IR and assembly are byte-identical to the reviewed
@@ -804,7 +783,6 @@ Apple artifacts of the borrowed-state checkpoint.
   - A reaching-definitions pass confirmed that only the DIT flag reaches the spill slot.
 
 The scanner accepts all seven artifact sets, with no stale waiver and no unwaived finding.
-The decisions, review records and renewal tools are in `benchmark_results/rsa-cache-ct-20261027/`.
 Two scanner limits surfaced:
 - the POWER slice model does not treat `vcmpequb.` as writing CR6;
 - slices keep raw PLT-stub displacements, so code placed earlier in the link stales a waiver.
@@ -844,7 +822,7 @@ P-256 ECDH conditions.
   new waiver, which replaces the deleted `mont_mul_cios_portable` waiver.
 
 455 waivers remain, and the scanner accepts all seven artifact sets with no stale waiver and no unwaived
-finding. The renewal records and decisions are in `benchmark_results/rsa-x86-ct-20261028/`.
+finding.
 
 ### ChaCha20Rng tier B, 2026-10-28
 
@@ -906,8 +884,7 @@ contract. No primitive claim, exclusion, sampling requirement or timing threshol
   state or existing disclosure. Complete-function checks resolve changed PLT references, consumed constants
   and Rust source-location records against the linked images rather than nearest-symbol annotations.
 
-The review records, complete-function checks, current decisions and frozen artifacts are retained locally in
-`benchmark_results/tls-aes-closure-20261102/ci-followthrough/`. The Apple review uses fresh current reaching
+The Apple review uses fresh current reaching
 definitions; its available older baseline does not establish the current condition identities. Static acceptance
 does not substitute for a passing full native campaign on the committed manifest.
 

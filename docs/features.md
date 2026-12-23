@@ -158,9 +158,6 @@ unkeyed decoding; outboard encodings, slices and seeking are outside this API.
 `hashes::expert::BLAKE3_PORTABLE_SOURCE` holds the source text of the portable BLAKE3 compression
 function that rscrypto compiles, for code that builds with Rust 1.85 and cannot link rscrypto.
 
-The [BLAKE3 performance matrix](blake3-performance.md) records qualified
-results and the remaining target and workload gaps.
-
 `os-entropy` changes how `rscrypto` gets entropy.
 It does not change which algorithms are available.
 APIs that accept entropy from the caller work without it.

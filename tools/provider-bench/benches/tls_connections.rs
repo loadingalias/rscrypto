@@ -321,7 +321,7 @@ fn traffic(c: &mut Criterion) {
 
 /// Server-certificate verification as a short-lived client pays it: build a
 /// verifier over a Linux distribution bundle, then verify the chains that
-/// top-secret's origins serve. TLS 1.3 CertificateVerify is excluded: both
+/// the fixture origins serve. TLS 1.3 CertificateVerify is excluded: both
 /// rscrypto verifiers delegate it to the same rustls verifier.
 fn server_verifiers(c: &mut Criterion) {
   use alloc::sync::Arc;
