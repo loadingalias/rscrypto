@@ -285,17 +285,16 @@ where
     length_block: &[u8; 16],
     tables: &super::aes::Aarch64GcmTables<'_>,
   ) -> [u8; TAG_SIZE] {
-    let counter_block = state.counter_block(nonce);
     // SAFETY: the caller establishes AES-CE and PMULL. The first helper encrypts the valid range in
     // place and folds its ciphertext into GHASH.
     unsafe {
       self
         .ek
-        .ctr32_encrypt_be_aarch64_ghash(&counter_block, rest, &mut state.acc.0, tables);
+        .ctr32_encrypt_be_aarch64_ghash(&counter_block(nonce, state.counter), rest, &mut state.acc.0, tables);
       state.acc.0 ^= u128::from_be_bytes(*length_block);
       state.acc.0 = super::aes::aarch64_gcm_multiply(tables, state.acc.0);
     }
-    self.encrypt_j0_tag(&make_j0_and_ctr(nonce).0, state.acc.0)
+    self.encrypt_j0_tag(&counter_block(nonce, 1), state.acc.0)
   }
 
   // The wrapper's `Aead` method holds this body, as the per-key-size method did.
@@ -310,7 +309,8 @@ where
     )))]
     let _ = length_block;
 
-    let (j0, ctr_block) = make_j0_and_ctr(nonce);
+    let j0 = counter_block(nonce, 1);
+    let ctr_block = counter_block(nonce, 2);
 
     // VAES path: the widest batch kernels, then one pass over the final
     // blocks that also computes the tag.
@@ -325,17 +325,9 @@ where
       // VAES, VPCLMULQDQ, and PCLMULQDQ. `buffer` is readable and writable for
       // its validated length and is sealed in place.
       if let Some(tag) = unsafe {
-        self.ek.gcm_seal_x86(
-          &j0,
-          &ctr_block,
-          acc.0,
-          data,
-          buffer.len(),
-          &[],
-          data,
-          &length_block,
-          tables,
-        )
+        self
+          .ek
+          .gcm_seal_x86(&j0, 2, acc.0, data, buffer.len(), &[], data, &length_block, tables)
       } {
         return Ok(tag);
       }
@@ -445,7 +437,8 @@ where
     )))]
     let _ = length_block;
 
-    let (j0, ctr_block) = make_j0_and_ctr(nonce);
+    let j0 = counter_block(nonce, 1);
+    let ctr_block = counter_block(nonce, 2);
 
     // VAES path: the widest batch kernels, then one pass over the final
     // blocks whose plaintext is written only after the tag check.
@@ -460,7 +453,7 @@ where
       if let Some(matched) = unsafe {
         self.ek.gcm_open_x86(
           &j0,
-          &ctr_block,
+          2,
           acc.0,
           buffer.as_mut_ptr(),
           buffer.len(),
@@ -600,7 +593,7 @@ where
     let len = super::segments::total_len(segments).ok_or_else(OpenError::too_large)?;
     super::open_bounded_length_as_u64(len, MAX_PLAINTEXT_LEN)?;
     let length_block = super::open_bit_lengths(aad.len(), len)?.to_be_bits_block();
-    let (j0, _) = make_j0_and_ctr(nonce);
+    let j0 = counter_block(nonce, 1);
 
     // VAES: the batch kernels open each segment's whole batches and AES-NI its
     // other whole blocks; the short kernel opens the rest and checks the tag.
@@ -621,7 +614,8 @@ where
               // an exclusive range whose counters the validated length bounds.
               let done = unsafe {
                 self.ek.gcm_open_bulk_x86(
-                  &state.counter_block(nonce),
+                  &j0,
+                  state.counter,
                   data.as_mut_ptr(),
                   data.len(),
                   &mut state.acc.0,
@@ -639,7 +633,7 @@ where
           // SAFETY: X86VaesVpclmul establishes AES-NI, PCLMULQDQ, SSE2, and SSSE3.
           state.acc.0 = unsafe {
             self.ek.ctr32_decrypt_be_aesni_pclmul_ghash(
-              &state.counter_block(nonce),
+              &counter_block(nonce, state.counter),
               rest,
               state.acc.0,
               tables.h_polyval,
@@ -656,7 +650,7 @@ where
           unsafe {
             self.ek.gcm_open_x86(
               &j0,
-              &state.counter_block(nonce),
+              state.counter,
               state.acc.0,
               rest.as_mut_ptr(),
               rest.len(),
@@ -817,11 +811,12 @@ where
       len,
       MessageState::new(acc),
       |state, data| {
-        state.acc.0 = fold(state.acc.0, &state.counter_block(nonce), data);
+        state.acc.0 = fold(state.acc.0, &counter_block(nonce, state.counter), data);
         state.advance(data.len());
       },
       |mut state, rest| {
-        state.acc.0 = fold(state.acc.0, &state.counter_block(nonce), rest) ^ u128::from_be_bytes(*length_block);
+        state.acc.0 =
+          fold(state.acc.0, &counter_block(nonce, state.counter), rest) ^ u128::from_be_bytes(*length_block);
         state.acc.0 = reduce(state.acc.0);
         ct::fixed_eq(&self.encrypt_j0_tag(j0, state.acc.0), tag).declassify()
       },
@@ -838,16 +833,15 @@ where
     aad: &[u8],
     plaintext: impl IntoIterator<Item = &'input [u8]>,
     out: &'output mut [core::mem::MaybeUninit<u8>],
-    seal: impl FnOnce(&Nonce96, &[u8], &mut [u8]) -> Result<[u8; TAG_SIZE], SealError>,
-  ) -> Result<([u8; TAG_SIZE], &'output mut [u8]), SealError> {
-    validate_gather_lengths(aad.len(), out.len())?;
+    seal: impl FnOnce(&Nonce96, &[u8], &mut [u8]) -> Option<[u8; TAG_SIZE]>,
+  ) -> Option<([u8; TAG_SIZE], &'output mut [u8])> {
     let seal = |buffer: &mut [u8]| seal(nonce, aad, buffer);
     #[cfg(target_arch = "aarch64")]
     if matches!(
       self.backend,
       AeadBackend::Aarch64AesPmull | AeadBackend::Aarch64Sve2AesPmull
     ) {
-      let length_block = super::seal_bit_lengths(aad.len(), out.len())?.to_be_bits_block();
+      let length_block = super::seal_bit_lengths(aad.len(), out.len()).ok()?.to_be_bits_block();
       let tables = self.aarch64_gcm_tables();
       #[cfg(target_endian = "little")]
       if (1..128).contains(&out.len()) {
@@ -875,7 +869,7 @@ where
             (acc.0 ^ u128::from_be_bytes(*tag_mask)).to_be_bytes()
           }
         };
-        return Ok((tag, ciphertext));
+        return Some((tag, ciphertext));
       }
       #[cfg(any(target_os = "macos", target_os = "linux"))]
       {
@@ -887,7 +881,7 @@ where
           out,
           state,
           |state, input, output, len| {
-            let counter_block = state.counter_block(nonce);
+            let counter_block = counter_block(nonce, state.counter);
             // SAFETY: the selected backend establishes AES-CE and PMULL. The driver passes ranges that
             // are valid for `len` bytes and equal or disjoint.
             let done = unsafe {
@@ -899,34 +893,32 @@ where
             done
           },
           // SAFETY: the selected backend establishes AES-CE and PMULL.
-          |mut state, rest| Ok(unsafe { self.seal_end_aarch64(nonce, &mut state, rest, &length_block, &tables) }),
+          |mut state, rest| Some(unsafe { self.seal_end_aarch64(nonce, &mut state, rest, &length_block, &tables) }),
         );
       }
     }
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     if self.backend == AeadBackend::X86VaesVpclmul && !out.is_empty() {
-      let length_block = super::seal_bit_lengths(aad.len(), out.len())?.to_be_bits_block();
-      let (j0, ctr_block) = make_j0_and_ctr(nonce);
+      let length_block = super::seal_bit_lengths(aad.len(), out.len()).ok()?.to_be_bits_block();
+      let j0 = counter_block(nonce, 1);
       let tables = self.x86_gcm_tables();
       // SAFETY: the selected backend establishes VPCLMULQDQ and its AVX-512 prerequisites.
-      let acc =
-        GhashAccumulator(unsafe { ghash_update_padded_wide_x86(0, tables.h_polyval, tables.h_powers_rev, aad) });
+      let start =
+        || MessageState::new(unsafe { ghash_update_padded_wide_x86(0, tables.h_polyval, tables.h_powers_rev, aad) });
       // A TLS record's payload and content type seal like one contiguous
       // message; other shapes take the general driver.
-      return super::gather::head_tail_spans(
+      return super::gather::short_tail(
         plaintext,
         out,
-        super::aes::X86_SHORT_GCM_MAX_TAIL,
         |head, tail, dst| {
           // SAFETY: X86VaesVpclmul establishes every kernel feature. `head` and
-          // the tail spans are shared input, disjoint from the exclusive output,
-          // whose length the driver checked against the validated message; the
-          // tail holds at most X86_SHORT_GCM_MAX_TAIL bytes.
+          // `tail` are shared input, disjoint from the exclusive output, whose
+          // length the driver checked against the validated message.
           unsafe {
             self.ek.gcm_seal_x86(
               &j0,
-              &ctr_block,
-              acc.0,
+              2,
+              start().acc.0,
               head.as_ptr(),
               head.len(),
               tail,
@@ -935,50 +927,50 @@ where
               tables,
             )
           }
-          .ok_or_else(SealError::buffer)
         },
         |rest, out| {
-          cfg_select! {
-            any(target_os = "linux", target_os = "windows") => super::gather::seal::<256, _, _>(
+          let finish = |state: MessageState, rest: &mut [u8]| {
+            let data = rest.as_mut_ptr();
+            // SAFETY: X86VaesVpclmul establishes every kernel feature. `rest` is the exclusive
+            // rest of the validated message, and `acc` covers everything before it.
+            unsafe {
+              self.ek.gcm_seal_x86(
+                &j0,
+                state.counter,
+                state.acc.0,
+                data,
+                rest.len(),
+                &[],
+                data,
+                &length_block,
+                tables,
+              )
+            }
+          };
+          #[cfg(any(target_os = "linux", target_os = "windows"))]
+          if out.len() >= 256 * super::gather::CALL {
+            return super::gather::seal::<256, _, _>(
               rest,
               out,
-              MessageState::new(acc.0),
+              start(),
               |state, input, output, len| {
-                let counter_block = state.counter_block(nonce);
                 // SAFETY: X86VaesVpclmul establishes every kernel feature. The driver passes
                 // ranges that are valid for `len` bytes and equal or disjoint, and the
                 // validated message length bounds their counters.
                 let done = unsafe {
                   self
                     .ek
-                    .gcm_seal_bulk_x86(&counter_block, input, output, len, &mut state.acc.0, tables)
+                    .gcm_seal_bulk_x86(&j0, state.counter, input, output, len, &mut state.acc.0, tables)
                 }
                 .unwrap_or(0);
                 state.advance(done);
                 done
               },
-              |state, rest| {
-                let data = rest.as_mut_ptr();
-                // SAFETY: X86VaesVpclmul establishes every kernel feature. `rest` is the exclusive
-                // rest of the validated message, and `acc` covers everything before it.
-                unsafe {
-                  self.ek.gcm_seal_x86(
-                    &j0,
-                    &state.counter_block(nonce),
-                    state.acc.0,
-                    data,
-                    rest.len(),
-                    &[],
-                    data,
-                    &length_block,
-                    tables,
-                  )
-                }
-                .ok_or_else(SealError::buffer)
-              },
-            ),
-            _ => super::gather::seal_copied(rest, out, seal),
+              finish,
+            );
           }
+          // The AAD hash follows the copies. Before them, it adds 7% to a 1 KiB message.
+          super::gather::seal_copied(rest, out, |message| finish(start(), message))
         },
       );
     }
@@ -1018,15 +1010,6 @@ impl MessageState {
       acc: GhashAccumulator(acc),
       counter: 2,
     }
-  }
-
-  /// The counter block of the next ciphertext block.
-  #[inline(always)]
-  fn counter_block(&self, nonce: &Nonce96) -> [u8; 16] {
-    let mut block = [0u8; 16];
-    block[..12].copy_from_slice(nonce.as_bytes());
-    block[12..].copy_from_slice(&self.counter.to_be_bytes());
-    block
   }
 
   /// Count the whole blocks of `len` processed bytes. GCM's inc32 is modulo 2^32,
@@ -1113,24 +1096,17 @@ unsafe fn short_gather_tag(
   }
 }
 
-/// Build the initial counter block J0 and first CTR block for a 96-bit IV.
+/// The counter block IV || `counter` of a 96-bit IV. Block 1 is J0, and the message starts at
+/// block 2 (NIST SP 800-38D, sections 7.1 and 7.2).
 ///
-/// J0 = IV || 0x00000001 (NIST SP 800-38D § 7.1, when len(IV) = 96).
-#[inline]
-fn make_j0_and_ctr(nonce: &Nonce96) -> ([u8; 16], [u8; 16]) {
-  let mut j0 = [0u8; 16];
-  j0[..12].copy_from_slice(nonce.as_bytes());
-  j0[15] = 0x01; // Counter starts at 1.
-  let mut ctr_block = j0;
-  ctr_block[15] = 0x02;
-  (j0, ctr_block)
-}
-
-#[inline]
-fn validate_gather_lengths(aad_len: usize, plaintext_len: usize) -> Result<(), SealError> {
-  super::seal_bounded_length_as_u64(plaintext_len, MAX_PLAINTEXT_LEN)?;
-  super::seal_bit_lengths(aad_len, plaintext_len)?;
-  Ok(())
+/// Each block comes from the nonce. A copy of a block that was just written waits until the
+/// earlier stores drain.
+#[inline(always)]
+fn counter_block(nonce: &Nonce96, counter: u32) -> [u8; 16] {
+  let mut block = [0u8; 16];
+  block[..12].copy_from_slice(nonce.as_bytes());
+  block[12..].copy_from_slice(&counter.to_be_bytes());
+  block
 }
 
 /// Define one public AES-GCM type over [`Gcm`], with its key and tag types.
@@ -1312,7 +1288,9 @@ macro_rules! define_aes_gcm {
 
     impl AeadGather for $name {
       fn __validate_gather_lengths(aad_len: usize, plaintext_len: usize) -> Result<(), SealError> {
-        validate_gather_lengths(aad_len, plaintext_len)
+        super::seal_bounded_length_as_u64(plaintext_len, MAX_PLAINTEXT_LEN)?;
+        super::seal_bit_lengths(aad_len, plaintext_len)?;
+        Ok(())
       }
 
       fn __encrypt_gather_with_nonce<'input, 'output>(
@@ -1322,16 +1300,15 @@ macro_rules! define_aes_gcm {
         plaintext: impl IntoIterator<Item = &'input [u8]>,
         out: &'output mut [core::mem::MaybeUninit<u8>],
         token: crate::traits::aead::SealToken,
-      ) -> Result<(Self::Tag, &'output mut [u8]), SealError> {
+      ) -> Option<(Self::Tag, &'output mut [u8])> {
         let (tag, ciphertext) = self.inner.seal_gather(nonce, aad, plaintext, out, |nonce, aad, buffer| {
-          self
-            .__encrypt_in_place_with_nonce(nonce, aad, buffer, token)
-            .map(|tag| tag.to_bytes())
+          let tag = self.__encrypt_in_place_with_nonce(nonce, aad, buffer, token).ok()?;
+          Some(tag.to_bytes())
         })?;
-        Ok(($tag::from_bytes(tag), ciphertext))
+        Some(($tag::from_bytes(tag), ciphertext))
       }
 
-      fn __decrypt_segments_in_place(
+      fn decrypt_in_place_segments(
         &self,
         nonce: &Self::Nonce,
         aad: &[u8],

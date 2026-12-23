@@ -258,13 +258,13 @@ fn quarter_round(a: &mut __m512i, b: &mut __m512i, c: &mut __m512i, d: &mut __m5
   }
 }
 
-/// Message bytes for the masked kernels: `head[..head_len]`, then the bytes of
-/// every `tail` span.
+/// Message bytes for the masked kernels: `head[..head_len]`, then the few bytes
+/// of `tail`.
 #[derive(Clone, Copy)]
 pub(crate) struct Source<'a> {
   pub(crate) head: *const u8,
   pub(crate) head_len: usize,
-  pub(crate) tail: &'a [&'a [u8]],
+  pub(crate) tail: &'a [u8],
 }
 
 impl Source<'_> {
@@ -292,7 +292,7 @@ impl Source<'_> {
     };
     if offset.strict_add(64) > self.head_len {
       let mut position = self.head_len;
-      for byte in self.tail.iter().flat_map(|span| span.iter()) {
+      for byte in self.tail {
         if let Some(lane) = position.checked_sub(offset).filter(|lane| *lane < 64) {
           lanes = _mm512_mask_set1_epi8(lanes, 1u64 << lane, i8::from_ne_bytes([*byte]));
         }

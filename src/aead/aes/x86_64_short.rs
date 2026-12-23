@@ -20,9 +20,6 @@ use core::arch::x86_64::*;
 use super::super::polyval;
 use crate::backend::stack::scrub_dead_stack_avx512;
 
-/// Most plaintext bytes that may follow the leading input span of a seal.
-pub(crate) const MAX_TAIL: usize = 16;
-
 /// Bytes in one full pass: eight blocks in two registers.
 const PASS: usize = 128;
 
@@ -41,11 +38,11 @@ fn chunk_mask(len: usize, offset: usize) -> u64 {
   }
 }
 
-/// Message bytes: `src[..src_len]`, then the bytes of every `tail` span.
+/// Message bytes: `src[..src_len]`, then the few bytes of `tail`.
 struct Source<'a> {
   src: *const u8,
   src_len: usize,
-  tail: &'a [&'a [u8]],
+  tail: &'a [u8],
 }
 
 impl Source<'_> {
@@ -69,7 +66,7 @@ impl Source<'_> {
       };
       if offset.strict_add(64) > self.src_len {
         let mut position = self.src_len;
-        for byte in self.tail.iter().flat_map(|span| span.iter()) {
+        for byte in self.tail {
           if let Some(lane) = position.checked_sub(offset).filter(|lane| *lane < 64) {
             lanes = _mm512_mask_set1_epi8(lanes, 1u64 << lane, i8::from_ne_bytes([*byte]));
           }
@@ -409,9 +406,8 @@ unsafe fn open_final<const N: usize, const G: usize>(
 /// The caller must establish AES, SSE2, SSSE3, AVX-512F/VL/BW/DQ, VAES,
 /// VPCLMULQDQ, and PCLMULQDQ. `src` is valid for `src_len` reads; `dst` is
 /// valid for writes of the whole range and either equals `src` or does not
-/// overlap it or any tail span. The tail holds at most [`MAX_TAIL`] bytes, the
-/// counters of the range's blocks fit in 32 bits, and `length_block` encodes
-/// the AAD and whole-message bit lengths.
+/// overlap it or the tail. The counters of the range's blocks fit in 32 bits,
+/// and `length_block` encodes the AAD and whole-message bit lengths.
 #[expect(
   clippy::too_many_arguments,
   reason = "a kernel boundary: key, nonce, counter, GHASH state, ranges and tables"
@@ -428,13 +424,13 @@ unsafe fn seal_worker<const N: usize>(
   mut acc: u128,
   src: *const u8,
   src_len: usize,
-  tail: &[&[u8]],
+  tail: &[u8],
   dst: *mut u8,
   length_block: &[u8; 16],
   h_powers_rev_16: &[u128; 16],
 ) -> [u8; 16] {
   let source = Source { src, src_len, tail };
-  let len = tail.iter().fold(src_len, |len, span| len.strict_add(span.len()));
+  let len = src_len.strict_add(tail.len());
   // SAFETY: `j0` is sixteen initialized bytes.
   let template = unsafe { _mm_loadu_si128(j0.as_ptr().cast()) };
   // E(J0) first, in one 128-bit chain, so no later pass carries 128-bit round keys.
@@ -565,7 +561,7 @@ pub(crate) unsafe fn seal<const N: usize>(
   acc: u128,
   src: *const u8,
   src_len: usize,
-  tail: &[&[u8]],
+  tail: &[u8],
   dst: *mut u8,
   length_block: &[u8; 16],
   h_powers_rev_16: &[u128; 16],

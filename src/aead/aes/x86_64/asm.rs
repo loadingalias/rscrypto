@@ -27,6 +27,7 @@ macro_rules! kernel_body {
 #[repr(C)]
 #[cfg(feature = "aes-gcm")]
 pub(super) struct AesGcmX86State {
+  // The kernels load these as two words. One 16-byte load would wait for both stores to drain.
   acc_lo: u64,
   acc_hi: u64,
   pub(super) ctr: u32,

@@ -147,8 +147,8 @@ The open guard clears provisional plaintext on authentication failure or unwind.
 
 `AeadGather` borrows ordered plaintext slices and caller-owned output. It retains no key. It can
 copy plaintext into the output and encrypt it there in place, so the output is the only other
-plaintext owner. The output guard clears the complete output on each exit that returns no
-ciphertext. The initialized-output and spare-capacity APIs return the same ciphertext and
+plaintext owner, except as stated below. The output guard clears the complete output on each exit
+that returns no ciphertext. The initialized-output and spare-capacity APIs return the same ciphertext and
 detached tag. The allocating append helper preserves existing output and extends its length only
 after checking that the returned initialized slice covers its complete reserved tail.
 On little-endian AArch64 with AES and PMULL, a gather of at most 127 bytes copies no plaintext. One 144-byte `ZeroizingBytes`
@@ -166,9 +166,9 @@ through the segment driver.
 
 Native little-endian AArch64 ChaCha20 gathers retain at most 128 nonempty input spans as public
 pointer/length pairs. Longer iterators copy their slices into the output first.
-Record-shaped gathers retain at most six input spans as public pointer/length pairs while they
-choose a path. The x86-64 VAES and x86-64 AVX-512 ChaCha20 message paths read those spans directly
-and copy no plaintext into memory. Without AVX-512, Linux x86-64 ChaCha20 gathers pass the
+The x86-64 VAES and x86-64 AVX-512 ChaCha20 gathers of one leading slice and at most 16 more bytes
+read that slice directly. One 16-byte `ZeroizingBytes` owner holds a copy of the other bytes and
+clears on return or unwind. Without AVX-512, Linux x86-64 ChaCha20 gathers pass the
 block-aligned prefix of the first span to the integrated kernel. A remainder of at most one block
 is copied into its output range, encrypted there, and reaches the kernel only as ciphertext.
 The integrated kernel reads seams into registers and writes ciphertext directly. Its aligned

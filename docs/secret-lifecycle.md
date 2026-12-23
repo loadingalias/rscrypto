@@ -521,10 +521,11 @@ uses the existing integrated cipher/authenticator. It reads short seams into reg
 without a plaintext staging allocation. Its `SealData` key copy follows the existing tag
 overwrite and remaining-half clear. Iterators exceeding the metadata capacity copy their
 chunks into the output first.
-Record-shaped gathers (one leading span, then at most 16 bytes in at most four spans, such as a
-TLS record's payload and content type) and every in-place seal and open on x86-64 VAES with
-AVX-512 take one message path: the widest batch kernels for the leading span's whole batches,
-then one finishing pass over the final blocks, the length block, and the tag. That pass reads
+Record-shaped gathers (one leading slice, then at most 16 bytes, such as a TLS record's payload and
+content type) and every in-place seal and open on x86-64 VAES with AVX-512 take one message path:
+the widest batch kernels for the leading slice's whole batches, then one finishing pass over the
+final blocks, the length block, and the tag. The gather copies the bytes after the leading slice into
+one 16-byte owner, which clears on return or unwind. The pass reads
 input and writes output with byte-masked loads and stores and keeps keystream, plaintext, and the
 encrypted J0 in registers. The finishing open compares the tag before it writes plaintext and
 zeroes its range on a mismatch; the caller clears the batches before it. The generated code

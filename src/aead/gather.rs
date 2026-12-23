@@ -3,10 +3,12 @@
 //! Short slices are copied into the output, and the cipher's in-place kernels seal them there. A long
 //! slice goes straight to the kernel. Slice lengths and boundaries are public and select only the
 //! control flow. [`Output`] clears every slot on each exit that returns no ciphertext.
+//!
+//! A driver returns `None` when the slices do not fill the output exactly, or when a kernel did not
+//! run. In a `Result`, the error shares a byte with the tag. The compiler then moves the tag in
+//! overlapping parts, and each reload waits for all earlier stores.
 
-use core::mem::MaybeUninit;
-
-use super::SealError;
+use core::mem::{ManuallyDrop, MaybeUninit};
 
 /// The exclusive output of one seal, whose first `written` slots are initialized.
 struct Output<'a> {
@@ -20,29 +22,31 @@ impl<'a> Output<'a> {
   }
 
   /// Append a copy of `plaintext`, which must fit.
-  fn copy(&mut self, plaintext: &[u8]) -> Result<(), SealError> {
+  fn copy(&mut self, plaintext: &[u8]) -> Option<()> {
     self.storage[self.written..]
-      .get_mut(..plaintext.len())
-      .ok_or_else(SealError::buffer)?
+      .get_mut(..plaintext.len())?
       .write_copy_of_slice(plaintext);
     self.written = self.written.strict_add(plaintext.len());
-    Ok(())
+    Some(())
   }
 
   /// The complete output, once the slices filled it exactly.
-  fn filled(&mut self) -> Result<&mut [u8], SealError> {
-    if self.written != self.storage.len() {
-      return Err(SealError::buffer());
-    }
+  fn filled(&mut self) -> Option<&mut [u8]> {
     // SAFETY: the first `written` slots are initialized, and these are all slots.
-    Ok(unsafe { self.storage.assume_init_mut() })
+    (self.written == self.storage.len()).then(|| unsafe { self.storage.assume_init_mut() })
   }
 
-  /// Hand the complete output to the caller. The guard keeps no slot to clear.
-  fn finish(mut self) -> Result<&'a mut [u8], SealError> {
+  /// Hand the complete output to the caller.
+  fn finish(mut self) -> Option<&'a mut [u8]> {
     self.filled()?;
     // SAFETY: `filled` checked that every slot is initialized.
-    Ok(unsafe { core::mem::take(&mut self.storage).assume_init_mut() })
+    Some(unsafe { self.release().assume_init_mut() })
+  }
+
+  /// End the guard without its drop. The drop of an emptied guard stores zero bytes at a dangling
+  /// address, and an AVX-512 `memset` spends more than 200 cycles on that.
+  fn release(self) -> &'a mut [MaybeUninit<u8>] {
+    core::mem::take(&mut ManuallyDrop::new(self).storage)
   }
 }
 
@@ -56,15 +60,27 @@ impl Drop for Output<'_> {
 pub(super) fn seal_copied<'input, 'output, Tag>(
   plaintext: impl IntoIterator<Item = &'input [u8]>,
   out: &'output mut [MaybeUninit<u8>],
-  seal: impl FnOnce(&mut [u8]) -> Result<Tag, SealError>,
-) -> Result<(Tag, &'output mut [u8]), SealError> {
+  seal: impl FnOnce(&mut [u8]) -> Option<Tag>,
+) -> Option<(Tag, &'output mut [u8])> {
   let mut output = Output::new(out);
-  for slice in plaintext {
-    output.copy(slice)?;
-  }
+  plaintext.into_iter().try_for_each(|slice| output.copy(slice))?;
   let tag = seal(output.filled()?)?;
-  Ok((tag, output.finish()?))
+  Some((tag, output.finish()?))
 }
+
+/// An additional kernel call costs about as much as a copy of this many batches.
+#[cfg(all(
+  feature = "aes-gcm",
+  any(
+    all(
+      target_arch = "x86_64",
+      target_feature = "sse2",
+      any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))
+  )
+))]
+pub(super) const CALL: usize = 16;
 
 /// Seal the `plaintext` slices into `out`: `body` seals whole `BATCH`-byte batches, and `finish`
 /// seals the rest in place and returns the tag.
@@ -92,11 +108,10 @@ pub(super) fn seal<'input, 'output, const BATCH: usize, S, Tag>(
   out: &'output mut [MaybeUninit<u8>],
   mut state: S,
   mut body: impl FnMut(&mut S, *const u8, *mut u8, usize) -> usize,
-  finish: impl FnOnce(S, &mut [u8]) -> Result<Tag, SealError>,
-) -> Result<(Tag, &'output mut [u8]), SealError> {
-  // In batches. An additional kernel call costs about as much as a copy of `CALL` batches.
+  finish: impl FnOnce(S, &mut [u8]) -> Option<Tag>,
+) -> Option<(Tag, &'output mut [u8])> {
+  // The shortest run that goes to `body`, in batches.
   const RUN: usize = 2;
-  const CALL: usize = 16;
 
   let mut output = Output::new(out);
   // The output holds ciphertext up to `sealed`, then copied plaintext up to `written`.
@@ -109,10 +124,9 @@ pub(super) fn seal<'input, 'output, const BATCH: usize, S, Tag>(
       let rest = output
         .storage
         .len()
-        .checked_sub(output.written.strict_add(head.len()).strict_add(run))
-        .ok_or_else(SealError::buffer)?;
+        .checked_sub(output.written.strict_add(head.len()).strict_add(run))?;
       let calls = usize::from(copied != 0).strict_add(usize::from(rest >= BATCH));
-      if run >= BATCH.strict_mul(calls.strict_mul(CALL).strict_add(RUN)) {
+      if run >= BATCH.strict_mul(calls.strict_mul(CALL).max(RUN)) {
         output.copy(head)?;
         slice = tail;
         if copied != 0 {
@@ -131,7 +145,7 @@ pub(super) fn seal<'input, 'output, const BATCH: usize, S, Tag>(
     output.copy(slice)?;
   }
   let tag = finish(state, &mut output.filled()?[sealed..])?;
-  Ok((tag, output.finish()?))
+  Some((tag, output.finish()?))
 }
 
 /// Borrowed input span passed to the integrated AArch64 seal boundary.
@@ -180,12 +194,8 @@ pub(super) fn slices<'input, 'output, I, Tag>(
   plaintext: I,
   out: &'output mut [MaybeUninit<u8>],
   native: impl for<'a> FnOnce(&[Slice<'input>], &'a mut [MaybeUninit<u8>]) -> (Tag, &'a mut [u8]),
-  fallback: impl FnOnce(
-    &[Slice<'input>],
-    I::IntoIter,
-    &'output mut [MaybeUninit<u8>],
-  ) -> Result<(Tag, &'output mut [u8]), SealError>,
-) -> Result<(Tag, &'output mut [u8]), SealError>
+  fallback: impl FnOnce(&[Slice<'input>], I::IntoIter, &'output mut [MaybeUninit<u8>]) -> Option<(Tag, &'output mut [u8])>,
+) -> Option<(Tag, &'output mut [u8])>
 where
   I: IntoIterator<Item = &'input [u8]>,
 {
@@ -203,7 +213,7 @@ where
       break true;
     };
     if chunk.len() > output.storage.len().strict_sub(total) {
-      return Err(SealError::buffer());
+      return None;
     }
     if chunk.is_empty() {
       continue;
@@ -221,19 +231,19 @@ where
   let spans = unsafe { core::slice::from_raw_parts(spans.as_ptr().cast::<Slice<'input>>(), count) };
   if !complete {
     // The fallback owns its own guard for the untouched output.
-    return fallback(spans, chunks, core::mem::take(&mut output.storage));
+    return fallback(spans, chunks, output.release());
   }
   let pointer = output.storage.as_mut_ptr().cast::<u8>();
   let len = output.storage.len();
   if total != len {
-    return Err(SealError::buffer());
+    return None;
   }
   let (tag, ciphertext) = native(spans, output.storage);
   if ciphertext.as_mut_ptr() != pointer || ciphertext.len() != len {
-    return Err(SealError::buffer());
+    return None;
   }
   output.written = len;
-  Ok((tag, output.finish()?))
+  Some((tag, output.finish()?))
 }
 
 /// Pass the block-aligned prefix of the first nonempty span directly to an
@@ -255,13 +265,13 @@ pub(super) fn head_tail<'input, 'output, I, Tag, const BLOCK: usize>(
   plaintext: I,
   out: &'output mut [MaybeUninit<u8>],
   initial_counter: u32,
-  encrypt: impl FnOnce(u32, &mut [u8]) -> Result<(), SealError>,
+  encrypt: impl FnOnce(u32, &mut [u8]) -> Option<()>,
   native: impl for<'a> FnOnce(&'input [u8], &'a mut [MaybeUninit<u8>], &[u8]) -> (Tag, &'a mut [u8]),
   fallback: impl FnOnce(
     core::iter::Chain<core::iter::Once<&'input [u8]>, I::IntoIter>,
     &'output mut [MaybeUninit<u8>],
-  ) -> Result<(Tag, &'output mut [u8]), SealError>,
-) -> Result<(Tag, &'output mut [u8]), SealError>
+  ) -> Option<(Tag, &'output mut [u8])>,
+) -> Option<(Tag, &'output mut [u8])>
 where
   I: IntoIterator<Item = &'input [u8]>,
 {
@@ -276,62 +286,33 @@ where
       let (head_out, tail_out) = output.storage.split_at_mut(head_len);
       let counter = u32::try_from(head_len.strict_div(BLOCK))
         .ok()
-        .and_then(|blocks| initial_counter.checked_add(blocks))
-        .ok_or_else(SealError::too_large)?;
+        .and_then(|blocks| initial_counter.checked_add(blocks))?;
       // The tail checks the remaining slice sum against its exact range.
       let tail = core::iter::once(rest).chain(chunks);
       let ((), tail) = seal_copied(tail, tail_out, |tail| encrypt(counter, tail))?;
       let head_pointer = head_out.as_mut_ptr().cast::<u8>();
       let (tag, ciphertext) = native(head, head_out, tail);
       if ciphertext.as_mut_ptr() != head_pointer || ciphertext.len() != head_len {
-        return Err(SealError::buffer());
+        return None;
       }
       tag
     }
     // The fallback owns its own guard for the untouched output.
     _ => {
-      return fallback(
-        core::iter::once(first).chain(chunks),
-        core::mem::take(&mut output.storage),
-      );
+      return fallback(core::iter::once(first).chain(chunks), output.release());
     }
   };
   output.written = len;
-  Ok((tag, output.finish()?))
+  Some((tag, output.finish()?))
 }
 
-/// Spans retained by [`head_tail_spans`]: the leading span, four tail spans,
-/// and one span that ended the collection early.
-#[cfg(all(
-  target_arch = "x86_64",
-  target_feature = "sse2",
-  any(
-    feature = "aes-gcm",
-    all(feature = "chacha20poly1305", not(feature = "portable-only"))
-  )
-))]
-const SHORT_SPANS: usize = 6;
-
-/// The input that [`head_tail_spans`] passes on when the message has another shape:
-/// every collected span, in order, then the rest of the iterator.
-#[cfg(all(
-  target_arch = "x86_64",
-  target_feature = "sse2",
-  any(
-    feature = "aes-gcm",
-    all(feature = "chacha20poly1305", not(feature = "portable-only"))
-  )
-))]
-pub(super) type ShortRest<'input, I> = core::iter::Chain<core::array::IntoIter<&'input [u8], SHORT_SPANS>, I>;
-
-/// Seal a message whose first nonempty span is followed by at most `max_tail`
-/// bytes in at most four spans, such as a TLS record's payload and content type.
+/// Seal a message whose first nonempty slice is followed by at most 16 bytes, such as a TLS record's
+/// payload and content type.
 ///
-/// `native` receives that span, the tail spans, and the output address, and must
-/// initialize the whole output. Other shapes continue through `fallback` with the
-/// collected spans first. Only span lengths, which are public, select the path.
-/// The output guard clears every slot on a length mismatch, a native error, or
-/// an unwind.
+/// `native` receives that slice, a copy of the rest, and the output address, and must initialize the
+/// whole output. Other shapes continue through `fallback`. Only slice lengths, which are public,
+/// select the path. The output guard clears every slot on a length mismatch, a native failure, or an
+/// unwind.
 #[cfg(all(
   target_arch = "x86_64",
   target_feature = "sse2",
@@ -340,51 +321,41 @@ pub(super) type ShortRest<'input, I> = core::iter::Chain<core::array::IntoIter<&
     all(feature = "chacha20poly1305", not(feature = "portable-only"))
   )
 ))]
-pub(super) fn head_tail_spans<'input, 'output, I, Tag>(
+pub(super) fn short_tail<'input, 'output, I, Tag>(
   plaintext: I,
   out: &'output mut [MaybeUninit<u8>],
-  max_tail: usize,
-  native: impl FnOnce(&'input [u8], &[&'input [u8]], *mut u8) -> Result<Tag, SealError>,
+  native: impl FnOnce(&'input [u8], &[u8], *mut u8) -> Option<Tag>,
   fallback: impl FnOnce(
-    ShortRest<'input, I::IntoIter>,
+    core::iter::Chain<core::iter::Once<&'input [u8]>, I::IntoIter>,
     &'output mut [MaybeUninit<u8>],
-  ) -> Result<(Tag, &'output mut [u8]), SealError>,
-) -> Result<(Tag, &'output mut [u8]), SealError>
+  ) -> Option<(Tag, &'output mut [u8])>,
+) -> Option<(Tag, &'output mut [u8])>
 where
   I: IntoIterator<Item = &'input [u8]>,
 {
-  let mut spans: [&'input [u8]; SHORT_SPANS] = [&[]; SHORT_SPANS];
-  let mut count = 0usize;
-  let mut tail_len = 0usize;
-  let mut chunks = plaintext.into_iter();
   let mut output = Output::new(out);
-  let fits = loop {
-    let Some(chunk) = chunks.next() else { break true };
-    if chunk.is_empty() {
-      continue;
-    }
-    spans[count] = chunk;
-    count = count.strict_add(1);
-    if count > 1 {
-      tail_len = tail_len.strict_add(chunk.len());
-      if count == SHORT_SPANS || tail_len > max_tail {
-        break false;
-      }
-    }
-  };
-  if !fits {
+  let mut slices = plaintext.into_iter();
+  // With no nonempty slice, the message is empty, and so is `head`.
+  let head = slices.find(|slice| !slice.is_empty()).unwrap_or_default();
+  let mut tail = crate::secret::ZeroizingBytes::<16>::zeroed();
+  let len = output.storage.len();
+  let Some(tail) = len
+    .checked_sub(head.len())
+    .and_then(|len| tail.as_mut_array().get_mut(..len))
+  else {
     // The fallback owns its own guard for the untouched output.
-    return fallback(spans.into_iter().chain(chunks), core::mem::take(&mut output.storage));
+    return fallback(core::iter::once(head).chain(slices), output.release());
+  };
+  let mut slots = tail.iter_mut();
+  for byte in slices.flatten() {
+    *slots.next()? = *byte;
   }
-  // With no nonempty span the message is empty and `spans[0]` is empty.
-  let total = spans[0].len().strict_add(tail_len);
-  if total != output.storage.len() {
-    return Err(SealError::buffer());
+  if slots.next().is_some() {
+    return None;
   }
-  let tail = spans.get(1..count).unwrap_or_default();
-  let tag = native(spans[0], tail, output.storage.as_mut_ptr().cast())?;
-  output.written = total;
-  Ok((tag, output.finish()?))
+  let tag = native(head, tail, output.storage.as_mut_ptr().cast())?;
+  output.written = len;
+  Some((tag, output.finish()?))
 }
 
 /// Consume one mask batch across all input spans.
@@ -394,11 +365,11 @@ pub(super) fn xor_keystream<'input, 'output>(
   plaintext: impl IntoIterator<Item = &'input [u8]>,
   out: &'output mut [MaybeUninit<u8>],
   mask: &[u8],
-) -> Result<&'output mut [u8], SealError> {
+) -> Option<&'output mut [u8]> {
   let mut output = Output::new(out);
-  let mut mask = mask.get(..output.storage.len()).ok_or_else(SealError::buffer)?;
+  let mut mask = mask.get(..output.storage.len())?;
   for span in plaintext {
-    let (prefix, rest) = mask.split_at_checked(span.len()).ok_or_else(SealError::buffer)?;
+    let (prefix, rest) = mask.split_at_checked(span.len())?;
     let end = output.written.strict_add(span.len());
     for ((out, plain), mask) in output.storage[output.written..end].iter_mut().zip(span).zip(prefix) {
       out.write(plain ^ mask);
@@ -457,7 +428,7 @@ mod driver_tests {
             for (byte, i) in rest.iter_mut().zip(offset..) {
               *byte ^= mask(i);
             }
-            Ok(offset.strict_add(rest.len()))
+            Some(offset.strict_add(rest.len()))
           },
         )
         .expect("the slices fill the output");
@@ -555,12 +526,14 @@ mod tests {
               .unwrap()
           },
           |prefix, rest, output| {
-            cipher.encrypt_gather_uninit(
-              &nonce,
-              b"span metadata",
-              prefix.iter().map(Slice::as_slice).chain(rest),
-              output,
-            )
+            cipher
+              .encrypt_gather_uninit(
+                &nonce,
+                b"span metadata",
+                prefix.iter().map(Slice::as_slice).chain(rest),
+                output,
+              )
+              .ok()
           },
         )
         .unwrap();
@@ -575,14 +548,11 @@ mod tests {
           |prefix, output| cipher
             .encrypt_gather_uninit(&nonce, b"", prefix.iter().map(Slice::as_slice), output)
             .unwrap(),
-          |prefix, rest, output| cipher.encrypt_gather_uninit(
-            &nonce,
-            b"",
-            prefix.iter().map(Slice::as_slice).chain(rest),
-            output
-          ),
+          |prefix, rest, output| cipher
+            .encrypt_gather_uninit(&nonce, b"", prefix.iter().map(Slice::as_slice).chain(rest), output)
+            .ok(),
         )
-        .is_err()
+        .is_none()
       );
       for byte in storage {
         // SAFETY: the production output guard initializes every slot on error.

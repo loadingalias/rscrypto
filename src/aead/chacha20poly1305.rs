@@ -594,7 +594,7 @@ impl AeadGather for ChaCha20Poly1305 {
     Ok(())
   }
 
-  fn __decrypt_segments_in_place(
+  fn decrypt_in_place_segments(
     &self,
     nonce: &Self::Nonce,
     aad: &[u8],
@@ -648,18 +648,16 @@ impl AeadGather for ChaCha20Poly1305 {
     plaintext: impl IntoIterator<Item = &'input [u8]>,
     out: &'output mut [core::mem::MaybeUninit<u8>],
     token: crate::traits::aead::SealToken,
-  ) -> Result<(Self::Tag, &'output mut [u8]), SealError> {
-    Self::__validate_gather_lengths(aad.len(), out.len())?;
-    let seal = |buffer: &mut [u8]| self.__encrypt_in_place_with_nonce(nonce, aad, buffer, token);
+  ) -> Option<(Self::Tag, &'output mut [u8])> {
+    let seal = |buffer: &mut [u8]| self.__encrypt_in_place_with_nonce(nonce, aad, buffer, token).ok();
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(feature = "portable-only")))]
     if Self::x86_64_avx512_available() {
       // A TLS record's payload and content type seal like one contiguous
       // message; other shapes are copied first.
       let len = out.len();
-      return super::gather::head_tail_spans(
+      return super::gather::short_tail(
         plaintext,
         out,
-        16,
         |head, tail, dst| {
           let source = chacha20::X86Source {
             head: head.as_ptr(),
@@ -670,7 +668,7 @@ impl AeadGather for ChaCha20Poly1305 {
           // shared input disjoint from the exclusive output, whose length the
           // driver checked against the validated message.
           let tag = unsafe { x86_64_avx512::seal(self.key.as_bytes(), nonce.as_bytes(), aad, source, dst, len) };
-          Ok(ChaCha20Poly1305Tag::from_bytes(tag))
+          Some(ChaCha20Poly1305Tag::from_bytes(tag))
         },
         |rest, out| super::gather::seal_copied(rest, out, seal),
       );
@@ -718,10 +716,7 @@ impl AeadGather for ChaCha20Poly1305 {
         plaintext,
         out,
         1,
-        |counter, tail| {
-          chacha20::xor_keystream(self.key.as_bytes(), counter, nonce.as_bytes(), tail)
-            .map_err(|_| SealError::too_large())
-        },
+        |counter, tail| chacha20::xor_keystream(self.key.as_bytes(), counter, nonce.as_bytes(), tail).ok(),
         |head, output, tail| {
           // SAFETY: the recommendation gate proves AVX2 and BMI2. The driver
           // passes a nonempty head of `output.len()` bytes and the tail

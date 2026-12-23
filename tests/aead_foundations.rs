@@ -89,19 +89,19 @@ impl rscrypto::AeadGather for DirtyRejectingAead {
     _: impl IntoIterator<Item = &'input [u8]>,
     out: &'output mut [core::mem::MaybeUninit<u8>],
     _: rscrypto::aead::__SealToken,
-  ) -> Result<(Self::Tag, &'output mut [u8]), rscrypto::aead::SealError> {
+  ) -> Option<(Self::Tag, &'output mut [u8])> {
     // Safe external implementations can deinitialize every supplied slot and
     // return unrelated storage, an error, or a panic. Adapters must remain sound.
     out.fill(core::mem::MaybeUninit::uninit());
     match nonce.as_bytes()[0] {
-      1 => return Err(rscrypto::aead::SealError::buffer()),
+      1 => return None,
       2 => panic!("external implementation panics after deinitializing output"),
       _ => {}
     }
-    Ok(([0; 16], &mut []))
+    Some(([0; 16], &mut []))
   }
 
-  fn __decrypt_segments_in_place(
+  fn decrypt_in_place_segments(
     &self,
     _: &Self::Nonce,
     _: &[u8],

@@ -7,7 +7,7 @@ where
   /// Exercise counter-mode encryption and fold the fixed diagnostic output to one block.
   #[inline(always)]
   fn diag_ctr32_be(&self, nonce: &Nonce96, plaintext: &[u8; 44]) -> [u8; 16] {
-    let (_, ctr_block) = make_j0_and_ctr(nonce);
+    let ctr_block = counter_block(nonce, 2);
     let mut buffer = *plaintext;
     self.ek.ctr32_encrypt_be(&ctr_block, &mut buffer);
     crate::aead::ct_tests::fold16(&buffer)
@@ -35,7 +35,7 @@ where
   /// Encrypt a diagnostic GHASH accumulator into the final tag.
   #[inline(always)]
   fn diag_tag_aes(&self, nonce: &Nonce96, acc: &[u8; 16]) -> [u8; 16] {
-    let (j0, _) = make_j0_and_ctr(nonce);
+    let j0 = counter_block(nonce, 1);
     self.encrypt_j0_tag(&j0, u128::from_be_bytes(*acc))
   }
 }

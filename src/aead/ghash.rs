@@ -159,6 +159,11 @@ pub(super) unsafe fn ghash_update_padded_wide_x86(
   h_powers_rev: &[u128; 4],
   data: &[u8],
 ) -> u128 {
+  use core::{
+    arch::x86_64::{__m128i, _mm_maskz_loadu_epi8},
+    mem::transmute,
+  };
+
   let (chunks, tail) = data.as_chunks::<64>();
   for chunk in chunks {
     // SAFETY: direct-byte VPCLMUL GHASH aggregation because:
@@ -177,8 +182,10 @@ pub(super) unsafe fn ghash_update_padded_wide_x86(
   }
 
   if !remainder.is_empty() {
-    let mut block = [0u8; 16];
-    block[..remainder.len()].copy_from_slice(remainder);
+    let mask = (1u16 << remainder.len()).wrapping_sub(1);
+    // SAFETY: the caller guarantees AVX-512BW and AVX-512VL, and the masked load reads only the bytes
+    // of `remainder`. A padded copy on the stack would stall: its reload spans two stores.
+    let block = unsafe { transmute::<__m128i, [u8; 16]>(_mm_maskz_loadu_epi8(mask, remainder.as_ptr().cast())) };
     acc ^= u128::from_be_bytes(block);
     // SAFETY: x86 carryless multiply because:
     // 1. This function's caller guarantees PCLMULQDQ and SSE2 availability.

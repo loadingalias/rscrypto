@@ -824,8 +824,8 @@
 .L\name\()_have_min:
   vmovdqu64 zmm31, ZMMWORD PTR [rip + .Lrscrypto_x86_gcm_bswap_{me}]
   vmovdqu64 zmm26, ZMMWORD PTR [rip + .Lrscrypto_x86_dword_bswap_{me}]
-  vpxord zmm30, zmm30, zmm30
-  vmovdqu64 xmm30, XMMWORD PTR [r9]
+  vmovq xmm30, QWORD PTR [r9]
+  vpinsrq xmm30, xmm30, QWORD PTR [r9 + 8], 1
   mov eax, 0x8888
   kmovw k1, eax
 
@@ -980,8 +980,8 @@
 .L\name\()_have_min:
   vmovdqu64 zmm31, ZMMWORD PTR [rip + .Lrscrypto_x86_gcm_bswap_{me}]
   vmovdqu64 zmm26, ZMMWORD PTR [rip + .Lrscrypto_x86_dword_bswap_{me}]
-  vpxord zmm30, zmm30, zmm30
-  vmovdqu64 xmm30, XMMWORD PTR [r9]
+  vmovq xmm30, QWORD PTR [r9]
+  vpinsrq xmm30, xmm30, QWORD PTR [r9 + 8], 1
   mov eax, 0x8888
   kmovw k1, eax
 
@@ -1184,8 +1184,8 @@
 .L\name\()_have_min:
   vmovdqu64 zmm31, ZMMWORD PTR [rip + .Lrscrypto_x86_gcm_bswap_{me}]
   vmovdqu64 zmm26, ZMMWORD PTR [rip + .Lrscrypto_x86_dword_bswap_{me}]
-  vpxord zmm30, zmm30, zmm30
-  vmovdqu64 xmm30, XMMWORD PTR [r9]
+  vmovq xmm30, QWORD PTR [r9]
+  vpinsrq xmm30, xmm30, QWORD PTR [r9 + 8], 1
   mov eax, 0x8888
   kmovw k1, eax
 

@@ -387,22 +387,20 @@ pub trait AeadDirect: Aead + DirectKernel {
     if !Self::valid_direct_lengths(aad.len(), ciphertext.len()) {
       return Err(OpenError::too_large());
     }
-    super::ct::with_data_independent_timing(|| {
-      let mut guard = DropGuard::new(out, super::ct::zeroize_uninit);
-      let expected = self.transform_direct::<true>(
-        nonce,
-        aad,
-        DirectBuffers {
-          input: ciphertext,
-          out: &mut guard,
-        },
-      );
-      if !Self::direct_tags_equal(&expected, tag).declassify() {
-        return Err(OpenError::verification());
-      }
-      // SAFETY: DirectKernel initialized the entire destination and its tag matched.
-      Ok(unsafe { DropGuard::dismiss(guard).assume_init_mut() })
-    })
+    let mut guard = DropGuard::new(out, super::ct::zeroize_uninit);
+    let expected = self.transform_direct::<true>(
+      nonce,
+      aad,
+      DirectBuffers {
+        input: ciphertext,
+        out: &mut guard,
+      },
+    );
+    if !Self::direct_tags_equal(&expected, tag).declassify() {
+      return Err(OpenError::verification());
+    }
+    // SAFETY: DirectKernel initialized the entire destination and its tag matched.
+    Ok(unsafe { DropGuard::dismiss(guard).assume_init_mut() })
   }
 }
 
@@ -448,7 +446,8 @@ pub trait AeadGather: Aead {
   #[doc(hidden)]
   fn __validate_gather_lengths(aad_len: usize, plaintext_len: usize) -> Result<(), SealError>;
 
-  /// Internal gather encryption used by fresh-nonce and expert APIs.
+  /// Internal gather encryption used by fresh-nonce and expert APIs, on validated lengths.
+  /// Returns `None`, with `out` cleared, when the slices do not fill `out` exactly.
   #[doc(hidden)]
   fn __encrypt_gather_with_nonce<'input, 'output>(
     &self,
@@ -457,40 +456,26 @@ pub trait AeadGather: Aead {
     plaintext: impl IntoIterator<Item = &'input [u8]>,
     out: &'output mut [MaybeUninit<u8>],
     token: SealToken,
-  ) -> Result<(Self::Tag, &'output mut [u8]), SealError>;
-
-  /// Internal segmented decryption behind [`decrypt_in_place_segments`](Self::decrypt_in_place_segments).
-  #[doc(hidden)]
-  fn __decrypt_segments_in_place(
-    &self,
-    nonce: &Self::Nonce,
-    aad: &[u8],
-    segments: &mut [&mut [u8]],
-    tag: &Self::Tag,
-  ) -> Result<(), OpenError>;
+  ) -> Option<(Self::Tag, &'output mut [u8])>;
 
   /// Decrypt one ciphertext in place across ordered segments and verify its detached tag.
   ///
   /// The ciphertext is the concatenation of `segments`, and each segment receives
   /// its own plaintext. Segment boundaries do not change the message, counter
-  /// sequence, padding, or tag. Empty segments are allowed. Like gather
-  /// encryption, the call runs inside one data-independent-timing scope.
+  /// sequence, padding, or tag. Empty segments are allowed.
   ///
   /// # Errors
   ///
   /// Returns [`OpenError`] when authentication fails or the total length exceeds
   /// the algorithm's supported bound. A failed tag check zeroes every segment.
   /// Length rejection leaves every segment unchanged.
-  #[inline]
   fn decrypt_in_place_segments(
     &self,
     nonce: &Self::Nonce,
     aad: &[u8],
     segments: &mut [&mut [u8]],
     tag: &Self::Tag,
-  ) -> Result<(), OpenError> {
-    super::ct::with_data_independent_timing(|| self.__decrypt_segments_in_place(nonce, aad, segments, tag))
-  }
+  ) -> Result<(), OpenError>;
 
   /// Encrypt ordered plaintext slices with a fresh random nonce.
   ///
@@ -588,9 +573,7 @@ pub trait AeadWithNonce: Aead {
     if !Self::valid_direct_lengths(aad.len(), plaintext.len()) {
       return Err(SealError::too_large());
     }
-    let tag = super::ct::with_data_independent_timing(|| {
-      self.transform_direct::<false>(nonce, aad, DirectBuffers { input: plaintext, out })
-    });
+    let tag = self.transform_direct::<false>(nonce, aad, DirectBuffers { input: plaintext, out });
     // SAFETY: DirectKernel initialized the entire destination.
     Ok((tag, unsafe { out.assume_init_mut() }))
   }
@@ -650,7 +633,9 @@ pub trait AeadWithNonce: Aead {
   /// Returns [`SealError`] for the same conditions as [`encrypt_gather`](Self::encrypt_gather).
   /// Input-limit rejection leaves storage unchanged. A slice-length mismatch
   /// initializes the complete output to zero before returning an error.
-  #[inline]
+  // A real call. The error shares a byte with the tag, so a caller that inlines this and checks the
+  // error moves the tag in overlapping parts, and each reload waits for all earlier stores.
+  #[inline(never)]
   fn encrypt_gather_uninit<'input, 'output>(
     &self,
     nonce: &Self::Nonce,
@@ -661,9 +646,10 @@ pub trait AeadWithNonce: Aead {
   where
     Self: AeadGather,
   {
-    super::ct::with_data_independent_timing(|| {
-      self.__encrypt_gather_with_nonce(nonce, aad, plaintext, out, SealToken::new())
-    })
+    Self::__validate_gather_lengths(aad.len(), out.len())?;
+    self
+      .__encrypt_gather_with_nonce(nonce, aad, plaintext, out, SealToken::new())
+      .ok_or_else(SealError::buffer)
   }
 
   /// Append gathered ciphertext to `out` and return its detached tag.
