@@ -441,6 +441,57 @@ pub(crate) fn decode_words_le(bytes: &[u8; SECRET_KEY_LENGTH]) -> Scalar {
   limbs
 }
 
+#[cfg(all(
+  target_arch = "aarch64",
+  any(target_os = "linux", target_os = "macos"),
+  not(any(feature = "portable-only", miri))
+))]
+/// Use the short verification equation of <https://eprint.iacr.org/2020/454>.
+/// Euclid works modulo the full group order here. Only public inputs enter this loop.
+/// Return u, v and the sign of u with vh = ±u modulo 8L.
+/// An odd v below L is a unit on the whole group, including its torsion.
+pub(crate) fn short_challenge(h: &Scalar) -> Option<(Scalar, Scalar, bool)> {
+  let pair = |a, b| u128::from(a) | (u128::from(b) << 64);
+  // The low half of L has 125 bits. Multiplication by eight cannot carry into the high half.
+  let mut a = (pair(ORDER[2], ORDER[3]) << 3, pair(ORDER[0], ORDER[1]) << 3);
+  let mut b = (pair(h[2], h[3]), pair(h[0], h[1]));
+  let (mut x, mut y) = (0u128, 1u128);
+  // Euclid keeps a = -xh, b = yh (mod 8L), and ay + bx = 8L.
+  // Each step cuts the larger remainder by at least a quarter. Both start below 2^256.
+  // The unchanged remainder is at least 2^128, so the new coefficient fits.
+  while a.0 != 0 && b.0 != 0 {
+    let (large, small, multiple, other) = if a > b {
+      (&mut a, b, &mut x, y)
+    } else {
+      (&mut b, a, &mut y, x)
+    };
+    // Keep up to 63 leading bits. If the divisor vanishes at this scale,
+    // use the original equation. Otherwise round it up to avoid overshoot.
+    // For n and d at this scale, large/small < (n+1)/d <= 4q.
+    let shift = 65u32.saturating_sub(large.0.leading_zeros());
+    let n = low_u64(large.0 >> shift);
+    let d = low_u64(small.0 >> shift);
+    if d == 0 {
+      return None;
+    }
+    let q = u128::from(n.strict_div(d.strict_add(1)).max(1));
+    let (lo, hi) = small.1.carrying_mul(q, 0);
+    let (lo, borrow) = large.1.overflowing_sub(lo);
+    let hi = small.0.strict_mul(q).strict_add(hi);
+    *large = (large.0.strict_sub(hi).strict_sub(u128::from(borrow)), lo);
+    *multiple = multiple.strict_add(other.strict_mul(q));
+  }
+  // Adjacent coefficients are coprime. Prefer the shorter valid remainder.
+  let negative = y & 1 == 0 || (x & 1 != 0 && a < b);
+  let ((hi, lo), v) = if negative { (a, x) } else { (b, y) };
+  let (l0, l1) = split_u128(lo);
+  let (l2, l3) = split_u128(hi);
+  let (v0, v1) = split_u128(v);
+  // An odd v can leave u almost full width. Use the original equation
+  // if u needs a fourth limb. The short scan allows one carry above bit 191.
+  (l3 == 0).then_some(([l0, l1, l2, 0], [v0, v1, 0, 0], negative))
+}
+
 /// Decode a canonical scalar encoding, rejecting values `>= L`.
 #[must_use]
 pub(crate) fn from_canonical_bytes(bytes: &[u8; SECRET_KEY_LENGTH]) -> Option<Scalar> {
@@ -543,50 +594,29 @@ pub(crate) fn non_adjacent_form(bytes: &[u8; 32], w: usize) -> [i8; 256] {
 
   let mut naf = [0i8; 256];
 
-  // Load scalar into mutable u64 words. The 5th word absorbs carry from
-  // the 256th bit position.
-  let mut x = [0u64; 5];
-  for (dst, chunk) in x.iter_mut().zip(bytes.as_chunks::<8>().0) {
-    *dst = read_u64_le(chunk);
-  }
-
-  let width = 1u64 << w;
-  let window_mask = width.wrapping_sub(1);
-
+  let [a, b, c, d] = read_words_le_32(bytes);
+  let words = [a, b, c, d, 0];
   let mut pos = 0usize;
   let mut carry = 0u64;
-
   while pos < 256 {
-    // Extract a w-bit window starting at `pos`, including carry.
     let word = pos / 64;
     let bit = pos % 64;
-    let bit_buf = if bit < 64usize.wrapping_sub(w) {
-      x[word] >> bit
-    } else {
-      (x[word] >> bit) | (x[word.wrapping_add(1)] << (64usize.wrapping_sub(bit)))
-    };
-
-    let window = carry.wrapping_add(bit_buf & window_mask);
-
-    if window & 1 == 0 {
-      // Even window: emit 0, advance 1 bit. Carry is preserved:
-      // if carry was 1 and window is even, then the low bit of bit_buf
-      // was 1, so the carry propagates to the next position.
-      pos = pos.wrapping_add(1);
+    let window = u128::from(words[word]) | (u128::from(words[word.strict_add(1)]) << 64);
+    let value = low_u64(window >> bit).wrapping_add(carry);
+    // Skip zero digits together. A run of ones propagates the incoming carry.
+    let skip = value.trailing_zeros();
+    pos = pos.strict_add(skip as usize);
+    // Reload if the remaining bits do not cover a full eight-bit window.
+    if skip > 56 || pos >= 256 {
       continue;
     }
-
-    // Odd window: emit a signed digit.
-    if window < width / 2 {
-      naf[pos] = i8::from_ne_bytes([low_u8(window)]);
-      carry = 0;
-    } else {
-      naf[pos] = i8::from_ne_bytes([low_u8(window).wrapping_sub(low_u8(width))]);
-      carry = 1;
-    }
-
-    // The next w-1 digits are guaranteed to be 0 by the NAF property.
-    pos = pos.wrapping_add(w);
+    let value = value >> skip;
+    // Sign-extend the low w bits. A negative digit carries one to the next window.
+    let shift = 8usize.strict_sub(w);
+    let digit = i8::from_ne_bytes([low_u8(value) << shift]) >> shift;
+    naf[pos] = digit;
+    carry = u64::from(digit < 0);
+    pos = pos.strict_add(w);
   }
 
   naf
@@ -724,7 +754,7 @@ fn maybe_sub_order(words: Scalar) -> Scalar {
 mod tests {
   use super::{
     ORDER, Scalar, add_mod, clamp_secret_scalar, decode_words_le, from_canonical_bytes, mul_add_mod,
-    mul_add_mod_secret, non_adjacent_form, read_u64_le, reduce_64_bytes_mod_order_secret, reduce_bytes_mod_order,
+    mul_add_mod_secret, non_adjacent_form, reduce_64_bytes_mod_order_secret, reduce_bytes_mod_order,
     reduce_bytes_mod_order_fallback, to_bytes,
   };
 
@@ -847,136 +877,52 @@ mod tests {
     assert_eq!(mul_add_mod_secret(&lhs, &rhs, &acc), mul_add_mod(&lhs, &rhs, &acc));
   }
 
+  #[cfg(all(
+    target_arch = "aarch64",
+    any(target_os = "linux", target_os = "macos"),
+    not(any(feature = "portable-only", miri))
+  ))]
   #[test]
-  fn wnaf_reconstructs_scalar() {
-    // Verify that sum of digit[i] * 2^i equals the original scalar.
-    let scalars: [[u8; 32]; 3] = [
-      {
-        let mut s = [0u8; 32];
-        s[0] = 42;
-        s
-      },
-      {
-        let mut s = [0xFFu8; 32];
-        s[31] = 0x7F; // keep < 2^255
-        s
-      },
-      {
-        // Realistic scalar from a hash reduction
-        let mut s = [0u8; 32];
-        s[0] = 0xAB;
-        s[7] = 0xCD;
-        s[15] = 0xEF;
-        s[23] = 0x12;
-        s[31] = 0x34;
-        s
-      },
-    ];
-
-    for w in [5, 8] {
-      for scalar_bytes in &scalars {
-        let naf = non_adjacent_form(scalar_bytes, w);
-
-        // Reconstruct: sum of digit[i] * 2^i using multi-precision arithmetic.
-        // We work in [u64; 5] to handle potential carries.
-        let mut reconstructed = [0u64; 5];
-        for (i, &digit) in naf.iter().enumerate() {
-          if digit == 0 {
-            continue;
-          }
-          let word = i / 64;
-          let bit = i % 64;
-          if digit > 0 {
-            let d = u64::from(digit.unsigned_abs());
-            let (new_val, carry) = reconstructed[word].overflowing_add(d << bit);
-            reconstructed[word] = new_val;
-            if carry {
-              for w2 in &mut reconstructed[(word + 1)..] {
-                let (v, c) = w2.overflowing_add(1);
-                *w2 = v;
-                if !c {
-                  break;
-                }
-              }
-            }
-            // Handle cross-word shift
-            let next_word = word.strict_add(1);
-            if bit > 0 && next_word < 5 {
-              reconstructed[next_word] = reconstructed[next_word].wrapping_add(d >> 64usize.strict_sub(bit));
-            }
-          } else {
-            let d = u64::from(digit.unsigned_abs());
-            let (new_val, borrow) = reconstructed[word].overflowing_sub(d << bit);
-            reconstructed[word] = new_val;
-            if borrow {
-              for w2 in &mut reconstructed[(word + 1)..] {
-                let (v, c) = w2.overflowing_sub(1);
-                *w2 = v;
-                if !c {
-                  break;
-                }
-              }
-            }
-            let next_word = word.strict_add(1);
-            if bit > 0 && next_word < 5 {
-              reconstructed[next_word] = reconstructed[next_word].wrapping_sub(d >> 64usize.strict_sub(bit));
-            }
-          }
-        }
-
-        // Compare lower 4 words (256 bits)
-        let mut expected = [0u64; 4];
-        for (dst, chunk) in expected.iter_mut().zip(scalar_bytes.as_chunks::<8>().0) {
-          *dst = read_u64_le(chunk);
-        }
-        assert_eq!(&reconstructed[..4], &expected, "wNAF({w}) reconstruction failed");
-      }
+  fn short_challenge_handles_widely_separated_remainders() {
+    // A 2^128 divisor vanishes when the quotient estimate uses the top 63 bits of 8L.
+    assert_eq!(super::short_challenge(&[0, 0, 1, 0]), None);
+    // For L-1 the small remainder has an even coefficient. The odd one needs four limbs.
+    let max = [ORDER[0].strict_sub(1), ORDER[1], ORDER[2], ORDER[3]];
+    assert_eq!(super::short_challenge(&max), None);
+    for h in [[0; 4], [u64::MAX, u64::MAX, 0, 0]] {
+      assert_eq!(super::short_challenge(&h), Some((h, [1, 0, 0, 0], false)));
     }
   }
 
   #[test]
-  fn wnaf_digits_are_odd_or_zero() {
-    let mut s = [0u8; 32];
-    s[0] = 0xAB;
-    s[7] = 0xCD;
-    s[15] = 0xEF;
-    s[31] = 0x34;
+  fn wnaf_reconstructs_scalars_across_word_boundaries() {
+    use num_bigint::{BigInt, Sign};
 
+    let mut ones = [0xff; 32];
+    ones[31] = 0x7f;
+    let mut sparse = [0; 32];
+    sparse[0] = 42;
+    let mut mixed = [0; 32];
+    mixed[0] = 0xab;
+    mixed[7] = 0xcd;
+    mixed[15] = 0xef;
+    mixed[31] = 0x34;
+    let mut cross = mixed;
+    cross[23] = 0x12;
     for w in [5, 8] {
-      let naf = non_adjacent_form(&s, w);
-      let max_abs = (1i16 << w.strict_sub(1)).strict_sub(1); // 2^(w-1) - 1
-      for (i, &digit) in naf.iter().enumerate() {
-        if digit != 0 {
-          assert!(digit.abs() % 2 == 1, "wNAF({w}) digit[{i}] = {digit} is even");
-          assert!(
-            (digit as i16).abs() <= max_abs,
-            "wNAF({w}) digit[{i}] = {digit} exceeds ±{max_abs}"
-          );
-        }
-      }
-    }
-  }
-
-  #[test]
-  fn wnaf_nonzero_spacing() {
-    // Verify that no two non-zero digits appear within w positions.
-    let mut s = [0xFFu8; 32];
-    s[31] = 0x7F;
-
-    for w in [5, 8] {
-      let naf = non_adjacent_form(&s, w);
-      let mut last_nonzero: Option<usize> = None;
-      for (i, &digit) in naf.iter().enumerate() {
-        if digit != 0 {
-          if let Some(prev) = last_nonzero {
-            assert!(
-              i - prev >= w,
-              "wNAF({w}) spacing violation: nonzero at {prev} and {i} (gap {})",
-              i - prev
-            );
+      for bytes in [ones, sparse, mixed, cross, [0; 32]] {
+        let digits = non_adjacent_form(&bytes, w);
+        let mut sum = BigInt::ZERO;
+        let mut next = 0;
+        for (i, &d) in digits.iter().enumerate() {
+          if d != 0 {
+            assert!(i >= next);
+            assert!(d & 1 != 0 && d.unsigned_abs() < 1 << w.strict_sub(1));
+            sum += BigInt::from(d) << i;
+            next = i.strict_add(w);
           }
-          last_nonzero = Some(i);
         }
+        assert_eq!(sum, BigInt::from_bytes_le(Sign::Plus, &bytes));
       }
     }
   }

@@ -52,6 +52,12 @@ use self::constants::{PUBLIC_KEY_LENGTH, SECRET_KEY_LENGTH, SIGNATURE_LENGTH};
   not(miri)
 ))]
 mod aarch64_asm;
+#[cfg(all(
+  target_arch = "aarch64",
+  any(target_os = "linux", target_os = "macos"),
+  not(any(feature = "portable-only", miri))
+))]
+mod verify_arm;
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 pub(crate) use crate::auth::curve25519_edwards::point_avx2;
 #[cfg(all(
@@ -714,29 +720,21 @@ pub fn verify(
   let a_point = public_key.point().ok_or(VerificationError::new())?;
   let s = scalar::from_canonical_bytes(&s_bytes).ok_or(VerificationError::new())?;
 
+  let r_point = point::ExtendedPoint::from_bytes(&r_bytes).ok_or(VerificationError::new())?;
   let challenge_digest = hash_challenge(&r_bytes, public_key.as_bytes(), message);
-  let challenge_bytes = scalar::to_bytes(&scalar::reduce_bytes_mod_order(&challenge_digest));
-  let s_canonical = scalar::to_bytes(&s);
+  let h = scalar::reduce_bytes_mod_order(&challenge_digest);
 
-  // Strict Ed25519 verification: compute [s]B + [h](-A) and compare it
-  // directly with R after rejecting weak points. This is [s]B - [h]A on the
-  // whole group. The scalar L - h would add [L]A, which is not the identity
-  // when A has a small-order component.
-  let minus_a = a_point.neg();
   #[cfg(all(
     target_arch = "aarch64",
-    any(target_os = "macos", target_os = "linux"),
-    not(feature = "portable-only"),
-    not(miri)
+    any(target_os = "linux", target_os = "macos"),
+    not(any(feature = "portable-only", miri))
   ))]
-  if let Some(result) = verify_aarch64_encoded_r(&r_bytes, &s_canonical, &challenge_bytes, &minus_a) {
-    return result;
+  if let Some(valid) = verify_arm::verify(&s, &h, &a_point, &r_point) {
+    return valid.then_some(()).ok_or(VerificationError::new());
   }
 
-  let r_point = point::ExtendedPoint::from_bytes(&r_bytes).ok_or(VerificationError::new())?;
-  let combined = straus_dispatch(&s_canonical, &challenge_bytes, &minus_a);
-
-  if combined.equals_projective(&r_point) {
+  // Negate A. Replacing h with L - h would add [L]A for a mixed-order key.
+  if straus_dispatch(&scalar::to_bytes(&s), &scalar::to_bytes(&h), &a_point.neg()).equals_projective(&r_point) {
     Ok(())
   } else {
     Err(VerificationError::new())
@@ -870,34 +868,11 @@ const SMALL_ORDER_ENCODINGS: [[u8; PUBLIC_KEY_LENGTH]; 8] = [
   ],
 ];
 
-#[cfg(all(
-  target_arch = "aarch64",
-  any(target_os = "macos", target_os = "linux"),
-  not(feature = "portable-only"),
-  not(miri)
-))]
-fn verify_aarch64_encoded_r(
-  r_bytes: &[u8; PUBLIC_KEY_LENGTH],
-  s_canonical: &[u8; SECRET_KEY_LENGTH],
-  challenge_bytes: &[u8; SECRET_KEY_LENGTH],
-  minus_a: &point::ExtendedPoint,
-) -> Option<Result<(), VerificationError>> {
-  aarch64_asm::double_scalar_basepoint_encoded(s_canonical, challenge_bytes, minus_a).map(|combined| {
-    if ct::fixed_eq(&combined, r_bytes).declassify() {
-      Ok(())
-    } else {
-      Err(VerificationError::new())
-    }
-  })
-}
-
 #[must_use]
 fn is_small_order_encoded(bytes: &[u8; PUBLIC_KEY_LENGTH]) -> bool {
   // These bytes belong to the public key or the signature.
   SMALL_ORDER_ENCODINGS.contains(bytes)
 }
-
-// Dispatch: AArch64 assembly verify fast path → IFMA → AVX2 → portable
 
 #[cfg(not(all(
   all(target_arch = "x86_64", target_feature = "sse2"),
@@ -1321,91 +1296,18 @@ mod tests {
       }
       #[cfg(all(
         target_arch = "aarch64",
-        any(target_os = "macos", target_os = "linux"),
-        not(feature = "portable-only")
+        any(target_os = "linux", target_os = "macos"),
+        not(any(feature = "portable-only", miri))
       ))]
       products.push((
-        "aarch64-asm",
-        super::aarch64_asm::double_scalar_basepoint_encoded(&s, &h, &minus_a) == Some(r_bytes),
+        "aarch64",
+        super::verify_arm::verify(&scalar::decode_words_le(&s), &scalar::decode_words_le(&h), &a, &r)
+          .expect("speccheck reaches the short equation"),
       ));
       for (backend, verdict) in products {
         assert_eq!(verdict, expected, "speccheck case {index}, {backend}");
       }
     }
-  }
-
-  #[cfg(all(
-    target_arch = "aarch64",
-    any(target_os = "macos", target_os = "linux"),
-    not(feature = "portable-only"),
-    not(miri)
-  ))]
-  #[test]
-  fn aarch64_double_scalar_matches_portable_verify_core() {
-    let secret = Ed25519SecretKey::from_bytes([0x91; Ed25519SecretKey::LENGTH]);
-    let keypair = Ed25519Keypair::from_secret_key(secret);
-    let long_message = [0xA5u8; 257];
-    let messages: [&[u8]; 4] = [b"", b"a", b"rscrypto-ed25519-aarch64", &long_message];
-
-    for message in messages {
-      let public = keypair.public_key();
-      let signature = keypair.sign(message);
-      let (r_bytes, s_bytes) = super::split_signature(&signature);
-      let a_point = public
-        .point()
-        .expect("a locally generated Ed25519 public key decodes to an Edwards point");
-      let s =
-        scalar::from_canonical_bytes(&s_bytes).expect("a locally generated Ed25519 signature has a canonical scalar");
-
-      let challenge_digest = super::hash_challenge(&r_bytes, public.as_bytes(), message);
-      let challenge_bytes = scalar::to_bytes(&scalar::reduce_bytes_mod_order(&challenge_digest));
-      let s_canonical = scalar::to_bytes(&s);
-
-      let portable = point::straus_wnaf_basepoint_vartime(&s_canonical, &challenge_bytes, &a_point.neg())
-        .to_bytes()
-        .expect("double-scalar multiplication produces an encodable Edwards point");
-      let asm = super::aarch64_asm::double_scalar_basepoint_encoded(&s_canonical, &challenge_bytes, &a_point.neg())
-        .expect("the assembly double-scalar path accepts a locally generated public key");
-
-      assert_eq!(asm, portable);
-      assert_eq!(asm, r_bytes);
-
-      let imported = Ed25519PublicKey::from_bytes(public.to_bytes());
-      let imported_point = imported.point().expect("a generated public key has a valid encoding");
-      assert_eq!(
-        super::aarch64_asm::double_scalar_basepoint_encoded(&s_canonical, &challenge_bytes, &imported_point.neg()),
-        Some(r_bytes)
-      );
-
-      // The same key in projective coordinates must still verify through the portable fallback.
-      let projective = a_point.add(&point::ExtendedPoint::identity());
-      assert!(
-        super::aarch64_asm::double_scalar_basepoint_encoded(&s_canonical, &challenge_bytes, &projective.neg())
-          .is_none()
-      );
-      let fallback = Ed25519PublicKey {
-        point: Some(projective),
-        ..public
-      };
-      fallback
-        .verify(message, &signature)
-        .expect("an equivalent projective key verifies through the portable fallback");
-    }
-  }
-
-  #[cfg(all(
-    target_arch = "aarch64",
-    any(target_os = "macos", target_os = "linux"),
-    not(feature = "portable-only"),
-    not(miri)
-  ))]
-  #[test]
-  fn aarch64_verify_backend_falls_back_for_projective_points() {
-    let s = [0u8; Ed25519SecretKey::LENGTH];
-    let h = [0u8; Ed25519SecretKey::LENGTH];
-    let projective = point::ExtendedPoint::basepoint().double();
-
-    assert!(super::aarch64_asm::double_scalar_basepoint_encoded(&s, &h, &projective).is_none());
   }
 }
 

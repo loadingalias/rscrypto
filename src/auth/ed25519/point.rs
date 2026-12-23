@@ -30,7 +30,7 @@ const EDWARDS_D: FieldElement = FieldElement::from_limbs([
   1_442_794_654_840_575,
 ]);
 #[cfg(feature = "ed25519")]
-const EDWARDS_D2: FieldElement = FieldElement::from_limbs([
+pub(crate) const EDWARDS_D2: FieldElement = FieldElement::from_limbs([
   1_859_910_466_990_425,
   932_731_440_258_426,
   1_072_319_116_312_658,
