@@ -696,7 +696,7 @@ fn private_import_is_probable_prime(candidate: &[u8]) -> Result<bool, RsaKeyErro
   if has_small_prime_factor(candidate) {
     return Ok(false);
   }
-  passes_miller_rabin(candidate, |round, _, base| {
+  passes_miller_rabin(candidate, RSA_IMPORT_MILLER_RABIN_BASES.len(), |round, _, base| {
     let bytes = RSA_IMPORT_MILLER_RABIN_BASES[round].to_be_bytes();
     let offset = base.len().strict_sub(bytes.len());
     base[offset..].copy_from_slice(&bytes);
@@ -705,12 +705,13 @@ fn private_import_is_probable_prime(candidate: &[u8]) -> Result<bool, RsaKeyErro
   .map_err(|_| RsaKeyError::InvalidModulus)
 }
 
-/// Return whether the odd `candidate` passes `RSA_MILLER_RABIN_ROUNDS` Miller-Rabin rounds.
+/// Return whether the odd `candidate` passes `rounds` Miller-Rabin rounds.
 ///
 /// `write_base` gets the round, `candidate - 1`, and a base buffer that starts as zero and keeps
 /// its bytes between rounds. It returns false when it finds no base.
 fn passes_miller_rabin(
   candidate: &[u8],
+  rounds: usize,
   mut write_base: impl FnMut(usize, &[u8], &mut [u8]) -> bool,
 ) -> Result<bool, RsaPrivateOpError> {
   let mut n_minus_one = SecretBigEndianBuffer::zeroed(candidate.len());
@@ -726,7 +727,7 @@ fn passes_miller_rabin(
 
   let modulus = private_component_modulus(candidate)?;
   let mut base = SecretBigEndianBuffer::zeroed(candidate.len());
-  for round in 0..RSA_MILLER_RABIN_ROUNDS {
+  for round in 0..rounds {
     if !write_base(round, n_minus_one.as_slice(), base.as_mut_slice()) {
       return Err(RsaPrivateOpError::RepresentativeOutOfRange);
     }
@@ -1006,7 +1007,10 @@ fn keygen_prime_distance_is_sufficient(prime_p: &[u8], prime_q: &[u8], modulus_b
 
 fn keygen_is_probable_prime(drbg: &mut RsaKeygenDrbg, candidate: &[u8]) -> Result<bool, RsaPrivateOpError> {
   let bits = unsigned_be_bit_len(candidate);
-  passes_miller_rabin(candidate, |_, n_minus_one, base| {
+  // FIPS 186-5 Table B.1 asks for 5 rounds at 1024 bits, and for 4 at 1536 and 2048 bits. Its
+  // Appendix C.1 formula also gives 4 for each larger size.
+  let rounds = if bits < 1536 { 5 } else { 4 };
+  passes_miller_rabin(candidate, rounds, |_, n_minus_one, base| {
     // FIPS 186-5 B.3.1 draws again unless `1 < base < n - 1`.
     (0..128).any(|_| {
       drbg.fill(base);

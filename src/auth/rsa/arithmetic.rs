@@ -429,29 +429,16 @@ pub(super) fn ct_unsigned_be_lt_same_len(left: &[u8], right: &[u8]) -> u8 {
   lt
 }
 
+/// Build the modulus of a secret prime, whose first byte must be nonzero.
+///
+/// The work depends only on the public byte width: no branch depends on the prime.
 pub(super) fn private_component_modulus(bytes: &[u8]) -> Result<RsaPublicModulus, RsaPrivateOpError> {
   if bytes.is_empty() {
     return Err(RsaPrivateOpError::RepresentativeOutOfRange);
   }
-  let limbs = limbs_from_be(bytes);
-  let n0 = montgomery_n0(limbs.first().copied().unwrap_or(1));
-  let r2 = private_montgomery_r2(bytes).map_err(|_| RsaPrivateOpError::RepresentativeOutOfRange)?;
-  // A fixed sequence of multiplications and borrow chains: no branch depends on the prime.
-  #[cfg(all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)))]
-  let n0_256 = if rsa_aarch64_mont::supports(limbs.len()) {
-    rsa_aarch64_mont::n0_256(&limbs, n0)
-  } else {
-    [0; 4]
-  };
-  Ok(RsaPublicModulus {
-    bytes: Box::from(bytes),
-    limbs: limbs.into_boxed_slice(),
-    r2: Some(r2),
-    bits: bytes.len().strict_mul(8),
-    n0,
-    #[cfg(all(target_arch = "aarch64", not(feature = "portable-only"), not(miri)))]
-    n0_256,
-  })
+  let mut modulus = RsaPublicModulus::new(bytes, bytes.len().strict_mul(8));
+  modulus.r2 = Some(private_montgomery_r2(&modulus));
+  Ok(modulus)
 }
 
 pub(super) fn left_pad_be(src: &[u8], out: &mut [u8]) -> Result<(), RsaPrivateOpError> {
@@ -939,19 +926,24 @@ fn public_montgomery_r2_into(r2: &mut [u64], modulus: &RsaPublicModulus, tmp: &m
   }
 }
 
-fn private_montgomery_r2(modulus: &[u8]) -> Result<Box<[u64]>, RsaKeyError> {
-  let limb_count = modulus.len().strict_add(7) / 8;
-  let mut power = vec![0u8; limb_count.strict_mul(16).strict_add(1)];
-  let Some(first) = power.get_mut(0) else {
-    return Err(RsaKeyError::InvalidModulus);
-  };
-  *first = 1;
-  let mut reduced = vec![0u8; modulus.len()];
-  private_import_unsigned_be_mod_to_len(&power, modulus, &mut reduced)?;
-  ct::zeroize(&mut power);
-  let limbs = limbs_from_be(&reduced).into_boxed_slice();
-  ct::zeroize(&mut reduced);
-  Ok(limbs)
+/// Return `R² mod n` as [`public_montgomery_r2_into`] computes it, for a secret `n`.
+///
+/// The first byte of `n` is nonzero, so `2^(8·(bytes - 1))` is below `n`. The doublings start there and
+/// do not read the bit length of `n`.
+fn private_montgomery_r2(modulus: &RsaPublicModulus) -> Box<[u64]> {
+  let limbs = modulus.limbs.len();
+  let mut r2 = vec![0u64; limbs];
+  let mut tmp = SecretLimbs::zeroed(limbs);
+  let mut t = SecretLimbs::zeroed(limbs.strict_mul(2).strict_add(2));
+  let start = modulus.bits.strict_sub(8);
+  r2[start / 64] = 1u64 << (start % 64);
+  for _ in start..limbs.strict_mul(65) {
+    double_mod_in_place(&mut r2, &modulus.limbs);
+  }
+  for _ in 0..6 {
+    private_mont_square_in_place(&mut r2, tmp.as_mut_slice(), modulus, t.as_mut_slice());
+  }
+  r2.into_boxed_slice()
 }
 
 pub(super) fn ct_nonzero_u64(value: u64) -> u64 {

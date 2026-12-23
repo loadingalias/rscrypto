@@ -177,9 +177,9 @@ const PRIVATE_FIXED_WINDOW_TABLE_ENTRIES: usize = 16;
 
 const RSA_KEYGEN_PUBLIC_EXPONENT: u64 = 65_537;
 
-const RSA_MILLER_RABIN_ROUNDS: usize = 32;
-
-const RSA_IMPORT_MILLER_RABIN_BASES: [u16; RSA_MILLER_RABIN_ROUNDS] = [
+/// An attacker can choose an imported prime, so import does not use the round counts of FIPS 186-5
+/// Table B.1. Those counts assume a random candidate.
+const RSA_IMPORT_MILLER_RABIN_BASES: [u16; 32] = [
   2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103, 107, 109,
   113, 127, 131,
 ];
