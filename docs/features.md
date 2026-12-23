@@ -165,17 +165,16 @@ APIs that accept entropy from the caller work without it.
 `argon2`, `scrypt`, and `phc-strings` enable `alloc`, including when default
 features are disabled. Their caller-memory methods reuse the work buffer;
 raw `verify_with_memory` still allocates a temporary digest. See
-[password-hashing memory APIs](password-hashing-memory.md) for PHC verification
-with reusable, allocator-backed storage and the allocation contract.
+[password hashing in reused memory](password-hashing-memory.md) for the choice of method and the workspace size.
 
 `ml-dsa` supports all three ML-DSA parameter sets without allocation and without operating-system entropy.
-See [ML-DSA](mldsa.md) for the API, the memory costs, and the open qualification gates.
+See [ML-DSA](mldsa.md) for the API, the memory costs, and the security limits.
 
 `mldsa65-ed25519` and `mldsa65-ecdsa-p256` each give one composite signature from
-[RFC 10073](https://www.rfc-editor.org/rfc/rfc10073) (the text of draft-ietf-lamps-pq-composite-sigs-19):
+[RFC 10073](https://www.rfc-editor.org/rfc/rfc10073):
 `id-MLDSA65-Ed25519-SHA512` and `id-MLDSA65-ECDSA-P256-SHA512`.
 They enable `ml-dsa` and `ed25519` or `ecdsa-p256`, need neither allocation nor operating-system entropy,
-and import and export the draft's raw, SubjectPublicKeyInfo, and PKCS #8 encodings.
+and import and export the RFC's raw, SubjectPublicKeyInfo, and PKCS #8 encodings.
 A signature is valid only if both components verify. `prepare_in` and the allocator-backed
 secret-key constructors (`generate_keypair_in`, `try_from_slice_in`, and `from_pkcs8_der_in`) need `alloc`.
 When external signers hold the component keys, such as Windows CNG, a TPM, or a Secure Enclave,
@@ -241,7 +240,7 @@ just check
 ```
 
 - `just check` repairs formatting and lints, then checks this Mac. It lints the combined native and
-  portable feature sets, and runs the CI tooling checks.
+  portable feature sets, compares the public API with `ct.toml`, and runs the CI tooling checks.
 - CI checks every other target without repairs. Its compatibility row (`scripts/check/compat.py`) checks
   each feature alone on the development compiler and on the MSRV. It also builds the bare-metal targets
   and runs the scalar and SIMD WebAssembly vectors in Wasmtime.

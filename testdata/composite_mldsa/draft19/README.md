@@ -3,7 +3,7 @@
 `vectors.json` holds the `id-MLDSA65-ECDSA-P256-SHA512` and `id-MLDSA65-Ed25519-SHA512`
 cases of Appendix E of
 [draft-ietf-lamps-pq-composite-sigs-19](https://datatracker.ietf.org/doc/draft-ietf-lamps-pq-composite-sigs/19/),
-which the RFC Editor is publishing as RFC 10073.
+published as [RFC 10073](https://www.rfc-editor.org/rfc/rfc10073). The RFC holds every field unchanged.
 
 - Source: `src/testvectors.json` in [`lamps-wg/draft-composite-sigs`](https://github.com/lamps-wg/draft-composite-sigs),
   commit `b9e2674c0072df66ea09abeabc1c1be5ef9baf29` (2026-11-01). The file was last changed in

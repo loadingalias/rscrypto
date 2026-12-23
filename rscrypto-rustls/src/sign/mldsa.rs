@@ -73,10 +73,10 @@ impl Secret {
   fn sign_with(&self, message: &[u8], fill: impl FnMut(&mut [u8]) -> Result<(), MlDsaError>) -> Result<Vec<u8>, Error> {
     // Rustls supplies the TLS CertificateVerify context and transcript. The
     // distinct FIPS 204 context must stay empty, without HashML-DSA prehashing.
-    // Compact signing expands the public matrix in every rejection attempt, so
-    // a compact key prepares heap storage for each signature instead: the
-    // matrix is expanded once and the signature bytes are the same. That
-    // prepared key clears its secrets before its storage is freed.
+    // Signing with an unprepared key holds the public matrix, up to 56 KiB, on
+    // the stack. A compact key prepares heap storage for each signature instead.
+    // That prepared key clears its secrets before its storage is freed, and the
+    // signature bytes are the same.
     macro_rules! sign {
       ($form:expr) => {
         match $form {

@@ -4,13 +4,10 @@ The `ml-dsa` feature supplies original Rust implementations of ML-DSA-44, ML-DSA
 It enables `sha3`.
 It does not need `alloc`, `std`, operating-system entropy, or an external implementation.
 `signatures`, `auth`, and `full` include it.
-RustCrypto ML-DSA 0.1.1 is pinned only as a development oracle.
+RustCrypto `ml-dsa` is a development oracle only.
 
-**The portable implementation and the local baseline are complete.**
-Target qualification continues for macOS AArch64, Linux x86-64, AArch64, IBM Z, and POWER,
-and the RISC-V kernels.
-The evidence and limits below do not claim universal performance leadership or constant time
-for whole operations.
+The portable implementation defines the behavior. [Native kernels](#backends) speed it up on the supported targets.
+Whole signing is not constant-time. See [the security limits](#security-evidence-and-limits).
 
 ## Standard and provenance
 
@@ -36,14 +33,8 @@ NIST calls them potential corrections, not an amended final publication.
 - The roots come from the standard's root 1753 and eight-bit index reversal.
   They are not imported from another implementation's table.
 
-The [2026-10-16 qualification summary](https://github.com/loadingalias/rscrypto/blob/50c708b29905bb3221e7b22b9c7cce8fcc700818/benchmark_results/OVERVIEW.md#2026-10-16-ml-dsa-optimization-qualification)
-links the standards reconciliation, which maps all twelve spreadsheet rows to the selected source
-or identifies them as editorial. The local report retains fetched sources, checksums,
-regression references, ACVP coverage, and the limited formal-proof inventory.
-It also records the final-source native/portable AddressSanitizer tests and guarded
-signing-stack residue checks on macOS AArch64. Those bounded checks cover the
-selected calls and artifacts; broader target qualification remains separate.
-They do not establish module validation or whole-operation constant time.
+The [2026-10-16 review](https://github.com/loadingalias/rscrypto/blob/50c708b29905bb3221e7b22b9c7cce8fcc700818/benchmark_results/OVERVIEW.md#2026-10-16-ml-dsa-optimization-qualification)
+compared all twelve rows of the spreadsheet with the source and found no defect. It does not establish module validation.
 
 [The ACVP manifest](../testdata/mldsa/acvp/README.md) describes all 615 retained ACVP cases and their provenance.
 [The Wycheproof manifest](../testdata/mldsa/wycheproof/README.md) describes all 1,138 pinned Wycheproof signing and verification cases.
@@ -98,7 +89,7 @@ The seed itself is 32 bytes for every parameter set.
   `SecretKey::to_pkcs8_der_into` writes the expanded form.
   Both write version 1 without a public key into a fixed-size buffer that the caller owns and clears.
   Neither direction allocates.
-- The RFC 9881 Appendix C examples, RustCrypto ML-DSA 0.1.1, and aws-lc-rs 1.18.2 anchor both directions.
+- The RFC 9881 Appendix C examples, RustCrypto `ml-dsa`, and aws-lc-rs anchor both directions.
   aws-lc-rs imports both exported forms. RustCrypto supports only the seed form.
 - Key import returns `MlDsaKeyError`.
   Generation, preparation, and signing return `MlDsaError`.
@@ -165,9 +156,9 @@ They do not copy messages into an intermediate buffer of message size.
 Pure signing absorbs the borrowed message.
 Prehash callers can hash incrementally before signing.
 
-Compact signing expands the whole matrix once per signature, on the stack, not once per rejection attempt.
-On bare metal (`target_os = "none"` or `"uefi"`) it expands matrix rows for each attempt instead,
-which keeps the smaller stack bounds below. Compact verification expands matrix rows when it needs them.
+Compact signing expands the whole matrix once per signature, on the stack.
+On bare metal (`target_os = "none"` or `"uefi"`) it expands matrix rows for each rejection attempt instead,
+which needs less stack. Compact verification expands matrix rows when it needs them.
 For repeated work, `prepare(&mut storage)` fills storage that the caller owns with the complete matrix
 and the transformed key.
 It does not change signature bytes or validation.
@@ -180,11 +171,7 @@ The storage can be used again after the prepared key drops.
 With `alloc`, `prepare_in(alloc)` allocates the storage from a caller-selected `Allocator`
 and prepares it in place.
 The returned prepared key owns the box and does not borrow the source key.
-On x86-64, AArch64, RISC-V, POWER, and IBM Z Linux release builds,
-a non-inlined call that prepares a secret and a public key with `prepare_in`
-has a frame of 1,128 to 2,240 bytes for every parameter set,
-so the storage is not built on the stack first (2026-10-13, `nightly-2026-09-30`).
-That is a frame measurement, not a whole-call bound; the table below does not include `prepare_in`.
+The storage is never built on the stack.
 
 | Parameter set | Prepared secret-key storage | Prepared public-key storage |
 | ------------- | --------------------------: | --------------------------: |
@@ -192,59 +179,37 @@ That is a frame measurement, not a whole-call bound; the table below does not in
 | ML-DSA-65     |                    48,256 B |                    36,928 B |
 | ML-DSA-87     |                    81,024 B |                    65,600 B |
 
-Measured stack bounds for a whole call, in bytes, without the caller's own storage:
+### Stack
 
-| Operation                               | ML-DSA-44 | ML-DSA-65 | ML-DSA-87 |
-| --------------------------------------- | --------: | --------: | --------: |
-| Key generation                          |    24,976 |    34,688 |    42,000 |
-| Expanded secret-key import              |    27,024 |    36,384 |    45,536 |
-| Compact signing (pure, hedged, prehash) |    37,488 |    48,480 |    63,408 |
-| Prepared signing                        |    25,088 |    30,960 |    39,744 |
-| Compact verification (pure, prehash)    |    12,496 |    13,504 |    15,568 |
-| Prepared verification                   |    12,304 |    13,312 |    15,376 |
-| Secret-key `prepare`                    |     1,504 |     1,504 |     1,552 |
-| Public-key `prepare`                    |     4,000 |     4,000 |     4,000 |
-| Storage `new`                           |       320 |       320 |       320 |
+On x86-64, AArch64, POWER, IBM Z, and RISC-V Linux, CI [bounds the stack of signing, verification, and preparation](provider-resource-evidence.md#whole-call-bounds).
 
-The rows for secret-key `prepare`, prepared signing and verification, and storage `new`
-were measured before the 2026-10-13 change.
-That change copies rho, `K`, and tr into secret storage,
-makes prepared keys read only their storage, and builds storage from one zero constant.
-Those rows have not been measured again.
-The later signing, verification, matrix-expansion, and vector-kernel changes
-(`6cd54edd` and `4d76f163`, 2026-10-20 and 2026-10-21) can change every row.
-No row has been measured since them.
-Two later changes are known to move rows:
+On bare metal, the table gives the deepest use on emulated RV32 and Cortex-M3 boards, in KiB, rounded up:
 
-- Since `ab5552fd` (2026-12-03), secret-key import validation holds s1 and one polynomial each of s2 and t0,
-  not the whole signing state. On POWER, the ML-DSA-87 import frame fell from 28,096 to 13,792 bytes.
-- On POWER, secret-key `prepare` also derives and transforms the NTT blinding masks.
-  Since `40acd5b2` (2026-12-05), `portable-only` builds do this too. The CI stack job bounds it at
-  9,776 to 9,824 bytes on POWER, native and `portable-only` (CI run 47550263317, `.config/stack-budgets.json`).
+| Call | ML-DSA-44 | ML-DSA-65 | ML-DSA-87 |
+| --- | ---: | ---: | ---: |
+| Key generation, by value | 28 | 36 | 44 |
+| Key generation, `keypair_from_seed_in` | 17 | 19 | 22 |
+| Expanded-key import, by value | 23 | 31 | 37 |
+| Expanded-key import, `try_from_slice_in` | 12 | 13 | 15 |
+| Seed import, `from_pkcs8_der_in` | 23 | 25 | 29 |
+| Signing, compact key | 35 | 46 | 60 |
+| Signing, prepared key | 23 | 29 | 37 |
+| Verification, compact key | 14 | 15 | 17 |
+| Verification, prepared key | 13 | 14 | 16 |
+| Secret-key `prepare` | 2 | 2 | 2 |
+| Public-key `prepare` | 4 | 4 | 4 |
 
-How these values were measured:
-
-- Each value is the largest static bound across native and `portable-only` release builds
-  (fat LTO, one codegen unit), built with the pinned nightly compiler, for:
-  s390x, POWER, RV64, x86-64, and AArch64 Linux GNU;
-  and RV32, Thumb, x86-64, and AArch64 bare metal.
-- The values include the returned key or signature.
-- They do not include one-time runtime capability detection,
-  which adds up to 4.4 KiB on first use in Linux native builds.
-  Linux values also do not include libc memory routines.
-- QEMU stack painting on RV32 and Cortex-M stays within every static bound.
-- Other compilers, profiles, and caller inlining can change these values.
-  They do not bound Windows, macOS, or WASM builds.
-- Compact signing decodes the secret polynomials on the stack.
-  Prepared signing reads them from storage.
-- A core-only build does not prove that signing fits a specific microcontroller.
+- The values come from painted stacks on 2026-12-23, with `nightly-2026-10-24` and release builds
+  (fat LTO, one codegen unit), native and `portable-only`.
+- They include the returned key or signature. They exclude the storage of a prepared key.
+- They are measurements, not bounds. Another compiler, profile, or caller can need more:
+  measure your own build and keep headroom.
 
 ### Secret keys in caller-selected memory
 
 When a function returns a secret key by value, the bytes move,
 and a Rust move leaves the old bytes behind.
-On QEMU RV32 and Cortex-M, a caller that generates a key, signs,
-and drops the key keeps one unwiped copy of the expanded key in its dead stack frame.
+On the emulated boards, by-value key generation leaves one or two copies of the expanded key on the dead stack.
 
 With the `alloc` feature, these functions take an `Allocator` and return `Box<SecretKey, A>`: `keypair_from_seed_in`, `generate_keypair_in`, `try_generate_keypair_in`, `SecretKey::try_from_slice_in`, `SecretKey::from_pkcs8_der_in`, and `Seed::keypair_in`.
 
@@ -273,59 +238,23 @@ With the `alloc` feature, these functions take an `Allocator` and return `Box<Se
   `MlDsaKeyError::RejectionLimit` during expanded-key import, otherwise `MlDsaError::RejectionLimit`.
   There is no fallback signature and no partial private output.
 
-## Security evidence and qualification limits
+## Security evidence and limits
 
-The [threat model](../THREAT_MODEL.md) does not change.
-This work makes no new constant-time claim for whole operations.
-
-- Polynomial arithmetic uses fixed coefficient traversals.
-- Signing rejects aggregate norms.
-  It packs candidate hints only after every rejection check passes.
-- Secret polynomial, SHAKE, byte-buffer,
-  and rejected-output owners use the existing volatile cleanup.
-- After each private SHAKE256 call,
-  a fixed 2 KiB volatile scrub clears the dead stack below the hashing helper.
-  ML-KEM shares this helper.
-  Capability detection runs before the helper starts.
-- The scrub reaches the Keccak spill slots that the compiler makes only
-  if the linked frames fit within that bound.
-  Each target therefore needs frame review (`just stack-frames`).
-- These source properties need compiler and timing evidence for each target.
-
-Target qualification must keep these boundaries:
-
-1. **Qualify the secret-sensitive arithmetic and the fixed-work samplers in the final artifact.**
-   - Standard rejection sampling returns the first accepted candidate.
-     Whole signing therefore has a variable execution time.
-     It has no strict constant-time claim under the CT policy.
-   - Agreement with an external library does not prove side-channel resistance.
-     Machine-code review and native timing evidence must name the operations, compiler,
-     and target they cover.
-   - `ct.toml` keeps whole ML-DSA signing best effort,
-     and requires separate evidence for its secret-sensitive kernels.
-     Its timing cases cover forward and inverse transforms, products, accumulation,
-     the fused row product of prepared signing, norm checks, rounding, secret samplers,
-     and valid-key preparation for all parameter sets.
-   - Separate inverse-NTT and Montgomery cases run portable arithmetic.
-   - Retained C ABI roots support review of the linked code and its call closure.
-   - The bounded BINSEC root covers only the portable Montgomery leaf.
-     It does not cover full transforms, accelerated kernels, samplers, or signing.
-   - Registration defines the required evidence.
-     Each target still needs passing results for the exact candidate.
-1. **Reduce the signing stack for constrained targets, and collect device evidence for the measured
-   bounds.**
-   Prepared storage is written in place, including allocated storage from `prepare_in`.
-   Its secret polynomials and `K` are cleared on prepared-key drop, on failed preparation, and on storage drop.
-   Move, register, and spill copies that the compiler makes stay outside the general cleanup claim.
-1. **Test bounded-sampler and signing exhaustion through production paths.**
-   Extend the fuzz and corpus coverage, and run the remaining native and device targets.
-   The first native and portable suites, the feature and MSRV matrix, the packaging consumers,
-   and the Wasmtime scalar and SIMD128 vector lanes pass.
-   They do not qualify every target.
-1. **Complete comparable workloads:** prepared and unprepared,
-   representative seeds and signing tails, pure and prehash modes, and `portable-only` measurements.
-   Keep the exact source, compiler, CPU, statistics, and profile artifacts.
-   One repeated deterministic signature does not describe the distribution of signing latency.
+- **Whole signing is not constant-time.** The standard returns the first accepted candidate,
+  so the time of a signature varies. `ct.toml` keeps whole signing best effort.
+- **The secret kernels have their own evidence.** `ct.toml` requires timing cases for the transforms, products,
+  accumulation, the fused row product of prepared signing, norm checks, rounding, the secret samplers,
+  and the preparation of valid keys. The one machine proof covers the portable Montgomery multiplication.
+  See [the scope and limits](constant-time.md#ml-dsa).
+- **Rejection is aggregate.** Polynomial arithmetic uses fixed coefficient traversals.
+  Signing packs candidate hints only after every rejection check passes.
+- **Secrets clear on drop.** This covers secret polynomials, SHAKE state, byte buffers, and rejected outputs.
+  After each private SHAKE256 call, a fixed 2 KiB volatile scrub clears the dead stack below the hashing helper.
+  `just stack-frames` checks on the reviewed targets that the linked frames fit within it.
+  Move, register, and spill copies that the compiler makes stay outside the claim.
+  See [the secret lifecycle](secret-lifecycle.md#ml-dsa).
+- Agreement with an external library does not prove side-channel resistance.
+  The [threat model](../THREAT_MODEL.md) applies.
 
 ## Backends
 
@@ -345,21 +274,11 @@ All paths use the same canonical coefficients and generated roots.
   This prevents compiler scalarization and reduction branches that depend on coefficients.
 - The register barrier `ct::opaque` protects scalar reduction and selection on every target,
   also with `portable-only`. WASM uses `black_box`.
-- Without `portable-only`, public matrix expansion groups four SHAKE128 streams on capable Linux
-  x86-64. ML-DSA-65 groups three on Linux AArch64 with SHA-3 instructions. Those paths use four or
-  three public polynomial buffers. macOS AArch64 and the remaining supported native configurations
-  retain paired expansion, with scalar permutations when the shared SHAKE backend requires them.
-  Other targets and `portable-only` expand one stream at a time. The existing SHAKE dispatch and
-  paired/scalar fallbacks remain available. Prepared operations keep the same key-owner sizes.
+- Public matrix expansion runs four SHAKE128 streams together on Linux and Windows x86-64 with AVX-512VL,
+  three for ML-DSA-65 on Linux AArch64 with SHA-3 instructions, and two in the other native builds for
+  macOS and Linux AArch64 and Linux and Windows x86-64. Other targets and `portable-only` run one.
 - On every target, signing derives its mask polynomials, and key generation its secret noise
   polynomials, two SHAKE256 streams at a time. For an odd L, the last polynomial uses one stream.
-- Key generation, expanded-key import, and bare-metal signing with an unprepared key expand matrix rows
-  in pairs, with the grouping of verification above. Signing with an unprepared key on other targets
-  expands the whole matrix once, with the grouping of preparation.
-- The secret-noise sampler compacts the four bit planes of each 64-candidate block with one
-  fixed-shift network: the acceptance mask, count, and word selections are built once per block.
 - `portable-only` stops runtime capability selection.
   A build that enables SHA-3 instructions at compile time can still use them in shared SHAKE.
-  Benchmark claims must therefore record the compiler target features as well as the Cargo features.
-
-Architecture qualification and comparative performance work are still open.
+  Record the compiler target features with each benchmark result.

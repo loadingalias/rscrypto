@@ -153,13 +153,6 @@ A restored virtual-machine snapshot or another copied memory image is not detect
   P-384 ECDH fixed-base kernel on Linux and Windows x86-64. Other targets, `portable-only`, and Miri use the portable
   comb.
 
-The [P-256 ECDH development snapshot](https://github.com/loadingalias/rscrypto/blob/50c708b29905bb3221e7b22b9c7cce8fcc700818/benchmark_results/OVERVIEW.md#p-256-ecdh-development-snapshot) records the September 2026 results for Graviton3, Graviton4,
-and Intel Granite Rapids on Linux and Windows, with their source identities.
-Its Linux timing and cleanup bundles are older than later shared-source changes.
-It does not supply Windows timing or cleanup evidence for the exact candidate.
-Native runtime tests and benchmarks do not replace those gates.
-Evidence from one CPU does not qualify another CPU.
-
 ## Toolchain
 
 `rscrypto` needs Rust 1.100 (`rust-version = "1.100.0"`).
@@ -202,7 +195,7 @@ The [CI workflow](../.github/workflows/ci.yml) and the [repository recipes](../s
 
 | Check              | Scope |
 | ------------------ | ----- |
-| `just check`       | Repairs formatting and lints, checks this Mac, and runs the CI tooling checks: script tests, CT tooling tests, and dependency policy. CI checks every other catalog target. |
+| `just check`       | Repairs formatting and lints, checks this Mac, compares the public API with `ct.toml`, and runs the CI tooling checks: script tests, CT tooling tests, and dependency policy. CI checks every other catalog target. |
 | Native CI          | Native and portable suites on Linux x86-64, AArch64, POWER, IBM Z, and RISC-V, and on Windows x86-64. Doctests run on Linux x86-64, Linux AArch64, and Windows x86-64. POWER, IBM Z, and RISC-V build on x86-64 and run the transferred artifacts on native hardware, without doctests or the SLH-DSA small-set differentials. RISC-V is skipped on fork pull requests and when no donated runner starts it within 30 minutes; releases wait for it. |
 | `just check-macos` | Full local Apple Silicon qualification: native and portable release suites, doctests, internal evidence regressions, and physical RSA assembly checks. `just qualify-macos` queues it in the background before a push or release. |
 | `just test-musl`   | Native and portable suites, plus doctests, on a matching x86-64 or AArch64 Linux host. |

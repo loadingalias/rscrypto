@@ -104,8 +104,7 @@
 //! # Modules
 //!
 //! - `argon2` - Argon2d/Argon2i/Argon2id password hashing (RFC 9106).
-//! - `composite_mldsa` - composite ML-DSA-65 with Ed25519 or ECDSA P-256
-//!   (draft-ietf-lamps-pq-composite-sigs-19).
+//! - `composite_mldsa` - composite ML-DSA-65 with Ed25519 or ECDSA P-256 (RFC 10073).
 //! - `ecdsa` - ECDSA P-256/SHA-256 and P-384/SHA-384 signing; SHA-256/SHA-384 verification on either curve.
 //! - `ed25519` - Ed25519 key and signature types.
 //! - `hmac` - HMAC-based authentication.

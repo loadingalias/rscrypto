@@ -10,13 +10,13 @@
 //! [`MlDsa44Seed`] keeps the recommended seed form, and a secret key exports
 //! the expanded form.
 //!
-//! Target qualification is ongoing; no whole-operation constant-time claim
-//! is made. Signing needs tens of KiB of stack. A prepared key keeps up to
-//! 79 KiB of polynomials in its storage. `prepare` fills storage that the
-//! caller owns, which may live on the stack, in a static, or on the heap.
-//! With `alloc`, `prepare_in` allocates the storage, and the prepared key owns
-//! it and can be kept and shared. Core-only availability does not establish
-//! suitability for a constrained stack.
+//! Whole signing is not constant-time: the standard rejects a varying number
+//! of candidates. Signing needs tens of KiB of stack, and more than 100 KiB
+//! with an unprepared ML-DSA-87 key on a hosted target. A prepared key keeps
+//! up to 79 KiB of polynomials in its storage. `prepare` fills storage that
+//! the caller owns: on the stack, in a static, or on the heap. With `alloc`,
+//! `prepare_in` allocates the storage, and the prepared key owns it and can be
+//! kept and shared.
 //!
 //! ```
 //! use rscrypto::{MlDsa44, MlDsa44PreparedSecretKeyStorage, MlDsaError};

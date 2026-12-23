@@ -1191,7 +1191,7 @@ fn assert_rsa_pkcs1v15_wycheproof_signature() {
   );
 }
 
-/// draft-ietf-lamps-pq-composite-sigs-19 Appendix E: both composites verify the
+/// RFC 10073 Appendix E: both composites verify the
 /// empty-context and context signatures, and refuse each under the other context.
 fn assert_composite_mldsa_draft_signatures() {
   const VECTORS: &str = include_str!("../../../testdata/composite_mldsa/draft19/vectors.json");

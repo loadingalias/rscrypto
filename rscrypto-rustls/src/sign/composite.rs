@@ -83,8 +83,8 @@ impl Secret {
   ) -> Result<Vec<u8>, Error> {
     // rustls supplies the TLS CertificateVerify context and transcript. The
     // composite application context stays empty, as the TLS draft requires.
-    // A compact key prepares heap storage for each signature, so ML-DSA
-    // expands its matrix once; the signature bytes are the same.
+    // A compact key prepares heap storage for each signature, so the ML-DSA
+    // matrix stays off the stack; the signature bytes are the same.
     macro_rules! sign {
       ($form:expr) => {
         match $form {

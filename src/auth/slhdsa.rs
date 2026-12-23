@@ -25,8 +25,8 @@
 //! generation, because it recomputes the public root as FIPS 205 Section 3.1
 //! specifies.
 //!
-//! Target qualification is ongoing; no constant-time or stack-bound claim is
-//! made yet.
+//! Only SLH-DSA-SHA2-128s has constant-time evidence: key generation, PKCS #8
+//! import, and pure signing. The other sets and calls are best effort.
 //!
 //! ```
 //! use rscrypto::{SlhDsaError, SlhDsaSha2_128f};

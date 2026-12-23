@@ -234,8 +234,8 @@ It does not download upstream archives.
   The replay helper records consumed paths only during coverage collection.
   The collector reconciles those receipts with corpus hashes taken before and after each suite,
   including ignored local discoveries when requested.
+  This does not authenticate a compromised runner, or detect a file that changed and was restored between checks.
   `test/coverage_test.py` exercises attribution and deliberate publication failures through `just test-scripts`.
-  The bounded qualification and mutation results are in [validation evidence](../docs/validation-evidence.md).
 - `just test-transfer` checks source binding, artifact integrity, safe extraction,
   and the pinned rustdoc compile-and-run contract, including deliberate failures.
   It needs the repository-pinned nightly and runs a small Rust fixture.
@@ -303,14 +303,6 @@ and checks their caller/consumer wiring through `just test-scripts`.
 The transfer regressions in `just test-transfer` remain responsible for source, compiler, target, suite,
 and file-integrity checks.
 
-The 2026-10-05 consolidation passed `just test-scripts`, all 12 `just test-transfer` tests, the seven CT planner tests, `actionlint`,
-and ShellCheck on both action shell steps.
-Four existing installer tests needed Linux/APT/sudo or PowerShell and were skipped on macOS.
-Comparison with the initial worktree confirmed unchanged native jobs, planners, runner matrices,
-timeouts, and workflow-level settings.
-These local results do not claim native qualification;
-hosted CI has used the actions since `9d023e97`.
-
 Test preparation and native execution retain these contracts:
 
 - The build runs the same target-specific checks.
@@ -321,7 +313,7 @@ Test preparation and native execution retain these contracts:
 - Doctests compile and run on the native CI rows only.
 - Transferred tests use the `cross` Nextest profile on hardware and `emulated` under QEMU.
   The SLH-DSA small-set independent-implementation comparisons run in the native CI jobs. [Nextest profiles](../.config/nextest.toml)
-- `just test-cross run ... --emulated` (the RISC-V QEMU workflow) runs only the native-dispatch suites,
+- `just test-cross run ... --emulated` (the RISC-V QEMU jobs of CI) runs only the native-dispatch suites,
   which select the extension kernels, under the `emulated` profiles. They skip SLH-DSA signing, which
   chains millions of hash calls through the same kernels and runs on every native row, and give each
   other test 16 minutes under emulation. The run takes no painted-stack measurement: the RISC-V
@@ -400,6 +392,8 @@ They do not detect a compromised producer that forges its own metadata.
 
 - `ct/full.py`, `ct/binsec.py`, and `ct/validate.py` implement `just ct-full`, `just ct-binsec`,
   and `just ct-validate`.
+- `just check` runs `just ct-validate --manifest-only`. It fails when the public API differs from the reviewed
+  inventory. Classify each new operation in `ct.toml`, then update the item count and digest of every target.
 - `ct/manifest.py` owns the shared target and measurement selection.
 - `ct/provenance.py` owns the shared file hashing and build identity.
 - `ct/linked_image.py` reads the linked ELF, PE, or Mach-O binary and its linker map, so that
@@ -995,8 +989,7 @@ Executable Python scripts use `#!/usr/bin/env -S uv run python`.
 uv selects the interpreter in [`.python-version`](../.python-version).
 [`uv.lock`](../uv.lock) pins the packages in [`pyproject.toml`](../pyproject.toml).
 The wrapper rejects a stale lock file.
-The staged check and Mac qualification also remove the caller's `uv run` variables and virtual environment,
-so each worktree runs its own lock.
+It also sets `UV_PROJECT`, so each worktree runs its own lock file.
 Checks and benchmarks use only the standard library.
 The catalog and workflow tests use the `tooling` group.
 `just test-scripts` selects its interpreter once and runs each test file in a separate process.
@@ -1296,7 +1289,7 @@ with scalar and SIMD artifacts tested separately.
 
 The x86-64 and ARM64 Linux rows install the native musl build prerequisites and run `just test-musl`.
 Each host builds and runs the native and portable suites and their doctests for its musl target.
-Apple ARM64 checks and tests run locally through `just check-macos` in a background job queued by each push.
+Apple ARM64 checks and tests run locally through `just check-macos`; `just qualify-macos` queues them in the background.
 Windows ARM64 execution is deferred.
 No compatibility lane enables persistent caches.
 

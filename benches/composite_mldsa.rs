@@ -1,4 +1,4 @@
-//! Composite ML-DSA production workloads (draft-ietf-lamps-pq-composite-sigs-19).
+//! Composite ML-DSA production workloads (RFC 10073).
 //! Fixtures use public, deterministic benchmark keys and a 32-byte message
 //! with the empty context.
 //!

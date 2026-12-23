@@ -1,5 +1,5 @@
-//! Composite ML-DSA (draft-ietf-lamps-pq-composite-sigs-19) against the
-//! draft's Appendix E vectors, with hostile encodings and API equivalences.
+//! Composite ML-DSA (RFC 10073) against the
+//! RFC's Appendix E vectors, with hostile encodings and API equivalences.
 #![cfg(all(feature = "mldsa65-ed25519", feature = "mldsa65-ecdsa-p256", feature = "alloc"))]
 
 extern crate alloc;
@@ -548,7 +548,7 @@ macro_rules! composite_tests {
       #[test]
       fn allocated_constructors_match_by_value_keys() {
         // A boxed key must hold the same key, and sign byte for byte like the
-        // by-value key, for the draft's key in both of its encodings.
+        // by-value key, for the RFC's key in both of its encodings.
         let (vectors, public, secret) = case();
         let case = &vectors.$case;
         let expected = secret

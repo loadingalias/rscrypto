@@ -298,7 +298,7 @@ Measurement jobs allow 120 minutes, or 180 on RISC-V, for one ordinary invocatio
 provisioning and transfer.
 The planner adds 10 minutes for each additional invocation and 20 minutes
 for each extended comparison.
-One failed job cancels the rest of the run.
+A failed job leaves the other jobs running.
 Manual dispatch is available after the workflow reaches the default branch.
 
 ### Cross-build preparation
@@ -432,8 +432,7 @@ Two-record rows preserve each extent and return two independent roots. Their tim
 The overlap rows include worker communication. All rows use empty associated data and preallocated buffers.
 A storage engine must measure its own receipt latency against its durability-class floor.
 
-The recipe uses the workspace bench profile. The November 25 comparison built the same harness with Via's native feature set.
-Both binaries used Cargo's default release profile with overflow checks and rustc `48f4b0553`.
+The recipe uses the workspace bench profile.
 
 ### BLAKE3 file inputs
 
@@ -474,8 +473,7 @@ Warm conditioning checks residency before the initial output check and reads the
 once only if pages are missing, then checks again. The output check also reads the file.
 Each Criterion batch then verifies residency before and after timing without rereading
 or rewarming the fixture. Every file page must remain resident, including a partial final
-page. This does not promise CPU-cache warmth, and results must not be pooled with the
-older method that reread every warm file or checked warm residency before every operation. A failed
+page. This does not promise CPU-cache warmth. A failed
 check stops measurement and retains the observation. These are Linux page-cache
 states, not claims about device or storage-service caches. A host must have enough
 available memory for the warm fixture; a shared machine is unsuitable for cache
@@ -675,17 +673,13 @@ An added comparator is a candidate for measurement, not a claim that it wins on 
   and the four-pass form at 12 and 19 octets. No other Rust crate implements the cipher, so the rows have no comparator
   and no catalog comparison: Bench keeps their measurements and scores none. A pinned google/quiche vector checks each
   form before timing.
-- AWS-LC's POWER64LE GNU dependency was restored for ML-DSA in `ecde7e65`.
-  The other benchmarks retained older gates and silently omitted their AWS-LC rows.
-  All AWS-LC benchmark gates now share [one target definition](../benches/common/aws_lc.rs),
+- All AWS-LC benchmark gates share [one target definition](../benches/common/aws_lc.rs),
   matching the dev dependencies in `Cargo.toml`.
   The POWER-only dependency enables the pinned AWS-LC's bindgen support
   and needs libclang at build time.
   Cross-builds select AWS-LC's `cc` builder:
   the pinned CMake helper loses the target's little-endian identity and omits its POWER assembly,
   causing link failures.
-  This enables the same production operations on POWER64LE;
-  native POWER measurements still determine their speed.
 - The optional `openssl_primitives` target compares SHA-2, SHA-3 and AES-GCM through OpenSSL EVP.
   OpenSSL exposes [IBM Z capability detection for CPACF](https://docs.openssl.org/4.0/man3/OPENSSL_s390xcap/).
   Use a native IBM Z run with assembly enabled,
@@ -770,7 +764,6 @@ the default Bench workflow does not provision them and excludes this optional ta
 - BLAKE2 `short-oneshot` and `short-keyed` keep only the 16-byte and 128-byte inputs that the main size matrix does not have.
   `single-update` measures construction, one update, and finalization at the small sizes.
   It is different from the multi-chunk streaming workload.
-  Plain parameter-group duplicates are removed.
   The main one-shot rows are the baselines for salt and personalization hashing.
   All of these are complete hash operations, not isolated host overhead.
 - BLAKE3 `ordered` rows compare identical ordered bytes through one-shot, one-update,
@@ -875,9 +868,6 @@ the default Bench workflow does not provision them and excludes this optional ta
 ## ML-KEM and Argon2 comparison contracts
 
 Compare only rows in the same operation group, with matching build and host identities.
-These contracts replace the old ML-KEM IDs, and the Argon2 IDs without `salt16-raw32`.
-Do not reuse those old measurements as baselines.
-The effect of the old mismatches on the reported ratios has not been measured.
 
 ### ML-KEM
 

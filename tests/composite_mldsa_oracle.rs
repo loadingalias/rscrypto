@@ -1,8 +1,7 @@
-//! Composite ML-DSA against independent implementations of
-//! draft-ietf-lamps-pq-composite-sigs.
+//! Composite ML-DSA against independent implementations of RFC 10073.
 //!
 //! - `darkbio-crypto` (`xdsa`) implements `id-MLDSA65-Ed25519-SHA512` with
-//!   the draft's raw encodings and the empty context. It signs ML-DSA
+//!   the RFC's raw encodings and the empty context. It signs ML-DSA
 //!   deterministically, so deterministic signatures must match byte for byte.
 //! - `kryptering` implements `id-MLDSA65-ECDSA-P256-SHA512` with the same
 //!   combiner, label, and empty context, and the JOSE encodings of the P-256

@@ -918,8 +918,6 @@ untracked local directories
 `docs/tasks/evidence/gap2-20261103/apple-ct-qualified/`, beside the original
 complete report with sixteen stale bindings in `apple-ct/`. Those directories
 were deleted on 2026-11-10; regenerate the evidence before a claim relies on it.
-See the
-[resource record](provider-resource-evidence.md#cleanup-and-timing) for scope.
 Owner-confirmed green workflows were accepted without polling. ML-DSA standard
 signing retains its variable-retry exclusion; G1-D traffic qualification remains
 deferred.
@@ -2131,12 +2129,12 @@ A unit test checks that the guard sets DIT and restores the caller's state, also
 Every guarded operation runs as a closure between two compiler barriers.
 Thus the compiler cannot move its work out of the DIT scope.
 
-A review of the AArch64 GNU evidence binary followed the control flow of each of the 249 functions that write DIT.
-It modeled the FEAT_DIT test, the saved restore flag, and nested scopes, which find DIT set and skip their restore.
-No call that a scope holds in source runs outside it.
+A review on 2026-12-14 followed the control flow of the 249 functions that wrote DIT in the AArch64 GNU evidence binary.
+That binary also had AEAD scopes, which later code does not have.
+The review modeled the FEAT_DIT test, the saved restore flag, and nested scopes, which find DIT set and skip their restore.
+No call that a scope holds in source ran outside it.
 The calls outside a scope copy or clear key bytes, check or hash a public key, or encode a public key.
 Loads and stores have no data-dependent timing, so copies need no scope.
-The review found one gap: raw ECDSA secret-key import checked the scalar range outside DIT. That check now has its own scope.
 Without `std`, Linux and Android read `FEAT_DIT` from `getauxval`, and Apple targets read it from `sysctlbyname`.
 Other targets without `std` set DIT only when the build enables the `dit` target feature.
 DIT is hardening.

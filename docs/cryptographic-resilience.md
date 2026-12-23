@@ -17,7 +17,7 @@ This guide does not establish a new security or qualification claim.
 | ECDSA, Ed25519, and elliptic-curve key agreement | Signatures or key agreement based on elliptic-curve problems. | Changing curves or increasing their size does not remove dependence on this family of problems. |
 | RSA | Signatures and encryption whose security relies on RSA-related number-theoretic assumptions. | Larger keys preserve those assumptions. |
 | ML-KEM and ML-DSA | Key establishment and signatures based on module-lattice problems. | They offer post-quantum alternatives to classical public-key schemes, with implementation and protocol requirements of their own. |
-| Composite ML-DSA and X-Wing | Hybrids of a lattice and an elliptic-curve component. A composite ML-DSA-65 signature verifies only if its ML-DSA-65 and its Ed25519 or ECDSA P-256 component verify. X-Wing derives one shared secret from ML-KEM-768 and X25519 with a SHA3-256 combiner. | Each follows the combiner of its IETF draft. The drafts are not final, so a later revision can change encodings and identifiers. HPKE can use X-Wing as its KEM. |
+| Composite ML-DSA and X-Wing | Hybrids of a lattice and an elliptic-curve component. A composite ML-DSA-65 signature verifies only if its ML-DSA-65 and its Ed25519 or ECDSA P-256 component verify. X-Wing derives one shared secret from ML-KEM-768 and X25519 with a SHA3-256 combiner. | Composite ML-DSA follows [RFC 10073](https://www.rfc-editor.org/rfc/rfc10073). X-Wing follows an IETF draft, so a later revision can change its encoding and identifiers. HPKE can use X-Wing as its KEM. |
 | SLH-DSA | Signatures based on hash-function properties. | It offers a different foundation from curves and lattices. The `slh-dsa` feature implements all 12 FIPS 205 parameter sets. |
 | Symmetric encryption, MACs, and cryptographic hashes | Protect data using their construction-specific assumptions, keys, and usage bounds. | They remain necessary after public-key migration; they do not by themselves replace public-key authentication or key establishment. |
 
@@ -86,7 +86,7 @@ only the corresponding retained results establish what passed.
 | Migration path | Interoperability and correctness | Timing and resource evidence |
 | --- | --- | --- |
 | ML-KEM-768 and hybrid TLS | [ML-KEM vectors and key exchange](test-vector-coverage.md#ml-kem-evidence) | [Native timing results](constant-time.md#ml-kem-x-wing-and-hpke-timing), [Linux whole-call stack bounds](provider-resource-evidence.md#whole-call-bounds) |
-| ML-DSA server authentication | [ML-DSA vectors and encoding tests](mldsa.md#standard-and-provenance) | [Signing timing limits](constant-time.md#ml-dsa), [prepared and compact key storage](provider-resource-evidence.md#production-paths-and-storage) |
+| ML-DSA server authentication | [ML-DSA vectors and encoding tests](mldsa.md#standard-and-provenance) | [Signing timing limits](constant-time.md#ml-dsa), [prepared and compact key storage](provider-resource-evidence.md#ml-dsa-signing-keys) |
 | SLH-DSA-SHA2-128s update verification | [Vectors, encoding tests, and independent implementations](slhdsa.md#evidence) | [Timing and stack scope](slhdsa.md#limits) |
 
 The [AWS-LC interoperability tests](https://github.com/loadingalias/rscrypto/blob/ab5552fd6d778dadc3f8aa9862f0385931ca2906/rscrypto-rustls/src/tests/profiles.rs)

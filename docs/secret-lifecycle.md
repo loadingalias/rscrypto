@@ -70,26 +70,9 @@ remain outside that scope. This does not close the separate Portable-state,
 outer-key, native-fallback or compiler-spill findings.
 
 The BLAKE3 SIMD128 backend clears its named vector, tail, parent, and output scratch in keyed
-and derive-key modes. Its plain tiny-input specialization adds no secret route. The
-[WASM backend record](https://github.com/loadingalias/rscrypto/blob/50c708b29905bb3221e7b22b9c7cce8fcc700818/benchmark_results/OVERVIEW.md#2026-10-06-blake3-wasm-four-lane-backend)
-retains source-bound cleanup evidence and the separate pre-existing Portable state-owner gap.
-The parent caller also has outer by-value key copies without explicit cleanup. The parent SIMD
-borrow introduces no key-copy owner and preserves explicit clears; differing stack placement is not proof
-of identical post-return residue. These outer copies remain a separate cleanup follow-up.
-The [state-owner reduction](https://github.com/loadingalias/rscrypto/blob/50c708b29905bb3221e7b22b9c7cce8fcc700818/benchmark_results/OVERVIEW.md#2026-10-06-blake3-wasm-state-ownership)
-removes the separate vector CV array while preserving full round-state, message,
-padding, and output cleanup. Its smaller guest frame does not imply smaller native
-frames or equal physical residue.
-The [padding-clear guard](https://github.com/loadingalias/rscrypto/blob/50c708b29905bb3221e7b22b9c7cce8fcc700818/benchmark_results/OVERVIEW.md#2026-10-06-blake3-wasm-unused-padding-cleanup)
-skips wiping padding that received no input bytes. A secret partial block still
-receives complete padding cleanup; all state, message, output clears and fences remain.
-That outcome left the normal generic frame and padding initialization unchanged.
-The later [root-mode specialization](https://github.com/loadingalias/rscrypto/blob/50c708b29905bb3221e7b22b9c7cce8fcc700818/benchmark_results/OVERVIEW.md#2026-10-06-blake3-wasm-root-mode-specialization)
-lets full chunks omit unused padding storage and initialization while preserving
-all populated secret-owner clears and fences. Plain partial batches retain padding;
-OR-ing ROOT preserves the secret-mode bits for the generic source contract.
-Native batch frames grow, and observed compiler-created key spills lie outside the
-named guest clears. This is not a guarantee of erased native slots or equal residue.
+and derive-key modes. It wipes a block's padding only when the block received input.
+The parent caller's outer by-value key copies have no explicit cleanup, and compiler-made key spills
+are outside these clears.
 
 The BLAKE3 partial-chunk forest clears its populated leaf, parent and frontier
 scratch on normal return and unwinding in keyed and derive-key modes. Its NEON lane
@@ -98,8 +81,7 @@ lane workers' register and spill copies, and by-value frontier copies before the
 existing stack merge remain outside this claim.
 
 The shared BLAKE3 root-output fallback clears its decoded words and compression output
-after copying them in keyed and derive-key modes. Optimized WASM evidence and its limits are retained in
-the [WASM SIMD128 record](https://github.com/loadingalias/rscrypto/blob/50c708b29905bb3221e7b22b9c7cce8fcc700818/benchmark_results/OVERVIEW.md#2026-10-06-blake3-wasm-simd128).
+after copying them in keyed and derive-key modes.
 
 | Owner or operation | When cleanup happens |
 | --- | --- |
@@ -217,15 +199,10 @@ erasure of every compiler-created copy, register, or spill.
   `encapsulation_key`, and `Kem::decapsulate` expand it in their own frame and clear it on drop, so
   no moved-from copy exists. `prepare` returns the prepared key by value, which can leave a moved-from
   copy in the caller's frame.
-- On 2026-11-15, with `just stack-residue` on `nightly-2026-10-24` and QEMU 11.1.3, key generation,
-  `prepare_in`, `Kem::decapsulate`, and encapsulation left no byte of the ML-KEM secret vector, `z`,
-  the X25519 secret key, the encapsulation coins, or the X25519 ephemeral key, on both boards and both
-  backends. The scenarios now require this.
 - Encapsulation and decapsulation write the X25519 output, the ML-KEM shared secret and ciphertext,
-  and the combiner output in place, so no moved owner holds them inside the call. They return the shared secret by value, which leaves a
-  moved-from copy of it in the caller's frame: the same run found 16 to 32 bytes of it there for both
-  operations, on both boards and both backends. Those scenarios are measured only. HPKE calls the
-  in-place forms directly.
+  and the combiner output in place, so no moved owner holds them inside the call. They return the shared secret by value, which leaves
+  moved-from copies of it in the caller's frame. HPKE calls the in-place forms directly.
+  See [the residue results](#optimized-evidence).
 - A rejected small-order X25519 part returns before ML-KEM encapsulation or decapsulation. Each owner
   that the call built clears on drop.
 
@@ -250,13 +227,7 @@ erasure of every compiler-created copy, register, or spill.
 - `setup_in` and `derive_keypair_in` build the context or the key directly in a box that the caller
   allocated. A failed `setup_in` returns before the allocation. `setup` and `derive_keypair` return
   the context or the key by value, which leaves moved-from copies in the caller's frame, as the
-  by-value ML-KEM and X-Wing constructors do.
-- On 2026-11-15, with `just stack-residue` on `nightly-2026-10-24` and QEMU 11.1.3, `setup_in` of
-  both roles and `derive_keypair_in` left no byte of the encapsulation randomness, the ephemeral key,
-  the X25519 output, the KEM shared secret, the AEAD key, the exporter secret and its HMAC
-  midstates, or the recipient key, for both suites, on both boards and both backends. The scenarios
-  require this. The by-value forms are measured only: they leave copies of the exporter state, the
-  ChaCha20Poly1305 key, or the derived key in the caller's frame.
+  by-value ML-KEM and X-Wing constructors do. See [the residue results](#optimized-evidence).
 - The 12-byte base nonce is not a residue needle: the scanner matches 16-byte windows.
 - A rejected small-order X25519 part returns before the key schedule. Each owner that the call
   built clears on drop. A failed `open` leaves the context unchanged.
@@ -326,9 +297,8 @@ erasure of every compiler-created copy, register, or spill.
 - By-value key constructors leave moved-from copies in the caller's frame.
   The `*_in` constructors, including PKCS #8 import, allocate a box with the allocator that the
   caller passes and fill it in place.
-  In the measured RV32 and Cortex-M runs, `keypair_from_seed_in` and `from_pkcs8_der_in` leave no
-  copies. Residue of `generate_keypair_in`, `try_generate_keypair_in`, `try_from_slice_in`,
-  `prepare_in`, and `Seed::keypair_in` is not measured.
+  See [the residue results](#optimized-evidence). Residue of `generate_keypair_in`, `try_generate_keypair_in`,
+  `try_from_slice_in`, `prepare_in`, and `Seed::keypair_in` is not measured.
 - PKCS #8 import borrows the caller's DER and never clears it.
   PKCS #8 export writes into a fixed-size buffer that the caller owns and clears.
   A rejected import clears every owner it built before it returns.
@@ -341,29 +311,10 @@ erasure of every compiler-created copy, register, or spill.
   and other targets keep the Rust copy and its compiler-copy qualification limits.
   The prepared key clears the transformed polynomials and `K` on drop and when preparation fails.
   The storage clears them again on drop.
-  When `prepare_in` was added (`44dfa51d`), its release frames on five Linux targets were at most
-  2,240 bytes, so the storage was not built on the stack; residue of `prepare_in` is not measured.
-  The 2026-11-03 [provider resource review](provider-resource-evidence.md) retains
-  final linked preparation and destruction graphs for all three sets and both
-  dispatch configurations on those Linux targets. Allocator/library and indirect
-  edges remain unresolved, so these are not whole-call stack bounds. Its native,
-  portable, and Miri allocator regressions check that transformed secrets and all
-  128 seed bytes are zero before deallocation on success and recoverable failure.
-  The public matrix is intentionally outside that secret-clear obligation.
-- The 2026-10-16 macOS AArch64 signing-residue check found no selected secret
-  windows after 240 compact/prepared, deterministic/hedged calls across all three
-  parameter sets and native/portable dispatch. It includes NTT masks, rejected
-  responses and commitments, and hint maps from candidates rejected after hint
-  construction. Planted/cleared controls and an isolated missing-polynomial-wipe
-  mutation validate the scanner.
-  This checks the measured stack snapshots, not registers, heap residue or arbitrary
-  smaller fragments. See the [qualification record](https://github.com/loadingalias/rscrypto/blob/50c708b29905bb3221e7b22b9c7cce8fcc700818/benchmark_results/OVERVIEW.md#2026-10-16-ml-dsa-optimization-qualification).
-  A fresh 2026-11-03 run passed 192 signing calls across the same parameter,
-  key-form, mode, and dispatch dimensions, with eight message indices per row.
-  Its raw snapshots, controls, matched signatures, and limits are retained in the
-  [provider resource review](provider-resource-evidence.md#cleanup-and-timing).
-- Full target qualification is still open.
-  See [ML-DSA](mldsa.md).
+  The storage of `prepare_in` is never built on the stack.
+  Allocator tests check that the transformed secrets and all 128 seed bytes are zero before deallocation,
+  on success and on recoverable failure. The public matrix is not secret and is not cleared.
+- Signing leaves no mask, rejected candidate, or hint map in the [measured macOS stacks](#native-results).
 
 ### Composite ML-DSA
 
@@ -454,12 +405,10 @@ the reviewed region, without promising that every live register is erased.
 
 AArch64 GCM composition borrows its GHASH tables and updates one clearing accumulator owner
 through AAD and batch helpers. Padded AAD is assembled directly as a field element, avoiding
-memory-helper calls while H and the accumulator are live. The retained Apple provider review
-closes the demonstrated bulk saved-slot and short-eight-block accumulator copies, with success
-and bad-tag exits traced. The final executable, LLVM IR and assembly match the reviewed artifact
-byte for byte. This scoped result does not establish all-target or whole-provider cleanup;
-[provider qualification](https://github.com/loadingalias/rscrypto/blob/50c708b29905bb3221e7b22b9c7cce8fcc700818/benchmark_results/OVERVIEW.md#2026-10-27-provider-residue-review-checkpoint)
-records the evidence and remaining gates.
+memory-helper calls while H and the accumulator are live. The
+[2026-10-27 review](https://github.com/loadingalias/rscrypto/blob/50c708b29905bb3221e7b22b9c7cce8fcc700818/benchmark_results/OVERVIEW.md#2026-10-27-provider-residue-review-checkpoint)
+traced the success and bad-tag exits of the Apple build and closed its accumulator copies.
+It does not cover other targets or later code.
 
 `rscrypto-rustls` holds HMAC keys, HKDF state, and AEAD/header-protection contexts
 in the clearing owners named in the [ownership inventory](secret-ownership.md#rustls-symmetric-adapters).
@@ -729,197 +678,55 @@ The sentinel does not qualify other alignments, owners, heap storage, error path
 or compiler-made copies.
 The retained machine code still needs review for each target.
 
-The October 24 L1/L2 review inspected 20 named BLAKE3 reader and standalone Poly1305 owners
-with `nightly-2026-10-24` (LLVM 23.1.4) on Apple Silicon. Linked O3 fat-LTO code retains the
-initialized reader stack prefix and full initialized heap wipe, including reader errors and ordinary
-unwind, and the reviewed scalar, NEON, and portable state and local-array wipes. Separate optimized
-unwind, portable-only, and parallel consumers built and executed. The x86 IFMA powers and squares
-have compile-only evidence. No missing wipe was established in that scope.
-This covers named storage on the reviewed paths; it excludes registers, compiler spills, moved-from
-copies, aborts, and arbitrary internal invariant panics. It is not a memory-residue or timing claim.
+A 2026-10-24 review read the linked code of 20 BLAKE3 reader and standalone Poly1305 owners on Apple Silicon,
+with `nightly-2026-10-24`, also on reader errors and ordinary unwinding. It found no missing wipe.
+It covers named storage only: not registers, compiler spills, moved-from copies, or aborts.
+The x86 IFMA powers have compile-only evidence.
 
-`just stack-residue` measures moved-copy residue under QEMU on the RV32 `virt` board and the Cortex-M3 `mps2-an385` board,
-with native and portable backends.
-[`scripts/README.md`](../scripts/README.md) describes the method and its controls.
-Results on `nightly-2026-09-25` and QEMU 11.1.2:
+### Residue on emulated boards
 
-- By-value ML-KEM key generation leaves every byte of `dk_pke` (768, 1,152, or 1,536 bytes)
-  and of `z` in the caller's frame.
-- By-value ML-KEM import leaves all of `dk_pke` except one 16-byte window, and all of `z`.
-- By-value ML-DSA key generation leaves `K` and the encoded `s1`, `s2`, and `t0`:
-  one whole copy on RV32, and two on Cortex-M3.
-- ML-KEM `generate_keypair_in` and `try_from_slice_in`, and ML-DSA `keypair_from_seed_in`, leave
-  none of these bytes on the stack or in the freed allocation, for every parameter set, both
-  boards, and both backends.
+`just stack-residue` runs each call on a painted stack, then searches the dead stack and the freed allocations
+for the secrets of the call. It boots an RV32 and a Cortex-M3 board in QEMU, with the native and the portable backend.
+[`scripts/README.md`](../scripts/README.md#residue-measurement) describes the method and its controls.
 
-On 2026-10-09 the same harness measured ML-DSA PKCS #8 import from a static input buffer,
-on `nightly-2026-09-30` and QEMU 11.1.2, before the change was committed:
+The run of 2026-12-23, with `nightly-2026-10-24` and QEMU 11.2.0, found no secret byte after these calls,
+on both boards and with both backends. The harness fails if one remains.
 
-- `SecretKey::from_pkcs8_der_in` leaves no seed, `K`, `s1`, `s2`, or `t0` bytes,
-  from the seed form and from the expanded form,
-  for every parameter set, both boards, and both backends.
-- By-value expanded import leaves `K` and `s1`, `s2`, and `t0`:
-  three whole copies on RV32, and four on Cortex-M3.
-- `Seed::from_pkcs8_der` returns its owner by value and leaves one copy of the 32-byte seed.
+| Family | Calls that leave no secret byte |
+| --- | --- |
+| ML-KEM, all sets | `generate_keypair_in`, `try_from_slice_in`, `from_pkcs8_der_in` |
+| ML-DSA, all sets | `keypair_from_seed_in`, `from_pkcs8_der_in` |
+| SLH-DSA, SHA2-128s and the six fast sets | Deterministic, hedged, and pre-hash signing, and verification |
+| Composite ML-DSA, both pairs | `generate_keypair_in`, `try_from_slice_in`, `from_pkcs8_der_in`, and signing with a key held in place |
+| X-Wing | Key generation, `prepare_in`, encapsulation, and decapsulation, apart from the returned shared secret |
+| HPKE, both suites | `derive_keypair_in`, and `setup_in` for both roles |
+| Symmetric | HKDF extract, HMAC and PBKDF2 key setup, HMAC with a long key, and BLAKE3 keyed hashing and key derivation |
 
-The ML-KEM PKCS #8 scenarios ran the same way:
+A call that returns its secret by value leaves up to three copies of it, whole or in part, on the dead stack.
+This applies to ML-KEM, ML-DSA, SLH-DSA, and composite keys, HPKE contexts and keys, and the X-Wing shared secret.
+Use an `*_in` form to avoid the copies.
 
-- `DecapsulationKey::from_pkcs8_der_in` leaves no `dk_pke` or `z` bytes,
-  from the seed form and from the expanded form with its pairwise check,
-  for every parameter set, both boards, and both backends.
-- By-value expanded import leaves all of `dk_pke` except one 16-byte window, and two or three copies of `z`,
-  as by-value raw import does.
-- `Seed::from_pkcs8_der` returns its owner by value and leaves copies of the seed.
+### Native results
 
-On 2026-11-12 the ML-KEM scenarios moved from constant-byte seeds to a non-repeating stream, so the
-`z` needle no longer matches any run of one byte. In the run that checked the SHAKE fix below, the
-`*_in` paths still leave no `dk_pke` or `z` bytes for every parameter set, board, and backend. The
-by-value forms leave the copies that the `*_in` forms avoid: key generation one whole `dk_pke` and one
-(RV32) or two (Cortex-M3) of `z`; raw import all of `dk_pke` but one 16-byte window, and one of `z`;
-expanded PKCS #8 import one `dk_pke` and two or three of `z`; the seed owner two of `z`.
+`--native-slhdsa` and `--native-mldsa` run native code on a private painted stack.
 
-On 2026-10-10 the harness measured SLH-DSA at `1805bcdd` plus its uncommitted scenarios,
-on `nightly-2026-09-30` and QEMU 11.1.2, for SHA2-128s and the six fast sets, which cover every
-SLH-DSA code instantiation:
+- **SLH-DSA-SHA2-128s**, on macOS AArch64 (2026-12-23) and on Linux x86-64 and AArch64 (2026-11-28):
+  signing, the `*_in` constructors, and each failure path leave no SK.seed, SK.prf, or `addrnd`,
+  and no unrevealed WOTS+ chain value or FORS leaf secret. No call allocates from the global allocator.
+  By-value key generation leaves two copies of SK.seed and SK.prf, and by-value import up to three.
+- **ML-DSA signing**, on macOS AArch64 (2026-12-23): 192 calls left no mask, NTT mask, rejected response,
+  rejected commitment, or hint map. They cover all sets, compact and prepared keys, deterministic and hedged
+  signing, and both dispatch configurations.
 
-- Deterministic, hedged, and pre-hash signing leave no SK.seed, SK.prf, or `addrnd` bytes,
-  for every measured set, both boards, and both backends. The scenarios now require this.
-- By-value key generation and PKCS #8 import leave three whole copies of SK.seed and SK.prf
-  on RV32, and two or three on Cortex-M3; raw import leaves two on RV32, and one or two on Cortex-M3.
+### Limits of the residue results
 
-On 2026-11-12, with `just stack-residue` on `nightly-2026-10-24` and QEMU 11.1.3, SHAKE-192f
-pre-hash signing left all 24 bytes of SK.seed on the stack, on both boards and both backends, also at
-`a4dddd98` with no other change. The copy was the padded absorbed state of a WOTS+ PRF call:
-PK.seed, the address, SK.seed, and the SHAKE pad byte. Keccak's fixed-output finalize permuted a copy
-of the sponge state and returned it, and cleared only the returned copy, so the padded copy stayed in
-a dead stack slot; in the other scenarios later frames happened to overwrite it. The same finalize
-serves HMAC-SHA3 and the SHA-3 hashers.
-
-- The finalize now pads, permutes, and clears one local in place. At `84537f5f` plus this fix
-  (and the next commit's ML-KEM scenario seeds), every scenario passes on both boards and both
-  backends, including deterministic, hedged, and pre-hash signing for every SLH-DSA set.
-- Limits: emulated RV32 and Cortex-M3, the dead stack and two allocator arenas, not registers.
-
-On 2026-11-18 the QEMU judge also searched each region with each aligned 4-byte and 8-byte word
-reversed, the order of SHA-256 and SHA-512 words in little-endian memory. A
-`just stack-residue` run at `58663fa7`, on `nightly-2026-10-24` and QEMU 11.1.3, passes every
-scenario under that judge on both boards and both backends, including all 49 SLH-DSA scenarios.
-
-On 2026-11-18 `just stack-residue --native-slhdsa` measured SLH-DSA-SHA2-128s at `58663fa7` plus
-the uncommitted harness, on `nightly-2026-10-24` and macOS 27.2.1 on Apple Silicon. It ran two keys
-and messages per scenario in the default and the `portable-only` build; on Apple Silicon both
-builds use the ARMv8 SHA-256 kernel. The oracle found every revealed value of each signature.
-
-- Deterministic, hedged, and pre-hash signing leave no SK.seed, SK.prf, or `addrnd` bytes, none
-  of about 1.88 million unrevealed WOTS+ chain values, and none of 57,330 unrevealed FORS leaf secrets,
-  in byte or word order, whole or as 8-byte halves.
-- Key generation, import, and an import with a wrong PK.root leave none of the 268,800 secret WOTS+
-  chain values of the top tree. Key generation leaves two copies of SK.seed and SK.prf, and import
-  three, because the key returns by value.
-- The rejected import, a failed key-generation callback, and a failed hedged-signing callback
-  leave no secret byte.
-- No call allocates. The private stack reaches 2,608 B in key generation, 2,736 B in import, 3,840 B in
-  hedged signing, and 5,952 B in deterministic and pre-hash signing.
-
-The same command ran on 2026-11-18 at `d095c9e6` on ephemeral Linux hosts (glibc 2.43): x86-64 on
-an AWS c8i (Intel, SHA-NI) and AArch64 on an AWS c8g (Graviton4, SHA2). There the `portable-only`
-build runs the portable SHA-256 kernel. Both configurations on both hosts give the macOS result: no
-derived secret remains, the failure paths leave no secret byte, and no call allocates. Signing
-reaches 5,736 B native and 6,064 B portable on x86-64, and 5,936 B and 6,096 B on AArch64.
-
-- Limits: the dead stack only, not registers; no Windows run.
-
-On 2026-11-28 the same command measured SLH-DSA-SHA2-128s at `7fa71640` plus the uncommitted
-harness, on `nightly-2026-10-24` and macOS 27.2.1 on Apple Silicon. The harness now also runs
-`generate_keypair_in`, `try_from_slice_in`, `from_pkcs8_der_in`, and a `from_pkcs8_der_in` call
-with a wrong PK.root. Each fills a box from a painted 256-byte caller arena. After the box drops,
-or after the rejection, the harness searches that arena for SK.seed and SK.prf. A planted control
-in a freed arena block must be found. Both dispatch configurations give the same result.
-
-- The four in-place calls leave no SK.seed, SK.prf, or secret WOTS+ chain value of the top tree on
-  the stack, and the freed arena holds no SK.seed or SK.prf.
-- By-value key generation and import now leave one copy each of SK.seed and SK.prf.
-- Signing, the rejected by-value import, and the failed callbacks leave no secret byte, as before.
-- No call allocates from the global allocator. The private stack reaches 2,576 B in in-place key
-  generation, 2,880 B in in-place raw import, 3,024 B in in-place PKCS #8 import, 4,096 B in hedged
-  signing, and 6,320 B in deterministic and pre-hash signing.
-- Limits: the dead stack and the caller arena, not registers.
-- Raw results: `benchmark_results/slhdsa-native-residue-20261128/` (local; `SHA256SUMS` inside).
-
-The same command ran on 2026-11-28 at `2909bd4e` on ephemeral Linux Spot hosts (glibc 2.43): x86-64
-on an AWS c8i.xlarge (Intel Granite Rapids, SHA-NI) and AArch64 on an AWS c8g.xlarge (Graviton4,
-SHA2). Both dispatch configurations on both hosts give the macOS result. The four in-place calls
-leave no secret on the stack or in the freed arena, and by-value key generation and import leave
-one copy each of SK.seed and SK.prf. No call allocates from the global allocator.
-
-| Private stack (B) | x86-64 native | x86-64 portable | AArch64 native | AArch64 portable |
-| --- | ---: | ---: | ---: | ---: |
-| In-place key generation | 2,424 | 2,752 | 2,576 | 2,736 |
-| In-place raw import | 2,424 | 2,752 | 2,672 | 2,832 |
-| In-place PKCS #8 import | 2,552 | 2,880 | 2,800 | 2,960 |
-| Hedged signing | 3,672 | 4,000 | 4,096 | 4,256 |
-| Deterministic and pre-hash signing | 5,736 | 6,064 | 6,304 | 6,464 |
-
-- Limits: the dead stack and the caller arena, not registers; no Windows run.
-- Raw results: `report.json`, `identity.json`, and `SHA256SUMS` in
-  `benchmark_results/slhdsa-native-residue-linux-{x64,arm64}-20261128/` (local). The hosts, their
-  volumes, and the stack snapshots were deleted after each run.
-
-On 2026-10-16 the harness measured HKDF-SHA256, HKDF-SHA384, and HKDF-SHA512 extract,
-on `nightly-2026-10-14` and QEMU 11.1.2. Each scenario searches for the PRK and both HMAC prefix states:
-
-- At `29c244fe`, extract left one whole SHA-512 PRK copy on both boards and both backends,
-  and 16 bytes of the SHA-384 PRK on Cortex-M3 with the portable backend.
-- A build with only the controls and HKDF scenarios found one or two whole copies of both
-  prefix states for every hash, board, and backend. The prefix states are as sensitive as the PRK.
-- After the fix, extract leaves no PRK or prefix-state bytes for any hash, board, or backend.
-  The scenarios now require this.
-
-On 2026-11-12 the harness added BLAKE3 keyed hashing and key derivation, and HMAC with keys longer
-than the block, at `22206ab9` plus these scenarios, on `nightly-2026-10-24` and QEMU 11.1.3:
-
-- `Blake3::keyed_digest` and `Blake3::derive_key` over four 1-KiB chunks, which run two parent
-  compressions below the root, leave no bytes of the key, of the key material's first block, or of the
-  first chunk's chaining value. The chaining-value needles come from the reference `blake3` crate's
-  `hazmat` API; merging its four chunk values reproduces that crate's keyed hash and derived key.
-- `HmacSha256::mac` with a 100-byte key and `HmacSha512::mac` with a 200-byte key leave no bytes of
-  the key or of its digest, which the `sha2` crate computes.
-- This holds on both boards and both backends, and the scenarios now require it. Like the SHAKE
-  copy above, a clean scan is an observation of these builds: BLAKE3 still returns chaining values by
-  value, and `digest_secret` still returns the long-key digest by value, and no proof says those
-  slots are always overwritten.
-- The raw logs were not retained. Their `report.json` SHA-256 values were
-  `8763d4bda575baad5e1f7ab7b76e70e4bf02f101352310e1413ef7dc134a8337` (riscv32-virt native),
-  `dbfe24f97d6646d310c24d5a14c5d54064e5338afaffd366f1b307a4e06e7572` (riscv32-virt portable), and
-  `d51233380d6940d63fdcc67baab65cad8dd35b435dc073209a76834e8f61667a` (thumb-mps2-an385, both
-  backends).
-
-On 2026-11-12 the harness measured composite ML-DSA with `just stack-residue`, at `af2f10d3` plus
-the change that adds these scenarios, on `nightly-2026-10-24` (rustc 1.101.0-nightly `48f4b0553`)
-and QEMU 11.1.3, on both boards with both backends. Each scenario searches for the ML-DSA-65 seed,
-`K`, and the encoded `s1`, `s2`, and `t0`, and for the Ed25519 seed, clamped scalar, and nonce
-prefix, or the P-256 scalar in its encoding and in its 64-bit limb form. The key bytes are distinct
-and non-repeating:
-
-- `generate_keypair_in`, `try_from_slice_in`, and `from_pkcs8_der_in` leave none of these bytes on
-  the stack or in the freed allocation, for both composites, both boards, and both backends.
-- Deterministic and hedged signing from a key held outside the scanned regions, as a boxed key is,
-  leave none of these bytes or of the hedging randomness. The scenarios now require both.
-- The by-value constructors leave the moved-from copies that the `*_in` constructors exist to
-  avoid: key generation leaves three whole copies of every component secret; raw and PKCS #8 import
-  leave two and three with Ed25519, and with P-256 one and two of `K`, `s1`, `s2`, `t0`, and the
-  scalar, and 16 bytes of the ML-DSA seed (one whole copy on Cortex-M3 after PKCS #8 import).
-  These scenarios report and do not judge. No limb-form copy of the P-256 scalar was found.
-- Limits: the boards are emulated RV32 and Cortex-M3, not the native targets; the scans cover the
-  dead stack and two allocator arenas, not registers; and the needles are the component secrets
-  and the hedging randomness, not transient signing values such as nonces.
-- The raw logs were not retained; their `report.json` had SHA-256
-  `a13984817207221360c4008b86cc9b2f193c2bae21ac4f3be9ec76cf3059cfc6`.
-
-An earlier campaign, whose harness was removed on 2026-09-28,
-also found 4.2–6.4 KiB of prepared ML-KEM state after import, preparation, and decapsulation.
-The rebuilt harness does not measure prepared state, decapsulation, the X25519 owners, or the
-Ed25519 and ECDSA owners outside composite keys yet.
+- A clean scan is an observation of one build. It does not prove that every slot is always overwritten.
+- The scans read the dead stack and the freed allocations, not registers.
+- No native run covers Windows.
+- Prepared ML-KEM state is not measured. An earlier harness found 4.2 to 6.4 KiB of it on the stack
+  after by-value import, preparation, and decapsulation.
+- ML-KEM encapsulation and decapsulation, and the X25519, Ed25519, and ECDSA owners outside
+  X-Wing, HPKE, and composite keys, are not measured.
 
 ## Redaction
 

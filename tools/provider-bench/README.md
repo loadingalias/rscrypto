@@ -238,7 +238,7 @@ nonzero. These observations do not establish whole-call stack bounds, hostile
 input bounds, or admission control in an application.
 The requested thread stack size does not prove the stack cap. Whole-call linked
 artifact analysis and runtime stack observations are separate evidence; see
-[provider resource qualification](../../docs/provider-resource-evidence.md).
+[memory and stack use](../../docs/provider-resource-evidence.md).
 
 Run comparisons on the same quiet native machine with the same compiler, features,
 build profile and workload.

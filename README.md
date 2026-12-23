@@ -116,7 +116,7 @@ See the [runnable examples](examples/README.md#workflows) for signatures, key ex
 | MACs | HMAC-SHA-2/SHA-3, KMAC128/256, Poly1305, SipHash-1-3/2-4 for flood-resistant hash tables | `macs` |
 | Key derivation | HKDF-SHA-2, PBKDF2-HMAC-SHA-2 | `kdfs` |
 | Password hashing | Argon2d/i/id, scrypt, bounded PHC password records | `password-hashing` |
-| Signatures and RSA | ECDSA P-256/P-384, Ed25519, [ML-DSA-44/65/87](docs/mldsa.md), [SLH-DSA](docs/slhdsa.md) (all 12 FIPS 205 sets, pure and HashSLH-DSA), composite ML-DSA-65 with Ed25519 or ECDSA P-256 (draft-ietf-lamps-pq-composite-sigs-19), RSA signing, verification, encryption, and key generation | `signatures` |
+| Signatures and RSA | ECDSA P-256/P-384, Ed25519, [ML-DSA-44/65/87](docs/mldsa.md), [SLH-DSA](docs/slhdsa.md) (all 12 FIPS 205 sets, pure and HashSLH-DSA), composite ML-DSA-65 with Ed25519 or ECDSA P-256 (RFC 10073), RSA signing, verification, encryption, and key generation | `signatures` |
 | Key exchange and KEMs | P-256 ECDH, P-384 ECDH, X25519, ML-KEM-512/768/1024, X-Wing (ML-KEM-768 + X25519, draft-connolly-cfrg-xwing-kem-11), HPKE Base mode (RFC 9180) with the DHKEM(X25519) + AES-128-GCM and X-Wing + ChaCha20Poly1305 suites | `key-exchange` |
 | AEADs | AES-GCM, AES-GCM-SIV, AES-SIV-CMAC, ChaCha20-Poly1305, XChaCha20-Poly1305, AEGIS-256, Ascon-AEAD128 | `aead` |
 | Random generation | `ChaCha20Rng` | `chacha20-rng` |

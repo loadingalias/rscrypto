@@ -1,9 +1,9 @@
-//! Composite ML-DSA (draft-ietf-lamps-pq-composite-sigs-19) signing, import,
+//! Composite ML-DSA (RFC 10073) signing, import,
 //! and parsing invariants for both composites.
 //!
 //! Input: one selector byte, 32 key-randomness bytes, 96 signing-randomness
 //! bytes, nine mutation-control bytes, then the message. The named parser
-//! seeds put the draft's vector keys and signatures in the message, so they
+//! seeds put the RFC's vector keys and signatures in the message, so they
 //! reach the exact-length parsers directly.
 
 use rscrypto::*;

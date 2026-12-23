@@ -41,5 +41,5 @@ Replace the example name and the feature list with the values from its row.
   A protocol must bind them to its transcript with a KDF.
   None of these operations authenticates the peer.
 - ML-KEM encapsulation alone does not define a hybrid key-establishment protocol.
-- ML-DSA qualification is still in progress.
-  See its [status and resource contract](../docs/mldsa.md).
+- Whole ML-DSA signing is not constant-time, and it needs tens of KiB of stack.
+  See its [limits](../docs/mldsa.md#security-evidence-and-limits) and [stack use](../docs/mldsa.md#stack).

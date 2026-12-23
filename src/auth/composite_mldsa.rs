@@ -1,8 +1,6 @@
 //! Composite ML-DSA signatures: ML-DSA-65 with Ed25519 or ECDSA P-256.
 //!
-//! This module implements two algorithms of
-//! [`draft-ietf-lamps-pq-composite-sigs-19`](https://datatracker.ietf.org/doc/draft-ietf-lamps-pq-composite-sigs/19/),
-//! which the RFC Editor is publishing as RFC 10073:
+//! This module implements two algorithms of [RFC 10073](https://www.rfc-editor.org/rfc/rfc10073):
 //!
 //! | Type | Algorithm | OID | Feature |
 //! | --- | --- | --- | --- |
@@ -22,7 +20,7 @@
 //! component owners: no whole-operation constant-time claim is made, because
 //! ML-DSA signing has none.
 //!
-//! Encodings follow section 4 of the draft. A public key is the ML-DSA-65
+//! Encodings follow section 4 of the RFC. A public key is the ML-DSA-65
 //! public key followed by the Ed25519 key or the uncompressed P-256 point. A
 //! private key is the 32-byte ML-DSA-65 seed followed by the Ed25519 seed or
 //! an RFC 5915 `ECPrivateKey` that names the curve and omits the public key.
@@ -290,7 +288,7 @@ macro_rules! composite {
     trad_secret_length: $trad_sk:expr,
     random_length: $random_len:expr,
   ) => {
-    #[doc = concat!("`", $name, "` from draft-ietf-lamps-pq-composite-sigs-19 (RFC-to-be 10073).")]
+    #[doc = concat!("`", $name, "` from RFC 10073.")]
     ///
     /// See the [module documentation](crate::auth::composite_mldsa) for the construction and encodings.
     #[derive(Clone, Copy, Debug, Default)]
@@ -314,7 +312,7 @@ macro_rules! composite {
 
       /// Generate a fresh key pair using randomness from `fill_random`.
       ///
-      /// Both component keys are generated here, as the draft requires. The
+      /// Both component keys are generated here, as the RFC requires. The
       /// callback must fill each buffer completely with fresh cryptographic
       /// randomness. Its first error is returned unchanged, and no key
       /// material is returned; a partially filled buffer is cleared.
@@ -463,7 +461,7 @@ macro_rules! composite {
       }
 
       /// Verify a signature over a caller-computed SHA-512 digest of the
-      /// message, as the draft's section 10.5 externalizes the prehash.
+      /// message, as the RFC's section 10.5 externalizes the prehash.
       pub fn verify_prehash(
         &self,
         prehash: &[u8; 64],
@@ -914,7 +912,7 @@ macro_rules! composite_signing_methods {
     }
 
     /// Deterministic signing over a caller-computed SHA-512 digest of the
-    /// message, as the draft's section 10.5 externalizes the prehash.
+    /// message, as the RFC's section 10.5 externalizes the prehash.
     ///
     /// The result equals [`Self::sign_deterministic`] over the message.
     pub fn sign_prehash_deterministic(
@@ -1127,7 +1125,7 @@ pub(crate) mod ecdsa_p256_composite {
     0x04, 0x20, // privateKey OCTET STRING, 32 bytes
   ];
   /// `ECPrivateKey` bytes after the scalar: the `prime256v1` named curve and
-  /// no public key, as section 4 of the draft requires.
+  /// no public key, as section 4 of the RFC requires.
   const EC_PRIVATE_KEY_SUFFIX: [u8; 12] = [
     0xa0, 0x0a, // parameters [0], 10 bytes
     0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, // prime256v1

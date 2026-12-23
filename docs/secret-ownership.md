@@ -294,8 +294,7 @@ DER containers. `Provider::load_private_key` immediately wraps the input in
 rustls-pki-types 1.16.0. Its three private-key formats delegate owned DER cleanup
 to the vector. The locked zeroize 1.9.1 implementation clears its initialized bytes
 and spare capacity before deallocation. Success, rejection, and unwinding all drop the guard.
-The pre-deallocation observations cover the earlier Apple AArch64 build with
-nightly-2026-09-30 and zeroize 1.9.0. See the [provider lifecycle evidence](secret-lifecycle.md#rustls-authentication).
+The [pre-deallocation observations](secret-lifecycle.md#rustls-authentication) cover an earlier Apple AArch64 build.
 The caller owns immutable borrowed static DER. The guard cannot clear that storage.
 Aborting the process skips destructors.
 `ClientProvider` and the prepared verifiers' internal verification provider use a
@@ -573,10 +572,8 @@ outside this claim. Keyed and derive-key readers do not enter this path.
 - On macOS and Linux AArch64, the NEON signing challenge sampler builds the unpublished challenge as bytes
   `0`, `1` and `0xff` in a zeroizing owner, then widens it into the challenge polynomial.
   The byte owner clears when the sampler returns.
-- The [signing-residue qualification](https://github.com/loadingalias/rscrypto/blob/50c708b29905bb3221e7b22b9c7cce8fcc700818/benchmark_results/OVERVIEW.md#2026-10-16-ml-dsa-optimization-qualification)
-  checks masks, NTT masks, rejected candidates, commitments and hint maps in the
-  measured macOS AArch64 stack. It does not change their ownership contract or
-  establish cleanup for every compiler-created copy.
+- The [native residue results](secret-lifecycle.md#native-results) cover masks, NTT masks, rejected candidates,
+  commitments, and hint maps in the measured macOS AArch64 stack. They do not cover every compiler-created copy.
 - Copies that the compiler makes still need review for each target.
 
 ## Public authentication values
