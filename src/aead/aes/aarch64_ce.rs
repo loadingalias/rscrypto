@@ -181,10 +181,18 @@ pub(super) unsafe fn encrypt_block_core<const N: usize>(keys: &CeRoundKeys<N>, b
 #[cfg(feature = "aes-gcm")]
 #[target_feature(enable = "aes,neon")]
 #[inline(never)]
-pub(super) unsafe fn encrypt_gcm_tail_block<const N: usize>(keys: &CeRoundKeys<N>, block: &mut [u8; 16]) {
+pub(super) unsafe fn encrypt_gcm_tail_block<const N: usize>(
+  keys: &CeRoundKeys<N>,
+  counter_block: &[u8; 16],
+  ctr: u32,
+  keystream: &mut [u8; 16],
+) {
   // SAFETY: the caller establishes AES-CE and NEON; the typed references cover
-  // one initialized key schedule and one complete writable block.
-  unsafe { encrypt_block_core(keys, block) };
+  // one initialized key schedule, one readable block and one writable block.
+  unsafe {
+    let block = gcm_ctr32_block(vld1q_u8(counter_block.as_ptr()), ctr);
+    vst1q_u8(keystream.as_mut_ptr(), encrypt_state_core(keys, block));
+  }
 }
 
 #[target_feature(enable = "aes,neon")]
@@ -490,24 +498,7 @@ macro_rules! gcm_schedule_barrier {
 
 #[cfg(feature = "aes-gcm")]
 #[inline(always)]
-/// Build the fixed 96-bit prefix of an AES-GCM big-endian counter block.
-///
-/// # Safety
-///
-/// The caller must execute this function only when AArch64 NEON is available.
-unsafe fn gcm_ctr32_base(iv_prefix: &[u8; 12]) -> uint8x16_t {
-  let mut block = [0u8; 16];
-  block[..12].copy_from_slice(iv_prefix);
-  // SAFETY: GCM counter template load because:
-  // 1. The caller is already inside an AArch64 NEON target scope.
-  // 2. `block` is a fully initialized 16-byte counter template.
-  // 3. `vld1q_u8` accepts arbitrary alignment for the stack array.
-  unsafe { vld1q_u8(block.as_ptr()) }
-}
-
-#[cfg(feature = "aes-gcm")]
-#[inline(always)]
-/// Insert one AES-GCM counter into the big-endian final lane.
+/// Put one AES-GCM counter into the big-endian final lane of any counter block of the message.
 ///
 /// # Safety
 ///
@@ -688,13 +679,13 @@ pub(super) unsafe fn gcmsiv_derive_keys_128_core(keys: &Ce128RoundKeys, nonce: &
 /// # Safety
 ///
 /// Caller must ensure the CPU supports `aes` and `neon`, `data` has at least
-/// 64 writable bytes, and `iv_prefix` is the fixed 96-bit GCM nonce prefix.
+/// 64 writable bytes, and `counter_block` starts with the 96-bit GCM nonce.
 #[cfg(feature = "aes-gcm")]
 #[target_feature(enable = "aes,neon")]
 #[inline]
 pub(super) unsafe fn encrypt_ctr32_be_xor_4blocks_core<const N: usize>(
   keys: &CeRoundKeys<N>,
-  iv_prefix: &[u8; 12],
+  counter_block: &[u8; 16],
   ctr: u32,
   data: &mut [u8],
 ) -> [u128; 4] {
@@ -707,7 +698,7 @@ pub(super) unsafe fn encrypt_ctr32_be_xor_4blocks_core<const N: usize>(
   // 3. Counter blocks are initialized before loading into vector registers.
   unsafe {
     let k = &keys.rk;
-    let base = gcm_ctr32_base(iv_prefix);
+    let base = vld1q_u8(counter_block.as_ptr());
     let mut s0 = gcm_ctr32_block(base, ctr);
     let mut s1 = gcm_ctr32_block(base, ctr.wrapping_add(1));
     let mut s2 = gcm_ctr32_block(base, ctr.wrapping_add(2));
@@ -771,13 +762,13 @@ pub(super) unsafe fn encrypt_ctr32_be_xor_4blocks_core<const N: usize>(
 /// # Safety
 ///
 /// Caller must ensure the CPU supports `aes` and `neon`, `data` has at least
-/// 128 writable bytes, and `iv_prefix` is the fixed 96-bit GCM nonce prefix.
+/// 128 writable bytes, and `counter_block` starts with the 96-bit GCM nonce.
 #[cfg(feature = "aes-gcm")]
 #[target_feature(enable = "aes,neon")]
 #[inline]
 pub(super) unsafe fn encrypt_ctr32_be_xor_8blocks_core<const N: usize>(
   keys: &CeRoundKeys<N>,
-  iv_prefix: &[u8; 12],
+  counter_block: &[u8; 16],
   ctr: u32,
   data: &mut [u8],
 ) -> [uint8x16_t; 8] {
@@ -790,7 +781,7 @@ pub(super) unsafe fn encrypt_ctr32_be_xor_8blocks_core<const N: usize>(
   // 3. Counter blocks are initialized before loading into vector registers.
   unsafe {
     let k = &keys.rk;
-    let base = gcm_ctr32_base(iv_prefix);
+    let base = vld1q_u8(counter_block.as_ptr());
     let mut s0 = gcm_ctr32_block(base, ctr);
     let mut s1 = gcm_ctr32_block(base, ctr.wrapping_add(1));
     let mut s2 = gcm_ctr32_block(base, ctr.wrapping_add(2));
@@ -878,7 +869,7 @@ pub(super) unsafe fn encrypt_ctr32_be_xor_8blocks_core<const N: usize>(
 /// accumulator, GHASH powers, and preceding ciphertext lanes belong to the same GCM key and stream.
 pub(super) unsafe fn encrypt_ctr32_be_xor_8blocks_ghash_prev_bytes_core<const N: usize>(
   keys: &CeRoundKeys<N>,
-  iv_prefix: &[u8; 12],
+  counter_block: &[u8; 16],
   ctr: u32,
   data: &mut [u8],
   acc: u128,
@@ -894,7 +885,7 @@ pub(super) unsafe fn encrypt_ctr32_be_xor_8blocks_ghash_prev_bytes_core<const N:
   //    preserves GCM authentication order.
   unsafe {
     let k = &keys.rk;
-    let base = gcm_ctr32_base(iv_prefix);
+    let base = vld1q_u8(counter_block.as_ptr());
     let mut s0 = gcm_ctr32_block(base, ctr);
     let mut s1 = gcm_ctr32_block(base, ctr.wrapping_add(1));
     let mut s2 = gcm_ctr32_block(base, ctr.wrapping_add(2));
@@ -1020,7 +1011,7 @@ pub(super) unsafe fn encrypt_ctr32_be_xor_8blocks_ghash_prev_bytes_core<const N:
 /// accumulator, and GHASH powers belong to the same GCM key and stream.
 pub(super) unsafe fn decrypt_ctr32_be_xor_8blocks_ghash_current_core<const N: usize>(
   keys: &CeRoundKeys<N>,
-  iv_prefix: &[u8; 12],
+  counter_block: &[u8; 16],
   ctr: u32,
   data: &mut [u8],
   acc: u128,
@@ -1035,7 +1026,7 @@ pub(super) unsafe fn decrypt_ctr32_be_xor_8blocks_ghash_current_core<const N: us
   //    bytes.
   unsafe {
     let k = &keys.rk;
-    let base = gcm_ctr32_base(iv_prefix);
+    let base = vld1q_u8(counter_block.as_ptr());
     let mut s0 = gcm_ctr32_block(base, ctr);
     let mut s1 = gcm_ctr32_block(base, ctr.wrapping_add(1));
     let mut s2 = gcm_ctr32_block(base, ctr.wrapping_add(2));
@@ -1224,7 +1215,7 @@ pub(super) unsafe fn decrypt_ctr32_be_xor_8blocks_ghash_current_core<const N: us
 #[inline]
 pub(super) unsafe fn encrypt_gcm_batches<const N: usize>(
   keys: &CeRoundKeys<N>,
-  iv_prefix: &[u8; 12],
+  counter_block: &[u8; 16],
   ctr: u32,
   input: *const u8,
   output: *mut u8,
@@ -1245,7 +1236,7 @@ pub(super) unsafe fn encrypt_gcm_batches<const N: usize>(
         rscrypto_aes128_gcm_seal_16x_eor3_aarch64,
         rscrypto_aes256_gcm_seal_16x_eor3_aarch64,
         keys.rk.as_ptr().cast::<u8>(),
-        iv_prefix.as_ptr(),
+        counter_block.as_ptr(),
         output,
         len,
         powers.as_ptr(),
@@ -1259,7 +1250,7 @@ pub(super) unsafe fn encrypt_gcm_batches<const N: usize>(
         rscrypto_aes128_gcm_seal_8x_aarch64,
         rscrypto_aes256_gcm_seal_8x_aarch64,
         keys.rk.as_ptr().cast::<u8>(),
-        iv_prefix.as_ptr(),
+        counter_block.as_ptr(),
         output,
         len,
         tables.h_powers_rev_8.as_ptr(),
@@ -1282,7 +1273,7 @@ pub(super) unsafe fn encrypt_gcm_batches<const N: usize>(
 /// counter prefix, accumulator, and GHASH tables belong to the same GCM key and stream.
 pub(super) unsafe fn encrypt_ctr32_be_xor_ghash_128b_chunks_core<const N: usize>(
   keys: &CeRoundKeys<N>,
-  iv_prefix: &[u8; 12],
+  counter_block: &[u8; 16],
   mut ctr: u32,
   data: &mut [u8],
   acc: &mut u128,
@@ -1302,7 +1293,7 @@ pub(super) unsafe fn encrypt_ctr32_be_xor_ghash_128b_chunks_core<const N: usize>
     let data_ptr = data.as_mut_ptr();
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-      let sealed = encrypt_gcm_batches(keys, iv_prefix, ctr, data_ptr, data_ptr, data.len(), acc, tables);
+      let sealed = encrypt_gcm_batches(keys, counter_block, ctr, data_ptr, data_ptr, data.len(), acc, tables);
       if sealed.1 != 0 {
         return sealed;
       }
@@ -1311,7 +1302,7 @@ pub(super) unsafe fn encrypt_ctr32_be_xor_ghash_128b_chunks_core<const N: usize>
     let mut offset = 0usize;
 
     let first = core::slice::from_raw_parts_mut(data_ptr, 128);
-    let mut prev_blocks = encrypt_ctr32_be_xor_8blocks_core(keys, iv_prefix, ctr, first);
+    let mut prev_blocks = encrypt_ctr32_be_xor_8blocks_core(keys, counter_block, ctr, first);
     ctr = ctr.wrapping_add(8);
     offset = offset.strict_add(128);
 
@@ -1319,7 +1310,7 @@ pub(super) unsafe fn encrypt_ctr32_be_xor_ghash_128b_chunks_core<const N: usize>
       let current = core::slice::from_raw_parts_mut(data_ptr.add(offset), 128);
       let (next_acc, next_blocks) = encrypt_ctr32_be_xor_8blocks_ghash_prev_bytes_core(
         keys,
-        iv_prefix,
+        counter_block,
         ctr,
         current,
         *acc,
@@ -1349,7 +1340,7 @@ pub(super) unsafe fn encrypt_ctr32_be_xor_ghash_128b_chunks_core<const N: usize>
 /// GHASH tables belong to the same GCM key and stream. `data` may be shorter than one complete chunk.
 pub(super) unsafe fn decrypt_ctr32_be_xor_ghash_128b_chunks_core<const N: usize>(
   keys: &CeRoundKeys<N>,
-  iv_prefix: &[u8; 12],
+  counter_block: &[u8; 16],
   mut ctr: u32,
   data: &mut [u8],
   acc: &mut u128,
@@ -1374,7 +1365,7 @@ pub(super) unsafe fn decrypt_ctr32_be_xor_ghash_128b_chunks_core<const N: usize>
           rscrypto_aes128_gcm_open_16x_eor3_aarch64,
           rscrypto_aes256_gcm_open_16x_eor3_aarch64,
           keys.rk.as_ptr().cast::<u8>(),
-          iv_prefix.as_ptr(),
+          counter_block.as_ptr(),
           data.as_mut_ptr(),
           data.len(),
           powers.as_ptr(),
@@ -1394,7 +1385,7 @@ pub(super) unsafe fn decrypt_ctr32_be_xor_ghash_128b_chunks_core<const N: usize>
         rscrypto_aes128_gcm_open_8x_aarch64,
         rscrypto_aes256_gcm_open_8x_aarch64,
         keys.rk.as_ptr().cast::<u8>(),
-        iv_prefix.as_ptr(),
+        counter_block.as_ptr(),
         data.as_mut_ptr(),
         data.len(),
         tables.h_powers_rev_8.as_ptr(),
@@ -1412,7 +1403,7 @@ pub(super) unsafe fn decrypt_ctr32_be_xor_ghash_128b_chunks_core<const N: usize>
     while offset.strict_add(128) <= data.len() {
       let current = core::slice::from_raw_parts_mut(data_ptr.add(offset), 128);
       *acc =
-        decrypt_ctr32_be_xor_8blocks_ghash_current_core(keys, iv_prefix, ctr, current, *acc, tables.h_powers_rev_8);
+        decrypt_ctr32_be_xor_8blocks_ghash_current_core(keys, counter_block, ctr, current, *acc, tables.h_powers_rev_8);
       ctr = ctr.wrapping_add(8);
       offset = offset.strict_add(128);
     }
@@ -1807,7 +1798,7 @@ pub(super) unsafe fn multiply_gcm(tables: &super::Aarch64GcmTables<'_>, acc: u12
 #[inline(never)]
 pub(super) unsafe fn encrypt_gcm_four<const N: usize>(
   keys: &CeRoundKeys<N>,
-  iv_prefix: &[u8; 12],
+  counter_block: &[u8; 16],
   ctr: u32,
   data: &mut [u8],
   tables: &super::Aarch64GcmTables<'_>,
@@ -1816,7 +1807,7 @@ pub(super) unsafe fn encrypt_gcm_four<const N: usize>(
   // SAFETY: the caller establishes AES/PMULL/NEON and the complete batch bounds.
   // Ciphertext is authenticated with the existing production PMULL helper.
   unsafe {
-    let blocks = encrypt_ctr32_be_xor_4blocks_core(keys, iv_prefix, ctr, data);
+    let blocks = encrypt_ctr32_be_xor_4blocks_core(keys, counter_block, ctr, data);
     *acc = super::super::polyval::aarch64_aggregate_4blocks_inline(*acc, tables.h_powers_rev, &blocks);
   }
 }
@@ -1831,7 +1822,7 @@ pub(super) unsafe fn encrypt_gcm_four<const N: usize>(
 #[inline(never)]
 pub(super) unsafe fn decrypt_gcm_four<const N: usize>(
   keys: &CeRoundKeys<N>,
-  iv_prefix: &[u8; 12],
+  counter_block: &[u8; 16],
   ctr: u32,
   data: &mut [u8],
   tables: &super::Aarch64GcmTables<'_>,
@@ -1847,7 +1838,7 @@ pub(super) unsafe fn decrypt_gcm_four<const N: usize>(
       u128::from_be_bytes(ciphertext_blocks[2]),
       u128::from_be_bytes(ciphertext_blocks[3]),
     ];
-    let _ = encrypt_ctr32_be_xor_4blocks_core(keys, iv_prefix, ctr, data);
+    let _ = encrypt_ctr32_be_xor_4blocks_core(keys, counter_block, ctr, data);
     *acc = super::super::polyval::aarch64_aggregate_4blocks_inline(*acc, tables.h_powers_rev, &blocks);
   }
 }
@@ -1862,7 +1853,7 @@ pub(super) unsafe fn decrypt_gcm_four<const N: usize>(
 #[inline(never)]
 pub(super) unsafe fn encrypt_gcm_eight<const N: usize>(
   keys: &CeRoundKeys<N>,
-  iv_prefix: &[u8; 12],
+  counter_block: &[u8; 16],
   ctr: u32,
   data: &mut [u8],
   tables: &super::Aarch64GcmTables<'_>,
@@ -1871,7 +1862,7 @@ pub(super) unsafe fn encrypt_gcm_eight<const N: usize>(
   // SAFETY: the caller establishes AES/PMULL/NEON and the complete batch bounds.
   // The existing AES and PMULL helpers pass the resulting ciphertext lanes directly.
   unsafe {
-    let blocks = encrypt_ctr32_be_xor_8blocks_core(keys, iv_prefix, ctr, data);
+    let blocks = encrypt_ctr32_be_xor_8blocks_core(keys, counter_block, ctr, data);
     *acc = super::super::polyval::aarch64_aggregate_8blocks_be_lanes_inline(*acc, tables.h_powers_rev_8, &blocks);
   }
 }

@@ -267,7 +267,7 @@ impl Kernel {
       unsafe {
         x86_avx512::xor_from(
           key,
-          nonce,
+          super::m128(super::nonce_block(nonce, 0)),
           initial_counter,
           source,
           out.as_mut_ptr().cast(),

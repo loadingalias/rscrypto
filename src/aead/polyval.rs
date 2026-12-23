@@ -1119,7 +1119,7 @@ mod vpclmul {
     while filled < N {
       let count = filled.min(N.strict_sub(filled));
       let (done, rest) = powers.split_at_mut(filled);
-      let factor = _mm512_broadcast_i32x4(u128_to_m128(done[filled.strict_sub(1)]));
+      let factor = _mm512_broadcast_i32x4(crate::backend::m128(done[filled.strict_sub(1)]));
       for (source, target) in done[..count]
         .as_chunks::<4>()
         .0
@@ -1149,7 +1149,7 @@ mod vpclmul {
   #[cfg(feature = "aes-gcm")]
   #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
   pub(super) unsafe fn powers_rev_16(h: u128, end: *mut u128) {
-    let h1 = u128_to_m128(h);
+    let h1 = crate::backend::m128(h);
     let h1_lane = _mm512_zextsi128_si512(h1);
     let h2 = _mm512_castsi512_si128(mul4(h1_lane, h1_lane));
     // `[H^2, H]` gives `[H^4, H^3]`, and both pairs form the first group of four.
@@ -1198,13 +1198,6 @@ mod vpclmul {
         filled = filled.strict_mul(2);
       }
     }
-  }
-
-  #[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv"))]
-  #[inline]
-  fn u128_to_m128(value: u128) -> __m128i {
-    // SAFETY: SSE2 is the x86-64 baseline; the load reads the 16 initialized bytes of `value`.
-    unsafe { _mm_loadu_si128(core::ptr::from_ref(&value).cast()) }
   }
 
   /// Reduce four already packed POLYVAL-domain lanes into one accumulator.

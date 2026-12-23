@@ -10,13 +10,15 @@
 //! scrub follows each from the same frame; `just stack-frames` checks that the
 //! linked worker fits within it.
 
-use core::arch::x86_64::{_mm512_mask_storeu_epi8, _mm512_setzero_si512, _mm512_xor_si512};
+use core::arch::x86_64::{
+  __m128i, _mm256_storeu_si256, _mm512_castsi512_si256, _mm512_mask_storeu_epi8, _mm512_setzero_si512, _mm512_xor_si512,
+};
 
 use super::super::poly1305;
 use crate::{
   aead::targets::AeadPrimitive,
   backend::{
-    chacha20::{KEY_SIZE, NONCE_SIZE, X86Source, x86_byte_mask, x86_rows, x86_xor_from},
+    chacha20::{KEY_SIZE, X86Source, x86_byte_mask, x86_rows, x86_xor_from},
     poly1305::aead_tag_scalar_one_chain,
     stack::scrub_dead_stack_avx512,
   },
@@ -62,7 +64,7 @@ pub(super) fn with_mac<W: poly1305::WithAeadMac>(poly_key: &[u8; 32], aad: &[u8]
 #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq")]
 pub(super) unsafe fn seal(
   key: &[u8; KEY_SIZE],
-  nonce: &[u8; NONCE_SIZE],
+  nonce: __m128i,
   aad: &[u8],
   source: X86Source<'_>,
   dst: *mut u8,
@@ -91,7 +93,7 @@ pub(super) unsafe fn seal(
 #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq")]
 pub(super) unsafe fn open(
   key: &[u8; KEY_SIZE],
-  nonce: &[u8; NONCE_SIZE],
+  nonce: __m128i,
   aad: &[u8],
   data: *mut u8,
   len: usize,
@@ -152,19 +154,18 @@ pub(super) unsafe fn open(
 #[inline(never)]
 unsafe fn open_one_pass<const G: usize>(
   key: &[u8; KEY_SIZE],
-  nonce: &[u8; NONCE_SIZE],
+  nonce: __m128i,
   aad: &[u8],
   source: X86Source<'_>,
   data: *mut u8,
   len: usize,
   expected: &[u8; 16],
 ) -> bool {
-  let counters = core::array::from_fn(|lane| u32::try_from(lane).unwrap_or(u32::MAX));
   // SAFETY: the caller establishes AVX512F; `G <= 2`.
-  let keystream = unsafe { x86_rows::<G>(key, nonce, &counters) };
+  let keystream = unsafe { x86_rows::<G>(key, nonce, 0, false) };
   let mut poly_key = [0u8; 32];
-  // SAFETY: `poly_key` is 32 writable bytes; the mask selects the first 32 of block 0.
-  unsafe { _mm512_mask_storeu_epi8(poly_key.as_mut_ptr().cast(), x86_byte_mask(32), keystream[0][0]) };
+  // SAFETY: `poly_key` is 32 writable bytes, and the store writes the first 32 of block 0.
+  unsafe { _mm256_storeu_si256(poly_key.as_mut_ptr().cast(), _mm512_castsi512_si256(keystream[0][0])) };
   // One-pass messages are shorter than VECTOR_POLY_MIN, where `tag` takes the
   // scalar chain. This one inlines, so no call clobbers the keystream registers.
   let lengths = super::super::AeadByteLengths::from_usize(aad.len(), len).to_le_bytes_block();

@@ -1,12 +1,13 @@
 use core::arch::x86_64::{
-  __m512i, _mm_loadu_si128, _mm512_add_epi32, _mm512_broadcast_i32x4, _mm512_loadu_si512, _mm512_mask_set1_epi8,
+  __m128i, __m512i, _mm_loadu_si128, _mm_shuffle_epi32, _mm256_storeu_si256, _mm512_add_epi32, _mm512_broadcast_i32x4,
+  _mm512_broadcastd_epi32, _mm512_castsi512_si256, _mm512_loadu_si512, _mm512_mask_add_epi32, _mm512_mask_set1_epi8,
   _mm512_mask_storeu_epi8, _mm512_maskz_loadu_epi8, _mm512_rol_epi32, _mm512_set1_epi32, _mm512_setr_epi32,
   _mm512_setzero_si512, _mm512_shuffle_epi32, _mm512_shuffle_i32x4, _mm512_storeu_si512, _mm512_unpackhi_epi32,
   _mm512_unpackhi_epi64, _mm512_unpacklo_epi32, _mm512_unpacklo_epi64, _mm512_xor_si512,
 };
 
 use super::{BLOCK_SIZE, CONSTANTS, KEY_SIZE, NONCE_SIZE, load_u32_le};
-use crate::backend::stack::scrub_dead_stack_avx512;
+use crate::backend::{m128, nonce_block, stack::scrub_dead_stack_avx512};
 
 /// Dead stack cleared after [`columns`]. Its linked frame holds spilled
 /// keystream on the reviewed targets and must fit within this bound.
@@ -25,20 +26,6 @@ pub(super) unsafe fn xor_keystream(
   nonce: &[u8; NONCE_SIZE],
   buffer: &mut [u8],
 ) {
-  // SAFETY: Production validates the counter range and detects AVX512F+VL+BW+DQ; direct test and diagnostic callers
-  // establish the same conditions.
-  unsafe { xor_keystream_impl(key, initial_counter, nonce, buffer) }
-}
-
-/// Generate and XOR a ChaCha20 stream with the AVX-512 16-way kernel; fewer
-/// than nine final blocks take the row kernel.
-///
-/// # Safety
-///
-/// The caller must ensure that AVX512F, AVX512VL, AVX512BW, and AVX512DQ are available and that the number of
-/// 64-byte blocks in `buffer` does not exhaust the 32-bit block counter starting at `initial_counter`.
-#[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq")]
-unsafe fn xor_keystream_impl(key: &[u8; KEY_SIZE], initial_counter: u32, nonce: &[u8; NONCE_SIZE], buffer: &mut [u8]) {
   let source = Source {
     head: buffer.as_ptr(),
     head_len: buffer.len(),
@@ -49,7 +36,7 @@ unsafe fn xor_keystream_impl(key: &[u8; KEY_SIZE], initial_counter: u32, nonce: 
   unsafe {
     xor_from(
       key,
-      nonce,
+      m128(nonce_block(nonce, 0)),
       initial_counter,
       source,
       buffer.as_mut_ptr(),
@@ -66,7 +53,7 @@ unsafe fn xor_keystream_impl(key: &[u8; KEY_SIZE], initial_counter: u32, nonce: 
 /// The caller must ensure that AVX512F is available.
 #[target_feature(enable = "avx512f")]
 #[inline]
-unsafe fn column16(key: &[u8; KEY_SIZE], counter: u32, nonce: &[u8; NONCE_SIZE]) -> [__m512i; 16] {
+unsafe fn column16(key: &[u8; KEY_SIZE], counter: u32, nonce: __m128i) -> [__m512i; 16] {
   let mut x0 = _mm512_set1_epi32(0x6170_7865u32.cast_signed());
   let mut x1 = _mm512_set1_epi32(0x3320_646eu32.cast_signed());
   let mut x2 = _mm512_set1_epi32(0x7962_2d32u32.cast_signed());
@@ -97,9 +84,9 @@ unsafe fn column16(key: &[u8; KEY_SIZE], counter: u32, nonce: &[u8; NONCE_SIZE])
     counter.wrapping_add(14).cast_signed(),
     counter.wrapping_add(15).cast_signed(),
   );
-  let mut x13 = _mm512_set1_epi32(load_u32_le(&nonce[0..4]).cast_signed());
-  let mut x14 = _mm512_set1_epi32(load_u32_le(&nonce[4..8]).cast_signed());
-  let mut x15 = _mm512_set1_epi32(load_u32_le(&nonce[8..12]).cast_signed());
+  let mut x13 = _mm512_broadcastd_epi32(nonce);
+  let mut x14 = _mm512_broadcastd_epi32(_mm_shuffle_epi32::<0x55>(nonce));
+  let mut x15 = _mm512_broadcastd_epi32(_mm_shuffle_epi32::<0xaa>(nonce));
 
   let o0 = x0;
   let o1 = x1;
@@ -313,9 +300,10 @@ pub(crate) fn byte_mask(len: usize) -> u64 {
   }
 }
 
-/// `G` groups of four keystream blocks in row form; lane `j` of group `g`
-/// takes counter `counters[4·g + j]`. Each group returns block-major: register
-/// `j` holds the 64 bytes of lane `j`'s block.
+/// `G` groups of four keystream blocks in row form. The lanes take block 0 when
+/// `key_block` is set, and then the blocks from `counter`. The high lane of `nonce`
+/// is zero. Each group returns block-major: register `j` holds the 64 bytes of lane
+/// `j`'s block.
 ///
 /// Four blocks share one dependency chain per group, so one or two groups
 /// finish in about the latency of one block.
@@ -328,8 +316,9 @@ pub(crate) fn byte_mask(len: usize) -> u64 {
 #[inline(always)]
 pub(crate) unsafe fn rows<const G: usize>(
   key: &[u8; KEY_SIZE],
-  nonce: &[u8; NONCE_SIZE],
-  counters: &[u32; 16],
+  nonce: __m128i,
+  counter: u32,
+  key_block: bool,
 ) -> [[__m512i; 4]; G] {
   // SAFETY: this helper inlines into a caller that establishes AVX512F, and
   // the loads read inside `key` and `CONSTANTS`.
@@ -340,13 +329,17 @@ pub(crate) unsafe fn rows<const G: usize>(
       _mm512_broadcast_i32x4(_mm_loadu_si128(key.as_ptr().cast())),
       _mm512_broadcast_i32x4(_mm_loadu_si128(key.as_ptr().add(16).cast())),
     );
-    let n0 = load_u32_le(&nonce[0..4]).cast_signed();
-    let n1 = load_u32_le(&nonce[4..8]).cast_signed();
-    let n2 = load_u32_le(&nonce[8..12]).cast_signed();
-    let mut row3 = [_mm512_setzero_si512(); G];
-    for (group, row) in row3.iter_mut().enumerate() {
-      let c = |lane: usize| counters[group.strict_mul(4).strict_add(lane)].cast_signed();
-      *row = _mm512_setr_epi32(c(0), n0, n1, n2, c(1), n0, n1, n2, c(2), n0, n1, n2, c(3), n0, n1, n2);
+    // Each lane holds the block counter and then the nonce. The counters stay in registers. A load of
+    // counters from separate stores waits until those stores leave the pipeline.
+    let nonce = _mm512_broadcast_i32x4(_mm_shuffle_epi32::<0x93>(nonce));
+    let first = _mm512_set1_epi32(counter.wrapping_sub(u32::from(key_block)).cast_signed());
+    let mut row3 = [nonce; G];
+    for (group, row) in (0i32..).zip(&mut row3) {
+      let c = |lane: i32| group.strict_mul(4).strict_add(lane);
+      let lanes = _mm512_setr_epi32(c(0), 0, 0, 0, c(1), 0, 0, 0, c(2), 0, 0, 0, c(3), 0, 0, 0);
+      // A lane without a counter keeps the zero of `nonce`: block 0.
+      let counted = 0x1111 & !u16::from(key_block && group == 0);
+      *row = _mm512_mask_add_epi32(nonce, counted, first, lanes);
     }
     let initial = row3;
     let mut a = [row0; G];
@@ -429,7 +422,7 @@ unsafe fn store(source: &Source<'_>, dst: *mut u8, len: usize, offset: usize, ke
 #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq")]
 unsafe fn columns(
   key: &[u8; KEY_SIZE],
-  nonce: &[u8; NONCE_SIZE],
+  nonce: __m128i,
   first: u32,
   source: &Source<'_>,
   dst: *mut u8,
@@ -458,7 +451,7 @@ unsafe fn columns(
 }
 
 /// XOR the keystream from block `first` into the `len`-byte message of
-/// `source`, writing `dst`. With `poly_key`, also write the first 32 bytes of
+/// `source`, writing `dst`. The high lane of `nonce` is zero. With `poly_key`, also write the first 32 bytes of
 /// block 0, the ChaCha20-Poly1305 one-time key, there in the final pass; the
 /// key reaches no other memory.
 ///
@@ -474,7 +467,7 @@ unsafe fn columns(
 #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq")]
 pub(crate) unsafe fn xor_from(
   key: &[u8; KEY_SIZE],
-  nonce: &[u8; NONCE_SIZE],
+  nonce: __m128i,
   first: u32,
   source: Source<'_>,
   dst: *mut u8,
@@ -498,37 +491,29 @@ pub(crate) unsafe fn xor_from(
   if rest.strict_add(extra) == 0 {
     return;
   }
-  // Lane 0 takes block 0 for the key when requested; the message blocks follow.
-  let mut counters = [0u32; 16];
-  for block in 0..rest {
-    counters[block.strict_add(extra)] = counter.wrapping_add(u32::try_from(block).unwrap_or(u32::MAX));
-  }
   macro_rules! finish {
-    ($groups:literal) => {{
+    ($groups:literal: $($index:literal)*) => {{
       // SAFETY: the caller establishes the features; `$groups <= 2`.
-      let keystream = unsafe { rows::<$groups>(key, nonce, &counters) };
-      // Constant indices keep the keystream in registers; an iterator over
-      // the nested arrays leaves it in a stack temporary.
-      for group in 0usize..$groups {
-        for lane in 0..4 {
-          let index = group.strict_mul(4).strict_add(lane);
-          let block = keystream[group][lane];
-          if !poly_key.is_null() && index == 0 {
-            // SAFETY: `poly_key` came from a 32-byte exclusive borrow; the mask
-            // selects the first 32 bytes.
-            unsafe { _mm512_mask_storeu_epi8(poly_key.cast(), byte_mask(32), block) };
-          } else if let Some(offset) = index.checked_sub(extra).filter(|block| *block < rest) {
-            let offset = done.strict_add(offset).strict_mul(BLOCK_SIZE);
-            // SAFETY: `offset < len` and the caller's contract covers both ranges.
-            unsafe { store(&source, dst, len, offset, block) };
-          }
+      let keystream = unsafe { rows::<$groups>(key, nonce, counter, extra == 1) };
+      // Literal indices keep the keystream in registers. A loop over the lanes can leave it in a
+      // stack temporary, which nothing clears.
+      $(
+        let block = keystream.as_flattened()[$index];
+        if $index == 0 && !poly_key.is_null() {
+          // The store has no mask. A load waits until a masked store leaves the pipeline.
+          // SAFETY: `poly_key` came from a 32-byte exclusive borrow.
+          unsafe { _mm256_storeu_si256(poly_key.cast(), _mm512_castsi512_si256(block)) };
+        } else if let Some(offset) = usize::checked_sub($index, extra).filter(|block| *block < rest) {
+          let offset = done.strict_add(offset).strict_mul(BLOCK_SIZE);
+          // SAFETY: `offset < len` and the caller's contract covers both ranges.
+          unsafe { store(&source, dst, len, offset, block) };
         }
-      }
+      )*
     }};
   }
   if rest.strict_add(extra) <= 4 {
-    finish!(1);
+    finish!(1: 0 1 2 3);
   } else {
-    finish!(2);
+    finish!(2: 0 1 2 3 4 5 6 7);
   }
 }

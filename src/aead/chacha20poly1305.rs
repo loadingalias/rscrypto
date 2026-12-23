@@ -4,6 +4,8 @@ use core::fmt;
 
 use super::{AeadBufferError, Nonce96, OpenError, SealError, poly1305, targets::AeadPrimitive};
 use crate::backend::chacha20;
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(feature = "portable-only")))]
+use crate::backend::{m128, nonce_block};
 use crate::traits::{Aead, AeadGather, ct};
 
 mod sealing_key;
@@ -667,7 +669,16 @@ impl AeadGather for ChaCha20Poly1305 {
           // SAFETY: the capability check proves AVX512F/VL/BW/DQ. The spans are
           // shared input disjoint from the exclusive output, whose length the
           // driver checked against the validated message.
-          let tag = unsafe { x86_64_avx512::seal(self.key.as_bytes(), nonce.as_bytes(), aad, source, dst, len) };
+          let tag = unsafe {
+            x86_64_avx512::seal(
+              self.key.as_bytes(),
+              m128(nonce_block(nonce.as_bytes(), 0)),
+              aad,
+              source,
+              dst,
+              len,
+            )
+          };
           Some(ChaCha20Poly1305Tag::from_bytes(tag))
         },
         |rest, out| super::gather::seal_copied(rest, out, seal),
@@ -940,7 +951,16 @@ impl Aead for ChaCha20Poly1305 {
       };
       // SAFETY: the capability check proves AVX512F/VL/BW/DQ, and the entry
       // validated the ChaCha20 length bound. `buffer` is sealed in place.
-      let tag = unsafe { x86_64_avx512::seal(self.key.as_bytes(), nonce.as_bytes(), aad, source, data, buffer.len()) };
+      let tag = unsafe {
+        x86_64_avx512::seal(
+          self.key.as_bytes(),
+          m128(nonce_block(nonce.as_bytes(), 0)),
+          aad,
+          source,
+          data,
+          buffer.len(),
+        )
+      };
       return Ok(ChaCha20Poly1305Tag::from_bytes(tag));
     }
 
@@ -989,7 +1009,7 @@ impl Aead for ChaCha20Poly1305 {
       let matched = unsafe {
         x86_64_avx512::open(
           self.key.as_bytes(),
-          nonce.as_bytes(),
+          m128(nonce_block(nonce.as_bytes(), 0)),
           aad,
           buffer.as_mut_ptr(),
           buffer.len(),

@@ -174,24 +174,22 @@ unsafe fn ghash_final<const G: usize>(
   acc: u128,
   ciphertext: &[__m512i; G],
   blocks: usize,
-  length_block: &[u8; 16],
+  length_block: __m128i,
   h_powers_rev_16: &[u128; 16],
 ) -> u128 {
-  // SAFETY: this helper inlines into a caller that establishes its target
-  // features; `length_block` is sixteen initialized bytes.
+  // SAFETY: this helper inlines into a caller that establishes its target features.
   unsafe {
     let zero = _mm512_setzero_si512();
     let mut lanes = [zero; 4];
     for (lane, register) in lanes.iter_mut().zip(ciphertext) {
       *lane = *register;
     }
-    let length = _mm_loadu_si128(length_block.as_ptr().cast());
     // The length block follows the final ciphertext block, at lane `blocks`.
     let (group, lane) = (blocks.strict_div(4), blocks.strict_rem(4));
     let dwords = 0xfu16 << lane.strict_mul(4);
     for (index, register) in lanes.iter_mut().enumerate() {
       let mask = if index == group { dwords } else { 0 };
-      *register = _mm512_mask_broadcast_i32x4(*register, mask, length);
+      *register = _mm512_mask_broadcast_i32x4(*register, mask, length_block);
     }
     aggregate(acc, &lanes, blocks.strict_add(1), h_powers_rev_16)
   }
@@ -273,7 +271,7 @@ unsafe fn seal_final<const N: usize, const G: usize>(
   dst: *mut u8,
   start: usize,
   len: usize,
-  length_block: &[u8; 16],
+  length_block: __m128i,
   h_powers_rev_16: &[u128; 16],
 ) -> [u8; 16] {
   // SAFETY: this helper inlines into a caller that establishes its target
@@ -362,7 +360,7 @@ unsafe fn open_final<const N: usize, const G: usize>(
   data: *mut u8,
   start: usize,
   len: usize,
-  length_block: &[u8; 16],
+  length_block: __m128i,
   h_powers_rev_16: &[u128; 16],
   expected: &[u8; 16],
 ) -> bool {
@@ -419,28 +417,26 @@ unsafe fn open_final<const N: usize, const G: usize>(
 #[target_feature(enable = "aes,sse2,ssse3,avx512f,avx512vl,avx512bw,avx512dq,vaes,vpclmulqdq,pclmulqdq")]
 unsafe fn seal_worker<const N: usize>(
   rk: &[__m128i; N],
-  j0: &[u8; 16],
+  j0: __m128i,
   first: u32,
   mut acc: u128,
   src: *const u8,
   src_len: usize,
   tail: &[u8],
   dst: *mut u8,
-  length_block: &[u8; 16],
+  length_block: __m128i,
   h_powers_rev_16: &[u128; 16],
 ) -> [u8; 16] {
   let source = Source { src, src_len, tail };
   let len = src_len.strict_add(tail.len());
-  // SAFETY: `j0` is sixteen initialized bytes.
-  let template = unsafe { _mm_loadu_si128(j0.as_ptr().cast()) };
   // E(J0) first, in one 128-bit chain, so no later pass carries 128-bit round keys.
   // SAFETY: the caller establishes AES and the AVX-512 features.
-  let (_, tag_mask) = unsafe { encrypt::<N, 0, true>(rk, [], template) };
+  let (_, tag_mask) = unsafe { encrypt::<N, 0, true>(rk, [], j0) };
   let (mut start, mut counter) = (0usize, first);
   // Full passes leave a final pass of at most two registers.
   while len.strict_sub(start) > PASS {
     // SAFETY: the caller's contract covers the pass.
-    acc = unsafe { seal_pass::<N>(rk, template, counter, acc, &source, dst, start, h_powers_rev_16) };
+    acc = unsafe { seal_pass::<N>(rk, j0, counter, acc, &source, dst, start, h_powers_rev_16) };
     start = start.strict_add(PASS);
     counter = counter.strict_add(8);
   }
@@ -450,7 +446,7 @@ unsafe fn seal_worker<const N: usize>(
       unsafe {
         seal_final::<N, $g>(
           rk,
-          template,
+          j0,
           tag_mask,
           counter,
           acc,
@@ -492,23 +488,21 @@ unsafe fn seal_worker<const N: usize>(
 #[target_feature(enable = "aes,sse2,ssse3,avx512f,avx512vl,avx512bw,avx512dq,vaes,vpclmulqdq,pclmulqdq")]
 unsafe fn open_worker<const N: usize>(
   rk: &[__m128i; N],
-  j0: &[u8; 16],
+  j0: __m128i,
   first: u32,
   mut acc: u128,
   data: *mut u8,
   len: usize,
-  length_block: &[u8; 16],
+  length_block: __m128i,
   h_powers_rev_16: &[u128; 16],
   expected: &[u8; 16],
 ) -> bool {
-  // SAFETY: `j0` is sixteen initialized bytes.
-  let template = unsafe { _mm_loadu_si128(j0.as_ptr().cast()) };
   // SAFETY: the caller establishes AES and the AVX-512 features.
-  let (_, tag_mask) = unsafe { encrypt::<N, 0, true>(rk, [], template) };
+  let (_, tag_mask) = unsafe { encrypt::<N, 0, true>(rk, [], j0) };
   let (mut start, mut counter) = (0usize, first);
   while len.strict_sub(start) > PASS {
     // SAFETY: the caller's contract covers the pass.
-    acc = unsafe { open_pass::<N>(rk, template, counter, acc, data, start, h_powers_rev_16) };
+    acc = unsafe { open_pass::<N>(rk, j0, counter, acc, data, start, h_powers_rev_16) };
     start = start.strict_add(PASS);
     counter = counter.strict_add(8);
   }
@@ -518,7 +512,7 @@ unsafe fn open_worker<const N: usize>(
       unsafe {
         open_final::<N, $g>(
           rk,
-          template,
+          j0,
           tag_mask,
           counter,
           acc,
@@ -556,14 +550,14 @@ unsafe fn open_worker<const N: usize>(
 #[inline(always)]
 pub(crate) unsafe fn seal<const N: usize>(
   rk: &[__m128i; N],
-  j0: &[u8; 16],
+  j0: __m128i,
   first: u32,
   acc: u128,
   src: *const u8,
   src_len: usize,
   tail: &[u8],
   dst: *mut u8,
-  length_block: &[u8; 16],
+  length_block: __m128i,
   h_powers_rev_16: &[u128; 16],
 ) -> [u8; 16] {
   // SAFETY: the caller upholds the worker's contract.
@@ -597,12 +591,12 @@ pub(crate) unsafe fn seal<const N: usize>(
 #[inline(always)]
 pub(crate) unsafe fn open<const N: usize>(
   rk: &[__m128i; N],
-  j0: &[u8; 16],
+  j0: __m128i,
   first: u32,
   acc: u128,
   data: *mut u8,
   len: usize,
-  length_block: &[u8; 16],
+  length_block: __m128i,
   h_powers_rev_16: &[u128; 16],
   expected: &[u8; 16],
 ) -> bool {

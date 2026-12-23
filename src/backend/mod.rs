@@ -4,6 +4,55 @@
 //! introspection. This module holds internal caching and shared backend kernels
 //! so algorithms can reuse implementation building blocks without creating
 //! public-surface or feature-graph coupling.
+
+/// `nonce ‖ last` as a little-endian number.
+///
+/// A protocol often stores a nonce as a 4-byte field and an 8-byte counter just before the call. A
+/// load that spans both waits until the stores leave the pipeline, so this reads each field alone.
+#[cfg(any(
+  feature = "aes-gcm",
+  all(
+    any(
+      feature = "chacha20poly1305",
+      feature = "xchacha20poly1305",
+      feature = "chacha20-rng"
+    ),
+    target_arch = "x86_64",
+    target_feature = "sse2"
+  ),
+  all(
+    feature = "chacha20poly1305",
+    target_arch = "aarch64",
+    any(target_os = "macos", target_os = "linux"),
+    not(debug_assertions),
+    not(feature = "portable-only")
+  )
+))]
+#[inline(always)]
+pub(crate) fn nonce_block(nonce: &[u8; 12], last: u32) -> u128 {
+  let [a, b, c, d, counter @ ..] = *nonce;
+  let field = u32::from_le_bytes([a, b, c, d]);
+  u128::from(field) | (u128::from(u64::from_le_bytes(counter)) << 32) | (u128::from(last) << 96)
+}
+
+/// `value` in a vector register.
+#[cfg(all(
+  target_arch = "x86_64",
+  target_feature = "sse2",
+  any(
+    feature = "aes-gcm",
+    feature = "aes-gcm-siv",
+    feature = "chacha20poly1305",
+    feature = "xchacha20poly1305",
+    feature = "chacha20-rng"
+  )
+))]
+#[inline(always)]
+pub(crate) fn m128(value: u128) -> core::arch::x86_64::__m128i {
+  // SAFETY: SSE2 is the x86-64 baseline; the load reads the 16 initialized bytes of `value`.
+  unsafe { core::arch::x86_64::_mm_loadu_si128(core::ptr::from_ref(&value).cast()) }
+}
+
 #[cfg(any(feature = "ascon-hash", feature = "ascon-aead"))]
 pub(crate) mod ascon;
 #[cfg(any(

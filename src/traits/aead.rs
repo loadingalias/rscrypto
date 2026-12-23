@@ -612,7 +612,9 @@ pub trait AeadWithNonce: Aead {
       storage,
       complete: false,
     };
-    let (tag, initialized) = self.encrypt_gather_uninit(nonce, aad, plaintext, output.storage)?;
+    let (tag, initialized) = self
+      .__encrypt_gather_with_nonce(nonce, aad, plaintext, output.storage, SealToken::new())
+      .ok_or_else(SealError::buffer)?;
     if initialized.as_mut_ptr() != ptr || initialized.len() != len {
       return Err(SealError::buffer());
     }
@@ -686,7 +688,9 @@ pub trait AeadWithNonce: Aead {
     out.reserve(plaintext_len);
     let spare = &mut out.spare_capacity_mut()[..plaintext_len];
     let expected = spare.as_ptr().cast::<u8>();
-    let (tag, initialized) = self.encrypt_gather_uninit(nonce, aad, plaintext, spare)?;
+    let (tag, initialized) = self
+      .__encrypt_gather_with_nonce(nonce, aad, plaintext, spare, SealToken::new())
+      .ok_or_else(SealError::buffer)?;
     // A third-party implementation of this safe trait can return another slice.
     // Establish the initialized allocation and full length before extending Vec.
     if initialized.as_ptr() != expected || initialized.len() != plaintext_len {

@@ -180,7 +180,7 @@ fn check_gather<C: AeadGather<Nonce = Nonce96>>(name: &str, cipher: &C, oracle: 
     let (ciphertext, tag_bytes) = expected.split_at(len);
     let tag = C::tag_from_slice(tag_bytes).expect("16-byte tag");
     // Odd-length thirds, then the payload and content type of a TLS record.
-    for (a, b) in [(len / 3, len / 3 * 2), (len.saturating_sub(1), len)] {
+    for (a, b) in [(len / 3, (len / 3).strict_mul(2)), (len.saturating_sub(1), len)] {
       let nonce = Nonce96::from_bytes(nonce);
       let mut output = vec![0; len];
       let sealed = cipher

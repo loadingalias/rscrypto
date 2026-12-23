@@ -22,6 +22,8 @@ impl<'a> Output<'a> {
   }
 
   /// Append a copy of `plaintext`, which must fit.
+  // The drivers are generic, so another crate compiles them. Without the hint, it calls this function for each slice.
+  #[inline]
   fn copy(&mut self, plaintext: &[u8]) -> Option<()> {
     self.storage[self.written..]
       .get_mut(..plaintext.len())?
@@ -117,7 +119,8 @@ pub(super) fn seal<'input, 'output, const BATCH: usize, S, Tag>(
   // The output holds ciphertext up to `sealed`, then copied plaintext up to `written`.
   let mut sealed = 0usize;
   for mut slice in plaintext {
-    if slice.len() >= BATCH.strict_mul(RUN) {
+    // After copied plaintext, a run needs at least one additional call.
+    if slice.len() >= BATCH.strict_mul(RUN) && (output.written == sealed || slice.len() >= BATCH.strict_mul(CALL)) {
       let copied = output.written.strict_sub(sealed);
       let (head, tail) = slice.split_at(copied.next_multiple_of(BATCH).strict_sub(copied));
       let run = tail.len().strict_sub(tail.len().strict_rem(BATCH));

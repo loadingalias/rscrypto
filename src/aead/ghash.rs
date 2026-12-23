@@ -52,6 +52,23 @@ impl Drop for GhashAccumulator {
   }
 }
 
+/// The block of at most 16 `bytes` and zero padding, as a big-endian number.
+///
+/// This reads single bytes. The caller often stored them just before in smaller parts, and a wider
+/// load would wait until those stores leave the pipeline. A call of `memcpy` could also save secret
+/// registers of the caller.
+#[inline(always)]
+pub(super) fn padded_block(bytes: &[u8]) -> u128 {
+  let word = |bytes: &[u8]| {
+    bytes
+      .iter()
+      .rev()
+      .fold(0, |word, byte| (word >> 8) | (u64::from(*byte) << 56))
+  };
+  let (high, low) = bytes.split_at(bytes.len().min(8));
+  (u128::from(word(high)) << 64) | u128::from(word(low))
+}
+
 #[inline]
 pub(super) fn ghash_update_padded(mut acc: u128, h_polyval: u128, data: &[u8]) -> u128 {
   let (blocks, remainder) = data.as_chunks::<16>();
@@ -61,9 +78,7 @@ pub(super) fn ghash_update_padded(mut acc: u128, h_polyval: u128, data: &[u8]) -
   }
 
   if !remainder.is_empty() {
-    let mut block = [0u8; 16];
-    block[..remainder.len()].copy_from_slice(remainder);
-    acc ^= u128::from_be_bytes(block);
+    acc ^= padded_block(remainder);
     acc = polyval::clmul128_reduce(acc, h_polyval);
   }
 
@@ -91,9 +106,7 @@ pub(super) fn ghash_update_padded_wide(mut acc: u128, h_polyval: u128, h_powers_
   }
 
   if !remainder.is_empty() {
-    let mut block = [0u8; 16];
-    block[..remainder.len()].copy_from_slice(remainder);
-    acc ^= u128::from_be_bytes(block);
+    acc ^= padded_block(remainder);
     acc = polyval::clmul128_reduce(acc, h_polyval);
   }
 
@@ -139,9 +152,7 @@ pub(super) fn ghash_collect_padded(blocks: &mut [u128; 4], block_count: &mut usi
   }
 
   if !remainder.is_empty() {
-    let mut block = [0u8; 16];
-    block[..remainder.len()].copy_from_slice(remainder);
-    return ghash_collect_padded_block(blocks, block_count, u128::from_be_bytes(block));
+    return ghash_collect_padded_block(blocks, block_count, padded_block(remainder));
   }
 
   true
@@ -159,11 +170,6 @@ pub(super) unsafe fn ghash_update_padded_wide_x86(
   h_powers_rev: &[u128; 4],
   data: &[u8],
 ) -> u128 {
-  use core::{
-    arch::x86_64::{__m128i, _mm_maskz_loadu_epi8},
-    mem::transmute,
-  };
-
   let (chunks, tail) = data.as_chunks::<64>();
   for chunk in chunks {
     // SAFETY: direct-byte VPCLMUL GHASH aggregation because:
@@ -182,11 +188,7 @@ pub(super) unsafe fn ghash_update_padded_wide_x86(
   }
 
   if !remainder.is_empty() {
-    let mask = (1u16 << remainder.len()).wrapping_sub(1);
-    // SAFETY: the caller guarantees AVX-512BW and AVX-512VL, and the masked load reads only the bytes
-    // of `remainder`. A padded copy on the stack would stall: its reload spans two stores.
-    let block = unsafe { transmute::<__m128i, [u8; 16]>(_mm_maskz_loadu_epi8(mask, remainder.as_ptr().cast())) };
-    acc ^= u128::from_be_bytes(block);
+    acc ^= padded_block(remainder);
     // SAFETY: x86 carryless multiply because:
     // 1. This function's caller guarantees PCLMULQDQ and SSE2 availability.
     // 2. `acc` and `h_polyval` are initialized GHASH field elements.
@@ -233,14 +235,7 @@ pub(super) unsafe fn ghash_update_padded_wide_aarch64(
   }
 
   if !remainder.is_empty() {
-    // Assemble the padded field element without calling memcpy/bzero while H
-    // and the accumulator are live. Their callees may save those registers.
-    let mut block = 0u128;
-    for (index, &byte) in remainder.iter().enumerate() {
-      let shift = 15usize.strict_sub(index).strict_mul(8);
-      block |= u128::from(byte) << shift;
-    }
-    acc ^= block;
+    acc ^= padded_block(remainder);
     // SAFETY: PMULL carryless multiply because:
     // 1. This function's caller must guarantee AES-CE/PMULL availability.
     // 2. `acc` and `h_polyval` are initialized GHASH field elements.

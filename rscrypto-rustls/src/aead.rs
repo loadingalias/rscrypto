@@ -300,21 +300,21 @@ impl Cipher {
     plaintext: impl IntoIterator<Item = &'input [u8]>,
     plaintext_len: usize,
     out: &mut Vec<u8>,
-  ) -> Result<[u8; TAG_LEN], Error> {
+  ) -> Result<(), Error> {
     let nonce = Nonce96::from_bytes(nonce);
     match &self.0 {
       #[cfg(feature = "aes-gcm")]
       Some(PrimitiveCipher::Aes128(key)) => key
         .encrypt_gather_append(&nonce, aad, plaintext, plaintext_len, out)
-        .map(|tag| *tag.as_bytes()),
+        .map(|tag| out.extend_from_slice(tag.as_bytes())),
       #[cfg(feature = "aes-gcm")]
       Some(PrimitiveCipher::Aes256(key)) => key
         .encrypt_gather_append(&nonce, aad, plaintext, plaintext_len, out)
-        .map(|tag| *tag.as_bytes()),
+        .map(|tag| out.extend_from_slice(tag.as_bytes())),
       #[cfg(feature = "chacha20poly1305")]
       Some(PrimitiveCipher::ChaCha20(key)) => key
         .encrypt_gather_append(&nonce, aad, plaintext, plaintext_len, out)
-        .map(|tag| *tag.as_bytes()),
+        .map(|tag| out.extend_from_slice(tag.as_bytes())),
       None => return Err(Error::EncryptError),
     }
     .map_err(|_| Error::EncryptError)
@@ -505,17 +505,7 @@ impl RecordEncrypter for RecordKey {
         out,
       )
     };
-    match sealed {
-      Ok(tag) => {
-        out.extend_from_slice(&tag);
-        Ok(())
-      }
-      Err(error) => {
-        rscrypto::traits::ct::zeroize(&mut out[start..]);
-        out.truncate(start);
-        Err(error)
-      }
-    }
+    sealed.inspect_err(|_| discard(out, start))
   }
 
   fn encrypted_payload_len(&self, payload_len: usize) -> usize {
@@ -575,10 +565,17 @@ impl Tls12RecordKey {
 /// XOR the big-endian record sequence number into the last eight bytes of a 96-bit nonce base.
 #[inline]
 fn sequence_nonce(mut nonce: [u8; NONCE_LEN], seq: u64) -> [u8; NONCE_LEN] {
-  for (byte, seq) in nonce[NONCE_LEN.strict_sub(8)..].iter_mut().zip(seq.to_be_bytes()) {
-    *byte ^= seq;
+  if let Some(counter) = nonce.last_chunk_mut() {
+    *counter = (u64::from_be_bytes(*counter) ^ seq).to_be_bytes();
   }
   nonce
+}
+
+/// Erase and remove the record that starts at `start` after a failed seal.
+#[cold]
+fn discard(out: &mut Vec<u8>, start: usize) {
+  rscrypto::traits::ct::zeroize(&mut out[start..]);
+  out.truncate(start);
 }
 
 impl RecordEncrypter for Tls12RecordKey {
@@ -600,23 +597,16 @@ impl RecordEncrypter for Tls12RecordKey {
     out.reserve(header.len().strict_add(total_len));
     out.extend_from_slice(&header);
     out.extend_from_slice(&nonce[NONCE_LEN.strict_sub(self.explicit_nonce_len)..]);
-    match self.cipher.seal_gather(
-      nonce,
-      &make_tls12_aad(seq, msg.typ, msg.version.encode(), plaintext_len),
-      msg.payload.chunks(),
-      plaintext_len,
-      out,
-    ) {
-      Ok(tag) => {
-        out.extend_from_slice(&tag);
-        Ok(())
-      }
-      Err(error) => {
-        rscrypto::traits::ct::zeroize(&mut out[start..]);
-        out.truncate(start);
-        Err(error)
-      }
-    }
+    self
+      .cipher
+      .seal_gather(
+        nonce,
+        &make_tls12_aad(seq, msg.typ, msg.version.encode(), plaintext_len),
+        msg.payload.chunks(),
+        plaintext_len,
+        out,
+      )
+      .inspect_err(|_| discard(out, start))
   }
 
   fn encrypted_payload_len(&self, payload_len: usize) -> usize {

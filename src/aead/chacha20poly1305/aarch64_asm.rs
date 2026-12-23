@@ -7,14 +7,13 @@
 use core::{arch::naked_asm, mem};
 
 use super::KEY_SIZE;
-use crate::aead::segments::Span;
+use crate::{aead::segments::Span, backend::nonce_block};
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy)]
 struct SealDataIn {
   key: [u8; KEY_SIZE],
-  counter: u32,
-  nonce: [u8; 12],
+  counter_and_nonce: [u8; 16],
   extra_ciphertext: *const u8,
   extra_ciphertext_len: usize,
 }
@@ -29,8 +28,7 @@ union SealData {
 #[derive(Clone, Copy)]
 struct OpenDataIn {
   key: [u8; KEY_SIZE],
-  counter: u32,
-  nonce: [u8; 12],
+  counter_and_nonce: [u8; 16],
 }
 
 #[repr(C)]
@@ -163,8 +161,7 @@ pub(super) fn seal_in_place(key: &[u8; KEY_SIZE], nonce: &[u8; 12], aad: &[u8], 
   let mut data = SealData {
     input: SealDataIn {
       key: *key,
-      counter: 0,
-      nonce: *nonce,
+      counter_and_nonce: (nonce_block(nonce, 0) << 32).to_le_bytes(),
       extra_ciphertext: extra_ciphertext.as_ptr(),
       extra_ciphertext_len: 0,
     },
@@ -221,8 +218,7 @@ pub(super) fn seal_gather<'input, 'output>(
   let mut data = SealData {
     input: SealDataIn {
       key: *key,
-      counter: 0,
-      nonce: *nonce,
+      counter_and_nonce: (nonce_block(nonce, 0) << 32).to_le_bytes(),
       extra_ciphertext: extra_ciphertext.as_ptr(),
       extra_ciphertext_len: 0,
     },
@@ -272,8 +268,7 @@ pub(super) fn open_in_place(key: &[u8; KEY_SIZE], nonce: &[u8; 12], aad: &[u8], 
   let mut data = OpenData {
     input: OpenDataIn {
       key: *key,
-      counter: 0,
-      nonce: *nonce,
+      counter_and_nonce: (nonce_block(nonce, 0) << 32).to_le_bytes(),
     },
   };
 
@@ -310,8 +305,7 @@ pub(super) fn open_scatter(key: &[u8; KEY_SIZE], nonce: &[u8; 12], aad: &[u8], s
   let mut data = OpenData {
     input: OpenDataIn {
       key: *key,
-      counter: 0,
-      nonce: *nonce,
+      counter_and_nonce: (nonce_block(nonce, 0) << 32).to_le_bytes(),
     },
   };
   // SAFETY: integrated aarch64 span open because:
