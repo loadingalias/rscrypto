@@ -47,7 +47,6 @@
 .purgem AES_ENCRYPT_16_WITH_GHASH32_MEM_LOW_CONT_{me}
 .purgem AES_ENCRYPT_16_WITH_GHASH32_MEM_HIGH_{me}
 .purgem GCM_CLEAR_SCRATCH_{me}
-.purgem GCM_ADVANCE_READ256_{me}
 .purgem AES_GCM_STORE_Z_{me}
 .purgem AES_GCM_STORE_Z_LOADED_{me}
 .purgem AES_GCM_16X_FUNC_{me}

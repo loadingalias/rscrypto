@@ -29,7 +29,6 @@ pub(super) struct AesGcmAarch64State {
   _pad: u32,
   pub(super) processed: usize,
   input: *const u8,
-  input_spans: *const *const u8,
 }
 
 const _: () = {
@@ -37,7 +36,6 @@ const _: () = {
   assert!(core::mem::offset_of!(AesGcmAarch64State, ctr) == 16);
   assert!(core::mem::offset_of!(AesGcmAarch64State, processed) == 24);
   assert!(core::mem::offset_of!(AesGcmAarch64State, input) == 32);
-  assert!(core::mem::offset_of!(AesGcmAarch64State, input_spans) == 40);
 };
 
 impl AesGcmAarch64State {
@@ -50,15 +48,7 @@ impl AesGcmAarch64State {
       _pad: 0,
       processed: 0,
       input,
-      input_spans: core::ptr::null(),
     }
-  }
-
-  #[inline]
-  pub(super) fn new_gather(acc: u128, ctr: u32, input: *const u8, input_spans: *const *const u8) -> Self {
-    let mut state = Self::new(acc, ctr, input);
-    state.input_spans = input_spans;
-    state
   }
 
   #[inline]

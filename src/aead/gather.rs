@@ -1,58 +1,137 @@
-//! Ciphertext output and partial-keystream ownership for gather encryption.
+//! Seal one message from ordered plaintext slices.
+//!
+//! Short slices are copied into the output, and the cipher's in-place kernels seal them there. A long
+//! slice goes straight to the kernel. Slice lengths and boundaries are public and select only the
+//! control flow. [`Output`] clears every slot on each exit that returns no ciphertext.
 
 use core::mem::MaybeUninit;
 
 use super::SealError;
-use crate::secret::ZeroizingBytes;
 
+/// The exclusive output of one seal, whose first `written` slots are initialized.
 struct Output<'a> {
   storage: &'a mut [MaybeUninit<u8>],
   written: usize,
-  complete: bool,
 }
 
 impl<'a> Output<'a> {
-  #[cfg(all(
-    feature = "aes-gcm",
-    any(
-      all(
-        feature = "aes-gcm",
-        target_arch = "x86_64",
-        any(target_os = "linux", target_os = "windows")
-      ),
-      all(
-        feature = "aes-gcm",
-        target_arch = "aarch64",
-        any(target_os = "macos", target_os = "linux")
-      )
-    )
-  ))]
-  fn initialized_tail(&self, len: usize) -> &[u8] {
-    let start = self.written.strict_sub(len);
-    // SAFETY: `written` advances only after write_xor or a checked initializer
-    // returns the initialized prefix of this exact storage. This shared borrow
-    // ends before the next output write.
-    unsafe { core::slice::from_raw_parts(self.storage.as_ptr().add(start).cast::<u8>(), len) }
+  fn new(storage: &'a mut [MaybeUninit<u8>]) -> Self {
+    Self { storage, written: 0 }
   }
 
-  fn finish(mut self) -> Result<&'a mut [u8], SealError> {
+  /// Append a copy of `plaintext`, which must fit.
+  fn copy(&mut self, plaintext: &[u8]) -> Result<(), SealError> {
+    self.storage[self.written..]
+      .get_mut(..plaintext.len())
+      .ok_or_else(SealError::buffer)?
+      .write_copy_of_slice(plaintext);
+    self.written = self.written.strict_add(plaintext.len());
+    Ok(())
+  }
+
+  /// The complete output, once the slices filled it exactly.
+  fn filled(&mut self) -> Result<&mut [u8], SealError> {
     if self.written != self.storage.len() {
       return Err(SealError::buffer());
     }
-    self.complete = true;
-    // SAFETY: write_xor and the checked fused initializer advance `written`
-    // only across initialized output. The equality covers the complete exclusive
-    // allocation. Drop skips clearing only on this successful ownership transfer.
-    Ok(unsafe { core::slice::from_raw_parts_mut(self.storage.as_mut_ptr().cast::<u8>(), self.storage.len()) })
+    // SAFETY: the first `written` slots are initialized, and these are all slots.
+    Ok(unsafe { self.storage.assume_init_mut() })
   }
 
-  fn write_xor(&mut self, plaintext: &[u8], keystream: &[u8]) {
-    let end = self.written.strict_add(plaintext.len());
-    for ((out, plain), mask) in self.storage[self.written..end].iter_mut().zip(plaintext).zip(keystream) {
-      out.write(plain ^ mask);
-    }
-    self.written = end;
+  /// Hand the complete output to the caller. The guard keeps no slot to clear.
+  fn finish(mut self) -> Result<&'a mut [u8], SealError> {
+    self.filled()?;
+    // SAFETY: `filled` checked that every slot is initialized.
+    Ok(unsafe { core::mem::take(&mut self.storage).assume_init_mut() })
   }
+}
+
+impl Drop for Output<'_> {
+  fn drop(&mut self) {
+    crate::traits::ct::zeroize_uninit(self.storage);
+  }
+}
+
+/// Copy the `plaintext` slices into `out` and seal them there with the cipher's in-place `seal`.
+pub(super) fn seal_copied<'input, 'output, Tag>(
+  plaintext: impl IntoIterator<Item = &'input [u8]>,
+  out: &'output mut [MaybeUninit<u8>],
+  seal: impl FnOnce(&mut [u8]) -> Result<Tag, SealError>,
+) -> Result<(Tag, &'output mut [u8]), SealError> {
+  let mut output = Output::new(out);
+  for slice in plaintext {
+    output.copy(slice)?;
+  }
+  let tag = seal(output.filled()?)?;
+  Ok((tag, output.finish()?))
+}
+
+/// Seal the `plaintext` slices into `out`: `body` seals whole `BATCH`-byte batches, and `finish`
+/// seals the rest in place and returns the tag.
+///
+/// Slices are copied into `out` and sealed there, except for a run of batches that is long enough
+/// to pay for its additional kernel calls. That run goes to `body` from its slice.
+///
+/// `body` receives an input pointer, an output pointer, and a length in whole batches. The input is
+/// readable and the output is writable for that length, and the two are equal or disjoint. It
+/// returns the length that it sealed from the start. While a kernel is not ready, that can be less
+/// than the whole length, and `finish` receives the difference.
+#[cfg(all(
+  feature = "aes-gcm",
+  any(
+    all(
+      target_arch = "x86_64",
+      target_feature = "sse2",
+      any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))
+  )
+))]
+pub(super) fn seal<'input, 'output, const BATCH: usize, S, Tag>(
+  plaintext: impl IntoIterator<Item = &'input [u8]>,
+  out: &'output mut [MaybeUninit<u8>],
+  mut state: S,
+  mut body: impl FnMut(&mut S, *const u8, *mut u8, usize) -> usize,
+  finish: impl FnOnce(S, &mut [u8]) -> Result<Tag, SealError>,
+) -> Result<(Tag, &'output mut [u8]), SealError> {
+  // In batches. An additional kernel call costs about as much as a copy of `CALL` batches.
+  const RUN: usize = 2;
+  const CALL: usize = 16;
+
+  let mut output = Output::new(out);
+  // The output holds ciphertext up to `sealed`, then copied plaintext up to `written`.
+  let mut sealed = 0usize;
+  for mut slice in plaintext {
+    if slice.len() >= BATCH.strict_mul(RUN) {
+      let copied = output.written.strict_sub(sealed);
+      let (head, tail) = slice.split_at(copied.next_multiple_of(BATCH).strict_sub(copied));
+      let run = tail.len().strict_sub(tail.len().strict_rem(BATCH));
+      let rest = output
+        .storage
+        .len()
+        .checked_sub(output.written.strict_add(head.len()).strict_add(run))
+        .ok_or_else(SealError::buffer)?;
+      let calls = usize::from(copied != 0).strict_add(usize::from(rest >= BATCH));
+      if run >= BATCH.strict_mul(calls.strict_mul(CALL).strict_add(RUN)) {
+        output.copy(head)?;
+        slice = tail;
+        if copied != 0 {
+          let at = output.storage[sealed..].as_mut_ptr().cast::<u8>();
+          sealed = sealed.strict_add(body(&mut state, at, at, output.written.strict_sub(sealed)));
+        }
+        if sealed == output.written {
+          let at = output.storage[sealed..].as_mut_ptr().cast::<u8>();
+          let done = body(&mut state, slice.as_ptr(), at, run);
+          sealed = sealed.strict_add(done);
+          output.written = sealed;
+          slice = &slice[done..];
+        }
+      }
+    }
+    output.copy(slice)?;
+  }
+  let tag = finish(state, &mut output.filled()?[sealed..])?;
+  Ok((tag, output.finish()?))
 }
 
 /// Borrowed input span passed to the integrated AArch64 seal boundary.
@@ -88,7 +167,7 @@ impl<'input> Slice<'input> {
 }
 
 /// Collect public span metadata for one integrated call, with bounded stack use.
-/// A longer iterator continues through the ordinary gather implementation.
+/// A longer iterator continues through `fallback` with the collected spans first.
 #[cfg(all(
   target_arch = "aarch64",
   target_endian = "little",
@@ -101,21 +180,17 @@ pub(super) fn slices<'input, 'output, I, Tag>(
   plaintext: I,
   out: &'output mut [MaybeUninit<u8>],
   native: impl for<'a> FnOnce(&[Slice<'input>], &'a mut [MaybeUninit<u8>]) -> (Tag, &'a mut [u8]),
-  fallback: impl for<'a> FnOnce(
+  fallback: impl FnOnce(
     &[Slice<'input>],
     I::IntoIter,
-    &'a mut [MaybeUninit<u8>],
-  ) -> Result<(Tag, &'a mut [u8]), SealError>,
+    &'output mut [MaybeUninit<u8>],
+  ) -> Result<(Tag, &'output mut [u8]), SealError>,
 ) -> Result<(Tag, &'output mut [u8]), SealError>
 where
   I: IntoIterator<Item = &'input [u8]>,
 {
   const CAPACITY: usize = 128;
-  let mut output = Output {
-    storage: out,
-    written: 0,
-    complete: false,
-  };
+  let mut output = Output::new(out);
   let mut spans: [MaybeUninit<Slice<'input>>; CAPACITY] = [const { MaybeUninit::uninit() }; CAPACITY];
   let mut count = 0;
   let mut total = 0usize;
@@ -144,16 +219,16 @@ where
   // SAFETY: only the written prefix is exposed. Every span borrows initialized
   // input disjoint from the exclusive output, and metadata lives through the call.
   let spans = unsafe { core::slice::from_raw_parts(spans.as_ptr().cast::<Slice<'input>>(), count) };
+  if !complete {
+    // The fallback owns its own guard for the untouched output.
+    return fallback(spans, chunks, core::mem::take(&mut output.storage));
+  }
   let pointer = output.storage.as_mut_ptr().cast::<u8>();
   let len = output.storage.len();
-  let (tag, ciphertext) = if complete {
-    if total != len {
-      return Err(SealError::buffer());
-    }
-    native(spans, output.storage)
-  } else {
-    fallback(spans, chunks, output.storage)?
-  };
+  if total != len {
+    return Err(SealError::buffer());
+  }
+  let (tag, ciphertext) = native(spans, output.storage);
   if ciphertext.as_mut_ptr() != pointer || ciphertext.len() != len {
     return Err(SealError::buffer());
   }
@@ -162,11 +237,11 @@ where
 }
 
 /// Pass the block-aligned prefix of the first nonempty span directly to an
-/// integrated kernel, after the remaining at most `TAIL` bytes are encrypted
-/// into their output range through the stream XOR. The kernel writes the
-/// prefix ciphertext and authenticates the remainder's ciphertext after it.
+/// integrated kernel, after `encrypt` ran in place over a copy of the remaining
+/// at most `BLOCK` bytes in their output range. The kernel writes the prefix
+/// ciphertext and authenticates the remainder's ciphertext after it.
 /// Other shapes continue through `fallback` with the consumed span first.
-/// No plaintext is copied; the output guard clears every slot on any failure.
+/// The output guard clears every slot on any failure.
 #[cfg(all(
   target_arch = "x86_64",
   target_feature = "sse2",
@@ -176,41 +251,27 @@ where
   not(miri),
   not(feature = "portable-only")
 ))]
-pub(super) fn head_tail<'input, 'output, I, Tag, const BLOCK: usize, const TAIL: usize>(
+pub(super) fn head_tail<'input, 'output, I, Tag, const BLOCK: usize>(
   plaintext: I,
   out: &'output mut [MaybeUninit<u8>],
   initial_counter: u32,
-  generate: impl FnMut(u32, &mut [u8]) -> Result<(), SealError>,
+  encrypt: impl FnOnce(u32, &mut [u8]) -> Result<(), SealError>,
   native: impl for<'a> FnOnce(&'input [u8], &'a mut [MaybeUninit<u8>], &[u8]) -> (Tag, &'a mut [u8]),
-  fallback: impl for<'a> FnOnce(
+  fallback: impl FnOnce(
     core::iter::Chain<core::iter::Once<&'input [u8]>, I::IntoIter>,
-    &'a mut [MaybeUninit<u8>],
-  ) -> Result<(Tag, &'a mut [u8]), SealError>,
+    &'output mut [MaybeUninit<u8>],
+  ) -> Result<(Tag, &'output mut [u8]), SealError>,
 ) -> Result<(Tag, &'output mut [u8]), SealError>
 where
   I: IntoIterator<Item = &'input [u8]>,
 {
-  const {
-    assert!(BLOCK != 0 && TAIL >= BLOCK && TAIL.is_multiple_of(BLOCK));
-  }
-  let mut output = Output {
-    storage: out,
-    written: 0,
-    complete: false,
-  };
+  let mut output = Output::new(out);
   let len = output.storage.len();
-  let pointer = output.storage.as_mut_ptr().cast::<u8>();
   let mut chunks = plaintext.into_iter();
-  let first = loop {
-    match chunks.next() {
-      Some([]) => {}
-      Some(chunk) => break chunk,
-      None => break &[][..],
-    }
-  };
+  let first = chunks.find(|chunk| !chunk.is_empty()).unwrap_or_default();
   let head_len = first.len().strict_sub(first.len().strict_rem(BLOCK));
   let tag = match len.checked_sub(head_len) {
-    Some(tail_len) if head_len != 0 && first.len() <= len && tail_len <= TAIL => {
+    Some(tail_len) if head_len != 0 && first.len() <= len && tail_len <= BLOCK => {
       let (head, rest) = first.split_at(head_len);
       let (head_out, tail_out) = output.storage.split_at_mut(head_len);
       let counter = u32::try_from(head_len.strict_div(BLOCK))
@@ -218,7 +279,8 @@ where
         .and_then(|blocks| initial_counter.checked_add(blocks))
         .ok_or_else(SealError::too_large)?;
       // The tail checks the remaining slice sum against its exact range.
-      let tail = xor::<BLOCK, TAIL>(core::iter::once(rest).chain(chunks), tail_out, counter, generate)?;
+      let tail = core::iter::once(rest).chain(chunks);
+      let ((), tail) = seal_copied(tail, tail_out, |tail| encrypt(counter, tail))?;
       let head_pointer = head_out.as_mut_ptr().cast::<u8>();
       let (tag, ciphertext) = native(head, head_out, tail);
       if ciphertext.as_mut_ptr() != head_pointer || ciphertext.len() != head_len {
@@ -226,12 +288,12 @@ where
       }
       tag
     }
+    // The fallback owns its own guard for the untouched output.
     _ => {
-      let (tag, ciphertext) = fallback(core::iter::once(first).chain(chunks), output.storage)?;
-      if ciphertext.as_mut_ptr() != pointer || ciphertext.len() != len {
-        return Err(SealError::buffer());
-      }
-      tag
+      return fallback(
+        core::iter::once(first).chain(chunks),
+        core::mem::take(&mut output.storage),
+      );
     }
   };
   output.written = len;
@@ -267,9 +329,9 @@ pub(super) type ShortRest<'input, I> = core::iter::Chain<core::array::IntoIter<&
 ///
 /// `native` receives that span, the tail spans, and the output address, and must
 /// initialize the whole output. Other shapes continue through `fallback` with the
-/// collected spans first. Only span lengths, which are public, select the path,
-/// and this driver copies no plaintext. The output guard clears every slot on a
-/// length mismatch, a native error, or an unwind.
+/// collected spans first. Only span lengths, which are public, select the path.
+/// The output guard clears every slot on a length mismatch, a native error, or
+/// an unwind.
 #[cfg(all(
   target_arch = "x86_64",
   target_feature = "sse2",
@@ -295,11 +357,7 @@ where
   let mut count = 0usize;
   let mut tail_len = 0usize;
   let mut chunks = plaintext.into_iter();
-  let mut output = Output {
-    storage: out,
-    written: 0,
-    complete: false,
-  };
+  let mut output = Output::new(out);
   let fits = loop {
     let Some(chunk) = chunks.next() else { break true };
     if chunk.is_empty() {
@@ -315,10 +373,8 @@ where
     }
   };
   if !fits {
-    // Hand the untouched output to the general driver, which owns its guard.
-    output.complete = true;
-    let storage = core::mem::take(&mut output.storage);
-    return fallback(spans.into_iter().chain(chunks), storage);
+    // The fallback owns its own guard for the untouched output.
+    return fallback(spans.into_iter().chain(chunks), core::mem::take(&mut output.storage));
   }
   // With no nonempty span the message is empty and `spans[0]` is empty.
   let total = spans[0].len().strict_add(tail_len);
@@ -331,350 +387,6 @@ where
   Ok((tag, output.finish()?))
 }
 
-/// Bounded public descriptors for full native input units. No plaintext is
-/// copied. The final null pointer is an initialized, never-dereferenced sentinel
-/// for the native kernel's read-cursor advance after its last complete unit.
-#[cfg(all(
-  feature = "aes-gcm",
-  any(
-    all(
-      feature = "aes-gcm",
-      target_arch = "x86_64",
-      any(target_os = "linux", target_os = "windows")
-    ),
-    all(
-      feature = "aes-gcm",
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux")
-    )
-  )
-))]
-pub(super) struct InputBatch<'input, const UNIT: usize> {
-  pointers: [MaybeUninit<*const u8>; 129],
-  len: usize,
-  input: core::marker::PhantomData<&'input [u8; UNIT]>,
-}
-
-#[cfg(all(
-  feature = "aes-gcm",
-  any(
-    all(
-      feature = "aes-gcm",
-      target_arch = "x86_64",
-      any(target_os = "linux", target_os = "windows")
-    ),
-    all(
-      feature = "aes-gcm",
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux")
-    )
-  )
-))]
-impl<'input, const UNIT: usize> InputBatch<'input, UNIT> {
-  fn new() -> Self {
-    Self {
-      pointers: [MaybeUninit::uninit(); 129],
-      len: 0,
-      input: core::marker::PhantomData,
-    }
-  }
-
-  #[cfg(any(target_arch = "x86_64", all(test, miri)))]
-  #[inline(always)]
-  fn extend_x86(&mut self, input: &'input [u8]) -> &'input [u8] {
-    // A single native unit needs one descriptor, not a general fill loop.
-    // Keep this hot operation visible inside the short-span traversal.
-    if input.len() <= UNIT {
-      if input.len() == UNIT && self.len < 128 {
-        self.pointers[self.len].write(input.as_ptr());
-        self.len = self.len.strict_add(1);
-        return &input[UNIT..];
-      }
-      return input;
-    }
-    self.extend_many(input)
-  }
-
-  #[cfg(any(target_arch = "x86_64", all(test, miri)))]
-  #[inline(never)]
-  fn extend_many(&mut self, input: &'input [u8]) -> &'input [u8] {
-    let count = (input.len().strict_div(UNIT)).min(128usize.strict_sub(self.len));
-    let end = self.len.strict_add(count);
-    for (index, pointer) in self.pointers[self.len..end].iter_mut().enumerate() {
-      pointer.write(input[index.strict_mul(UNIT)..].as_ptr());
-    }
-    self.len = end;
-    &input[count.strict_mul(UNIT)..]
-  }
-
-  #[cfg(any(not(target_arch = "x86_64"), all(test, miri)))]
-  fn extend(&mut self, input: &'input [u8]) -> &'input [u8] {
-    let count = (input.len().strict_div(UNIT)).min(128usize.strict_sub(self.len));
-    let end = self.len.strict_add(count);
-    for (index, pointer) in self.pointers[self.len..end].iter_mut().enumerate() {
-      pointer.write(input[index.strict_mul(UNIT)..].as_ptr());
-    }
-    self.len = end;
-    &input[count.strict_mul(UNIT)..]
-  }
-
-  fn is_full(&self) -> bool {
-    self.len == 128
-  }
-
-  pub(super) fn byte_len(&self) -> usize {
-    self.len.strict_mul(UNIT)
-  }
-
-  pub(super) fn as_ptr(&self) -> *const *const u8 {
-    self.pointers.as_ptr().cast()
-  }
-
-  fn input(&mut self) -> Input<'_, UNIT> {
-    // The native cursor reads one initialized sentinel after the final unit.
-    // No other slot is exposed or read. Descriptors contain addresses only.
-    self.pointers[self.len].write(core::ptr::null());
-    Input::Batched(self)
-  }
-}
-
-#[cfg(all(
-  feature = "aes-gcm",
-  any(
-    all(
-      feature = "aes-gcm",
-      target_arch = "x86_64",
-      any(target_os = "linux", target_os = "windows")
-    ),
-    all(
-      feature = "aes-gcm",
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux")
-    )
-  )
-))]
-pub(super) enum Input<'input, const UNIT: usize> {
-  Contiguous(&'input [u8]),
-  Batched(&'input InputBatch<'input, UNIT>),
-}
-
-#[cfg(all(
-  feature = "aes-gcm",
-  any(
-    all(
-      feature = "aes-gcm",
-      target_arch = "x86_64",
-      any(target_os = "linux", target_os = "windows")
-    ),
-    all(
-      feature = "aes-gcm",
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux")
-    )
-  )
-))]
-impl<const UNIT: usize> Input<'_, UNIT> {
-  pub(super) fn byte_len(&self) -> usize {
-    match self {
-      Self::Contiguous(input) => input.len(),
-      Self::Batched(batch) => batch.byte_len(),
-    }
-  }
-
-  pub(super) fn read_cursor(&self) -> (*const u8, *const *const u8) {
-    match self {
-      Self::Contiguous(input) => (input.as_ptr(), core::ptr::null()),
-      Self::Batched(batch) => (core::ptr::null(), batch.as_ptr()),
-    }
-  }
-}
-
-/// Keep large input spans intact and batch shorter spans for one native call.
-/// One zeroizing block carries stream bytes through shorter seams.
-#[cfg(all(
-  feature = "aes-gcm",
-  any(
-    all(
-      feature = "aes-gcm",
-      target_arch = "x86_64",
-      any(target_os = "linux", target_os = "windows")
-    ),
-    all(
-      feature = "aes-gcm",
-      target_arch = "aarch64",
-      any(target_os = "macos", target_os = "linux")
-    )
-  )
-))]
-pub(super) fn fused<'input, 'output, const BLOCK: usize, const UNIT: usize, State>(
-  plaintext: impl IntoIterator<Item = &'input [u8]>,
-  out: &'output mut [MaybeUninit<u8>],
-  initial_counter: u32,
-  state: &mut State,
-  mut encrypt_blocks: impl for<'source, 'a> FnMut(
-    &mut State,
-    u32,
-    &Input<'source, UNIT>,
-    &'a mut [MaybeUninit<u8>],
-  ) -> Result<&'a mut [u8], SealError>,
-  mut generate: impl FnMut(u32, &mut [u8; BLOCK]),
-  mut authenticate: impl FnMut(&mut State, &[u8]),
-) -> Result<&'output mut [u8], SealError> {
-  const {
-    assert!(BLOCK != 0 && UNIT >= BLOCK && UNIT.is_multiple_of(BLOCK));
-  }
-  let mut output = Output {
-    storage: out,
-    written: 0,
-    complete: false,
-  };
-  let mut stream = ZeroizingBytes::<BLOCK>::zeroed();
-  let mut consumed = 0;
-  let mut counter = u64::from(initial_counter);
-  let mut chunks = plaintext.into_iter();
-  let mut chunk: &'input [u8] = &[];
-
-  loop {
-    if chunk.is_empty() {
-      let Some(next) = chunks.next() else { break };
-      chunk = next;
-      if chunk.len() > output.storage.len().strict_sub(output.written) {
-        return Err(SealError::buffer());
-      }
-      if chunk.is_empty() {
-        continue;
-      }
-    }
-    if consumed == 0 && chunk.len() >= UNIT {
-      let mut finished = false;
-      let mut batch;
-      let contiguous_len = chunk.len().strict_sub(chunk.len().strict_rem(UNIT.strict_mul(8)));
-      let prefer_contiguous = !cfg!(target_arch = "x86_64")
-        || output
-          .storage
-          .len()
-          .strict_sub(output.written)
-          .strict_sub(contiguous_len)
-          < UNIT;
-      let input = if chunk.len() >= UNIT.strict_mul(16) && prefer_contiguous {
-        // Full groups of eight units preserve the existing wide-kernel alignment.
-        let group = UNIT.strict_mul(8);
-        let len = chunk.len().strict_sub(chunk.len().strict_rem(group));
-        let (head, tail) = chunk.split_at(len);
-        chunk = tail;
-        Input::Contiguous(head)
-      } else {
-        batch = InputBatch::new();
-        loop {
-          cfg_select! {
-            target_arch = "x86_64" => {
-              chunk = batch.extend_x86(chunk);
-            }
-            _ => {
-              chunk = batch.extend(chunk);
-            }
-          }
-          if batch.is_full() || !chunk.is_empty() {
-            break;
-          }
-          match chunks.next() {
-            Some(next) => {
-              let remaining = output
-                .storage
-                .len()
-                .strict_sub(output.written)
-                .strict_sub(batch.byte_len());
-              if next.len() > remaining {
-                return Err(SealError::buffer());
-              }
-              chunk = next;
-            }
-            None => {
-              finished = true;
-              break;
-            }
-          }
-        }
-        batch.input()
-      };
-      let len = input.byte_len();
-      let end = output.written.strict_add(len);
-      let slots = &mut output.storage[output.written..end];
-      let ptr = slots.as_mut_ptr().cast::<u8>();
-      let ciphertext = encrypt_blocks(
-        state,
-        u32::try_from(counter).map_err(|_| SealError::too_large())?,
-        &input,
-        slots,
-      )?;
-      // The safe initializer proves initialization. Verify its exact output
-      // allocation and complete batch before advancing the initialized prefix.
-      if ciphertext.as_mut_ptr() != ptr || ciphertext.len() != len {
-        return Err(SealError::buffer());
-      }
-      output.written = end;
-      counter = counter.strict_add(len.strict_div(BLOCK) as u64);
-      if finished {
-        break;
-      }
-      continue;
-    }
-    if consumed == 0 {
-      generate(
-        u32::try_from(counter).map_err(|_| SealError::too_large())?,
-        stream.as_mut_array(),
-      );
-      counter = counter.strict_add(1);
-    }
-    let take = chunk.len().min(BLOCK.strict_sub(consumed));
-    let end = consumed.strict_add(take);
-    output.write_xor(&chunk[..take], &stream.as_array()[consumed..end]);
-    consumed = end;
-    chunk = &chunk[take..];
-    if consumed == BLOCK {
-      authenticate(state, output.initialized_tail(BLOCK));
-      consumed = 0;
-    }
-  }
-  if consumed != 0 {
-    authenticate(state, output.initialized_tail(consumed));
-  }
-  output.finish()
-}
-
-impl Drop for Output<'_> {
-  fn drop(&mut self) {
-    if !self.complete {
-      crate::traits::ct::zeroize_uninit(self.storage);
-    }
-  }
-}
-
-/// Copy the gathered `plaintext` into `out` for a kernel that seals in place. The output guard
-/// clears every slot if the input does not fill the output exactly.
-#[cfg(all(target_arch = "powerpc64", feature = "aes-gcm", not(feature = "portable-only")))]
-pub(super) fn copy<'input, 'output>(
-  plaintext: impl IntoIterator<Item = &'input [u8]>,
-  out: &'output mut [MaybeUninit<u8>],
-) -> Result<&'output mut [u8], SealError> {
-  let mut output = Output {
-    storage: out,
-    written: 0,
-    complete: false,
-  };
-  for chunk in plaintext {
-    if chunk.len() > output.storage.len().strict_sub(output.written) {
-      return Err(SealError::buffer());
-    }
-    let end = output.written.strict_add(chunk.len());
-    for (out, &byte) in output.storage[output.written..end].iter_mut().zip(chunk) {
-      out.write(byte);
-    }
-    output.written = end;
-  }
-  output.finish()
-}
-
 /// Consume one mask batch across all input spans.
 #[cfg(all(target_arch = "aarch64", target_endian = "little", feature = "aes-gcm"))]
 #[inline(always)]
@@ -683,61 +395,77 @@ pub(super) fn xor_keystream<'input, 'output>(
   out: &'output mut [MaybeUninit<u8>],
   mask: &[u8],
 ) -> Result<&'output mut [u8], SealError> {
-  let mut output = Output {
-    storage: out,
-    written: 0,
-    complete: false,
-  };
+  let mut output = Output::new(out);
   let mut mask = mask.get(..output.storage.len()).ok_or_else(SealError::buffer)?;
   for span in plaintext {
     let (prefix, rest) = mask.split_at_checked(span.len()).ok_or_else(SealError::buffer)?;
-    output.write_xor(span, prefix);
+    let end = output.written.strict_add(span.len());
+    for ((out, plain), mask) in output.storage[output.written..end].iter_mut().zip(span).zip(prefix) {
+      out.write(plain ^ mask);
+    }
+    output.written = end;
     mask = rest;
   }
   output.finish()
 }
 
-/// Carry unused keystream across arbitrary input slices. Only public lengths and
-/// counters control iteration; plaintext is read once and ciphertext is written once.
-pub(super) fn xor<'input, 'output, const BLOCK: usize, const BATCH: usize>(
-  plaintext: impl IntoIterator<Item = &'input [u8]>,
-  out: &'output mut [MaybeUninit<u8>],
-  initial_counter: u32,
-  mut generate: impl FnMut(u32, &mut [u8]) -> Result<(), SealError>,
-) -> Result<&'output mut [u8], SealError> {
-  let mut output = Output {
-    storage: out,
-    written: 0,
-    complete: false,
-  };
-  let mut stream = ZeroizingBytes::<BATCH>::zeroed();
-  let mut available = 0;
-  let mut consumed = 0;
-  let mut counter = u64::from(initial_counter);
+#[cfg(all(
+  test,
+  feature = "aes-gcm",
+  any(
+    all(
+      target_arch = "x86_64",
+      target_feature = "sse2",
+      any(target_os = "linux", target_os = "windows")
+    ),
+    all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))
+  )
+))]
+mod driver_tests {
+  use super::*;
 
-  for mut chunk in plaintext {
-    if chunk.len() > output.storage.len().strict_sub(output.written) {
-      return Err(SealError::buffer());
-    }
-    while !chunk.is_empty() {
-      if consumed == available {
-        let remaining = output.storage.len().strict_sub(output.written);
-        available = remaining.min(BATCH).div_ceil(BLOCK).strict_mul(BLOCK);
-        consumed = 0;
-        generate(
-          u32::try_from(counter).map_err(|_| SealError::too_large())?,
-          &mut stream.as_mut_array()[..available],
-        )?;
-        counter = counter.strict_add(available.strict_div(BLOCK) as u64);
+  /// A stand-in for the cipher: the mask of a byte depends only on its message offset.
+  fn mask(offset: usize) -> u8 {
+    offset.wrapping_mul(167).to_le_bytes()[0] ^ 0x5c
+  }
+
+  /// The AES-GCM kernels stop early while another thread computes a new key's power table.
+  /// The driver must still seal each byte once, in order.
+  #[test]
+  fn batches_that_a_kernel_leaves_are_sealed_by_the_finish() {
+    let plaintext: [u8; 2049] = core::array::from_fn(|i| i.to_le_bytes()[0]);
+    let expected: [u8; 2049] = core::array::from_fn(|i| plaintext[i] ^ mask(i));
+    for limit in [0, 16, usize::MAX] {
+      for cuts in [[0, 0], [700, 701], [1024, 1100], [5, 900], [5, 2048]] {
+        let [first, second] = cuts;
+        let slices = [&plaintext[..first], &plaintext[first..second], &plaintext[second..]];
+        let mut storage = [MaybeUninit::uninit(); 2049];
+        let (sealed, ciphertext) = seal::<16, _, _>(
+          slices,
+          &mut storage,
+          0usize,
+          |offset, input, output, len| {
+            let done = len.min(limit);
+            for i in 0..done {
+              // SAFETY: the driver passes ranges that are valid for `len` bytes.
+              unsafe { output.add(i).write(input.add(i).read() ^ mask(offset.strict_add(i))) };
+            }
+            *offset = offset.strict_add(done);
+            done
+          },
+          |offset, rest| {
+            for (byte, i) in rest.iter_mut().zip(offset..) {
+              *byte ^= mask(i);
+            }
+            Ok(offset.strict_add(rest.len()))
+          },
+        )
+        .expect("the slices fill the output");
+        assert_eq!(sealed, plaintext.len(), "limit {limit}, cuts {cuts:?}");
+        assert_eq!(ciphertext, expected, "limit {limit}, cuts {cuts:?}");
       }
-      let take = chunk.len().min(available.strict_sub(consumed));
-      let end = consumed.strict_add(take);
-      output.write_xor(&chunk[..take], &stream.as_array()[consumed..end]);
-      consumed = end;
-      chunk = &chunk[take..];
     }
   }
-  output.finish()
 }
 
 #[cfg(all(test, miri))]
@@ -802,55 +530,6 @@ mod tests {
 
   #[test]
   fn miri_gather_initialization_and_length_failure() {
-    #[cfg(any(
-      all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows")),
-      all(
-        feature = "aes-gcm",
-        target_arch = "aarch64",
-        any(target_os = "macos", target_os = "linux")
-      )
-    ))]
-    {
-      let first = [3u8; 256];
-      let second = [7u8; 256];
-      let mut batch = InputBatch::<256>::new();
-      assert!(batch.extend(&first).is_empty());
-      assert!(batch.extend(&second).is_empty());
-      let input = batch.input();
-      let (_, pointers) = input.read_cursor();
-      // SAFETY: input exposes exactly two complete borrowed units and the
-      // initialized terminal sentinel. Miri checks initialization/provenance.
-      unsafe {
-        assert_eq!(pointers.read(), first.as_ptr());
-        assert_eq!(pointers.add(1).read(), second.as_ptr());
-        assert!(pointers.add(2).read().is_null());
-      }
-      let mut fast = InputBatch::<256>::new();
-      assert!(fast.extend_x86(&first).is_empty());
-      assert!(fast.extend_x86(&second).is_empty());
-      let input = fast.input();
-      let (_, pointers) = input.read_cursor();
-      // SAFETY: both production metadata paths retain the two borrowed units
-      // and initialize exactly one sentinel. Expected addresses are independent.
-      unsafe {
-        assert_eq!(pointers.read(), first.as_ptr());
-        assert_eq!(pointers.add(1).read(), second.as_ptr());
-        assert!(pointers.add(2).read().is_null());
-      }
-      let full = [9u8; 129 * 256];
-      let mut batch = InputBatch::<256>::new();
-      assert_eq!(batch.extend(&full).len(), 256);
-      let input = batch.input();
-      let (_, pointers) = input.read_cursor();
-      // SAFETY: the bounded production batch retains 128 complete units plus
-      // one initialized sentinel; every expected unit is independently sliced.
-      unsafe {
-        for (index, unit) in full.as_chunks::<256>().0[..128].iter().enumerate() {
-          assert_eq!(pointers.add(index).read(), unit.as_ptr());
-        }
-        assert!(pointers.add(128).read().is_null());
-      }
-    }
     #[cfg(all(
       target_arch = "aarch64",
       target_endian = "little",

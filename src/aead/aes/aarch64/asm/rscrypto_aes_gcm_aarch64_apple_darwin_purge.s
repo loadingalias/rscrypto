@@ -49,7 +49,6 @@
     .purgem OPEN_STORE_REG8_EOR3_{me}
     .purgem OPEN_STORE_REG8_BUILD_NEXT_{me}
     .purgem OPEN_STORE_REG8_EOR3_BUILD_NEXT_{me}
-    .purgem ADVANCE_GCM_READ128_{me}
     .purgem DEFINE_SEAL_{me}
     .purgem DEFINE_OPEN_{me}
     .purgem DEFINE_SEAL16_EOR3_{me}

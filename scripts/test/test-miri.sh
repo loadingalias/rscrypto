@@ -67,9 +67,9 @@ run_miri_test_target() {
 
 run_gather() {
   run_miri_filter_features "AEAD gather output initialization and cleanup under Miri" \
-    "aead::gather::tests::miri_" \
+    "aead::gather::" \
     "std,aes-gcm,chacha20poly1305" \
-    2
+    3
   run_miri_filter_features "Initialized gather adapter against a deinitializing external implementation" \
     "gather_initialized_adapter_reinitializes_after_an_external_implementation" \
     "aead" 1 --test aead_foundations

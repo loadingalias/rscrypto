@@ -487,8 +487,7 @@ impl RecordEncrypter for RecordKey {
       u16::try_from(total_len).map_err(|_| Error::EncryptError)?,
     );
     let start = out.len();
-    // One reservation covers the header, ciphertext, and tag. Plaintext is read
-    // directly from the payload chunks and never enters the output allocation.
+    // One reservation covers the header, ciphertext, and tag.
     out.reserve(header.len().strict_add(total_len));
     out.extend_from_slice(&header);
     let plaintext_len = payload_len.strict_add(1);
@@ -598,8 +597,6 @@ impl RecordEncrypter for Tls12RecordKey {
     );
     let start = out.len();
     // One reservation covers the header, explicit nonce, ciphertext, and tag.
-    // Plaintext is read directly from the payload chunks and never enters the
-    // output allocation.
     out.reserve(header.len().strict_add(total_len));
     out.extend_from_slice(&header);
     out.extend_from_slice(&nonce[NONCE_LEN.strict_sub(self.explicit_nonce_len)..]);

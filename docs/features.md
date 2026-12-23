@@ -109,8 +109,8 @@ The `encrypt_into_uninit` and `decrypt_into_uninit` forms return an initialized 
 Each leaf works without `alloc` or `std`. A length error preserves the destination. A failed tag check clears it.
 
 The `aes-gcm` and `chacha20poly1305` leaves implement `AeadGather`. It encrypts ordered plaintext
-slices into one ciphertext without allocating. AES-GCM on POWER copies the slices into the output
-range and encrypts them there in place; other backends stage no plaintext.
+slices into one ciphertext without allocating. The output can hold plaintext until the call returns.
+A failed seal leaves none of it there.
 Protocols that derive unique nonces use `aead::expert::AeadWithNonce`. Its append helper
 requires `alloc` and writes ciphertext directly into a vector's spare capacity.
 `AeadGather::decrypt_in_place_segments` decrypts one ciphertext in place across ordered segments,

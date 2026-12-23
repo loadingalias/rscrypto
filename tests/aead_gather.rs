@@ -213,6 +213,8 @@ where
       vec![1, 15, 16, 17, 63, 64, 65, 255, 256, 257],
       (1usize..64).map(|i| len.strict_mul(i).strict_div(64)).collect(),
       vec![len.strict_sub(1)],
+      // Long slices at the start, middle, and end, each at another batch offset.
+      vec![len.strict_div(8).strict_add(1), len.strict_mul(3).strict_div(4)],
     ] {
       check(cipher, nonce, b"record header", &plaintext, &cuts, &expected);
     }
@@ -290,11 +292,11 @@ fn short_gcm_gathers_pad_aad_and_ciphertext_separately() {
   let nonce = [0x24; 12];
   let cipher = rscrypto::Aes128Gcm::new(&rscrypto::Aes128GcmKey::from_bytes(key));
   let reference = aes_gcm::Aes128Gcm::new(&Array(key));
-  let input: [u8; 97] = core::array::from_fn(|i| i.to_le_bytes()[0]);
+  let input: [u8; 129] = core::array::from_fn(|i| i.to_le_bytes()[0]);
   for aad_len in [0, 1, 5, 15, 16, 17] {
     let aad = &input[..aad_len];
     for len in [
-      0, 1, 15, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 65, 79, 80, 81, 95, 96, 97,
+      0, 1, 15, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 65, 79, 80, 81, 95, 96, 97, 111, 112, 113, 127, 128, 129,
     ] {
       let plaintext = &input[..len];
       let expected = oracle(&reference, &nonce, aad, plaintext);
@@ -309,7 +311,7 @@ where
 {
   // TLS records gather one payload span and the content-type byte. Integrated
   // kernels may take the span directly and authenticate a short remainder as
-  // trailing ciphertext; shorter seams share one keystream batch. Every length
+  // trailing ciphertext; other shapes are copied first. Every length
   // through `every_through` takes the TLS shape and one rotating remainder.
   // Lengths next to 64-byte multiples through 1100 bytes and next to wider
   // length policies take every remainder around one and two blocks. AAD
@@ -355,8 +357,7 @@ where
 fn leading_spans_with_short_remainders_match_one_message() {
   #[cfg(feature = "aes-gcm")]
   {
-    // AES-GCM seals short TLS shapes in one kernel call and batches other
-    // seams below its 256-byte native unit.
+    // The x86 short kernel has internal length paths through its 512-byte bound.
     leading_span_and_short_tail(
       &rscrypto::Aes128Gcm::new(&rscrypto::Aes128GcmKey::from_bytes([0x24; 16])),
       &aes_gcm::Aes128Gcm::new(&Array([0x24; 16])),
@@ -377,7 +378,7 @@ fn leading_spans_with_short_remainders_match_one_message() {
   );
 }
 
-fn descriptors<C: AeadGather<Nonce = Nonce96>, O>(cipher: &C, oracle_cipher: &O)
+fn separate_chunks<C: AeadGather<Nonce = Nonce96>, O>(cipher: &C, oracle_cipher: &O)
 where
   O: aes_gcm::aead::Aead + aes_gcm::aead::AeadCore<NonceSize = aes_gcm::aead::consts::U12>,
 {
@@ -395,7 +396,7 @@ where
   check_chunks(cipher, nonce, b"record header", &plaintext, &chunks, &expected);
 
   // Input and output can share an allocation when their exclusive ranges do
-  // not overlap; native pointer-table traversal must preserve the input range.
+  // not overlap; a kernel that reads the slice itself must preserve it.
   let mut allocation = plaintext.clone();
   allocation.resize(plaintext.len().strict_mul(2), 0xa5);
   let (input, output) = allocation.split_at_mut(plaintext.len());
@@ -408,20 +409,20 @@ where
 }
 
 #[test]
-fn disjoint_reordered_and_repeated_chunks_cross_native_descriptor_batches() {
+fn disjoint_reordered_and_repeated_chunks_match_one_message() {
   #[cfg(feature = "aes-gcm")]
   {
-    descriptors(
+    separate_chunks(
       &rscrypto::Aes128Gcm::new(&rscrypto::Aes128GcmKey::from_bytes([0x42; 16])),
       &aes_gcm::Aes128Gcm::new(&Array([0x42; 16])),
     );
-    descriptors(
+    separate_chunks(
       &rscrypto::Aes256Gcm::new(&rscrypto::Aes256GcmKey::from_bytes([0x42; 32])),
       &aes_gcm::Aes256Gcm::new(&Array([0x42; 32])),
     );
   }
   #[cfg(feature = "chacha20poly1305")]
-  descriptors(
+  separate_chunks(
     &rscrypto::ChaCha20Poly1305::new(&rscrypto::ChaCha20Poly1305Key::from_bytes([0x42; 32])),
     &chacha20poly1305::ChaCha20Poly1305::new(&Array([0x42; 32])),
   );
@@ -488,23 +489,25 @@ fn failure_cleanup<C: AeadGather<Nonce = Nonce96>>(cipher: &C) {
   assert!(result.is_err());
   assert_eq!(out, [0; 4]);
 
-  let first = [0x31; 1024];
-  let mut out = [0xa5; 1025];
-  let chunks = core::iter::once(first.as_slice()).chain(core::iter::from_fn(|| -> Option<&[u8]> {
-    panic!("iterator failure after native prefix")
+  // The first slice is sealed and the second one is copied before the failure.
+  let slices = [&[0x31; 8192][..], &[0x32; 300]];
+  let mut out = [0xa5; 8493];
+  let chunks = slices.into_iter().chain(core::iter::from_fn(|| -> Option<&[u8]> {
+    panic!("iterator failure after a native prefix")
   }));
   let result = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
     let _result = cipher.encrypt_gather(&nonce, b"", chunks, &mut out);
   }));
   assert!(result.is_err());
-  assert_eq!(out, [0; 1025]);
+  assert_eq!(out, [0; 8493]);
 
-  let error = cipher.encrypt_gather(&nonce, b"", [first.as_slice()], &mut out);
+  out.fill(0xa5);
+  let error = cipher.encrypt_gather(&nonce, b"", slices, &mut out);
   assert_eq!(
-    error.expect_err("missing byte after native prefix"),
+    error.expect_err("missing byte after a native prefix"),
     SealError::buffer()
   );
-  assert_eq!(out, [0; 1025]);
+  assert_eq!(out, [0; 8493]);
 }
 
 #[test]

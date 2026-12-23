@@ -1207,6 +1207,70 @@ pub(super) unsafe fn decrypt_ctr32_be_xor_8blocks_ghash_current_core<const N: us
   }
 }
 
+/// Seal every whole 128-byte batch of `len` bytes from `input` into `output` with the widest
+/// assembly kernel, and fold the ciphertext into `acc`. Returns the next counter and the bytes sealed.
+///
+/// # Safety
+///
+/// The caller must ensure AES, PMULL, and NEON are available; `input` is valid for `len` reads and `output` for `len`
+/// writes; the two are equal or disjoint; and the round keys, counter prefix, accumulator, and GHASH tables belong to
+/// the same GCM key and stream.
+#[cfg(all(feature = "aes-gcm", any(target_os = "macos", target_os = "linux")))]
+#[expect(
+  clippy::too_many_arguments,
+  reason = "a kernel boundary: key, counter, ranges, GHASH state and tables"
+)]
+#[target_feature(enable = "aes,neon")]
+#[inline]
+pub(super) unsafe fn encrypt_gcm_batches<const N: usize>(
+  keys: &CeRoundKeys<N>,
+  iv_prefix: &[u8; 12],
+  ctr: u32,
+  input: *const u8,
+  output: *mut u8,
+  len: usize,
+  acc: &mut u128,
+  tables: &super::Aarch64GcmTables<'_>,
+) -> (u32, usize) {
+  let mut state = asm::AesGcmAarch64State::new(*acc, ctr, input);
+  // SAFETY: the caller establishes AES/PMULL/NEON, both ranges, and the key's tables. EOR3 has its own runtime check.
+  // Each kernel reads one batch before it writes that batch, and reports its exact processed byte count.
+  unsafe {
+    // While another thread computes the key's 16-power window, the 8-block kernel runs.
+    if crate::platform::caps().has(crate::platform::caps::aarch64::PMULL_EOR3_READY)
+      && let Some((powers, pair)) = tables.powers.batch_tables()
+    {
+      asm_for_size!(
+        N,
+        rscrypto_aes128_gcm_seal_16x_eor3_aarch64,
+        rscrypto_aes256_gcm_seal_16x_eor3_aarch64,
+        keys.rk.as_ptr().cast::<u8>(),
+        iv_prefix.as_ptr(),
+        output,
+        len,
+        powers.as_ptr(),
+        super::aarch64_mid_powers(pair),
+        pair.as_ptr(),
+        &raw mut state,
+      );
+    } else {
+      asm_for_size!(
+        N,
+        rscrypto_aes128_gcm_seal_8x_aarch64,
+        rscrypto_aes256_gcm_seal_8x_aarch64,
+        keys.rk.as_ptr().cast::<u8>(),
+        iv_prefix.as_ptr(),
+        output,
+        len,
+        tables.h_powers_rev_8.as_ptr(),
+        &raw mut state,
+      );
+    }
+  }
+  *acc = state.acc();
+  (state.ctr, state.processed)
+}
+
 #[cfg(feature = "aes-gcm")]
 #[target_feature(enable = "aes,neon")]
 #[inline(never)]
@@ -1235,51 +1299,15 @@ pub(super) unsafe fn encrypt_ctr32_be_xor_ghash_128b_chunks_core<const N: usize>
   // 5. The final pending lane aggregate folds the last encrypted 128-byte fallback chunk exactly
   //    once.
   unsafe {
+    let data_ptr = data.as_mut_ptr();
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
-      // While another thread computes the key's 16-power window, the 8-block kernel runs.
-      if crate::platform::caps().has(crate::platform::caps::aarch64::PMULL_EOR3_READY)
-        && let Some((powers, pair)) = tables.powers.batch_tables()
-      {
-        let mut state = asm::AesGcmAarch64State::new(*acc, ctr, data.as_ptr());
-        asm_for_size!(
-          N,
-          rscrypto_aes128_gcm_seal_16x_eor3_aarch64,
-          rscrypto_aes256_gcm_seal_16x_eor3_aarch64,
-          keys.rk.as_ptr().cast::<u8>(),
-          iv_prefix.as_ptr(),
-          data.as_mut_ptr(),
-          data.len(),
-          powers.as_ptr(),
-          super::aarch64_mid_powers(pair),
-          pair.as_ptr(),
-          &raw mut state,
-        );
-        if state.processed != 0 {
-          *acc = state.acc();
-          return (state.ctr, state.processed);
-        }
-      }
-
-      let mut state = asm::AesGcmAarch64State::new(*acc, ctr, data.as_ptr());
-      asm_for_size!(
-        N,
-        rscrypto_aes128_gcm_seal_8x_aarch64,
-        rscrypto_aes256_gcm_seal_8x_aarch64,
-        keys.rk.as_ptr().cast::<u8>(),
-        iv_prefix.as_ptr(),
-        data.as_mut_ptr(),
-        data.len(),
-        tables.h_powers_rev_8.as_ptr(),
-        &raw mut state,
-      );
-      if state.processed != 0 {
-        *acc = state.acc();
-        return (state.ctr, state.processed);
+      let sealed = encrypt_gcm_batches(keys, iv_prefix, ctr, data_ptr, data_ptr, data.len(), acc, tables);
+      if sealed.1 != 0 {
+        return sealed;
       }
     }
 
-    let data_ptr = data.as_mut_ptr();
     let mut offset = 0usize;
 
     let first = core::slice::from_raw_parts_mut(data_ptr, 128);
@@ -1846,73 +1874,4 @@ pub(super) unsafe fn encrypt_gcm_eight<const N: usize>(
     let blocks = encrypt_ctr32_be_xor_8blocks_core(keys, iv_prefix, ctr, data);
     *acc = super::super::polyval::aarch64_aggregate_8blocks_be_lanes_inline(*acc, tables.h_powers_rev_8, &blocks);
   }
-}
-
-/// Initialize complete ciphertext batches through the owned AArch64 GCM kernel.
-///
-/// # Safety
-/// The caller establishes AES, PMULL and NEON; input and output have equal
-/// lengths, the counter range is valid, and all tables belong to `keys`.
-#[cfg(all(feature = "aes-gcm", any(target_os = "macos", target_os = "linux")))]
-#[target_feature(enable = "aes,neon")]
-pub(super) unsafe fn encrypt_ctr32_be_gather_ghash_core<'output, const N: usize>(
-  keys: &CeRoundKeys<N>,
-  iv_prefix: &[u8; 12],
-  ctr: u32,
-  plaintext: &super::super::gather::Input<'_, 128>,
-  out: &'output mut [core::mem::MaybeUninit<u8>],
-  acc: &mut u128,
-  tables: &super::Aarch64GcmTables<'_>,
-) -> &'output mut [u8] {
-  assert_eq!(plaintext.byte_len(), out.len());
-  let (input, spans) = plaintext.read_cursor();
-  let mut state = asm::AesGcmAarch64State::new_gather(*acc, ctr, input, spans);
-  if plaintext.byte_len() >= 128 {
-    // SAFETY: the caller establishes AES/PMULL/NEON. Both kernels read complete
-    // 128-byte input batches and write ciphertext without reading the output.
-    // Input retains either the complete contiguous slice or each borrowed
-    // 128-byte unit and a pointer sentinel. Its total length equals the
-    // exclusive disjoint output. Keys and
-    // H-power tables have the selected cadence's exact size. EOR3 is
-    // entered only after its full runtime capability check. AAPCS64 scratch x15
-    // carries the read pointer; the assembly preserves all callee-saved registers.
-    unsafe {
-      // While another thread computes the key's 16-power window, the 8-block kernel runs.
-      if crate::platform::caps().has(crate::platform::caps::aarch64::PMULL_EOR3_READY)
-        && let Some((powers, pair)) = tables.powers.batch_tables()
-      {
-        asm_for_size!(
-          N,
-          rscrypto_aes128_gcm_seal_16x_eor3_aarch64,
-          rscrypto_aes256_gcm_seal_16x_eor3_aarch64,
-          keys.rk.as_ptr().cast(),
-          iv_prefix.as_ptr(),
-          out.as_mut_ptr().cast(),
-          plaintext.byte_len(),
-          powers.as_ptr(),
-          super::aarch64_mid_powers(pair),
-          pair.as_ptr(),
-          &raw mut state,
-        );
-      } else {
-        asm_for_size!(
-          N,
-          rscrypto_aes128_gcm_seal_8x_aarch64,
-          rscrypto_aes256_gcm_seal_8x_aarch64,
-          keys.rk.as_ptr().cast(),
-          iv_prefix.as_ptr(),
-          out.as_mut_ptr().cast(),
-          plaintext.byte_len(),
-          tables.h_powers_rev_8.as_ptr(),
-          &raw mut state,
-        );
-      }
-    }
-  }
-  assert!(state.processed <= out.len() && state.processed.is_multiple_of(128));
-  *acc = state.acc();
-  // SAFETY: `processed` covers only complete batches initialized by the audited
-  // kernel. Zero bytes are included when no batch was available. The returned
-  // borrow has exactly the original output's provenance and lifetime.
-  unsafe { core::slice::from_raw_parts_mut(out.as_mut_ptr().cast(), state.processed) }
 }

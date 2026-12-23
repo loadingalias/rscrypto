@@ -137,14 +137,14 @@ On those paths, a seal destination holds the plaintext until the in-place transf
 No direct stream path holds a keystream buffer.
 The open guard clears provisional plaintext on authentication failure or unwind.
 
-`AeadGather` borrows ordered plaintext slices and caller-owned output. It retains no key or
-plaintext copy. Its operation-local `ZeroizingBytes` owner holds a bounded keystream batch and
-the unused bytes of a partial block. The output guard owns initialization progress, not a second
-plaintext buffer. The initialized-output and spare-capacity APIs return the same ciphertext and
+`AeadGather` borrows ordered plaintext slices and caller-owned output. It retains no key. It can
+copy plaintext into the output and encrypt it there in place, so the output is the only other
+plaintext owner. The output guard clears the complete output on each exit that returns no
+ciphertext. The initialized-output and spare-capacity APIs return the same ciphertext and
 detached tag. The allocating append helper preserves existing output and extends its length only
 after checking that the returned initialized slice covers its complete reserved tail.
-On little-endian AArch64 with AES and PMULL, one 128-byte `ZeroizingBytes` owner holds the short gather's tag mask and payload masks.
-The GHASH window contains padded AAD, ciphertext, and their bit lengths.
+On little-endian AArch64 with AES and PMULL, a gather of at most 127 bytes copies no plaintext. One 144-byte `ZeroizingBytes`
+owner holds its tag mask and payload masks. Its GHASH windows contain padded AAD, ciphertext, and their bit lengths.
 
 Segmented decryption borrows the caller's segments exclusively and retains no key. Its
 operation-local `ZeroizingBytes` owner holds the one block that crosses a segment boundary, first
@@ -156,15 +156,13 @@ segments only. The x86-64 open runs a 512-byte region that crosses a seam on a f
 copies it back to the segments and clears the stage before it returns. More segments continue
 through the segment driver.
 
-Native AES-GCM batches retain public input pointers, with no copied plaintext. Native
-little-endian AArch64 ChaCha20 gathers retain at most 128 nonempty input spans as public
-pointer/length pairs. Longer iterators continue through the stream-based gather fallback.
+Native little-endian AArch64 ChaCha20 gathers retain at most 128 nonempty input spans as public
+pointer/length pairs. Longer iterators copy their slices into the output first.
 Record-shaped gathers retain at most six input spans as public pointer/length pairs while they
 choose a path. The x86-64 VAES and x86-64 AVX-512 ChaCha20 message paths read those spans directly
-and copy no plaintext into memory. Without AVX-512, Linux x86-64 ChaCha20 gathers up to 1 KiB
-pass the block-aligned prefix of the first span to the integrated kernel. A remainder of at most
-one block uses the stream path's zeroizing keystream owner and reaches the kernel only as
-ciphertext.
+and copy no plaintext into memory. Without AVX-512, Linux x86-64 ChaCha20 gathers pass the
+block-aligned prefix of the first span to the integrated kernel. A remainder of at most one block
+is copied into its output range, encrypted there, and reaches the kernel only as ciphertext.
 The integrated kernel reads seams into registers and writes ciphertext directly. Its aligned
 `SealData` copies the key, as in the existing in-place path: the tag replaces the first 16 key
 bytes and `ct::zeroize` clears the remaining 16 bytes before return. The Rust GCM ABI state

@@ -1,16 +1,17 @@
-//! The AES-NI/PCLMUL tier of AES-GCM and AES-GCM-SIV matches Wycheproof and
-//! RustCrypto, including gather encryption and segmented decryption.
+//! The AES-NI/PCLMUL tier of AES-GCM and AES-GCM-SIV and the AVX2 tier of
+//! ChaCha20-Poly1305 match Wycheproof and RustCrypto, including gather
+//! encryption and segmented decryption.
 //!
-//! x86-64 hosts without AVX-512 select this tier: Intel hybrid parts, where
+//! x86-64 hosts without AVX-512 select these tiers: Intel hybrid parts, where
 //! detection removes AVX-512, and AMD parts before Zen 4. Every CI x86-64 host
-//! has AVX-512 and VAES, so this test removes the capabilities that detection
-//! removes on an Intel hybrid part. The override must come before detection,
-//! and each integration test file is its own process, so this file holds one
-//! test.
+//! has AVX-512 and VAES, so this test presents the capabilities of an Intel
+//! hybrid part. The override must come before detection, and each integration
+//! test file is its own process, so this file holds one test.
 
 #![cfg(all(
   feature = "aes-gcm",
   feature = "aes-gcm-siv",
+  feature = "chacha20poly1305",
   feature = "std",
   target_arch = "x86_64",
   not(feature = "portable-only"),
@@ -21,7 +22,7 @@ use aes_gcm::aead::{Aead as Oracle, KeyInit as _, Payload, array::Array, consts:
 use core::assert_matches;
 use rscrypto::{
   AeadGather, Aes128Gcm, Aes128GcmKey, Aes128GcmSiv, Aes128GcmSivKey, Aes256Gcm, Aes256GcmKey, Aes256GcmSiv,
-  Aes256GcmSivKey,
+  Aes256GcmSivKey, ChaCha20Poly1305, ChaCha20Poly1305Key,
   aead::{Nonce96, expert::AeadWithNonce, introspect},
   platform::{Caps, Detected, caps::x86, expert},
 };
@@ -33,7 +34,8 @@ use common::decode_hex_vec;
 const AES_GCM: &str = include_str!("../testdata/aead/wycheproof/aes_gcm_test.json");
 const AES_GCM_SIV: &str = include_str!("../testdata/aead/wycheproof/aes_gcm_siv_test.json");
 
-/// Every AVX-512 and AVX10 capability: what detection removes on an Intel hybrid part.
+/// What an Intel hybrid part lacks: every AVX-512 and AVX10 capability, which detection removes,
+/// and the classes of server CPUs.
 const HYBRID_REMOVED: Caps = x86::AVX512F
   .union(x86::AVX512DQ)
   .union(x86::AVX512IFMA)
@@ -49,7 +51,9 @@ const HYBRID_REMOVED: Caps = x86::AVX512F
   .union(x86::AVX512FP16)
   .union(x86::AVX512VP2INTERSECT)
   .union(x86::AVX10_1)
-  .union(x86::AVX10_2);
+  .union(x86::AVX10_2)
+  .union(x86::INTEL_SAPPHIRE_RAPIDS)
+  .union(x86::AMD_ZEN5);
 
 /// Open each valid case of the 96-bit-nonce, 128-bit-tag groups for one key
 /// size, and seal its message back to its ciphertext and tag. Reject each
@@ -159,7 +163,7 @@ fn check_oracle<C: AeadWithNonce<Nonce = Nonce96>>(name: &str, cipher: &C, oracl
   }
 }
 
-/// Gather three slices of each shape into one message, as RustCrypto seals it.
+/// Gather each shape from three slices, and open it across the same three segments.
 fn check_gather<C: AeadGather<Nonce = Nonce96>>(name: &str, cipher: &C, oracle: &impl Oracle<NonceSize = U12>) {
   let nonce = *b"gather tier!";
   for (len, aad_len) in shapes() {
@@ -173,35 +177,36 @@ fn check_gather<C: AeadGather<Nonce = Nonce96>>(name: &str, cipher: &C, oracle: 
         },
       )
       .expect("RustCrypto seals the fixture");
-    let (first, rest) = plaintext.split_at(len / 3);
-    let (second, third) = rest.split_at(len / 3);
-    let mut output = vec![0; len];
-    let tag = cipher
-      .encrypt_gather(&Nonce96::from_bytes(nonce), &aad, [first, second, third], &mut output)
-      .expect("valid gather");
-    assert_eq!(
-      (output.as_slice(), tag.as_ref()),
-      expected.split_at(len),
-      "{name} gather, len={len}, aad={aad_len}"
-    );
-    // The oracle ciphertext opens in place across the same odd-length thirds.
-    let (ciphertext, tag) = expected.split_at(len);
-    let tag = C::tag_from_slice(tag).expect("16-byte tag");
-    let (mut first, rest) = (ciphertext[..len / 3].to_vec(), &ciphertext[len / 3..]);
-    let (mut second, mut third) = (rest[..len / 3].to_vec(), rest[len / 3..].to_vec());
-    cipher
-      .decrypt_in_place_segments(
-        &Nonce96::from_bytes(nonce),
-        &aad,
-        &mut [&mut first, &mut second, &mut third],
-        &tag,
-      )
-      .expect("valid segmented open");
-    assert_eq!(
-      [first, second, third].concat(),
-      plaintext,
-      "{name} segments, len={len}, aad={aad_len}"
-    );
+    let (ciphertext, tag_bytes) = expected.split_at(len);
+    let tag = C::tag_from_slice(tag_bytes).expect("16-byte tag");
+    // Odd-length thirds, then the payload and content type of a TLS record.
+    for (a, b) in [(len / 3, len / 3 * 2), (len.saturating_sub(1), len)] {
+      let nonce = Nonce96::from_bytes(nonce);
+      let mut output = vec![0; len];
+      let sealed = cipher
+        .encrypt_gather(
+          &nonce,
+          &aad,
+          [&plaintext[..a], &plaintext[a..b], &plaintext[b..]],
+          &mut output,
+        )
+        .expect("valid gather");
+      assert_eq!(
+        (output.as_slice(), sealed.as_ref()),
+        (ciphertext, tag_bytes),
+        "{name} gather, cuts={a},{b}, len={len}, aad={aad_len}"
+      );
+      let [mut first, mut second, mut third] =
+        [&ciphertext[..a], &ciphertext[a..b], &ciphertext[b..]].map(<[u8]>::to_vec);
+      cipher
+        .decrypt_in_place_segments(&nonce, &aad, &mut [&mut first, &mut second, &mut third], &tag)
+        .expect("valid segmented open");
+      assert_eq!(
+        [first, second, third].concat(),
+        plaintext,
+        "{name} segments, cuts={a},{b}, len={len}, aad={aad_len}"
+      );
+    }
   }
 }
 
@@ -248,6 +253,10 @@ fn aes_ni_tier_matches_wycheproof_and_rustcrypto() {
   check_oracle("AES-256-GCM", &aes256gcm, &oracle256);
   check_gather("AES-128-GCM", &aes128gcm, &oracle128);
   check_gather("AES-256-GCM", &aes256gcm, &oracle256);
+  let chacha = ChaCha20Poly1305::new(&ChaCha20Poly1305Key::from_bytes(key256));
+  let oracle_chacha = chacha20poly1305::ChaCha20Poly1305::new(&Array(key256));
+  check_oracle("ChaCha20-Poly1305", &chacha, &oracle_chacha);
+  check_gather("ChaCha20-Poly1305", &chacha, &oracle_chacha);
   check_oracle(
     "AES-128-GCM-SIV",
     &Aes128GcmSiv::new(&Aes128GcmSivKey::from_bytes(key128)),

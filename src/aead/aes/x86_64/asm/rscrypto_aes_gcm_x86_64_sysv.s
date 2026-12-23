@@ -755,15 +755,6 @@
   .endr
 .endm
 
-.macro GCM_ADVANCE_READ256_{me}
-  add r12, 256
-  test r13, r13
-  jz .Lgcm_contiguous\@_{me}
-  add r13, 8
-  mov r12, QWORD PTR [r13]
-.Lgcm_contiguous\@_{me}:
-.endm
-
 .macro AES_GCM_STORE_Z_{me} open, d0, d1, d2, d3
   .if \open
     vmovdqu64 \d0, ZMMWORD PTR [r12]
@@ -818,13 +809,7 @@
 
 .macro AES_GCM_16X_FUNC_{me} name, aes256, open
   push r12
-  push r13
   mov r12, QWORD PTR [r9 + 32]
-  mov r13, QWORD PTR [r9 + 40]
-  test r13, r13
-  jz .L\name\()_input_ready
-  mov r12, QWORD PTR [r13]
-.L\name\()_input_ready:
   xor r11d, r11d
   mov r10d, DWORD PTR [r9 + 16]
 
@@ -832,9 +817,7 @@
   jae .L\name\()_have_min
   mov DWORD PTR [r9 + 16], r10d
   vzeroupper
-  pop r13
   pop r12
-  mov QWORD PTR [rsp - 16], 0
   mov QWORD PTR [rsp - 8], 0
   ret
 
@@ -873,7 +856,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm4, zmm5, zmm6, zmm7
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -888,7 +871,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm8, zmm9, zmm10, zmm11
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -903,7 +886,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm4, zmm5, zmm6, zmm7
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -914,7 +897,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm8, zmm9, zmm10, zmm11
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -936,7 +919,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm4, zmm5, zmm6, zmm7
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -963,7 +946,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm4, zmm5, zmm6, zmm7
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -974,9 +957,7 @@
   mov DWORD PTR [r9 + 16], r10d
   mov QWORD PTR [r9 + 24], r11
   vzeroupper
-  pop r13
   pop r12
-  mov QWORD PTR [rsp - 16], 0
   mov QWORD PTR [rsp - 8], 0
   ret
   GCM_CONSTANTS_{me}
@@ -984,13 +965,7 @@
 
 .macro AES_GCM_64X_FUNC_{me} name, aes256, open
   push r12
-  push r13
   mov r12, QWORD PTR [r9 + 32]
-  mov r13, QWORD PTR [r9 + 40]
-  test r13, r13
-  jz .L\name\()_input_ready
-  mov r12, QWORD PTR [r13]
-.L\name\()_input_ready:
   xor r11d, r11d
   mov r10d, DWORD PTR [r9 + 16]
 
@@ -998,9 +973,7 @@
   jae .L\name\()_have_min
   mov DWORD PTR [r9 + 16], r10d
   vzeroupper
-  pop r13
   pop r12
-  mov QWORD PTR [rsp - 16], 0
   mov QWORD PTR [rsp - 8], 0
   ret
 
@@ -1033,7 +1006,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm4, zmm5, zmm6, zmm7
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -1048,7 +1021,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm8, zmm9, zmm10, zmm11
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -1064,7 +1037,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm4, zmm5, zmm6, zmm7
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -1075,7 +1048,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm8, zmm9, zmm10, zmm11
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -1086,7 +1059,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm4, zmm5, zmm6, zmm7
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -1097,7 +1070,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm8, zmm9, zmm10, zmm11
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -1123,7 +1096,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm4, zmm5, zmm6, zmm7
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -1137,7 +1110,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm4, zmm5, zmm6, zmm7
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -1148,7 +1121,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm8, zmm9, zmm10, zmm11
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -1167,7 +1140,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm4, zmm5, zmm6, zmm7
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -1182,9 +1155,7 @@
   mov DWORD PTR [r9 + 16], r10d
   mov QWORD PTR [r9 + 24], r11
   vzeroupper
-  pop r13
   pop r12
-  mov QWORD PTR [rsp - 16], 0
   mov QWORD PTR [rsp - 8], 0
   ret
   GCM_CONSTANTS_{me}
@@ -1192,13 +1163,7 @@
 
 .macro AES_GCM_128X_FUNC_{me} name, aes256, open
   push r12
-  push r13
   mov r12, QWORD PTR [r9 + 32]
-  mov r13, QWORD PTR [r9 + 40]
-  test r13, r13
-  jz .L\name\()_input_ready
-  mov r12, QWORD PTR [r13]
-.L\name\()_input_ready:
   xor r11d, r11d
   mov r10d, DWORD PTR [r9 + 16]
 
@@ -1212,9 +1177,7 @@
 .L\name\()_ret_unprocessed:
   mov DWORD PTR [r9 + 16], r10d
   vzeroupper
-  pop r13
   pop r12
-  mov QWORD PTR [rsp - 16], 0
   mov QWORD PTR [rsp - 8], 0
   ret
 
@@ -1247,7 +1210,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm4, zmm5, zmm6, zmm7
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -1262,7 +1225,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm8, zmm9, zmm10, zmm11
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -1278,7 +1241,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm4, zmm5, zmm6, zmm7
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -1289,7 +1252,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm8, zmm9, zmm10, zmm11
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -1300,7 +1263,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm4, zmm5, zmm6, zmm7
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -1311,7 +1274,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm8, zmm9, zmm10, zmm11
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -1322,7 +1285,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm4, zmm5, zmm6, zmm7
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -1333,7 +1296,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm8, zmm9, zmm10, zmm11
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -1344,7 +1307,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm4, zmm5, zmm6, zmm7
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -1355,7 +1318,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm8, zmm9, zmm10, zmm11
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -1369,7 +1332,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm4, zmm5, zmm6, zmm7
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -1380,7 +1343,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm8, zmm9, zmm10, zmm11
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -1391,7 +1354,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm4, zmm5, zmm6, zmm7
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -1402,7 +1365,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm8, zmm9, zmm10, zmm11
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -1413,7 +1376,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm4, zmm5, zmm6, zmm7
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -1424,7 +1387,7 @@
   AES_GCM_STORE_Z_LOADED_{me} \open, zmm8, zmm9, zmm10, zmm11
 
   add rdx, 256
-  GCM_ADVANCE_READ256_{me}
+  add r12, 256
   sub rcx, 256
   add r10d, 16
   add r11, 256
@@ -1437,9 +1400,7 @@
   mov DWORD PTR [r9 + 16], r10d
   mov QWORD PTR [r9 + 24], r11
   vzeroupper
-  pop r13
   pop r12
-  mov QWORD PTR [rsp - 16], 0
   mov QWORD PTR [rsp - 8], 0
   ret
   GCM_CONSTANTS_{me}

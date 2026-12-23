@@ -25,12 +25,6 @@ const NONCE_SIZE: usize = Nonce96::LENGTH;
 /// In practice the portable CTR uses a 32-bit counter, limiting to (2^32 - 2) blocks.
 const MAX_PLAINTEXT_LEN: u64 = ((1u64 << 32).strict_sub(2)).strict_mul(16); // ~64 GiB
 
-#[cfg(all(
-  target_arch = "x86_64",
-  target_feature = "sse2",
-  any(target_os = "linux", target_os = "windows")
-))]
-const X86_VAES_GCM_MIN_LEN: usize = 64;
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 const X86_AESNI_GCM_MIN_LEN: usize = 64;
 
@@ -277,6 +271,33 @@ where
     Ok(())
   }
 
+  /// Seal the rest of a message in place and return its tag.
+  ///
+  /// # Safety
+  /// The caller must establish AES-CE and PMULL.
+  #[cfg(target_arch = "aarch64")]
+  #[inline(always)]
+  unsafe fn seal_end_aarch64(
+    &self,
+    nonce: &Nonce96,
+    state: &mut MessageState,
+    rest: &mut [u8],
+    length_block: &[u8; 16],
+    tables: &super::aes::Aarch64GcmTables<'_>,
+  ) -> [u8; TAG_SIZE] {
+    let counter_block = state.counter_block(nonce);
+    // SAFETY: the caller establishes AES-CE and PMULL. The first helper encrypts the valid range in
+    // place and folds its ciphertext into GHASH.
+    unsafe {
+      self
+        .ek
+        .ctr32_encrypt_be_aarch64_ghash(&counter_block, rest, &mut state.acc.0, tables);
+      state.acc.0 ^= u128::from_be_bytes(*length_block);
+      state.acc.0 = super::aes::aarch64_gcm_multiply(tables, state.acc.0);
+    }
+    self.encrypt_j0_tag(&make_j0_and_ctr(nonce).0, state.acc.0)
+  }
+
   // The wrapper's `Aead` method holds this body, as the per-key-size method did.
   #[inline(always)]
   fn seal(&self, nonce: &Nonce96, aad: &[u8], buffer: &mut [u8]) -> Result<[u8; TAG_SIZE], SealError> {
@@ -348,24 +369,12 @@ where
       AeadBackend::Aarch64AesPmull | AeadBackend::Aarch64Sve2AesPmull
     ) {
       let tables = self.aarch64_gcm_tables();
-      let mut acc = GhashAccumulator(0);
-      // SAFETY: aarch64 GHASH AAD path because:
-      // 1. Backend resolution established AES-CE and PMULL.
-      // 2. `aad` is a valid byte slice; padding is handled inside the helper.
-      unsafe { super::aes::aarch64_gcm_update(&tables, &mut acc.0, aad) };
-      // SAFETY: backend selection confirmed AES-CE/PMULL, and the helper encrypts the valid buffer
-      // in place while folding ciphertext into GHASH.
-      unsafe {
-        self
-          .ek
-          .ctr32_encrypt_be_aarch64_ghash(&ctr_block, buffer, &mut acc.0, &tables)
-      };
-      acc.0 ^= u128::from_be_bytes(length_block);
-      // SAFETY: aarch64 GHASH final multiply because:
-      // 1. Backend resolution selected an AES/PMULL backend only after runtime detection confirmed PMULL.
-      // 2. `acc` and the borrowed table contain initialized GHASH field elements.
-      acc.0 = unsafe { super::aes::aarch64_gcm_multiply(&tables, acc.0) };
-      return Ok(self.encrypt_j0_tag(&j0, acc.0));
+      let mut state = MessageState::new(0);
+      // SAFETY: backend resolution established AES-CE and PMULL; `aad` is a valid slice.
+      return Ok(unsafe {
+        super::aes::aarch64_gcm_update(&tables, &mut state.acc.0, aad);
+        self.seal_end_aarch64(nonce, &mut state, buffer, &length_block, &tables)
+      });
     }
 
     #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
@@ -598,11 +607,9 @@ where
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     if self.backend == AeadBackend::X86VaesVpclmul {
       let tables = self.x86_gcm_tables();
-      let state = OpenState {
-        // SAFETY: the selected backend establishes VPCLMULQDQ and its AVX-512 prerequisites.
-        acc: GhashAccumulator(unsafe { ghash_update_padded_wide_x86(0, tables.h_polyval, tables.h_powers_rev, aad) }),
-        counter: 2,
-      };
+      // SAFETY: the selected backend establishes VPCLMULQDQ and its AVX-512 prerequisites.
+      let state =
+        MessageState::new(unsafe { ghash_update_padded_wide_x86(0, tables.h_polyval, tables.h_powers_rev, aad) });
       let matched = super::segments::open::<16, _>(
         segments,
         len,
@@ -805,14 +812,10 @@ where
     fold: impl Fn(u128, &[u8; 16], &mut [u8]) -> u128,
     reduce: impl FnOnce(u128) -> u128,
   ) -> bool {
-    let state = OpenState {
-      acc: GhashAccumulator(acc),
-      counter: 2,
-    };
     super::segments::open::<16, _>(
       segments,
       len,
-      state,
+      MessageState::new(acc),
       |state, data| {
         state.acc.0 = fold(state.acc.0, &state.counter_block(nonce), data);
         state.advance(data.len());
@@ -825,6 +828,8 @@ where
     )
   }
 
+  /// Seal the `plaintext` slices into `out`. `seal` is the wrapper's in-place seal, which serves
+  /// each backend without a gather path of its own.
   // The wrapper's `AeadGather` method holds this body, as the per-key-size method did.
   #[inline(always)]
   fn seal_gather<'input, 'output>(
@@ -833,31 +838,70 @@ where
     aad: &[u8],
     plaintext: impl IntoIterator<Item = &'input [u8]>,
     out: &'output mut [core::mem::MaybeUninit<u8>],
+    seal: impl FnOnce(&Nonce96, &[u8], &mut [u8]) -> Result<[u8; TAG_SIZE], SealError>,
   ) -> Result<([u8; TAG_SIZE], &'output mut [u8]), SealError> {
     validate_gather_lengths(aad.len(), out.len())?;
-    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
-    if (1..=96).contains(&out.len())
-      && aad.len() <= 16
-      && matches!(
-        self.backend,
-        AeadBackend::Aarch64AesPmull | AeadBackend::Aarch64Sve2AesPmull
-      )
-    {
-      let lengths = super::seal_bit_lengths(aad.len(), out.len())?.to_be_bits_block();
-      // Encrypt the tag mask and all payload counters in one batch.
-      let mut masks = crate::secret::ZeroizingBytes::<128>::zeroed();
-      let count = out.len().div_ceil(16).strict_add(1);
-      let blocks = &mut masks.as_mut_array().as_chunks_mut::<16>().0[..count];
-      for (counter, block) in (1u32..).zip(blocks.iter_mut()) {
-        block[..12].copy_from_slice(nonce.as_bytes());
-        block[12..].copy_from_slice(&counter.to_be_bytes());
+    let seal = |buffer: &mut [u8]| seal(nonce, aad, buffer);
+    #[cfg(target_arch = "aarch64")]
+    if matches!(
+      self.backend,
+      AeadBackend::Aarch64AesPmull | AeadBackend::Aarch64Sve2AesPmull
+    ) {
+      let length_block = super::seal_bit_lengths(aad.len(), out.len())?.to_be_bits_block();
+      let tables = self.aarch64_gcm_tables();
+      #[cfg(target_endian = "little")]
+      if (1..128).contains(&out.len()) {
+        // Encrypt the tag mask and all payload counters in one batch.
+        let mut masks = crate::secret::ZeroizingBytes::<144>::zeroed();
+        let count = out.len().div_ceil(16).strict_add(1);
+        let blocks = &mut masks.as_mut_array().as_chunks_mut::<16>().0[..count];
+        for (counter, block) in (1u32..).zip(blocks.iter_mut()) {
+          block[..12].copy_from_slice(nonce.as_bytes());
+          block[12..].copy_from_slice(&counter.to_be_bytes());
+        }
+        self.ek.encrypt_blocks_ecb(blocks);
+        let (tag_mask, stream) = masks.as_array().split_first_chunk::<16>().expect("one tag block");
+        let ciphertext = super::gather::xor_keystream(plaintext, out, stream)?;
+        // SAFETY: the backend establishes AES, PMULL, and NEON. The length checks fit the lanes of one fold.
+        let tag = unsafe {
+          if aad.len() <= 16 && ciphertext.len() <= 96 {
+            short_gather_tag(self.h_powers_8(), aad, ciphertext, length_block, tag_mask)
+          } else {
+            let mut acc = GhashAccumulator(0);
+            super::aes::aarch64_gcm_update(&tables, &mut acc.0, aad);
+            super::aes::aarch64_gcm_update(&tables, &mut acc.0, ciphertext);
+            acc.0 ^= u128::from_be_bytes(length_block);
+            acc.0 = super::aes::aarch64_gcm_multiply(&tables, acc.0);
+            (acc.0 ^ u128::from_be_bytes(*tag_mask)).to_be_bytes()
+          }
+        };
+        return Ok((tag, ciphertext));
       }
-      self.ek.encrypt_blocks_ecb(blocks);
-      let (tag_mask, stream) = masks.as_array().split_first_chunk::<16>().expect("one tag block");
-      let ciphertext = super::gather::xor_keystream(plaintext, out, stream)?;
-      // SAFETY: the backend establishes AES, PMULL, and NEON. The length check reserves the final GHASH lane.
-      let tag = unsafe { short_gather_tag(self.h_powers_8(), aad, ciphertext, lengths, tag_mask) };
-      return Ok((tag, ciphertext));
+      #[cfg(any(target_os = "macos", target_os = "linux"))]
+      {
+        let mut state = MessageState::new(0);
+        // SAFETY: the selected backend establishes AES-CE and PMULL; `aad` is a valid slice.
+        unsafe { super::aes::aarch64_gcm_update(&tables, &mut state.acc.0, aad) };
+        return super::gather::seal::<128, _, _>(
+          plaintext,
+          out,
+          state,
+          |state, input, output, len| {
+            let counter_block = state.counter_block(nonce);
+            // SAFETY: the selected backend establishes AES-CE and PMULL. The driver passes ranges that
+            // are valid for `len` bytes and equal or disjoint.
+            let done = unsafe {
+              self
+                .ek
+                .gcm_seal_bulk_aarch64(&counter_block, input, output, len, &mut state.acc.0, &tables)
+            };
+            state.advance(done);
+            done
+          },
+          // SAFETY: the selected backend establishes AES-CE and PMULL.
+          |mut state, rest| Ok(unsafe { self.seal_end_aarch64(nonce, &mut state, rest, &length_block, &tables) }),
+        );
+      }
     }
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     if self.backend == AeadBackend::X86VaesVpclmul && !out.is_empty() {
@@ -868,7 +912,7 @@ where
       let acc =
         GhashAccumulator(unsafe { ghash_update_padded_wide_x86(0, tables.h_polyval, tables.h_powers_rev, aad) });
       // A TLS record's payload and content type seal like one contiguous
-      // message; other shapes take the general path.
+      // message; other shapes take the general driver.
       return super::gather::head_tail_spans(
         plaintext,
         out,
@@ -893,155 +937,52 @@ where
           }
           .ok_or_else(SealError::buffer)
         },
-        |rest, out| self.seal_gather_general(nonce, aad, rest, out),
+        |rest, out| {
+          cfg_select! {
+            any(target_os = "linux", target_os = "windows") => super::gather::seal::<256, _, _>(
+              rest,
+              out,
+              MessageState::new(acc.0),
+              |state, input, output, len| {
+                let counter_block = state.counter_block(nonce);
+                // SAFETY: X86VaesVpclmul establishes every kernel feature. The driver passes
+                // ranges that are valid for `len` bytes and equal or disjoint, and the
+                // validated message length bounds their counters.
+                let done = unsafe {
+                  self
+                    .ek
+                    .gcm_seal_bulk_x86(&counter_block, input, output, len, &mut state.acc.0, tables)
+                }
+                .unwrap_or(0);
+                state.advance(done);
+                done
+              },
+              |state, rest| {
+                let data = rest.as_mut_ptr();
+                // SAFETY: X86VaesVpclmul establishes every kernel feature. `rest` is the exclusive
+                // rest of the validated message, and `acc` covers everything before it.
+                unsafe {
+                  self.ek.gcm_seal_x86(
+                    &j0,
+                    &state.counter_block(nonce),
+                    state.acc.0,
+                    data,
+                    rest.len(),
+                    &[],
+                    data,
+                    &length_block,
+                    tables,
+                  )
+                }
+                .ok_or_else(SealError::buffer)
+              },
+            ),
+            _ => super::gather::seal_copied(rest, out, seal),
+          }
+        },
       );
     }
-    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
-    if self.backend == AeadBackend::Power8Crypto {
-      // The fused POWER kernels seal in place: gather the plaintext into its output range, then
-      // seal the range there instead of generating the keystream and hashing in separate passes.
-      let buffer = super::gather::copy(plaintext, out)?;
-      return match self.seal(nonce, aad, buffer) {
-        Ok(tag) => Ok((tag, buffer)),
-        Err(error) => {
-          ct::zeroize(buffer);
-          Err(error)
-        }
-      };
-    }
-    self.seal_gather_general(nonce, aad, plaintext, out)
-  }
-
-  // Always inlined, so targets without the record path compile main's gather
-  // entry unchanged.
-  #[inline(always)]
-  fn seal_gather_general<'input, 'output>(
-    &self,
-    nonce: &Nonce96,
-    aad: &[u8],
-    plaintext: impl IntoIterator<Item = &'input [u8]>,
-    out: &'output mut [core::mem::MaybeUninit<u8>],
-  ) -> Result<([u8; TAG_SIZE], &'output mut [u8]), SealError> {
-    let (j0, _) = make_j0_and_ctr(nonce);
-    #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
-    if matches!(
-      self.backend,
-      AeadBackend::Aarch64AesPmull | AeadBackend::Aarch64Sve2AesPmull
-    ) && out.len() >= 128
-    {
-      let length_block = super::seal_bit_lengths(aad.len(), out.len())?.to_be_bits_block();
-      let tables = self.aarch64_gcm_tables();
-      let mut acc = GhashAccumulator(0);
-      // SAFETY: the selected backend establishes AES-CE/PMULL/NEON; AAD is a valid slice.
-      unsafe { super::aes::aarch64_gcm_update(&tables, &mut acc.0, aad) };
-      let ciphertext = super::gather::fused::<16, 128, _>(
-        plaintext,
-        out,
-        2,
-        &mut acc,
-        |acc, counter, input, output| {
-          let mut ctr = [0u8; 16];
-          ctr[..12].copy_from_slice(nonce.as_bytes());
-          ctr[12..].copy_from_slice(&counter.to_be_bytes());
-          // SAFETY: the selected backend establishes AES/PMULL/NEON. The gather
-          // driver supplies matching disjoint input/output and the validated
-          // total length bounds every counter. The helper checks EOR3 separately.
-          Ok(unsafe {
-            self
-              .ek
-              .ctr32_encrypt_be_gather_aarch64_ghash(&ctr, input, output, &mut acc.0, &tables)
-          })
-        },
-        |counter, stream| {
-          stream[..12].copy_from_slice(nonce.as_bytes());
-          stream[12..].copy_from_slice(&counter.to_be_bytes());
-          self.ek.encrypt_block(stream);
-        },
-        |acc, ciphertext| {
-          // SAFETY: the selected backend establishes AES/PMULL/NEON.
-          unsafe { super::aes::aarch64_gcm_update(&tables, &mut acc.0, ciphertext) };
-        },
-      )?;
-      acc.0 ^= u128::from_be_bytes(length_block);
-      // SAFETY: the selected backend establishes PMULL for this fixed field multiply.
-      acc.0 = unsafe { super::aes::aarch64_gcm_multiply(&tables, acc.0) };
-      return Ok((self.encrypt_j0_tag(&j0, acc.0), ciphertext));
-    }
-
-    #[cfg(all(
-      target_arch = "x86_64",
-      target_feature = "sse2",
-      any(target_os = "linux", target_os = "windows")
-    ))]
-    // A batch needs the 32-power window. While another thread computes it for the key's first
-    // long message, this message takes the general path.
-    if self.backend == AeadBackend::X86VaesVpclmul
-      && out.len() >= X86_VAES_GCM_MIN_LEN
-      && (out.len() < 256 || self.powers.batch_window::<32>().is_some())
-    {
-      let length_block = super::seal_bit_lengths(aad.len(), out.len())?.to_be_bits_block();
-      let tables = self.x86_gcm_tables();
-      // SAFETY: the selected backend establishes VPCLMULQDQ and its AVX-512 prerequisites.
-      let mut acc =
-        GhashAccumulator(unsafe { ghash_update_padded_wide_x86(0, tables.h_polyval, tables.h_powers_rev, aad) });
-      // Match the established whole-message cadence; a stripped partial tail
-      // must not select a wider workspace than the in-place operation.
-      let whole_message_aligned = out.len().is_multiple_of(2048);
-      let ciphertext = super::gather::fused::<16, 256, _>(
-        plaintext,
-        out,
-        2,
-        &mut acc,
-        |acc, counter, input, output| {
-          let mut ctr = [0u8; 16];
-          ctr[..12].copy_from_slice(nonce.as_bytes());
-          ctr[12..].copy_from_slice(&counter.to_be_bytes());
-          // SAFETY: X86VaesVpclmul establishes the complete AES/VAES/VPCLMUL
-          // capability set. The gather driver passes matching disjoint input
-          // and output ranges; the validated total length bounds every counter.
-          Ok(unsafe {
-            self
-              .ek
-              .ctr32_encrypt_be_gather_wide_ghash(&ctr, input, whole_message_aligned, output, &mut acc.0, tables)
-          })
-        },
-        |counter, stream| {
-          stream[..12].copy_from_slice(nonce.as_bytes());
-          stream[12..].copy_from_slice(&counter.to_be_bytes());
-          self.ek.encrypt_block(stream);
-        },
-        |acc, ciphertext| {
-          acc.0 = ghash_update_padded(acc.0, tables.h_polyval, ciphertext);
-        },
-      )?;
-      acc.0 ^= u128::from_be_bytes(length_block);
-      // SAFETY: the selected backend establishes PCLMULQDQ for this fixed field multiply.
-      acc.0 = unsafe { polyval::x86_clmul128_reduce_inline(acc.0, tables.h_polyval) };
-      return Ok((self.encrypt_j0_tag(&j0, acc.0), ciphertext));
-    }
-
-    let ciphertext = super::gather::xor::<16, 512>(plaintext, out, 2, |counter, stream| {
-      let (blocks, _) = stream.as_chunks_mut::<16>();
-      for (index, block) in blocks.iter_mut().enumerate() {
-        block[..12].copy_from_slice(nonce.as_bytes());
-        let index = u32::try_from(index).map_err(|_| SealError::too_large())?;
-        block[12..].copy_from_slice(&counter.strict_add(index).to_be_bytes());
-      }
-      self.ek.encrypt_blocks_ecb(blocks);
-      Ok(())
-    })?;
-    let tag = if self.should_use_wide_ghash(aad.len(), ciphertext.len()) {
-      self.compute_tag_wide(&j0, aad, ciphertext)
-    } else {
-      self.compute_tag(&j0, aad, ciphertext)
-    };
-    match tag {
-      Ok(tag) => Ok((tag, ciphertext)),
-      Err(_) => {
-        ct::zeroize(ciphertext);
-        Err(SealError::too_large())
-      }
-    }
+    super::gather::seal_copied(plaintext, out, seal)
   }
 }
 
@@ -1063,13 +1004,22 @@ impl<const N: usize> Drop for Gcm<N> {
   }
 }
 
-/// The GHASH state and the next block counter of a segmented open.
-struct OpenState {
+/// The GHASH state and the next block counter of a message that is sealed or opened in parts.
+struct MessageState {
   acc: GhashAccumulator,
   counter: u32,
 }
 
-impl OpenState {
+impl MessageState {
+  /// The state before the first block: `acc` covers the AAD, and J0 holds counter 1.
+  #[inline(always)]
+  fn new(acc: u128) -> Self {
+    Self {
+      acc: GhashAccumulator(acc),
+      counter: 2,
+    }
+  }
+
   /// The counter block of the next ciphertext block.
   #[inline(always)]
   fn counter_block(&self, nonce: &Nonce96) -> [u8; 16] {
@@ -1079,7 +1029,7 @@ impl OpenState {
     block
   }
 
-  /// Count the whole blocks of `len` opened bytes. GCM's inc32 is modulo 2^32,
+  /// Count the whole blocks of `len` processed bytes. GCM's inc32 is modulo 2^32,
   /// and the validated message length keeps every counter distinct.
   #[inline(always)]
   fn advance(&mut self, len: usize) {
@@ -1371,9 +1321,13 @@ macro_rules! define_aes_gcm {
         aad: &[u8],
         plaintext: impl IntoIterator<Item = &'input [u8]>,
         out: &'output mut [core::mem::MaybeUninit<u8>],
-        _token: crate::traits::aead::SealToken,
+        token: crate::traits::aead::SealToken,
       ) -> Result<(Self::Tag, &'output mut [u8]), SealError> {
-        let (tag, ciphertext) = self.inner.seal_gather(nonce, aad, plaintext, out)?;
+        let (tag, ciphertext) = self.inner.seal_gather(nonce, aad, plaintext, out, |nonce, aad, buffer| {
+          self
+            .__encrypt_in_place_with_nonce(nonce, aad, buffer, token)
+            .map(|tag| tag.to_bytes())
+        })?;
         Ok(($tag::from_bytes(tag), ciphertext))
       }
 

@@ -47,19 +47,6 @@ const X86_64_ASM_SPR_MAX: usize = 256;
   any(test, all(not(debug_assertions), not(feature = "portable-only")))
 ))]
 const X86_64_OPEN_ASM_SHORT_MAX: usize = 256;
-/// Gathered messages up to this length seal their leading span through the
-/// integrated assembly. Longer gathers keep the vector stream and separate
-/// Poly1305 path: on Granite Rapids it was within a few percent of the
-/// integrated kernel for 1 KiB records and faster for 16 KiB records.
-#[cfg(all(
-  target_arch = "x86_64",
-  target_feature = "sse2",
-  target_os = "linux",
-  not(debug_assertions),
-  not(miri),
-  not(feature = "portable-only")
-))]
-const X86_64_GATHER_ASM_MAX: usize = 1024;
 
 #[cfg(all(
   target_arch = "aarch64",
@@ -660,13 +647,14 @@ impl AeadGather for ChaCha20Poly1305 {
     aad: &[u8],
     plaintext: impl IntoIterator<Item = &'input [u8]>,
     out: &'output mut [core::mem::MaybeUninit<u8>],
-    _token: crate::traits::aead::SealToken,
+    token: crate::traits::aead::SealToken,
   ) -> Result<(Self::Tag, &'output mut [u8]), SealError> {
     Self::__validate_gather_lengths(aad.len(), out.len())?;
+    let seal = |buffer: &mut [u8]| self.__encrypt_in_place_with_nonce(nonce, aad, buffer, token);
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(feature = "portable-only")))]
     if Self::x86_64_avx512_available() {
       // A TLS record's payload and content type seal like one contiguous
-      // message; other shapes take the stream path.
+      // message; other shapes are copied first.
       let len = out.len();
       return super::gather::head_tail_spans(
         plaintext,
@@ -684,7 +672,7 @@ impl AeadGather for ChaCha20Poly1305 {
           let tag = unsafe { x86_64_avx512::seal(self.key.as_bytes(), nonce.as_bytes(), aad, source, dst, len) };
           Ok(ChaCha20Poly1305Tag::from_bytes(tag))
         },
-        |rest, out| self.__seal_gather_fallback(nonce, aad, rest, out),
+        |rest, out| super::gather::seal_copied(rest, out, seal),
       );
     }
     #[cfg(all(
@@ -704,12 +692,8 @@ impl AeadGather for ChaCha20Poly1305 {
           (ChaCha20Poly1305Tag::from_bytes(tag), ciphertext)
         },
         |prefix, rest, output| {
-          self.__seal_gather_fallback(
-            nonce,
-            aad,
-            prefix.iter().map(super::gather::Slice::as_slice).chain(rest),
-            output,
-          )
+          let plaintext = prefix.iter().map(super::gather::Slice::as_slice).chain(rest);
+          super::gather::seal_copied(plaintext, output, seal)
         },
       );
     }
@@ -721,22 +705,21 @@ impl AeadGather for ChaCha20Poly1305 {
       not(miri),
       not(feature = "portable-only")
     ))]
-    if out.len() <= X86_64_GATHER_ASM_MAX && {
-      let caps = cfg_select! {
+    if Self::x86_64_asm_recommended(
+      cfg_select! {
         feature = "std" => crate::platform::caps(),
         _ => crate::platform::caps_static(),
-      };
-      Self::x86_64_asm_recommended(caps, out.len())
-    } {
+      },
+      out.len(),
+    ) {
       // A TLS record's payload span enters the integrated kernel directly; its
       // short remainder, such as the content type, follows as extra ciphertext.
-      return super::gather::head_tail::<_, _, { chacha20::BLOCK_SIZE }, { chacha20::BLOCK_SIZE }>(
+      return super::gather::head_tail::<_, _, { chacha20::BLOCK_SIZE }>(
         plaintext,
         out,
         1,
-        |counter, stream| {
-          stream.fill(0);
-          chacha20::xor_keystream(self.key.as_bytes(), counter, nonce.as_bytes(), stream)
+        |counter, tail| {
+          chacha20::xor_keystream(self.key.as_bytes(), counter, nonce.as_bytes(), tail)
             .map_err(|_| SealError::too_large())
         },
         |head, output, tail| {
@@ -748,10 +731,10 @@ impl AeadGather for ChaCha20Poly1305 {
             unsafe { x86_64_asm::seal_with_extra(self.key.as_bytes(), nonce.as_bytes(), aad, head, output, tail) };
           (ChaCha20Poly1305Tag::from_bytes(tag), ciphertext)
         },
-        |rest, output| self.__seal_gather_fallback(nonce, aad, rest, output),
+        |rest, output| super::gather::seal_copied(rest, output, seal),
       );
     }
-    self.__seal_gather_fallback(nonce, aad, plaintext, out)
+    super::gather::seal_copied(plaintext, out, seal)
   }
 }
 
@@ -890,22 +873,6 @@ impl ChaCha20Poly1305 {
     };
     ct::zeroize(&mut poly_key);
     matched
-  }
-
-  fn __seal_gather_fallback<'input, 'output>(
-    &self,
-    nonce: &Nonce96,
-    aad: &[u8],
-    plaintext: impl IntoIterator<Item = &'input [u8]>,
-    out: &'output mut [core::mem::MaybeUninit<u8>],
-  ) -> Result<(ChaCha20Poly1305Tag, &'output mut [u8]), SealError> {
-    let ciphertext = super::gather::xor::<64, 1024>(plaintext, out, 1, |counter, stream| {
-      stream.fill(0);
-      chacha20::xor_keystream(self.key.as_bytes(), counter, nonce.as_bytes(), stream)
-        .map_err(|_| SealError::too_large())
-    })?;
-    let tag = ChaCha20Poly1305Tag::from_bytes(self.compute_tag(nonce, aad, ciphertext));
-    Ok((tag, ciphertext))
   }
 }
 

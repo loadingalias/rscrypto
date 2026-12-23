@@ -898,14 +898,6 @@
         mov v7.s[3], v31.s[3]
     .endm
 
-    .macro ADVANCE_GCM_READ128_{me}
-        add x15, x15, #128
-        cbz x16, 7f
-        add x16, x16, #8
-        ldr x15, [x16]
-7:
-    .endm
-
     .macro DEFINE_SEAL_{me} rounds
         sub sp, sp, #64
         stp d8, d9, [sp]
@@ -913,10 +905,6 @@
         stp d12, d13, [sp, #32]
         stp d14, d15, [sp, #48]
         ldr x15, [x5, #32]
-        ldr x16, [x5, #40]
-        cbz x16, 6f
-        ldr x15, [x16]
-6:
         ldr q19, [x5]
         ldr w6, [x5, #16]
         mov x7, #0
@@ -929,7 +917,7 @@
         SEAL_XOR_STORE_TO_PREV_{me}
         add w6, w6, #8
         add x2, x2, #128
-        ADVANCE_GCM_READ128_{me}
+        add x15, x15, #128
         add x7, x7, #128
         subs x3, x3, #128
         cmp x3, #128
@@ -940,7 +928,7 @@
         SEAL_XOR_STORE_TO_PREV_{me}
         add w6, w6, #8
         add x2, x2, #128
-        ADVANCE_GCM_READ128_{me}
+        add x15, x15, #128
         add x7, x7, #128
         subs x3, x3, #128
         cmp x3, #128
@@ -970,10 +958,6 @@
         stp d12, d13, [sp, #32]
         stp d14, d15, [sp, #48]
         ldr x15, [x5, #32]
-        ldr x16, [x5, #40]
-        cbz x16, 6f
-        ldr x15, [x16]
-6:
         ldr q19, [x5]
         ldr w6, [x5, #16]
         mov x7, #0
@@ -987,7 +971,7 @@
         OPEN_STORE_REG8_{me}
         add w6, w6, #8
         add x2, x2, #128
-        ADVANCE_GCM_READ128_{me}
+        add x15, x15, #128
         add x7, x7, #128
         subs x3, x3, #128
         cmp x3, #128
@@ -1021,10 +1005,6 @@
             mov x14, #0xc200000000000000
         .endif
         ldr x15, [x10, #32]
-        ldr x16, [x10, #40]
-        cbz x16, 6f
-        ldr x15, [x16]
-6:
         ldr q19, [x10]
         ldr w6, [x10, #16]
         mov x7, #0
@@ -1037,7 +1017,7 @@
         SEAL_EOR3_STORE_TO_PREV_BUILD_NEXT_{me}
         add w6, w6, #8
         add x2, x2, #128
-        ADVANCE_GCM_READ128_{me}
+        add x15, x15, #128
         add x7, x7, #128
         subs x3, x3, #128
         cmp x3, #256
@@ -1047,7 +1027,7 @@
         SEAL_EOR3_STORE_TO_PREV_BUILD_NEXT_{me}
         add w6, w6, #8
         add x2, x2, #128
-        ADVANCE_GCM_READ128_{me}
+        add x15, x15, #128
         add x7, x7, #128
         subs x3, x3, #128
 
@@ -1059,7 +1039,7 @@
         SEAL_EOR3_STORE_TO_PREV_BUILD_NEXT_{me}
         add w6, w6, #8
         add x2, x2, #128
-        ADVANCE_GCM_READ128_{me}
+        add x15, x15, #128
         add x7, x7, #128
         subs x3, x3, #128
         cmp x3, #256
@@ -1072,7 +1052,7 @@
         SEAL_EOR3_STORE_TO_PREV_{me}
         add w6, w6, #8
         add x2, x2, #128
-        ADVANCE_GCM_READ128_{me}
+        add x15, x15, #128
         add x7, x7, #128
         subs x3, x3, #128
         .if \rounds == 14
@@ -1117,10 +1097,6 @@
             mov x14, #0xc200000000000000
         .endif
         ldr x15, [x10, #32]
-        ldr x16, [x10, #40]
-        cbz x16, 6f
-        ldr x15, [x16]
-6:
         ldr q19, [x10]
         ldr w6, [x10, #16]
         mov x7, #0
@@ -1134,7 +1110,7 @@
         OPEN_STORE_REG8_EOR3_BUILD_NEXT_{me}
         add w6, w6, #8
         add x2, x2, #128
-        ADVANCE_GCM_READ128_{me}
+        add x15, x15, #128
         add x7, x7, #128
         subs x3, x3, #128
 
@@ -1147,7 +1123,7 @@
         OPEN_STORE_REG8_EOR3_BUILD_NEXT_{me}
         add w6, w6, #8
         add x2, x2, #128
-        ADVANCE_GCM_READ128_{me}
+        add x15, x15, #128
         add x7, x7, #128
         subs x3, x3, #128
         cmp x3, #256
@@ -1166,7 +1142,7 @@
         OPEN_STORE_REG8_EOR3_{me}
         add w6, w6, #8
         add x2, x2, #128
-        ADVANCE_GCM_READ128_{me}
+        add x15, x15, #128
         add x7, x7, #128
 3:
         str q19, [x10]

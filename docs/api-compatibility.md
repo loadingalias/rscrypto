@@ -34,6 +34,11 @@ Existing receivers open these messages with `ChaCha20Poly1305`.
 For random nonces, use XChaCha20-Poly1305 on both peers. Its nonce has 24 bytes.
 Generic code that calls `seal_random*` needs the `RandomNonceAead` bound.
 
+## Gather encryption output since v0.15
+
+`AeadGather` encryption can write plaintext to the output and encrypt it there.
+Do not give it memory that another party can read before the call returns. A failed call leaves no plaintext there.
+
 ## Hash outputs and collection seeds
 
 `Blake3::digest` and `Blake3::digest_const` return `[u8; 32]`, consistent with the

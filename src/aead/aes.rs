@@ -182,6 +182,14 @@ impl<const N: usize> X86GcmKernels for X86Open<N> {
   );
 }
 
+/// The big-endian block counter of a GCM counter block.
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm"))]
+#[inline(always)]
+fn block_counter(counter_block: &[u8; BLOCK_SIZE]) -> u32 {
+  let [.., a, b, c, d] = *counter_block;
+  u32::from_be_bytes([a, b, c, d])
+}
+
 /// Process every whole 256-byte batch of `len` bytes from `input` into `output`
 /// with the widest applicable kernels of `K`: 128-block batches over the 2048-byte
 /// prefix of at least 4096 bytes, then 64- or 16-block batches. Returns the
@@ -209,12 +217,7 @@ unsafe fn x86_gcm_bulk_asm<K: X86GcmKernels>(
   acc: &mut u128,
   tables: X86GcmTables<'_>,
 ) -> usize {
-  let mut ctr = u32::from_be_bytes([
-    counter_block[12],
-    counter_block[13],
-    counter_block[14],
-    counter_block[15],
-  ]);
+  let mut ctr = block_counter(counter_block);
   let mut done = 0usize;
   loop {
     let rest = len.strict_sub(done);
@@ -260,18 +263,19 @@ unsafe fn x86_gcm_bulk_asm<K: X86GcmKernels>(
 }
 
 impl<const N: usize> AesEncKey<N> {
-  /// Seal a whole message with the VAES kernels: plaintext `src[..src_len]`
-  /// followed by the `tail` spans, ciphertext into `dst`, returning the tag.
-  /// `None` when the key does not use the AES-NI schedule.
+  /// Seal the rest of a message with the VAES kernels, from the counter of
+  /// `counter_block` on: plaintext `src[..src_len]` followed by the `tail`
+  /// spans, ciphertext into `dst`. Returns the tag, or `None` when the key
+  /// does not use the AES-NI schedule.
   ///
   /// # Safety
   /// The caller must establish AES, SSE2, SSSE3, AVX-512F/VL/BW/DQ, VAES,
   /// VPCLMULQDQ, and PCLMULQDQ. `src` is valid for `src_len` reads; `dst` is
-  /// valid for writes of the whole message and either equals `src` or does
-  /// not overlap it or any tail span. The tail holds at most
+  /// valid for writes of the rest of the message and either equals `src` or
+  /// does not overlap it or any tail span. The tail holds at most
   /// [`X86_SHORT_GCM_MAX_TAIL`] bytes, the message is within GCM's length
-  /// bound, `acc` is GHASH over the AAD, and `length_block` encodes both bit
-  /// lengths.
+  /// bound, `acc` is GHASH over the AAD and any ciphertext before `dst`, and
+  /// `length_block` encodes both bit lengths of the whole message.
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm"))]
   #[expect(
     clippy::too_many_arguments,
@@ -307,15 +311,16 @@ impl<const N: usize> AesEncKey<N> {
         if src_len.strict_add(tail_len) > X86_GCM_BATCH_MIN {
           // SAFETY: the caller's contract covers the features and both ranges;
           // the batches cover only `src`, never the tail.
-          done =
-            unsafe { x86_gcm_bulk_asm::<X86Seal<N>>(rk.as_ptr(), counter_block, src, dst, src_len, &mut acc, tables) };
+          done = unsafe { self.gcm_seal_bulk_x86(counter_block, src, dst, src_len, &mut acc, tables) }?;
         }
       }
       _ => {
-        let _ = (counter_block, tail_len);
+        let _ = tail_len;
       }
     }
-    let first = u32::try_from(done.strict_div(BLOCK_SIZE)).ok()?.checked_add(2)?;
+    let first = u32::try_from(done.strict_div(BLOCK_SIZE))
+      .ok()?
+      .checked_add(block_counter(counter_block))?;
     // SAFETY: the rest starts `done` bytes into both ranges.
     Some(unsafe {
       x86_short::seal::<N>(
@@ -378,13 +383,9 @@ impl<const N: usize> AesEncKey<N> {
       // SAFETY: the caller's contract covers the features and the range.
       done = unsafe { self.gcm_open_bulk_x86(counter_block, data, len, &mut acc, tables) }?;
     }
-    let counter = u32::from_be_bytes([
-      counter_block[12],
-      counter_block[13],
-      counter_block[14],
-      counter_block[15],
-    ]);
-    let first = u32::try_from(done.strict_div(BLOCK_SIZE)).ok()?.checked_add(counter)?;
+    let first = u32::try_from(done.strict_div(BLOCK_SIZE))
+      .ok()?
+      .checked_add(block_counter(counter_block))?;
     // SAFETY: the rest starts `done` bytes into `data`.
     let matched = unsafe {
       x86_short::open::<N>(
@@ -405,6 +406,38 @@ impl<const N: usize> AesEncKey<N> {
       crate::traits::ct::zeroize(unsafe { core::slice::from_raw_parts_mut(data, done) });
     }
     Some(matched)
+  }
+
+  /// Seal every whole 256-byte batch of `len` bytes from `input` into `output`
+  /// with the VAES kernels, from the counter of `counter_block` on, and fold
+  /// the ciphertext into `acc`. Returns the bytes sealed, or `None` when the
+  /// key does not use the AES-NI schedule.
+  ///
+  /// # Safety
+  /// The caller must establish the features of the seal function, `input` valid
+  /// for `len` reads and `output` for `len` writes, equal or disjoint, and the
+  /// counters of the range within GCM's 32-bit counter range.
+  #[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "sse2",
+    any(target_os = "linux", target_os = "windows"),
+    feature = "aes-gcm"
+  ))]
+  #[target_feature(enable = "aes,sse2,ssse3,avx512f,avx512vl,avx512bw,avx512dq,vaes,vpclmulqdq,pclmulqdq")]
+  pub(crate) unsafe fn gcm_seal_bulk_x86(
+    &self,
+    counter_block: &[u8; BLOCK_SIZE],
+    input: *const u8,
+    output: *mut u8,
+    len: usize,
+    acc: &mut u128,
+    tables: X86GcmTables<'_>,
+  ) -> Option<usize> {
+    let KeyInner::X86AesNi(rk) = &self.inner else {
+      return None;
+    };
+    // SAFETY: the caller's contract covers the features and both ranges.
+    Some(unsafe { x86_gcm_bulk_asm::<X86Seal<N>>(rk.as_ptr(), counter_block, input, output, len, acc, tables) })
   }
 
   /// Decrypt every whole 256-byte batch of `data[..len]` in place with the
@@ -2771,6 +2804,38 @@ impl<const N: usize> AesEncKey<N> {
 }
 
 impl<const N: usize> AesEncKey<N> {
+  /// Seal every whole 128-byte batch of `len` bytes from `input` into `output`, from the counter of
+  /// `initial_counter` on, and fold the ciphertext into `acc`. Returns the bytes sealed: none when
+  /// the key does not use the AES-CE schedule.
+  ///
+  /// # Safety
+  /// Caller must ensure AES-CE and PMULL are available, `input` is valid for `len` reads and `output`
+  /// for `len` writes, and the two are equal or disjoint.
+  #[cfg(all(
+    target_arch = "aarch64",
+    any(target_os = "macos", target_os = "linux"),
+    feature = "aes-gcm"
+  ))]
+  #[target_feature(enable = "aes,neon")]
+  pub(crate) unsafe fn gcm_seal_bulk_aarch64(
+    &self,
+    initial_counter: &[u8; BLOCK_SIZE],
+    input: *const u8,
+    output: *mut u8,
+    len: usize,
+    acc: &mut u128,
+    tables: &Aarch64GcmTables<'_>,
+  ) -> usize {
+    let KeyInner::Aarch64Aes(rk) = &self.inner else {
+      return 0;
+    };
+    let (iv_prefix, counter) = initial_counter.split_first_chunk().expect("a 12-byte nonce");
+    let counter = u32::from_be_bytes(counter.try_into().expect("a 4-byte counter"));
+    // SAFETY: the caller's contract covers the features and both ranges, and the key variant is
+    // the matching AES-CE schedule.
+    unsafe { ce::encrypt_gcm_batches(rk, iv_prefix, counter, input, output, len, acc, tables) }.1
+  }
+
   /// AES CTR encryption fused with PMULL GHASH accumulation for GCM sealing.
   ///
   /// Encrypts `data` in place and updates the GHASH accumulator after the
@@ -3081,128 +3146,6 @@ pub(super) unsafe fn x86_ctr32_le_xor<const N: usize>(
       let mut counter_block = *initial_counter;
       counter_block[0..4].copy_from_slice(&ctr.to_le_bytes());
       ni::ctr32_le_xor_short(ni_rk, &counter_block, &mut data[offset..]);
-    }
-  }
-}
-
-impl<const N: usize> AesEncKey<N> {
-  /// Initialize one descriptor batch with the owned fused GCM kernel.
-  /// The input type retains every borrowed native unit and its final sentinel.
-  ///
-  /// # Safety
-  /// The caller establishes AES, SSE2, AVX512F/VL/BW/DQ, VAES, VPCLMULQDQ and
-  /// PCLMULQDQ. The validated GCM message length covers the counter range.
-  #[cfg(all(
-    target_arch = "x86_64",
-    target_feature = "sse2",
-    any(target_os = "linux", target_os = "windows"),
-    feature = "aes-gcm"
-  ))]
-  #[target_feature(enable = "aes,sse2,avx512f,avx512vl,avx512bw,avx512dq,vaes,vpclmulqdq,pclmulqdq")]
-  pub(crate) unsafe fn ctr32_encrypt_be_gather_wide_ghash<'output>(
-    &self,
-    initial_counter: &[u8; BLOCK_SIZE],
-    plaintext: &super::gather::Input<'_, 256>,
-    whole_message_aligned: bool,
-    out: &'output mut [core::mem::MaybeUninit<u8>],
-    acc: &mut u128,
-    tables: X86GcmTables<'_>,
-  ) -> &'output mut [u8] {
-    assert_eq!(plaintext.byte_len(), out.len());
-    let mut processed = 0;
-    if let KeyInner::X86AesNi(rk) = &self.inner
-      && plaintext.byte_len() >= 256
-    {
-      let ctr = u32::from_be_bytes(initial_counter[12..].try_into().expect("fixed counter width"));
-      let (input, spans) = plaintext.read_cursor();
-      let mut state = x86_64_asm::AesGcmX86State::new_gather(*acc, ctr, input, spans);
-      // SAFETY: the caller establishes the complete target-feature set. The key
-      // contains the initialized AES schedule of its size; the counter is 16 bytes.
-      // Input retains a complete contiguous slice or equally sized borrowed
-      // native units plus a pointer sentinel, all disjoint from exclusive output.
-      // The state selects a contiguous cursor or one pointer per 256-byte unit.
-      // The kernel writes without reading output and reports its initialized prefix.
-      // Each cadence receives its matching initialized H-power table. The SysV
-      // assembly preserves r12 and restores its aligned scratch stack on all exits.
-      unsafe {
-        if whole_message_aligned
-          && plaintext.byte_len() >= 4096
-          && plaintext.byte_len().is_multiple_of(2048)
-          && let Some(powers) = tables.powers.batch_window::<128>()
-        {
-          (X86Seal::<N>::X128)(
-            rk.as_ptr(),
-            initial_counter.as_ptr(),
-            out.as_mut_ptr().cast(),
-            plaintext.byte_len(),
-            powers.as_ptr(),
-            core::ptr::from_mut(&mut state),
-          );
-        } else if plaintext.byte_len() >= 1024
-          && let Some(powers) = tables.powers.batch_window::<64>()
-        {
-          (X86Seal::<N>::X64)(
-            rk.as_ptr(),
-            initial_counter.as_ptr(),
-            out.as_mut_ptr().cast(),
-            plaintext.byte_len(),
-            powers.as_ptr(),
-            core::ptr::from_mut(&mut state),
-          );
-        } else if let Some(powers) = tables.powers.batch_window::<32>() {
-          (X86Seal::<N>::X16)(
-            rk.as_ptr(),
-            initial_counter.as_ptr(),
-            out.as_mut_ptr().cast(),
-            plaintext.byte_len(),
-            powers.as_ptr(),
-            core::ptr::from_mut(&mut state),
-          );
-        }
-      }
-      *acc = state.acc();
-      processed = state.processed;
-    }
-    assert!(processed <= out.len() && processed.is_multiple_of(BLOCK_SIZE));
-    // SAFETY: only complete batches reported by the audited kernel are included.
-    // With no applicable kernel `processed` is zero. This exclusive initialized
-    // prefix remains tied to the original output borrow.
-    unsafe { core::slice::from_raw_parts_mut(out.as_mut_ptr().cast(), processed) }
-  }
-}
-
-impl<const N: usize> AesEncKey<N> {
-  /// Encrypt a whole-block gather prefix with the selected AArch64 GCM kernel.
-  ///
-  /// # Safety
-  /// The caller establishes AES/PMULL/NEON and the validated GCM counter range.
-  #[cfg(all(
-    target_arch = "aarch64",
-    any(target_os = "macos", target_os = "linux"),
-    feature = "aes-gcm"
-  ))]
-  #[target_feature(enable = "aes,neon")]
-  pub(crate) unsafe fn ctr32_encrypt_be_gather_aarch64_ghash<'output>(
-    &self,
-    initial_counter: &[u8; BLOCK_SIZE],
-    plaintext: &super::gather::Input<'_, 128>,
-    out: &'output mut [core::mem::MaybeUninit<u8>],
-    acc: &mut u128,
-    tables: &Aarch64GcmTables<'_>,
-  ) -> &'output mut [u8] {
-    assert_eq!(plaintext.byte_len(), out.len());
-    if let KeyInner::Aarch64Aes(rk) = &self.inner {
-      let prefix: &[u8; 12] = initial_counter[..12].try_into().expect("fixed nonce width");
-      let counter = u32::from_be_bytes(initial_counter[12..].try_into().expect("fixed counter width"));
-      // SAFETY: the caller establishes AES/PMULL/NEON and the counter range. The
-      // key variant is the matching AES-CE schedule. Equally sized Rust borrows
-      // prove disjoint valid input and writable output; the helper returns only
-      // its initialized ciphertext prefix.
-      unsafe { ce::encrypt_ctr32_be_gather_ghash_core(rk, prefix, counter, plaintext, out, acc, tables) }
-    } else {
-      // SAFETY: a zero-length initialized prefix needs no writes and retains the
-      // exclusive output's provenance. The gather driver handles the remainder.
-      unsafe { core::slice::from_raw_parts_mut(out.as_mut_ptr().cast(), 0) }
     }
   }
 }

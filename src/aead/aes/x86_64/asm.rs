@@ -32,9 +32,8 @@ pub(super) struct AesGcmX86State {
   pub(super) ctr: u32,
   _pad: u32,
   pub(super) processed: usize,
-  // Read pointer can alias the output for the existing in-place caller.
+  // Equal to the output for an in-place call, and otherwise disjoint from it.
   input: *const u8,
-  input_spans: *const *const u8,
 }
 
 #[cfg(feature = "aes-gcm")]
@@ -43,7 +42,6 @@ const _: () = {
   assert!(core::mem::offset_of!(AesGcmX86State, ctr) == 16);
   assert!(core::mem::offset_of!(AesGcmX86State, processed) == 24);
   assert!(core::mem::offset_of!(AesGcmX86State, input) == 32);
-  assert!(core::mem::offset_of!(AesGcmX86State, input_spans) == 40);
 };
 
 #[cfg(feature = "aes-gcm")]
@@ -65,15 +63,7 @@ impl AesGcmX86State {
       _pad: 0,
       processed: 0,
       input,
-      input_spans: core::ptr::null(),
     }
-  }
-
-  #[inline]
-  pub(super) fn new_gather(acc: u128, ctr: u32, input: *const u8, input_spans: *const *const u8) -> Self {
-    let mut state = Self::new(acc, ctr, input);
-    state.input_spans = input_spans;
-    state
   }
 
   #[inline]

@@ -507,19 +507,18 @@ Only success returns an initialized plaintext slice from spare capacity. The sou
 
 An entropy fill error clears the entire destination, including partial writes.
 Record encryption reserves the whole record in rustls's output vector before it
-writes ciphertext. Gather encryption reads each plaintext chunk directly, carries partial
-keystream across chunk boundaries, and includes the content-type byte in the same authenticated
-message. Plaintext never enters the output allocation. The core output guard clears the complete
-reserved ciphertext region on a slice-length mismatch or iterator unwind. Its keystream owner
-clears on return or unwind. A sealing failure also clears the provider's appended bytes and
-restores the output vector's original length.
-The Arm AES-GCM short path accepts 1 through 96 plaintext bytes and up to 16 AAD bytes.
-Its 128-byte mask owner clears on return or unwind.
+writes ciphertext. Gather encryption includes the content-type byte in the same authenticated
+message. It can copy plaintext chunks into the reserved ciphertext region and encrypt them there
+in place. The region can thus hold plaintext until the call returns. The core output guard clears
+the complete region on a slice-length mismatch, a sealing error, or an unwind. A sealing failure
+also clears the provider's appended bytes and restores the output vector's original length.
+The little-endian AArch64 AES-GCM path for 1 through 127 plaintext bytes copies no plaintext.
+Its 144-byte mask owner clears on return or unwind.
 The native little-endian AArch64 ChaCha20 path retains bounded public span metadata and
 uses the existing integrated cipher/authenticator. It reads short seams into registers,
 without a plaintext staging allocation. Its `SealData` key copy follows the existing tag
-overwrite and remaining-half clear. Iterators exceeding the metadata capacity continue
-through the stream-based gather path and its zeroizing keystream owner.
+overwrite and remaining-half clear. Iterators exceeding the metadata capacity copy their
+chunks into the output first.
 Record-shaped gathers (one leading span, then at most 16 bytes in at most four spans, such as a
 TLS record's payload and content type) and every in-place seal and open on x86-64 VAES with
 AVX-512 take one message path: the widest batch kernels for the leading span's whole batches,
@@ -539,9 +538,9 @@ its frame. Batches of sixteen blocks spill keystream; their out-of-line worker i
 1,280-byte scrub. These scrubs store whole 64-byte registers into an eight-byte-aligned buffer.
 `just stack-frames` checks on the reviewed x86-64 Linux artifact that each linked worker fits
 within its scrub; it bounds stack depth, not register contents.
-Without AVX-512, Linux x86-64 ChaCha20 gathers up to 1 KiB give the block-aligned prefix of their
-first span to the existing integrated seal kernel, which reads it directly. At most one block of
-remaining plaintext is first encrypted through the stream path, and the kernel authenticates it
+Without AVX-512, Linux x86-64 ChaCha20 gathers give the block-aligned prefix of their first span to
+the existing integrated seal kernel, which reads it directly. At most one block of remaining
+plaintext is first copied into its output range and encrypted there, and the kernel authenticates it
 as trailing ciphertext. Its `SealData` key copy follows the same tag overwrite and remaining-half
 clear.
 Each x86-64 AES-GCM context's private power table is one array with no internal
@@ -556,9 +555,9 @@ separate qualification limits.
 
 The native AES-GCM ABI state clears its named GHASH accumulator on drop. The x86-64 assembly
 clears its explicit 512-, 1024-, or 2048-byte GHASH power workspace before releasing it, and
-the native kernels clear saved-register slots after restoring the caller's registers. Input
-descriptor arrays contain public pointers and lengths only. These clears do not cover every live register
-or compiler-created spill; generated-code qualification remains source and target bound.
+the native kernels clear saved-register slots after restoring the caller's registers. These clears do
+not cover every live register or compiler-created spill; generated-code qualification remains source
+and target bound.
 TLS 1.2 records follow the same construction scrub, reservation, and failure
 clearing; decryption rejects a plaintext above 2^14 bytes before decrypting.
 An AEAD authentication failure clears the body before returning an opaque rustls

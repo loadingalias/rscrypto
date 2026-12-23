@@ -422,8 +422,9 @@ unsafe fn as_uninit(out: &mut [u8]) -> &mut [MaybeUninit<u8>] {
 ///
 /// Slice boundaries do not change the message, counter sequence, padding, or tag.
 /// AES-128-GCM, AES-256-GCM, and ChaCha20-Poly1305 implement this capability.
-/// Encryption reads the plaintext slices directly and does not stage plaintext
-/// in the output. The core operations need no allocation.
+/// Encryption can copy plaintext into the output and encrypt it there, so the
+/// output can hold plaintext until the call returns. A failed seal leaves none
+/// of it there. The core operations need no allocation.
 ///
 /// ```
 /// # #[cfg(feature = "aes-gcm")]
@@ -636,12 +637,12 @@ pub trait AeadWithNonce: Aead {
     Ok(tag)
   }
 
-  /// Encrypt ordered plaintext slices directly into possibly uninitialized storage.
+  /// Encrypt ordered plaintext slices into possibly uninitialized storage.
   ///
   /// This supports caller-owned storage such as `Vec::spare_capacity_mut()`
-  /// without first initializing or copying plaintext into it. On success the
-  /// returned slice covers the complete initialized ciphertext; the detached tag
-  /// is returned separately. The storage length must equal the plaintext length.
+  /// without first initializing it. On success the returned slice covers the
+  /// complete initialized ciphertext; the detached tag is returned separately.
+  /// The storage length must equal the plaintext length.
   /// The caller must still guarantee nonce uniqueness for the key.
   ///
   /// # Errors
