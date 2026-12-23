@@ -1493,25 +1493,6 @@ impl ChunkState {
   }
 
   #[inline]
-  fn absorb_exact_one_chunk_fallback(&mut self, input: &[u8]) {
-    debug_assert_eq!(self.blocks_compressed, 0);
-    debug_assert_eq!(self.block_len, 0);
-    debug_assert_eq!(input.len(), CHUNK_LEN);
-
-    kernels::chunk_compress_blocks_inline(
-      self.kernel_id,
-      &mut self.chaining_value,
-      self.chunk_counter,
-      self.flags,
-      &mut self.blocks_compressed,
-      &input[..CHUNK_LEN.strict_sub(BLOCK_LEN)],
-    );
-    debug_assert_eq!(self.blocks_compressed, 15);
-    self.block.copy_from_slice(&input[CHUNK_LEN.strict_sub(BLOCK_LEN)..]);
-    self.block_len = u8::try_from(BLOCK_LEN).expect("BLAKE3 block length fits in u8");
-  }
-
-  #[inline]
   fn absorb_exact_one_chunk(&mut self, input: &[u8]) {
     debug_assert_eq!(self.blocks_compressed, 0);
     debug_assert_eq!(self.block_len, 0);
@@ -1541,14 +1522,12 @@ impl ChunkState {
       }
 
       // Exact full-chunk fast path (only pristine state).
-      if self.blocks_compressed == 0 && input.len() == CHUNK_LEN {
-        if self.flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) == 0 && should_use_exact_one_chunk_fast_path(self.kernel_id)
-        {
-          self.absorb_exact_one_chunk(input);
-          return;
-        }
-
-        self.absorb_exact_one_chunk_fallback(input);
+      if self.blocks_compressed == 0
+        && input.len() == CHUNK_LEN
+        && self.flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) == 0
+        && should_use_exact_one_chunk_fast_path(self.kernel_id)
+      {
+        self.absorb_exact_one_chunk(input);
         return;
       }
     }
@@ -1621,58 +1600,22 @@ impl ChunkState {
       }
     }
 
-    // Phase 2: we are block-aligned. Compress as many full blocks as possible
-    // directly from the caller slice, leaving exactly one full block buffered
-    // when the caller ends on a block boundary.
+    // Phase 2: the state is block-aligned. One kernel call compresses the complete blocks of the
+    // caller slice. The last 1 to 64 bytes stay buffered, because `output` adds CHUNK_END to them.
     debug_assert_eq!(self.block_len, 0);
-    while !input.is_empty() {
-      // Once we've compressed 15 blocks, the final block stays buffered.
-      if self.blocks_compressed == 15 {
-        debug_assert!(input.len() <= BLOCK_LEN);
-        self.block[..input.len()].copy_from_slice(input);
-        self.block_len = u8::try_from(input.len()).expect("BLAKE3 buffered block length fits in u8");
-        return;
-      }
-
-      let full_blocks = input.len().strict_div(BLOCK_LEN);
-      if full_blocks != 0 {
-        let max_blocks = 15usize.strict_sub(usize::from(self.blocks_compressed));
-        let mut blocks_to_compress = full_blocks.min(max_blocks);
-
-        // If we'd consume the entire input as full blocks, leave one block
-        // buffered so finalize can apply CHUNK_END if the caller stops here.
-        if input.len().is_multiple_of(BLOCK_LEN) && blocks_to_compress == full_blocks && blocks_to_compress > 0 {
-          blocks_to_compress = blocks_to_compress.strict_sub(1);
-        }
-
-        if blocks_to_compress != 0 {
-          let bytes = blocks_to_compress.strict_mul(BLOCK_LEN);
-          let (block_slices, _) = input[..bytes].as_chunks::<BLOCK_LEN>();
-          for block_bytes in block_slices {
-            let start = if self.blocks_compressed == 0 { CHUNK_START } else { 0 };
-            // SAFETY: kernel_id was validated at construction to match available CPU features.
-            unsafe {
-              kernels::compress_block_asm_inline(
-                self.kernel_id,
-                &mut self.chaining_value,
-                block_bytes,
-                self.chunk_counter,
-                self.flags | start,
-              );
-            }
-            self.blocks_compressed = self.blocks_compressed.strict_add(1);
-          }
-          input = &input[bytes..];
-          continue;
-        }
-      }
-
-      // Remainder: buffer <= 64 bytes and return.
-      let take = min(BLOCK_LEN, input.len());
-      self.block[..take].copy_from_slice(&input[..take]);
-      self.block_len = u8::try_from(take).expect("BLAKE3 buffered block length fits in u8");
-      return;
+    let (blocks, tail) = input.split_at(input.len().strict_sub(1).strict_div(BLOCK_LEN).strict_mul(BLOCK_LEN));
+    if !blocks.is_empty() {
+      kernels::chunk_compress_blocks_inline(
+        self.kernel_id,
+        &mut self.chaining_value,
+        self.chunk_counter,
+        self.flags,
+        &mut self.blocks_compressed,
+        blocks,
+      );
     }
+    self.block[..tail.len()].copy_from_slice(tail);
+    self.block_len = u8::try_from(tail.len()).expect("BLAKE3 buffered block length fits in u8");
   }
 
   #[inline]
@@ -3322,7 +3265,7 @@ impl Blake3 {
   #[inline]
   fn advance_full_chunk(&mut self) {
     debug_assert_eq!(self.chunk_state.len(), CHUNK_LEN);
-    let mut chunk_cv = self.chunk_state.output().chaining_value();
+    let mut chunk_cv = self.chunk_state.output_chaining_value();
     let total_chunks = self.chunk_state.chunk_counter.strict_add(1);
     self.add_chunk_chaining_value(chunk_cv, total_chunks);
     if self.chunk_state.flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) != 0 {

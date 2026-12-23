@@ -2213,25 +2213,6 @@ unsafe fn chunk_compress_blocks_s390x_vector(
     return;
   }
 
-  if blocks.len() == BLOCK_LEN {
-    // SAFETY: `blocks` is exactly one block, and `[u8; BLOCK_LEN]` has 1-byte alignment.
-    let block_bytes: &[u8; BLOCK_LEN] = unsafe { &*(blocks.as_ptr().cast()) };
-    let start = if *blocks_compressed == 0 { CHUNK_START } else { 0 };
-    let block_words = portable::block_words(block_bytes);
-    // SAFETY: `compress_s390x_vector` is gated by the current function's vector target feature.
-    *chaining_value = first_8_words(unsafe {
-      compress_s390x_vector(
-        chaining_value,
-        &block_words,
-        chunk_counter,
-        BLOCK_LEN_U32,
-        flags | start,
-      )
-    });
-    *blocks_compressed = blocks_compressed.strict_add(1);
-    return;
-  }
-
   let (block_slices, remainder) = blocks.as_chunks::<BLOCK_LEN>();
   debug_assert!(remainder.is_empty());
   for block_bytes in block_slices {
@@ -2468,23 +2449,6 @@ unsafe fn chunk_compress_blocks_power_vsx(
 ) {
   let (block_slices, remainder) = blocks.as_chunks::<BLOCK_LEN>();
   debug_assert!(remainder.is_empty());
-
-  if let [block_bytes] = block_slices {
-    let start = if *blocks_compressed == 0 { CHUNK_START } else { 0 };
-    let block_words = portable::block_words(block_bytes);
-    // SAFETY: `compress_power_vsx` is gated by the current function's VSX target feature.
-    *chaining_value = first_8_words(unsafe {
-      compress_power_vsx(
-        chaining_value,
-        &block_words,
-        chunk_counter,
-        BLOCK_LEN_U32,
-        flags | start,
-      )
-    });
-    *blocks_compressed = (*blocks_compressed).strict_add(1);
-    return;
-  }
 
   for block_bytes in block_slices {
     let start = if *blocks_compressed == 0 { CHUNK_START } else { 0 };
@@ -2784,27 +2748,6 @@ unsafe fn chunk_compress_blocks_riscv_v(
   blocks_compressed: &mut u8,
   blocks: &[u8],
 ) {
-  debug_assert_eq!(blocks.len() % BLOCK_LEN, 0);
-
-  if blocks.len() == BLOCK_LEN {
-    // SAFETY: `blocks` is exactly one block, and `[u8; BLOCK_LEN]` has 1-byte alignment.
-    let block_bytes: &[u8; BLOCK_LEN] = unsafe { &*(blocks.as_ptr().cast()) };
-    let start = if *blocks_compressed == 0 { CHUNK_START } else { 0 };
-    let block_words = portable::block_words(block_bytes);
-    // SAFETY: this kernel is only dispatched when `riscv::V` is available.
-    *chaining_value = first_8_words(unsafe {
-      compress_riscv_v(
-        chaining_value,
-        &block_words,
-        chunk_counter,
-        BLOCK_LEN_U32,
-        flags | start,
-      )
-    });
-    *blocks_compressed = blocks_compressed.strict_add(1);
-    return;
-  }
-
   let (block_slices, remainder) = blocks.as_chunks::<BLOCK_LEN>();
   debug_assert!(remainder.is_empty());
   for block_bytes in block_slices {
