@@ -126,12 +126,12 @@ try {
     $toolchainHelper = Join-Path $PSScriptRoot '../lib/toolchain.py'
     $channel = & $python $toolchainHelper
     if ($LASTEXITCODE -ne 0) { throw 'Unable to read rust-toolchain.toml.' }
-    $fingerprint = & $python (Join-Path $PSScriptRoot 'fingerprint.py') $Platform $operation
+    $digest = & $python (Join-Path $PSScriptRoot 'fingerprint.py') $Platform $operation
     if ($LASTEXITCODE -ne 0) { throw 'Unable to fingerprint the installation inputs.' }
     $fingerprintFile = Join-Path $prefix "fingerprint.$operation"
     # A complete run records the fingerprint of its inputs. While it matches, a converged
     # host or image republishes its environment for this operation and probes the pins.
-    $current = (Test-Path $fingerprintFile) -and (Get-Content -Raw $fingerprintFile).Trim() -eq $fingerprint
+    $current = (Test-Path $fingerprintFile) -and (Get-Content -Raw $fingerprintFile).Trim() -eq $digest
 
     $vsPath = Join-Path $prefix ('vs-' + $catalog.windows.'visual-studio')
     $vsToolset = if ($Platform -eq 'aarch64-win') { 'Microsoft.VisualStudio.Component.VC.Tools.ARM64' } else { 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64' }
@@ -215,7 +215,7 @@ try {
     Remove-Item Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue
     $cargoTools = if ($CiCt) { $catalog.'ci-ct'.cargo } elseif ($CiBench) { $catalog.'ci-bench'.cargo } elseif ($Ci) { $catalog.ci.cargo } else { $native.cargo }
     if ($current -and -not (Test-Pinned -Python $python -Helper $catalogHelper -Names (@('rustup') + $cargoTools))) {
-        Write-Warning "Tooling fingerprint $fingerprint matches, but a pinned tool is missing; converging."
+        Write-Warning "Tooling fingerprint $digest matches, but a pinned tool is missing; converging."
         $current = $false
     }
     if (-not (Test-Pinned -Python $python -Helper $catalogHelper -Names @('rustup'))) {
@@ -291,9 +291,9 @@ try {
         }
     }
     if ($current) {
-        Write-Output "Tooling fingerprint $fingerprint matches; the current process has the configured compiler environment."
+        Write-Output "Tooling fingerprint $digest matches; the current process has the configured compiler environment."
     } else {
-        Set-Content -Path $fingerprintFile -Value $fingerprint -Encoding ascii
+        Set-Content -Path $fingerprintFile -Value $digest -Encoding ascii
         Write-Host "Installed $Platform tooling. The current process has the configured compiler environment."
     }
 } finally {
