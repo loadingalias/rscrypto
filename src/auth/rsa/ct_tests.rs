@@ -187,11 +187,12 @@ fn diagnostic_private_exponentiation_matches_independent_fixed_width_reference()
 
   for exponent in [full_width_exponent, leading_zero_exponent] {
     let mut out = vec![0u8; len];
-    private_exponentiate_representative(
+    private_exponentiate_representative_with_scratch(
       &private_component_modulus(&modulus).expect("fixture has an odd modulus"),
       &exponent,
       &input,
       &mut out,
+      &mut RsaPrivateExponentScratch::new(16),
     )
     .expect("fixed-width diagnostic exponentiation must accept the valid representative");
     let reference =

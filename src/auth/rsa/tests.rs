@@ -4,7 +4,6 @@ pub(super) use alloc::format;
 pub(super) use num_bigint::BigUint;
 use proptest::prelude::*;
 pub(super) use rsa::traits::{PrivateKeyParts, PublicKeyParts};
-#[cfg(feature = "os-entropy")]
 pub(super) use serde_json::Value;
 
 impl SecretI31 {

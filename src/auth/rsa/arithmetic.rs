@@ -1012,7 +1012,7 @@ fn pow2_mod_into(out: &mut [u64], bits: usize, modulus: &[u64]) {
 }
 
 #[must_use]
-fn montgomery_n0(n0: u64) -> u64 {
+pub(super) fn montgomery_n0(n0: u64) -> u64 {
   debug_assert_eq!(n0 & 1, 1);
   let mut inv = 1u64;
   for _ in 0..6 {

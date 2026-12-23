@@ -107,135 +107,68 @@ fn ifma_workspace_covers_crt_prime_widths() {
   }
 }
 
-// The IFMA kernel replaces the CRT exponentiation on AVX-512 IFMA hosts; the portable
-// fixed-window exponentiation is the oracle. Hosts without IFMA have no second
-// implementation to compare, so the cases run only where the kernel is selected.
-#[cfg(all(
-  target_arch = "x86_64",
-  target_feature = "sse2",
-  not(feature = "portable-only"),
-  not(miri)
-))]
-#[test]
-fn ifma_exponentiation_matches_portable_exponentiation() {
-  let mut state = 0x7f4a_7c15_9e37_79b9u64;
-  let mut random_bytes = |len: usize| {
-    (0..len)
-      .map(|_| {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state.to_le_bytes()[0]
-      })
-      .collect::<Vec<u8>>()
-  };
-  for limbs in [16usize, 24, 32] {
-    if rsa_x86_64_ifma::shape(limbs).is_none() {
-      continue;
-    }
-    let bytes = limbs.strict_mul(8);
-    for top in [0xffu8, 0x80] {
-      let mut modulus_bytes = random_bytes(bytes);
-      modulus_bytes[0] |= top;
-      *modulus_bytes.last_mut().expect("modulus width must be nonzero") |= 1;
-      let modulus = private_component_modulus(&modulus_bytes).expect("odd test modulus must import");
-      let mut scratch = RsaPrivateExponentScratch::new(limbs);
-      let mut modulus_minus_one = modulus_bytes.clone();
-      *modulus_minus_one.last_mut().expect("modulus width must be nonzero") &= !1;
-      let mut one = vec![0u8; bytes];
-      *one.last_mut().expect("modulus width must be nonzero") = 1;
-      let mut bases = vec![vec![0u8; bytes], one, modulus_minus_one];
-      let mut exponents = vec![vec![0u8; bytes], vec![0xff; bytes]];
-      for _ in 0..3 {
-        let mut base = random_bytes(bytes);
-        base[0] &= modulus_bytes[0] >> 1;
-        bases.push(base);
-        exponents.push(random_bytes(bytes));
-      }
-      for base in &bases {
-        for exponent in &exponents {
-          let mut ifma = vec![0u8; bytes];
-          let mut portable = vec![0u8; bytes];
-          private_exponentiate_representative_with_scratch(&modulus, exponent, base, &mut ifma, &mut scratch)
-            .expect("IFMA exponentiation must succeed");
-          private_exponentiate_representative(&modulus, exponent, base, &mut portable)
-            .expect("portable exponentiation must succeed");
-          assert_eq!(ifma, portable, "{limbs} limbs");
-        }
-      }
-    }
-  }
+#[cfg(not(miri))]
+fn big_integer_power(base: &[u8], exponent: &[u8], modulus: &[u8]) -> BigUint {
+  BigUint::from_bytes_be(base).modpow(&BigUint::from_bytes_be(exponent), &BigUint::from_bytes_be(modulus))
 }
 
-// The CRT pair interleaves two primes of one width; each half must equal the portable
-// exponentiation of its own prime, including when the halves' inputs differ in kind.
-#[cfg(all(
-  target_arch = "x86_64",
-  target_feature = "sse2",
-  not(feature = "portable-only"),
-  not(miri)
-))]
+// Each engine that the host selects, against num-bigint: single exponentiations and CRT pairs, at
+// both ends of each prime width, and with each kind of base against each kind of exponent.
+#[cfg(not(miri))]
 #[test]
-fn ifma_crt_pair_matches_portable_exponentiation() {
-  let mut state = 0x2545_f491_4f6c_dd1du64;
-  let mut random_bytes = |len: usize| {
-    (0..len)
-      .map(|_| {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state.to_le_bytes()[0]
-      })
-      .collect::<Vec<u8>>()
-  };
+fn private_exponentiation_matches_big_integer_power() {
+  let mut drbg = test_keygen_drbg(b"exponentiation-oracle");
   for limbs in [16usize, 24, 32] {
-    if rsa_x86_64_ifma::shape(limbs).is_none() {
-      continue;
-    }
     let bytes = limbs.strict_mul(8);
-    let mut moduli = Vec::new();
-    for top in [0xffu8, 0x80] {
-      let mut modulus_bytes = random_bytes(bytes);
-      modulus_bytes[0] |= top;
-      *modulus_bytes.last_mut().expect("modulus width must be nonzero") |= 1;
-      moduli.push(modulus_bytes);
-    }
-    let components = moduli
-      .iter()
-      .map(|bytes| private_component_modulus(bytes).expect("odd test modulus must import"))
-      .collect::<Vec<_>>();
-    let mut operands = Vec::new();
-    for modulus_bytes in &moduli {
-      let mut modulus_minus_one = modulus_bytes.clone();
-      *modulus_minus_one.last_mut().expect("modulus width must be nonzero") &= !1;
-      let mut base = random_bytes(bytes);
-      base[0] &= modulus_bytes[0] >> 1;
-      let mut bases = vec![vec![0u8; bytes], modulus_minus_one, base];
-      let mut exponents = vec![vec![0u8; bytes], vec![0xff; bytes], random_bytes(bytes)];
-      // Pair every base kind with every exponent kind across the two halves.
-      bases.rotate_left(operands.len());
-      exponents.rotate_left(operands.len());
-      operands.push((bases, exponents));
-    }
-    let mut scratch = RsaPrivateExponentScratch::new(limbs);
-    for (base_p, base_q) in operands[0].0.iter().zip(&operands[1].0) {
-      for (exponent_p, exponent_q) in operands[0].1.iter().zip(&operands[1].1) {
-        let mut pair_p = vec![0u8; bytes];
-        let mut pair_q = vec![0u8; bytes];
+    let [
+      (modulus_p, p, bases_p, exponents_p),
+      (modulus_q, q, bases_q, exponents_q),
+    ] = [(0xffu8, 0usize), (0x80, 1)].map(|(top, half)| {
+      let mut random = || {
+        let mut value = vec![0u8; bytes];
+        drbg.fill(&mut value);
+        value
+      };
+      let mut modulus = random();
+      modulus[0] = top;
+      modulus[bytes.strict_sub(1)] |= 1;
+      let mut modulus_minus_one = modulus.clone();
+      modulus_minus_one[bytes.strict_sub(1)] &= !1;
+      let mut one = vec![0u8; bytes];
+      one[bytes.strict_sub(1)] = 1;
+      let mut base = random();
+      base[0] &= 0x7f;
+      let mut bases = [vec![0u8; bytes], one, modulus_minus_one, base];
+      let mut exponents = [vec![0u8; bytes], vec![0xff; bytes], random(), random()];
+      // The two halves of a pair get different kinds.
+      bases.rotate_left(half);
+      exponents.rotate_left(half.strict_mul(2));
+      let component = private_component_modulus(&modulus).expect("odd test modulus must import");
+      (modulus, component, bases, exponents)
+    });
+    let mut scratch = RsaPrivateExponentScratch::new(limbs.strict_mul(2));
+    #[cfg(all(target_arch = "aarch64", target_vendor = "apple", not(feature = "portable-only")))]
+    assert!(private_crt_pair_neon_shape(&p, &q, &scratch).is_some());
+    for (base_p, base_q) in bases_p.iter().zip(&bases_q) {
+      for (exponent_p, exponent_q) in exponents_p.iter().zip(&exponents_q) {
+        let expected_p = big_integer_power(base_p, exponent_p, &modulus_p);
+        let expected_q = big_integer_power(base_q, exponent_q, &modulus_q);
+        let (mut out_p, mut out_q) = (vec![0u8; bytes], vec![0u8; bytes]);
         private_exponentiate_crt_with_scratch(
-          (&components[0], exponent_p, base_p, &mut pair_p),
-          (&components[1], exponent_q, base_q, &mut pair_q),
+          (&p, exponent_p, base_p, &mut out_p),
+          (&q, exponent_q, base_q, &mut out_q),
           &mut scratch,
         )
-        .expect("IFMA CRT pair must succeed");
-        let mut portable_p = vec![0u8; bytes];
-        let mut portable_q = vec![0u8; bytes];
-        private_exponentiate_representative(&components[0], exponent_p, base_p, &mut portable_p)
-          .expect("portable exponentiation must succeed");
-        private_exponentiate_representative(&components[1], exponent_q, base_q, &mut portable_q)
-          .expect("portable exponentiation must succeed");
-        assert_eq!(pair_p, portable_p, "{limbs} limbs, first prime");
-        assert_eq!(pair_q, portable_q, "{limbs} limbs, second prime");
+        .expect("the CRT pair must succeed");
+        for (out, modulus, exponent, base, expected) in [
+          (&mut out_p, &p, exponent_p, base_p, expected_p),
+          (&mut out_q, &q, exponent_q, base_q, expected_q),
+        ] {
+          assert_eq!(BigUint::from_bytes_be(out), expected, "{limbs} limbs, pair");
+          private_exponentiate_representative_with_scratch(modulus, exponent, base, out, &mut scratch)
+            .expect("the single exponentiation must succeed");
+          assert_eq!(BigUint::from_bytes_be(out), expected, "{limbs} limbs, single");
+        }
       }
     }
   }
@@ -296,89 +229,6 @@ fn neon_pair_workspace_covers_crt_prime_widths() {
       rsa_aarch64_pair::shape(prime_limbs).is_some(),
       "{prime_limbs}-limb primes"
     );
-  }
-}
-
-// The paired engine runs the two primes in the two vector lanes; each lane must equal the
-// portable exponentiation of its own prime, with every base kind against every exponent kind
-// across the lanes, and with moduli at both ends of the width so the 2^(28·D) > 4·m bound is
-// exercised.
-#[cfg(all(
-  target_arch = "aarch64",
-  target_vendor = "apple",
-  not(feature = "portable-only"),
-  not(miri)
-))]
-#[test]
-fn neon_crt_pair_matches_portable_exponentiation() {
-  let mut state = 0x6a09_e667_f3bc_c909u64;
-  let mut random_bytes = |len: usize| {
-    (0..len)
-      .map(|_| {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state.to_le_bytes()[0]
-      })
-      .collect::<Vec<u8>>()
-  };
-  for limbs in [16usize, 24, 32] {
-    let bytes = limbs.strict_mul(8);
-    let mut moduli = Vec::new();
-    for top in [0xffu8, 0x80] {
-      let mut modulus_bytes = random_bytes(bytes);
-      modulus_bytes[0] |= top;
-      if top == 0x80 {
-        modulus_bytes[0] &= 0x80;
-      }
-      *modulus_bytes.last_mut().expect("modulus width must be nonzero") |= 1;
-      moduli.push(modulus_bytes);
-    }
-    let components = moduli
-      .iter()
-      .map(|bytes| private_component_modulus(bytes).expect("odd test modulus must import"))
-      .collect::<Vec<_>>();
-    let mut operands = Vec::new();
-    for modulus_bytes in &moduli {
-      let mut modulus_minus_one = modulus_bytes.clone();
-      *modulus_minus_one.last_mut().expect("modulus width must be nonzero") &= !1;
-      let mut one = vec![0u8; bytes];
-      *one.last_mut().expect("modulus width must be nonzero") = 1;
-      let mut base = random_bytes(bytes);
-      base[0] &= modulus_bytes[0] >> 1;
-      let mut bases = vec![vec![0u8; bytes], modulus_minus_one, one, base];
-      let mut exponents = vec![
-        vec![0u8; bytes],
-        vec![0xff; bytes],
-        random_bytes(bytes),
-        random_bytes(bytes),
-      ];
-      bases.rotate_left(operands.len());
-      exponents.rotate_left(operands.len().strict_mul(2));
-      operands.push((bases, exponents));
-    }
-    let mut scratch = RsaPrivateExponentScratch::new(limbs.strict_mul(2));
-    assert!(private_crt_pair_neon_shape(&components[0], &components[1], &scratch).is_some());
-    for (base_p, base_q) in operands[0].0.iter().zip(&operands[1].0) {
-      for (exponent_p, exponent_q) in operands[0].1.iter().zip(&operands[1].1) {
-        let mut pair_p = vec![0u8; bytes];
-        let mut pair_q = vec![0u8; bytes];
-        private_exponentiate_crt_with_scratch(
-          (&components[0], exponent_p, base_p, &mut pair_p),
-          (&components[1], exponent_q, base_q, &mut pair_q),
-          &mut scratch,
-        )
-        .expect("NEON CRT pair must succeed");
-        let mut portable_p = vec![0u8; bytes];
-        let mut portable_q = vec![0u8; bytes];
-        private_exponentiate_representative(&components[0], exponent_p, base_p, &mut portable_p)
-          .expect("portable exponentiation must succeed");
-        private_exponentiate_representative(&components[1], exponent_q, base_q, &mut portable_q)
-          .expect("portable exponentiation must succeed");
-        assert_eq!(pair_p, portable_p, "{limbs} limbs, first prime");
-        assert_eq!(pair_q, portable_q, "{limbs} limbs, second prime");
-      }
-    }
   }
 }
 

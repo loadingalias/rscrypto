@@ -8,20 +8,14 @@ const CAVP_KEYGEN_186_3_PROBABLE_PRIME: &str = include_str!(concat!(
 
 #[test]
 fn rsa_miri_proof_miller_rabin_covers_small_prime_and_composite_paths() {
-  let prime = 1009u16.to_be_bytes();
+  // The first two primes that trial division does not cover, and their product.
+  let prime = 8171u16.to_be_bytes();
   assert!(!has_small_prime_factor(&prime));
-  assert!(private_import_is_probable_prime(&prime).expect("the small-prime RSA fixture must be accepted for testing"));
+  assert_eq!(private_import_is_probable_prime(&prime), Ok(true));
 
-  let composite = [0x0f, 0x98, 0xa5];
-  assert_eq!(
-    u32::from_be_bytes([0, composite[0], composite[1], composite[2]]),
-    1009 * 1013
-  );
+  let composite = (8171u32 * 8179).to_be_bytes();
   assert!(!has_small_prime_factor(&composite));
-  assert!(
-    !private_import_is_probable_prime(&composite)
-      .expect("the composite RSA fixture must be evaluated without an arithmetic failure")
-  );
+  assert_eq!(private_import_is_probable_prime(&composite), Ok(false));
 }
 
 #[test]
@@ -213,10 +207,7 @@ fn private_key_import_rejects_balanced_composite_factor_in_every_format() {
   assert_eq!(unsigned_be_bit_len(&prime_q), 1024);
   assert_eq!(prime_p, composite_p);
   assert!(!has_small_prime_factor(&prime_p));
-  assert!(
-    !private_import_is_probable_prime(&prime_p)
-      .expect("the balanced composite fixture must be evaluated without an arithmetic failure")
-  );
+  assert_eq!(private_import_is_probable_prime(&prime_p), Ok(false));
 
   assert_eq!(
     RsaPrivateKey::from_components_with_policy(
@@ -667,7 +658,7 @@ fn keygen_generated_prime_satisfies_fips_a1_3_prime_constraints() {
   assert_eq!(prime.last().copied().unwrap_or_default() & 1, 1);
   assert!(!has_small_prime_factor(prime));
   assert!(!keygen_conflicts_with_public_exponent(prime));
-  assert!(keygen_is_probable_prime(&mut drbg, prime).expect("generated prime must pass a valid primality test"));
+  assert_eq!(private_import_is_probable_prime(prime), Ok(true));
 }
 
 #[test]
@@ -748,9 +739,18 @@ fn keygen_candidate_shape_helper_tracks_fips_search_acceptance_shape() {
 }
 
 #[test]
-fn keygen_prefilter_rejects_small_prime_factors_without_rejecting_larger_prime() {
-  assert!(has_small_prime_factor(&999u16.to_be_bytes()));
-  assert!(!has_small_prime_factor(&1009u16.to_be_bytes()));
+fn keygen_prefilter_matches_big_integer_division() {
+  let mut drbg = test_keygen_drbg(b"small-prime-oracle");
+  for bytes in [2usize, 8, 9, 128, 192] {
+    for _ in 0..32 {
+      let candidate = keygen_random_odd_candidate(&mut drbg, bytes.strict_mul(8));
+      let value = BigUint::from_bytes_be(candidate.as_slice());
+      let divisible = (3u16..=8167)
+        .step_by(2)
+        .any(|divisor| &value % divisor == BigUint::ZERO);
+      assert_eq!(has_small_prime_factor(candidate.as_slice()), divisible, "{value:x}");
+    }
+  }
 }
 
 #[test]
@@ -764,21 +764,18 @@ fn keygen_public_exponent_conflict_detects_p_minus_one_not_coprime_to_e() {
 
 #[test]
 fn keygen_miller_rabin_accepts_prime_and_rejects_composite_for_fixed_bases() {
-  let prime = 1009u16.to_be_bytes();
-  let prime_modulus = private_component_modulus(&prime).expect("nonzero prime fixture must define a modulus");
-  assert!(
-    miller_rabin_accepts_base(&prime_modulus, &[0, 63], 4, &1008u16.to_be_bytes(), &[0, 11])
-      .expect("valid prime fixture must admit a Miller-Rabin round"),
-    "1009 must pass a direct Miller-Rabin round for base 11"
+  let prime = MillerRabinCandidate::new(&1009u16.to_be_bytes()).expect("the odd prime is a valid candidate");
+  let composite = MillerRabinCandidate::new(&341u16.to_be_bytes()).expect("the odd composite is a valid candidate");
+  let base = |value: u16| SecretBigEndianBuffer::new(value.to_be_bytes().to_vec());
+  let mut scratch = RsaPrivateExponentScratch::new(1);
+  // 341 is a pseudoprime of the Fermat test to base 2, but not of this test.
+  assert_eq!(
+    miller_rabin_round([&prime, &composite], &[base(11), base(2)], &mut scratch),
+    Ok([true, false])
   );
-
-  let composite = 341u16.to_be_bytes();
-  let composite_modulus =
-    private_component_modulus(&composite).expect("nonzero composite fixture must define a modulus");
-  assert!(
-    !miller_rabin_accepts_base(&composite_modulus, &[0, 85], 2, &340u16.to_be_bytes(), &[0, 2])
-      .expect("valid composite fixture must admit a Miller-Rabin round"),
-    "341 must fail a direct Miller-Rabin round for base 2"
+  assert_eq!(
+    miller_rabin_round([&composite, &prime], &[base(2), base(11)], &mut scratch),
+    Ok([false, true])
   );
 }
 
@@ -951,15 +948,9 @@ fn keygen_derives_private_components_from_nist_cavp_probable_primes() {
     let key = RsaPrivateKey { components };
     assert_eq!(key.public_key().modulus_bits(), modulus_bits);
     assert_eq!(key.public_key().public_exponent().as_u64(), RSA_KEYGEN_PUBLIC_EXPONENT);
-    let mut primality_drbg = test_keygen_drbg(b"cavp-primality");
-    assert!(
-      keygen_is_probable_prime(&mut primality_drbg, key.components.prime_p.as_bytes())
-        .expect("CAVP prime p must admit a primality test")
-    );
-    assert!(
-      keygen_is_probable_prime(&mut primality_drbg, key.components.prime_q.as_bytes())
-        .expect("CAVP prime q must admit a primality test")
-    );
+    for prime in [&key.components.prime_p, &key.components.prime_q] {
+      assert_eq!(private_import_is_probable_prime(prime.as_bytes()), Ok(true));
+    }
 
     let (blinding_factor, blinding_factor_inverse) = factor_two_and_inverse(key.public_key().modulus());
     let message = b"rscrypto NIST CAVP keygen candidate private operation";

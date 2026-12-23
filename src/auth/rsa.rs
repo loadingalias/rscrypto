@@ -202,15 +202,24 @@ const RSA_KEYGEN_DRBG_PERSONALIZATION: &[u8] = b"rscrypto RSA FIPS 186-5 A.1.3 H
 
 const RSA_KEYGEN_SQRT2_HALF_TOP64: [u8; 8] = [0xb5, 0x04, 0xf3, 0x33, 0xf9, 0xde, 0x64, 0x84];
 
-const RSA_SMALL_PRIMES: &[u16] = &[
-  3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103, 107, 109, 113,
-  127, 131, 137, 139, 149, 151, 157, 163, 167, 173, 179, 181, 191, 193, 197, 199, 211, 223, 227, 229, 233, 239, 241,
-  251, 257, 263, 269, 271, 277, 281, 283, 293, 307, 311, 313, 317, 331, 337, 347, 349, 353, 359, 367, 373, 379, 383,
-  389, 397, 401, 409, 419, 421, 431, 433, 439, 443, 449, 457, 461, 463, 467, 479, 487, 491, 499, 503, 509, 521, 523,
-  541, 547, 557, 563, 569, 571, 577, 587, 593, 599, 601, 607, 613, 617, 619, 631, 641, 643, 647, 653, 659, 661, 673,
-  677, 683, 691, 701, 709, 719, 727, 733, 739, 743, 751, 757, 761, 769, 773, 787, 797, 809, 811, 821, 823, 827, 829,
-  839, 853, 857, 859, 863, 877, 881, 883, 887, 907, 911, 919, 929, 937, 941, 947, 953, 967, 971, 977, 983, 991, 997,
-];
+/// The first 1,024 odd primes, from 3 to 8167.
+static RSA_SMALL_PRIMES: [u16; 1024] = {
+  let mut primes = [3u16; 1024];
+  let mut count = 1usize;
+  let mut candidate = 5u16;
+  while count < primes.len() {
+    let mut index = 0usize;
+    while primes[index].strict_mul(primes[index]) <= candidate && candidate.strict_rem(primes[index]) != 0 {
+      index = index.strict_add(1);
+    }
+    if primes[index].strict_mul(primes[index]) > candidate {
+      primes[count] = candidate;
+      count = count.strict_add(1);
+    }
+    candidate = candidate.strict_add(2);
+  }
+  primes
+};
 
 /// Errors returned when parsing or validating an RSA public key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

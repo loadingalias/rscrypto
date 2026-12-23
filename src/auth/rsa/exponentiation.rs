@@ -2,85 +2,6 @@
 
 use super::*;
 
-pub(super) fn private_exponentiate_representative(
-  modulus: &RsaPublicModulus,
-  exponent: &[u8],
-  input: &[u8],
-  out: &mut [u8],
-) -> Result<(), RsaPrivateOpError> {
-  crate::traits::ct::with_data_independent_timing(|| {
-    let bytes = modulus.bytes.len();
-    let limbs = modulus.limbs.len();
-    if input.len() != bytes || out.len() != bytes || exponent.len() != bytes {
-      return Err(RsaPrivateOpError::InvalidLength);
-    }
-    let r2 = modulus
-      .montgomery_r2()
-      .ok_or(RsaPrivateOpError::RepresentativeOutOfRange)?;
-
-    let mut t = SecretLimbs::zeroed(limbs.strict_mul(2).strict_add(2));
-    let mut representative = SecretLimbs::zeroed(limbs);
-    let mut one = SecretLimbs::zeroed(limbs);
-    let mut base = SecretLimbs::zeroed(limbs);
-    let mut acc = SecretLimbs::zeroed(limbs);
-    let mut squared = SecretLimbs::zeroed(limbs);
-    let mut multiplied = SecretLimbs::zeroed(limbs);
-    let mut selected = SecretLimbs::zeroed(limbs);
-    let mut reduced = SecretLimbs::zeroed(limbs);
-
-    limbs_from_be_into(input, representative.as_mut_slice());
-    if !ct_limbs_lt(representative.as_slice(), &modulus.limbs) {
-      return Err(RsaPrivateOpError::RepresentativeOutOfRange);
-    }
-
-    one.as_mut_slice()[0] = 1;
-    private_mont_mul(
-      base.as_mut_slice(),
-      representative.as_slice(),
-      r2,
-      modulus,
-      t.as_mut_slice(),
-    );
-    private_mont_mul(acc.as_mut_slice(), one.as_slice(), r2, modulus, t.as_mut_slice());
-
-    let mut table = private_fixed_window_table(base.as_slice(), acc.as_slice(), modulus, t.as_mut_slice());
-    let mut index = 0;
-    while index < bytes {
-      let exponent_byte = exponent[index];
-      private_exponentiate_window(
-        &table,
-        exponent_byte >> 4,
-        modulus,
-        RsaPrivateWindowWorkspace {
-          t: t.as_mut_slice(),
-          acc: acc.as_mut_slice(),
-          squared: squared.as_mut_slice(),
-          multiplied: multiplied.as_mut_slice(),
-          selected: selected.as_mut_slice(),
-        },
-      );
-      private_exponentiate_window(
-        &table,
-        exponent_byte & 0x0f,
-        modulus,
-        RsaPrivateWindowWorkspace {
-          t: t.as_mut_slice(),
-          acc: acc.as_mut_slice(),
-          squared: squared.as_mut_slice(),
-          multiplied: multiplied.as_mut_slice(),
-          selected: selected.as_mut_slice(),
-        },
-      );
-      index = index.strict_add(1);
-    }
-
-    ct::zeroize_words(table.as_mut_slice());
-    private_mont_reduce(reduced.as_mut_slice(), acc.as_slice(), modulus, t.as_mut_slice());
-    limbs_to_be(reduced.as_slice(), out);
-    Ok(())
-  })
-}
-
 /// IFMA workspace words for CRT primes of up to `max_limb_count` limbs; zero without the backend.
 pub(super) fn private_ifma_workspace_words(max_limb_count: usize) -> usize {
   cfg_select! {
@@ -533,18 +454,6 @@ pub(super) fn private_exponentiate_representative_with_scratch(
     limbs_to_be(reduced, out);
     Ok(())
   })
-}
-
-fn private_fixed_window_table(
-  base: &[u64],
-  one_montgomery: &[u64],
-  modulus: &RsaPublicModulus,
-  t: &mut [u64],
-) -> Vec<u64> {
-  let limbs = base.len();
-  let mut table = vec![0u64; PRIVATE_FIXED_WINDOW_TABLE_ENTRIES.strict_mul(limbs)];
-  private_fixed_window_table_into::<PRIVATE_FIXED_WINDOW_TABLE_ENTRIES>(&mut table, base, one_montgomery, modulus, t);
-  table
 }
 
 fn private_fixed_window_table_into<const ENTRIES: usize>(

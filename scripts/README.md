@@ -111,7 +111,7 @@ Its simulator runs both kernels on bounds-checked memory against digit-serial ra
 in Python integers, for every supported prime width and two other block counts.
 `asm/rsa_pair_test.py` (part of `just test-scripts`) checks that template edits and single-instruction mutations
 are detected.
-`neon_crt_pair_matches_portable_exponentiation` in `src/auth/rsa/exponentiation/tests.rs` is the native differential evidence.
+`private_exponentiation_matches_big_integer_power` in `src/auth/rsa/exponentiation/tests.rs` is the native differential evidence.
 
 ## Derived assembly provenance
 

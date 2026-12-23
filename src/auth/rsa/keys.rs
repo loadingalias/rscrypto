@@ -581,7 +581,9 @@ fn validate_private_key_import(
   }
 
   validate_private_key_components(components)?;
-  if !private_import_is_probable_prime(components.prime_p)? || !private_import_is_probable_prime(components.prime_q)? {
+  if private_import_is_probable_prime(components.prime_p) != Ok(true)
+    || private_import_is_probable_prime(components.prime_q) != Ok(true)
+  {
     return Err(RsaKeyError::InvalidModulus);
   }
   Ok(modulus_bits)
@@ -692,56 +694,98 @@ fn validate_private_prime_factor(bytes: &[u8]) -> Result<(), RsaKeyError> {
   Ok(())
 }
 
-fn private_import_is_probable_prime(candidate: &[u8]) -> Result<bool, RsaKeyError> {
+fn private_import_is_probable_prime(candidate: &[u8]) -> Result<bool, RsaPrivateOpError> {
   if has_small_prime_factor(candidate) {
     return Ok(false);
   }
-  passes_miller_rabin(candidate, RSA_IMPORT_MILLER_RABIN_BASES.len(), |round, _, base| {
-    let bytes = RSA_IMPORT_MILLER_RABIN_BASES[round].to_be_bytes();
-    let offset = base.len().strict_sub(bytes.len());
-    base[offset..].copy_from_slice(&bytes);
-    true
-  })
-  .map_err(|_| RsaKeyError::InvalidModulus)
-}
-
-/// Return whether the odd `candidate` passes `rounds` Miller-Rabin rounds.
-///
-/// `write_base` gets the round, `candidate - 1`, and a base buffer that starts as zero and keeps
-/// its bytes between rounds. It returns false when it finds no base.
-fn passes_miller_rabin(
-  candidate: &[u8],
-  rounds: usize,
-  mut write_base: impl FnMut(usize, &[u8], &mut [u8]) -> bool,
-) -> Result<bool, RsaPrivateOpError> {
-  let mut n_minus_one = SecretBigEndianBuffer::zeroed(candidate.len());
-  private_import_decrement_unsigned_be_to_fixed(candidate, n_minus_one.as_mut_slice())
-    .map_err(|_| RsaPrivateOpError::RepresentativeOutOfRange)?;
-  let mut odd_part = SecretBigEndianBuffer::zeroed(candidate.len());
-  odd_part.as_mut_slice().copy_from_slice(n_minus_one.as_slice());
-  let mut powers_of_two = 0usize;
-  while odd_part.as_slice().last().is_some_and(|byte| byte & 1 == 0) {
-    shift_right_one_unsigned_be(odd_part.as_mut_slice());
-    powers_of_two = powers_of_two.strict_add(1);
-  }
-
-  let modulus = private_component_modulus(candidate)?;
-  let mut base = SecretBigEndianBuffer::zeroed(candidate.len());
-  for round in 0..rounds {
-    if !write_base(round, n_minus_one.as_slice(), base.as_mut_slice()) {
-      return Err(RsaPrivateOpError::RepresentativeOutOfRange);
-    }
-    if !miller_rabin_accepts_base(
-      &modulus,
-      odd_part.as_slice(),
-      powers_of_two,
-      n_minus_one.as_slice(),
-      base.as_slice(),
-    )? {
+  let bytes = candidate.len();
+  let candidate = MillerRabinCandidate::new(candidate)?;
+  let mut scratch = RsaPrivateExponentScratch::new(candidate.modulus.limbs.len().strict_mul(2));
+  for bases in RSA_IMPORT_MILLER_RABIN_BASES.as_chunks::<2>().0 {
+    let bases = bases.map(|value| {
+      let mut base = SecretBigEndianBuffer::zeroed(bytes);
+      base.as_mut_slice()[bytes.strict_sub(2)..].copy_from_slice(&value.to_be_bytes());
+      base
+    });
+    if miller_rabin_round([&candidate; 2], &bases, &mut scratch)? != [true; 2] {
       return Ok(false);
     }
   }
   Ok(true)
+}
+
+/// An odd candidate `n` of the Miller-Rabin test, with `n - 1 = 2^powers_of_two * odd_part`.
+struct MillerRabinCandidate {
+  modulus: RsaPublicModulus,
+  n_minus_one: SecretBigEndianBuffer,
+  odd_part: SecretBigEndianBuffer,
+  powers_of_two: usize,
+}
+
+impl MillerRabinCandidate {
+  fn new(candidate: &[u8]) -> Result<Self, RsaPrivateOpError> {
+    let mut n_minus_one = SecretBigEndianBuffer::zeroed(candidate.len());
+    private_import_decrement_unsigned_be_to_fixed(candidate, n_minus_one.as_mut_slice())
+      .map_err(|_| RsaPrivateOpError::RepresentativeOutOfRange)?;
+    let mut odd_part = SecretBigEndianBuffer::zeroed(candidate.len());
+    odd_part.as_mut_slice().copy_from_slice(n_minus_one.as_slice());
+    let mut powers_of_two = 0usize;
+    while odd_part.as_slice().last().is_some_and(|byte| byte & 1 == 0) {
+      shift_right_one_unsigned_be(odd_part.as_mut_slice());
+      powers_of_two = powers_of_two.strict_add(1);
+    }
+    Ok(Self {
+      modulus: private_component_modulus(candidate)?,
+      n_minus_one,
+      odd_part,
+      powers_of_two,
+    })
+  }
+
+  /// Return whether the candidate passes the round whose base has the power `x = base^odd_part`.
+  fn accepts(&self, mut x: SecretBigEndianBuffer) -> Result<bool, RsaPrivateOpError> {
+    let is_minus_one =
+      |x: &SecretBigEndianBuffer| ct::public_len_eq(x.as_slice(), self.n_minus_one.as_slice()).declassify();
+    let mut accepted = is_one_fixed(x.as_slice()) || is_minus_one(&x);
+    let mut squared = SecretBigEndianBuffer::zeroed(self.modulus.bytes.len());
+    for _ in 1..self.powers_of_two {
+      if accepted {
+        break;
+      }
+      mod_mul_representatives(&self.modulus, x.as_slice(), x.as_slice(), squared.as_mut_slice())?;
+      core::mem::swap(&mut x, &mut squared);
+      accepted = is_minus_one(&x);
+    }
+    Ok(accepted)
+  }
+}
+
+/// Run one Miller-Rabin round on each of two candidates of one width, and return whether each passes.
+///
+/// The two exponentiations run as a pair, like those of the two primes of a key.
+fn miller_rabin_round(
+  [first, second]: [&MillerRabinCandidate; 2],
+  [first_base, second_base]: &[SecretBigEndianBuffer; 2],
+  scratch: &mut RsaPrivateExponentScratch,
+) -> Result<[bool; 2], RsaPrivateOpError> {
+  let mut first_power = SecretBigEndianBuffer::zeroed(first.modulus.bytes.len());
+  let mut second_power = SecretBigEndianBuffer::zeroed(second.modulus.bytes.len());
+  private_exponentiate_crt_with_scratch(
+    (
+      &first.modulus,
+      first.odd_part.as_slice(),
+      first_base.as_slice(),
+      first_power.as_mut_slice(),
+    ),
+    (
+      &second.modulus,
+      second.odd_part.as_slice(),
+      second_base.as_slice(),
+      second_power.as_mut_slice(),
+    ),
+    scratch,
+  )?;
+  Ok([first.accepts(first_power)?, second.accepts(second_power)?])
 }
 
 fn shift_right_one_unsigned_be(bytes: &mut [u8]) {
@@ -920,25 +964,41 @@ fn keygen_generate_prime(
 ) -> Result<SecretBigEndianBuffer, RsaKeygenFailure> {
   let bits = modulus_bits / 2;
   let mut tested_candidates = 0usize;
-  while tested_candidates < tested_candidate_limit {
-    let buffer = keygen_random_odd_candidate(drbg, bits);
-    let candidate = buffer.as_slice();
-    if !keygen_probable_prime_meets_fips_lower_bound(candidate, bits)
-      || other_prime.is_some_and(|prime| !keygen_prime_distance_is_sufficient(candidate, prime, modulus_bits))
-    {
-      continue;
-    }
+  let mut next_candidate = |drbg: &mut RsaKeygenDrbg| {
+    while tested_candidates < tested_candidate_limit {
+      let candidate = keygen_random_odd_candidate(drbg, bits);
+      let candidate = candidate.as_slice();
+      if !keygen_probable_prime_meets_fips_lower_bound(candidate, bits)
+        || other_prime.is_some_and(|prime| !keygen_prime_distance_is_sufficient(candidate, prime, modulus_bits))
+      {
+        continue;
+      }
 
-    tested_candidates = tested_candidates.strict_add(1);
-    // Trial division rejects obvious composites before the expensive B.3 Miller-Rabin work.
-    if !has_small_prime_factor(candidate)
-      && !keygen_conflicts_with_public_exponent(candidate)
-      && keygen_is_probable_prime(drbg, candidate)?
-    {
-      return Ok(buffer);
+      tested_candidates = tested_candidates.strict_add(1);
+      // Trial division rejects most composites before the expensive Miller-Rabin rounds.
+      if !has_small_prime_factor(candidate) && !keygen_conflicts_with_public_exponent(candidate) {
+        return Ok(MillerRabinCandidate::new(candidate)?);
+      }
+    }
+    Err(RsaKeygenFailure::PrimeSearch)
+  };
+
+  let mut scratch = RsaPrivateExponentScratch::new(bits.div_ceil(64).strict_mul(2));
+  loop {
+    let pair = [next_candidate(drbg)?, next_candidate(drbg)?];
+    // Almost every composite fails its first round. A candidate that passes takes four more, in two
+    // pairs. FIPS 186-5 Table B.1 asks for 5 rounds at 1024 bits, and for 4 at 1536 and 2048 bits. Its
+    // Appendix C.1 formula also gives 4 for each larger size.
+    let passed = keygen_miller_rabin_round(drbg, [&pair[0], &pair[1]], &mut scratch)?;
+    for (candidate, passed) in pair.iter().zip(passed) {
+      if passed
+        && keygen_miller_rabin_round(drbg, [candidate; 2], &mut scratch)? == [true; 2]
+        && keygen_miller_rabin_round(drbg, [candidate; 2], &mut scratch)? == [true; 2]
+      {
+        return Ok(SecretBigEndianBuffer::new(candidate.modulus.bytes.to_vec()));
+      }
     }
   }
-  Err(RsaKeygenFailure::PrimeSearch)
 }
 
 fn keygen_random_odd_candidate(drbg: &mut RsaKeygenDrbg, bits: usize) -> SecretBigEndianBuffer {
@@ -977,10 +1037,19 @@ fn keygen_mask_unused_top_bits(bytes: &mut [u8], bits: usize) {
   }
 }
 
+/// Return whether one of `RSA_SMALL_PRIMES` divides `candidate`.
 fn has_small_prime_factor(candidate: &[u8]) -> bool {
-  RSA_SMALL_PRIMES
-    .iter()
-    .any(|&prime| unsigned_be_mod_small(candidate, u64::from(prime)) == 0)
+  let words = SecretLimbs::from_be(candidate);
+  RSA_SMALL_PRIMES.as_chunks::<4>().0.iter().any(|primes| {
+    // One Montgomery reduction by the product of four primes replaces four long divisions. A prime
+    // divides the residue exactly when it divides the candidate.
+    let product = primes.iter().map(|&prime| u64::from(prime)).product();
+    let n0 = montgomery_n0(product);
+    let residue = words.as_slice().iter().fold(0, |carry, &word| {
+      mont_mac(word, word.wrapping_add(carry).wrapping_mul(n0), product, carry).1
+    });
+    primes.iter().any(|&prime| residue.is_multiple_of(u64::from(prime)))
+  })
 }
 
 fn keygen_conflicts_with_public_exponent(candidate: &[u8]) -> bool {
@@ -1005,43 +1074,26 @@ fn keygen_prime_distance_is_sufficient(prime_p: &[u8], prime_q: &[u8], modulus_b
   !borrow && unsigned_be_bit_len(distance.as_slice()) > minimum_bits
 }
 
-fn keygen_is_probable_prime(drbg: &mut RsaKeygenDrbg, candidate: &[u8]) -> Result<bool, RsaPrivateOpError> {
-  let bits = unsigned_be_bit_len(candidate);
-  // FIPS 186-5 Table B.1 asks for 5 rounds at 1024 bits, and for 4 at 1536 and 2048 bits. Its
-  // Appendix C.1 formula also gives 4 for each larger size.
-  let rounds = if bits < 1536 { 5 } else { 4 };
-  passes_miller_rabin(candidate, rounds, |_, n_minus_one, base| {
+/// Run one Miller-Rabin round on each candidate with a random base.
+fn keygen_miller_rabin_round(
+  drbg: &mut RsaKeygenDrbg,
+  candidates: [&MillerRabinCandidate; 2],
+  scratch: &mut RsaPrivateExponentScratch,
+) -> Result<[bool; 2], RsaPrivateOpError> {
+  let mut random_base = |candidate: &MillerRabinCandidate| {
+    let n_minus_one = candidate.n_minus_one.as_slice();
+    let mut base = SecretBigEndianBuffer::zeroed(n_minus_one.len());
     // FIPS 186-5 B.3.1 draws again unless `1 < base < n - 1`.
-    (0..128).any(|_| {
+    let found = (0..128).any(|_| {
+      let base = base.as_mut_slice();
       drbg.fill(base);
-      keygen_mask_unused_top_bits(base, bits);
+      keygen_mask_unused_top_bits(base, unsigned_be_bit_len(n_minus_one));
       &*base < n_minus_one && !is_zero_unsigned_be(base) && !is_one_fixed(base)
-    })
-  })
-}
-
-fn miller_rabin_accepts_base(
-  modulus: &RsaPublicModulus,
-  odd_part: &[u8],
-  powers_of_two: usize,
-  n_minus_one_fixed: &[u8],
-  base: &[u8],
-) -> Result<bool, RsaPrivateOpError> {
-  let mut x = SecretBigEndianBuffer::zeroed(modulus.bytes.len());
-  private_exponentiate_representative(modulus, odd_part, base, x.as_mut_slice())?;
-  let is_minus_one = |x: &SecretBigEndianBuffer| ct::public_len_eq(x.as_slice(), n_minus_one_fixed).declassify();
-
-  let mut accepted = is_one_fixed(x.as_slice()) || is_minus_one(&x);
-  let mut squared = SecretBigEndianBuffer::zeroed(modulus.bytes.len());
-  for _ in 1..powers_of_two {
-    if accepted {
-      break;
-    }
-    mod_mul_representatives(modulus, x.as_slice(), x.as_slice(), squared.as_mut_slice())?;
-    core::mem::swap(&mut x, &mut squared);
-    accepted = is_minus_one(&x);
-  }
-  Ok(accepted)
+    });
+    found.then_some(base).ok_or(RsaPrivateOpError::RepresentativeOutOfRange)
+  };
+  let bases = [random_base(candidates[0])?, random_base(candidates[1])?];
+  miller_rabin_round(candidates, &bases, scratch)
 }
 
 /// Return `value⁻¹ mod prime` as `value^(prime - 2) mod prime`.
@@ -1054,11 +1106,13 @@ fn keygen_prime_mod_inverse(value: &[u8], prime: &[u8]) -> Result<SecretBigEndia
   private_import_decrement_unsigned_be_to_fixed(p_minus_one.as_slice(), p_minus_two.as_mut_slice())?;
 
   let mut inverse = SecretBigEndianBuffer::zeroed(prime.len());
-  private_exponentiate_representative(
-    &private_component_modulus(prime)?,
+  let modulus = private_component_modulus(prime)?;
+  private_exponentiate_representative_with_scratch(
+    &modulus,
     p_minus_two.as_slice(),
     reduced.as_slice(),
     inverse.as_mut_slice(),
+    &mut RsaPrivateExponentScratch::new(modulus.limbs.len().strict_mul(2)),
   )?;
   Ok(private_import_canonical_unsigned_be(inverse.as_slice()))
 }
