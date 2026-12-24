@@ -2813,6 +2813,8 @@ mod tests {
   fn x86_absorb_matches_portable_serial_updates() {
     use crate::backend::{from_m128, m128};
 
+    /// # Safety
+    /// The CPU must support AVX-512 F, VL, BW, and DQ, and VPCLMULQDQ.
     #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
     fn absorb(acc: u128, h: u128, wide: bool, data: &[u8], last: Option<u128>) -> u128 {
       let mut table = [0u128; 16];
