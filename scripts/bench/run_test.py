@@ -553,7 +553,7 @@ sys.exit(64)
     self.assertIn("observed sample count differs", result.stderr)
 
   def test_invalid_requests_do_not_build(self):
-    # Target names are plain selectors; the old `bench=` and BENCH_BENCH forms must fail.
+    # A target name is a plain selector, so `bench=` and BENCH_BENCH are unknown settings.
     for args in (
       ("unknown-selector",),
       ("bench=sha2",),

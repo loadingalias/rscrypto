@@ -1,7 +1,7 @@
 //! Blake2b kernel dispatch.
 //!
-//! The retired AArch64 NEON, POWER VSX, and s390x vector kernels lost to
-//! portable Rust in the 2026-04-27 target-native measurements.
+//! AArch64, POWER, and IBM Z have no vector kernel: portable Rust was faster there in the
+//! native measurements of 2026-04-27.
 
 use super::kernels::{Blake2bKernelId, CompressBlocksFn, CompressFn, compress_blocks_fn, compress_fn};
 define_blake2_dispatch! {

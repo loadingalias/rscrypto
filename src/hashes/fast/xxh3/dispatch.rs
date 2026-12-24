@@ -334,8 +334,8 @@ cfg_select! {
       super::aarch64_neon::xxh3_64_long(data, seed)
     }
   }
-  // The retired RVV path lost to portable at 256 B–64 KiB on SpacemiT K1.
-  // Bypass runtime dispatch on RISC-V.
+  // RISC-V needs no runtime dispatch: portable code was faster than RVV from
+  // 256 B to 64 KiB on SpacemiT K1.
   target_arch = "riscv64" => {
     #[inline(always)]
     fn hash64_long(seed: u64, data: &[u8]) -> u64 {

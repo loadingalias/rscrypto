@@ -845,8 +845,6 @@ pub(crate) unsafe fn scalar_mul_basepoint_ifma(scalar_bytes: &[u8; 32]) -> Exten
   acc.to_extended()
 }
 
-// Radix-16 IFMA Straus removed — superseded by straus_wnaf_vartime_ifma.
-
 // ===========================================================================
 // wNAF-based Straus verify (IFMA)
 // ===========================================================================

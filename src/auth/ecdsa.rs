@@ -3101,9 +3101,9 @@ fn p384_scalar_mul_basepoint_platform<const L: usize>(curve: &Curve<L>, scalar: 
 /// signing comb with full-table masked selection, BMI2/ADX field multiplication when the CPU has
 /// it, fused doubling, and divstep inversion.
 ///
-/// It replaced the generic comb, which runs about 2.7 times slower. An earlier x86
-/// nonexceptional comb over the generic field showed DudeCT separation on Zen 4 and Ice Lake;
-/// this kernel keeps every selection and conditional in masks and assembly.
+/// The generic comb takes about 2.7 times as long. A nonexceptional comb over the generic field
+/// showed DudeCT separation on Zen 4 and Ice Lake; this kernel keeps every selection and
+/// conditional in masks and assembly.
 #[cfg(all(
   feature = "ecdsa-p384",
   target_arch = "x86_64",

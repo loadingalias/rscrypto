@@ -197,10 +197,10 @@ sys.exit(124 if '--timeout' in sys.argv else mode['exit'])
     def report(status="pass", gate="required"):
       return complete_report(status=status, gate=gate)
 
-    # Seed both legacy locations as well as a successful current invocation.
-    legacy = root / "out/dudect"
-    (legacy / "cases/fixture").mkdir(parents=True)
-    for directory in (legacy, legacy / "cases/fixture"):
+    # Seed stale reports outside the run directory. No result below can come from them.
+    stale = root / "out/dudect"
+    (stale / "cases/fixture").mkdir(parents=True)
+    for directory in (stale, stale / "cases/fixture"):
       (directory / "dudect-report.json").write_text(report())
       (directory / "dudect-raw.csv").write_text("stale samples")
 
@@ -826,8 +826,8 @@ def main() -> None:
   assert apply_public_operand_rules([other], [dict(rule, targets=[])], "s390x-unknown-linux-gnu")
 
   # A count bound cannot distinguish a reviewed public branch from a secret
-  # branch in the same function. In particular, the old s390x signed-digit
-  # correction also fit the public window-bound rule's max_count of one.
+  # branch in the same function. A secret signed-digit correction also fits
+  # the max_count of one in the public window-bound rule.
   assert apply_public_operand_rules([], [dict(rule, kind="select_branch")])
   assert "asm_public_operand[0] kind is not a public-operand-classifiable instruction" in manifest_errors(
     lambda manifest: manifest["asm_public_operand"][0].update(kind="select_branch")

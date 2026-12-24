@@ -951,7 +951,7 @@ mod implementation {
       let mut anchors = Self::default();
       for anchor in &roots.roots {
         // Anchors that do not parse or import stay on the import path, where
-        // webpki and the algorithm reject or accept them as before.
+        // webpki and the algorithm accept or reject them.
         if let Some((algorithm, key)) = spki_parts(anchor.subject_public_key_info.as_ref()) {
           anchors.insert(algorithm, key);
         }

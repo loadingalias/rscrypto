@@ -132,10 +132,9 @@ fn all_chacha20_backends_match_portable_at_counter_zero() {
 }
 
 /// Backends must produce byte-identical output across mid-stream counter
-/// values too. ChaCha20 is counter-driven; the rotation-amount bug fixed in
-/// 2631aefa surfaced on every counter, but a hypothetical regression that
-/// only affected one counter parity (e.g. odd-counter blocks) would slip
-/// through `counter=0` testing alone.
+/// values too. ChaCha20 is counter-driven: a fault that affects one counter
+/// parity only, such as odd-counter blocks, passes a test with `counter=0`
+/// alone.
 #[test]
 fn all_chacha20_backends_match_portable_at_arbitrary_counters() {
   let backends: Vec<_> = runnable_backends().collect();

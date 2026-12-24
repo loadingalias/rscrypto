@@ -60,7 +60,7 @@ impl<const N: usize> Gcm<N>
 where
   AesEncKey<N>: AesKey,
 {
-  // The wrapper's `Aead::new` holds this body, as the per-key-size constructor did.
+  // Inline, so that the wrapper's `Aead::new` holds this body.
   #[inline(always)]
   fn new(key: &<AesEncKey<N> as AesKey>::Bytes, primitive: AeadPrimitive) -> Self {
     let mut slot = core::mem::MaybeUninit::uninit();
@@ -234,7 +234,7 @@ where
     Ok(())
   }
 
-  // The wrapper's `Aead` method holds this body, as the per-key-size method did.
+  // Inline, so that the wrapper's `Aead` method holds this body.
   #[inline(always)]
   fn seal(&self, nonce: &Nonce96, aad: &[u8], buffer: &mut [u8]) -> Result<[u8; TAG_SIZE], SealError> {
     super::seal_bounded_length_as_u64(buffer.len(), MAX_PLAINTEXT_LEN)?;
@@ -352,7 +352,7 @@ where
     tag.map_err(|_| SealError::too_large())
   }
 
-  // The wrapper's `Aead` method holds this body, as the per-key-size method did.
+  // Inline, so that the wrapper's `Aead` method holds this body.
   #[inline(always)]
   fn open(&self, nonce: &Nonce96, aad: &[u8], buffer: &mut [u8], tag: &[u8; TAG_SIZE]) -> Result<(), OpenError> {
     super::open_bounded_length_as_u64(buffer.len(), MAX_PLAINTEXT_LEN)?;
@@ -702,7 +702,7 @@ where
 
   /// Seal the `plaintext` slices into `out`. `seal` is the wrapper's in-place seal, which serves
   /// each backend without a gather path of its own.
-  // The wrapper's `AeadGather` method holds this body, as the per-key-size method did.
+  // Inline, so that the wrapper's `AeadGather` method holds this body.
   #[inline(always)]
   fn seal_gather<'input, 'output>(
     &self,

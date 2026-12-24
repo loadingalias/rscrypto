@@ -24,11 +24,8 @@ AGENTS.md
 *.pem
 *.key
 
-# Junk
-docs/llvm-ppc64le-readvolatile-issue.md
+# Private task lists and funding notes
 /docs/tasks/
-
-# Private funding/grant working notes
 /docs/funding/
 
 # Benchmark artifacts: publish only the curated overview.
@@ -51,7 +48,5 @@ docs/llvm-ppc64le-readvolatile-issue.md
 /coverage/
 proptest-regressions
 *.proptest-regressions
-assets/distribution/
 .ruff_cache/
 .rumdl_cache/
-docs/specs/promises.md

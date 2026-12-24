@@ -543,9 +543,8 @@ fn keccakf_absorb_aarch64_scalar<const RATE: usize>(state: &mut [u64; 25], block
 
 // Permuter trait + platform-specific implementations
 //
-// Direct-call permuters replace the old function-pointer dispatch. Each
-// platform gets a concrete `Permuter` that calls the best kernel directly,
-// allowing LLVM to inline the permutation into the absorb loop.
+// Each platform has a concrete `Permuter` that calls the best kernel directly, so that LLVM can
+// inline the permutation into the absorb loop.
 //
 // - x86_64: `X86Permuter` → the AVX-512 single-state kernel on Intel CPUs with AVX-512, which also
 //   absorbs complete blocks with the state held in registers; otherwise the portable rounds

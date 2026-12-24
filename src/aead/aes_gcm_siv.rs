@@ -43,7 +43,7 @@ impl<const N: usize> GcmSiv<N>
 where
   AesEncKey<N>: AesKey,
 {
-  // The wrapper's `Aead::new` holds this body, as the per-key-size constructor did.
+  // Inline, so that the wrapper's `Aead::new` holds this body.
   #[inline(always)]
   fn new(
     key: &<AesEncKey<N> as AesKey>::Bytes,
@@ -81,7 +81,7 @@ where
     }
   }
 
-  // The wrapper's `Aead` method holds this body, as the per-key-size method did.
+  // Inline, so that the wrapper's `Aead` method holds this body.
   #[inline(always)]
   fn seal(&self, nonce: &Nonce96, aad: &[u8], buffer: &mut [u8]) -> Result<[u8; TAG_SIZE], SealError> {
     super::seal_bounded_length_as_u64(aad.len(), MAX_INPUT_LEN)?;
@@ -144,7 +144,7 @@ where
     Ok(tag)
   }
 
-  // The wrapper's `Aead` method holds this body, as the per-key-size method did.
+  // Inline, so that the wrapper's `Aead` method holds this body.
   #[inline(always)]
   fn open(&self, nonce: &Nonce96, aad: &[u8], buffer: &mut [u8], tag: &[u8; TAG_SIZE]) -> Result<(), OpenError> {
     super::open_bounded_length_as_u64(aad.len(), MAX_INPUT_LEN)?;

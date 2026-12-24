@@ -140,7 +140,7 @@ def test_raw_csv() -> None:
     expect_failure(lambda: resolution(1, tick_ns=0))
     path.write_text(header + valid.rsplit("fixture,4", 1)[0])
     expect_failure(lambda: rows(raw_csv_rows(path)))
-    # A legacy label-only export can have contiguous positions but only one class.
+    # Contiguous positions do not prove that both classes have samples.
     expect_failure(lambda: rows({"fixture": {"row_count": 5, "labels": {"0": 5, "1": 0}}}))
     for malformed in (
       "benchname,class,runtime\nfixture,0,10\n",

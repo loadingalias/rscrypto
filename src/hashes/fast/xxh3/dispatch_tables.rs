@@ -73,9 +73,8 @@ pub(crate) fn select_runtime_table(caps: Caps) -> &'static DispatchTable {
     }
   }
 
-  // The retired RVV implementation lost to portable scalar at 256 B–64 KiB
-  // on SpacemiT K1.
-
+  // RISC-V stays here too: portable code was faster than RVV from 256 B to
+  // 64 KiB on SpacemiT K1.
   &DEFAULT_TABLE
 }
 

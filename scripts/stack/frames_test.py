@@ -863,7 +863,7 @@ def test_tail_calls_enter_declared_edges_at_the_callers_entry() -> None:
   x86 = [(0x1000, "prepare", 24, ["1000: jmpq *0x7000(%rip) # 0x8008"])]
   call = review_preparation(program("x86_64-unknown-linux-gnu", x86, "8008 R_X86_64_GLOB_DAT free"), ["prepare"])["whole_calls"][0]
   assert edges_by_name(call)["free"]["max_entry_depth_bytes"] == 8, call
-  # Without a call, prepare is a leaf and keeps its red zone, as before.
+  # Without a call, prepare is a leaf and keeps its red zone.
   assert call["owned_bound_bytes"] == 8 + 24 + 128, call
 
 
@@ -959,8 +959,6 @@ def test_allowances_compose_the_whole_call_bound(directory: Path) -> None:
     {"x86_64-unknown-linux-gnu": {"libc": "glibc", "edges": {"calloc": True}}},
     {"x86_64-unknown-linux-gnu": {"libc": "glibc", "edges": {}, "measured": "yes"}},
     {"x86_64-apple-darwin": {"libc": "libSystem", "edges": {}}},
-    # The environment-read edge was removed with `RSCRYPTO_FORCE_AVX512`.
-    {"x86_64-unknown-linux-gnu": {"libc": "glibc", "edges": {"rscrypto-force-avx512": 1}}},
   ):
     path.write_text(json.dumps(invalid))
     try:
