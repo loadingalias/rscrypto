@@ -1858,7 +1858,3 @@ pub(crate) unsafe fn root_output_blocks4_neon(
     }
   }
 }
-
-// NOTE: root_output_blocks1_neon was removed because single-block XOF emit
-// uses the portable scalar compress (matches the official blake3 crate's
-// behavior for NEON). Bulk emit uses root_output_blocks4_neon.

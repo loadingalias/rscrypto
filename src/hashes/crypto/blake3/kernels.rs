@@ -597,15 +597,6 @@ fn root_output_block_words_inline(
     }
   }
 
-  #[cfg(target_arch = "aarch64")]
-  if id == Blake3KernelId::Aarch64Neon {
-    // Single-block XOF emit follows upstream BLAKE3's portable NEON policy.
-    // Bulk emit remains on root_output_blocks4_neon.
-    let words = super::compress_words(chaining_value, block_words, counter, block_len, flags);
-    write_root_output_words(out, &words);
-    return;
-  }
-
   #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
   if id == Blake3KernelId::S390xVector {
     // SAFETY: dispatch only selects this kernel when the vector facility is present.
@@ -629,6 +620,12 @@ fn root_output_block_words_inline(
     return;
   }
 
+  // The NEON kernel emits one block with the portable compression, and four with NEON.
+  let id = if cfg!(target_arch = "aarch64") {
+    Blake3KernelId::Portable
+  } else {
+    id
+  };
   let mut words = compress_block_inline(id, chaining_value, block_words, counter, block_len, flags);
   write_root_output_words(out, &words);
   if flags & (super::KEYED_HASH | super::DERIVE_KEY_MATERIAL) != 0 {
@@ -647,31 +644,19 @@ fn root_output_block_bytes_inline(
   out: &mut [u8; 2 * OUT_LEN],
 ) {
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  {
-    match id {
-      Blake3KernelId::X86Avx512 => {
-        // The AVX-512 policy uses the word-form path after decoding this block.
-        let block_words = super::portable::block_words(block_bytes);
-        root_output_block_words_inline(id, chaining_value, &block_words, counter, block_len, flags, out);
-        return;
-      }
-      Blake3KernelId::X86Avx2 | Blake3KernelId::X86Sse41 => {
-        // SAFETY: all supported x86 root-output lanes here imply SSE4.1+SSSE3,
-        // and `out` is exactly one 64-byte output block.
-        unsafe {
-          super::x86_64::sse41::root_output_blocks1_bytes(
-            chaining_value,
-            block_bytes,
-            counter,
-            block_len,
-            flags,
-            out.as_mut_ptr(),
-          );
-        }
-        return;
-      }
-      _ => {}
+  if matches!(id, Blake3KernelId::X86Avx2 | Blake3KernelId::X86Sse41) {
+    // SAFETY: both kernels imply SSE4.1 and SSSE3, and `out` is exactly one 64-byte output block.
+    unsafe {
+      super::x86_64::sse41::root_output_blocks1_bytes(
+        chaining_value,
+        block_bytes,
+        counter,
+        block_len,
+        flags,
+        out.as_mut_ptr(),
+      );
     }
+    return;
   }
 
   let mut block_words = super::portable::block_words(block_bytes);
@@ -992,7 +977,7 @@ pub(crate) fn root_output_blocks_from_block_bytes_into_inline(
     return;
   }
 
-  let block_words = super::portable::block_words(block_bytes);
+  let mut block_words = super::portable::block_words(block_bytes);
   root_output_blocks_bytes_into_inline(
     id,
     chaining_value,
@@ -1002,6 +987,9 @@ pub(crate) fn root_output_blocks_from_block_bytes_into_inline(
     flags,
     out,
   );
+  if flags & (super::KEYED_HASH | super::DERIVE_KEY_MATERIAL) != 0 {
+    crate::traits::ct::zeroize_words(&mut block_words);
+  }
 }
 
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
