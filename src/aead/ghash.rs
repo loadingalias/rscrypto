@@ -44,6 +44,27 @@ pub(crate) fn h_to_polyval(h_bytes: &[u8; KEY_SIZE]) -> u128 {
   mul_x_polyval(h)
 }
 
+/// [`h_to_polyval`] in a vector register.
+///
+/// # Safety
+/// The CPU must support SSSE3.
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+#[target_feature(enable = "ssse3")]
+#[inline]
+pub(super) fn h_to_polyval_x86(h_bytes: core::arch::x86_64::__m128i) -> core::arch::x86_64::__m128i {
+  use core::arch::x86_64::*;
+
+  let h = _mm_shuffle_epi8(
+    h_bytes,
+    _mm_set_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15),
+  );
+  // Doubling each half loses two carries. The one from the low half goes into the high half, and the
+  // one from the high half selects the feedback.
+  let carries = _mm_shuffle_epi32::<0b11_01_00_11>(_mm_srai_epi32::<31>(h));
+  let feedback = crate::backend::m128(POLYVAL_FEEDBACK | (1 << 64));
+  _mm_xor_si128(_mm_add_epi64(h, h), _mm_and_si128(carries, feedback))
+}
+
 pub(super) struct GhashAccumulator(pub(super) u128);
 
 impl Drop for GhashAccumulator {
@@ -54,19 +75,24 @@ impl Drop for GhashAccumulator {
 
 /// The block of at most 16 `bytes` and zero padding, as a big-endian number.
 ///
-/// This reads single bytes. The caller often stored them just before in smaller parts, and a wider
-/// load would wait until those stores leave the pipeline. A call of `memcpy` could also save secret
-/// registers of the caller.
+/// The two loads of each case overlap, and equal bits do not change an OR. A call of `memcpy` could
+/// save secret registers of the caller.
 #[inline(always)]
 pub(super) fn padded_block(bytes: &[u8]) -> u128 {
-  let word = |bytes: &[u8]| {
-    bytes
-      .iter()
-      .rev()
-      .fold(0, |word, byte| (word >> 8) | (u64::from(*byte) << 56))
+  let bits = bytes.len().strict_mul(8);
+  let (high, low) = if bytes.len() > 8
+    && let (Some(first), Some(last)) = (bytes.first_chunk(), bytes.last_chunk())
+  {
+    let low = u64::from_be_bytes(*last) << 128usize.strict_sub(bits);
+    (u64::from_be_bytes(*first), low)
+  } else if let (Some(first), Some(last)) = (bytes.first_chunk(), bytes.last_chunk()) {
+    let [first, last] = [first, last].map(|bytes| u64::from(u32::from_be_bytes(*bytes)));
+    ((first << 32) | (last << 64usize.strict_sub(bits)), 0)
+  } else {
+    let high = |word, byte: &u8| (word >> 8) | (u64::from(*byte) << 56);
+    (bytes.iter().rev().fold(0, high), 0)
   };
-  let (high, low) = bytes.split_at(bytes.len().min(8));
-  (u128::from(word(high)) << 64) | u128::from(word(low))
+  (u128::from(high) << 64) | u128::from(low)
 }
 
 #[inline]
@@ -130,41 +156,13 @@ pub(super) fn ghash_transcript_portable(
   polyval::portable_transcript::<true>(h_powers_rev, aad, ciphertext, length_block)
 }
 
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-#[inline]
-pub(super) fn ghash_collect_padded_block(blocks: &mut [u128; 4], block_count: &mut usize, block: u128) -> bool {
-  if *block_count == 4 {
-    return false;
-  }
-  blocks[*block_count] = block;
-  *block_count = (*block_count).strict_add(1);
-  true
-}
-
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-#[inline]
-pub(super) fn ghash_collect_padded(blocks: &mut [u128; 4], block_count: &mut usize, data: &[u8]) -> bool {
-  let (full_blocks, remainder) = data.as_chunks::<16>();
-  for block in full_blocks {
-    if !ghash_collect_padded_block(blocks, block_count, u128::from_be_bytes(*block)) {
-      return false;
-    }
-  }
-
-  if !remainder.is_empty() {
-    return ghash_collect_padded_block(blocks, block_count, padded_block(remainder));
-  }
-
-  true
-}
-
 /// Update GHASH using VPCLMUL without scalar block packing.
 ///
 /// # Safety
-/// Caller must ensure VPCLMULQDQ, PCLMULQDQ, AVX-512F/VL/BW/DQ, and SSE2 are available.
+/// The CPU must support AVX-512F, AVX-512VL, AVX-512BW, AVX-512DQ, and VPCLMULQDQ.
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
-pub(super) unsafe fn ghash_update_padded_wide_x86(
+pub(super) fn ghash_update_padded_wide_x86(
   mut acc: u128,
   h_polyval: u128,
   h_powers_rev: &[u128; 4],
@@ -172,76 +170,16 @@ pub(super) unsafe fn ghash_update_padded_wide_x86(
 ) -> u128 {
   let (chunks, tail) = data.as_chunks::<64>();
   for chunk in chunks {
-    // SAFETY: direct-byte VPCLMUL GHASH aggregation because:
-    // 1. This function's caller guarantees all required x86 target features.
-    // 2. `chunk` is exactly four initialized 16-byte GHASH blocks.
-    acc = unsafe { polyval::x86_aggregate_4blocks_be_bytes_inline(acc, h_powers_rev, chunk) };
+    acc = polyval::x86_aggregate_4blocks_be_bytes_inline(acc, h_powers_rev, chunk);
   }
 
   let (full_blocks, remainder) = tail.as_chunks::<16>();
   for block in full_blocks {
-    acc ^= u128::from_be_bytes(*block);
-    // SAFETY: x86 carryless multiply because:
-    // 1. This function's caller guarantees PCLMULQDQ and SSE2 availability.
-    // 2. `acc` and `h_polyval` are initialized GHASH field elements.
-    acc = unsafe { polyval::x86_clmul128_reduce_inline(acc, h_polyval) };
+    acc = polyval::x86_clmul128_reduce_inline(acc ^ u128::from_be_bytes(*block), h_polyval);
   }
-
   if !remainder.is_empty() {
-    acc ^= padded_block(remainder);
-    // SAFETY: x86 carryless multiply because:
-    // 1. This function's caller guarantees PCLMULQDQ and SSE2 availability.
-    // 2. `acc` and `h_polyval` are initialized GHASH field elements.
-    acc = unsafe { polyval::x86_clmul128_reduce_inline(acc, h_polyval) };
+    acc = polyval::x86_clmul128_reduce_inline(acc ^ padded_block(remainder), h_polyval);
   }
-
-  acc
-}
-
-/// Update GHASH using PMULL without leaving the aarch64 target-feature scope.
-///
-/// # Safety
-/// Caller must ensure AES-CE and PMULL are available.
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "aes,neon")]
-pub(super) unsafe fn ghash_update_padded_wide_aarch64(
-  mut acc: u128,
-  h_polyval: u128,
-  h_powers_rev: &[u128; 4],
-  data: &[u8],
-) -> u128 {
-  let (full_blocks, remainder) = data.as_chunks::<16>();
-  let (chunks, trailing_blocks) = full_blocks.as_chunks::<4>();
-
-  for chunk in chunks {
-    let blocks = [
-      u128::from_be_bytes(chunk[0]),
-      u128::from_be_bytes(chunk[1]),
-      u128::from_be_bytes(chunk[2]),
-      u128::from_be_bytes(chunk[3]),
-    ];
-    // SAFETY: PMULL 4-block GHASH aggregation because:
-    // 1. This function's caller must guarantee AES-CE/PMULL availability.
-    // 2. `h_powers_rev` and `blocks` are fixed 4-lane arrays with valid initialized values.
-    acc = unsafe { polyval::aarch64_aggregate_4blocks_inline(acc, h_powers_rev, &blocks) };
-  }
-
-  for block in trailing_blocks {
-    acc ^= u128::from_be_bytes(*block);
-    // SAFETY: PMULL carryless multiply because:
-    // 1. This function's caller must guarantee AES-CE/PMULL availability.
-    // 2. `acc` and `h_polyval` are initialized GHASH field elements.
-    acc = unsafe { polyval::aarch64_clmul128_reduce_inline(acc, h_polyval) };
-  }
-
-  if !remainder.is_empty() {
-    acc ^= padded_block(remainder);
-    // SAFETY: PMULL carryless multiply because:
-    // 1. This function's caller must guarantee AES-CE/PMULL availability.
-    // 2. `acc` and `h_polyval` are initialized GHASH field elements.
-    acc = unsafe { polyval::aarch64_clmul128_reduce_inline(acc, h_polyval) };
-  }
-
   acc
 }
 
@@ -351,12 +289,6 @@ mod tests {
             expected,
             "wide len={len} offset={offset}"
           );
-          #[cfg(target_arch = "aarch64")]
-          if _caps.has(crate::platform::caps::aarch64::AES | crate::platform::caps::aarch64::PMULL) {
-            // SAFETY: AES/PMULL were checked above; slices and key powers are initialized.
-            let actual = unsafe { ghash_update_padded_wide_aarch64(initial, h, &reversed, data) };
-            assert_eq!(actual, expected, "aarch64 len={len} offset={offset}");
-          }
           #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
           if _caps.has(crate::platform::caps::x86::VPCLMUL_READY) {
             // SAFETY: VPCLMUL_READY establishes the helper's target features; inputs are initialized.
@@ -404,30 +336,6 @@ mod tests {
     }
   }
 
-  #[test]
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  fn padded_collection_preserves_field_boundaries_and_capacity() {
-    let mut blocks = [0u128; 4];
-    let mut count = 0;
-    assert!(ghash_collect_padded(&mut blocks, &mut count, &[]));
-    assert_eq!(count, 0);
-    assert!(ghash_collect_padded(&mut blocks, &mut count, &[0x11; 1]));
-    assert!(ghash_collect_padded(&mut blocks, &mut count, &[0x22; 17]));
-    assert_eq!(count, 3);
-    assert_eq!(
-      blocks[..3],
-      [0x11u128 << 120, u128::from_be_bytes([0x22; 16]), 0x22u128 << 120]
-    );
-    assert!(ghash_collect_padded_block(&mut blocks, &mut count, 7));
-    let full = blocks;
-    assert!(!ghash_collect_padded_block(&mut blocks, &mut count, 8));
-    assert!(!ghash_collect_padded(&mut blocks, &mut count, &[0x33; 1]));
-    assert!(!ghash_collect_padded(&mut blocks, &mut count, &[0x33; 16]));
-    assert!(ghash_collect_padded(&mut blocks, &mut count, &[]));
-    assert_eq!(count, 4);
-    assert_eq!(blocks, full);
-  }
-
   /// mulX_POLYVAL: zero input.
   #[test]
   fn mul_x_zero() {
@@ -449,6 +357,27 @@ mod tests {
       result, POLYVAL_FEEDBACK,
       "mulX(x^127) should reduce to feedback polynomial"
     );
+  }
+
+  /// The vector conversion of the hash key equals the portable one, for each combination of the
+  /// carries of both halves.
+  #[test]
+  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+  fn x86_hash_key_conversion_matches_portable() {
+    use crate::backend::{from_m128, m128};
+
+    if !crate::platform::caps().has(crate::platform::caps::x86::SSSE3) {
+      return;
+    }
+    let h = u128::from_be_bytes(TEST_H);
+    for carries in [0, 1 << 63, 1 << 127, (1 << 127) | (1 << 63)] {
+      for h in [h ^ carries, !h ^ carries, carries] {
+        let bytes = h.to_be_bytes();
+        // SAFETY: the capability check establishes SSSE3.
+        let actual = unsafe { h_to_polyval_x86(m128(u128::from_le_bytes(bytes))) };
+        assert_eq!(from_m128(actual), h_to_polyval(&bytes), "h {h:#034x}");
+      }
+    }
   }
 }
 

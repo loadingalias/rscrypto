@@ -4,13 +4,18 @@ use core::arch::aarch64::*;
 #[path = "aarch64/asm.rs"]
 mod asm;
 
-/// Call the AES-128 or the AES-256 assembly kernel, as the round-key count `N` selects.
-/// Both calls are direct, because an indirect call is a constant-time finding.
+/// Call the assembly kernel for the direction `OPEN` and the round-key count `N`.
+/// Each call is direct, because an indirect call is a constant-time finding.
 #[cfg(all(feature = "aes-gcm", any(target_os = "macos", target_os = "linux")))]
-macro_rules! asm_for_size {
-  ($n:ident, $aes128:ident, $aes256:ident, $($arg:expr),+ $(,)?) => {{
-    const { assert!($n == 11 || $n == 15, "an AES-128 or AES-256 schedule") };
-    if $n == 11 { asm::$aes128($($arg),+) } else { asm::$aes256($($arg),+) }
+macro_rules! gcm_kernel {
+  ([$seal_128:ident, $seal_256:ident, $open_128:ident, $open_256:ident $(,)?], $($arg:expr),+ $(,)?) => {{
+    const { assert!(N == 11 || N == 15, "an AES-128 or AES-256 schedule") };
+    match (OPEN, N) {
+      (false, 11) => asm::$seal_128($($arg),+),
+      (false, _) => asm::$seal_256($($arg),+),
+      (true, 11) => asm::$open_128($($arg),+),
+      (true, _) => asm::$open_256($($arg),+),
+    }
   }};
 }
 
@@ -21,11 +26,14 @@ pub(in crate::aead) struct CeRoundKeys<const N: usize> {
 }
 
 /// The AES-128 schedule: 11 round keys, 10 rounds.
+#[cfg(any(feature = "aes-gcm", feature = "aes-siv"))]
 pub(in crate::aead) type Ce128RoundKeys = CeRoundKeys<11>;
-/// The AES-256 schedule: 15 round keys, 14 rounds.
-pub(in crate::aead) type Ce256RoundKeys = CeRoundKeys<15>;
 
 impl<const N: usize> CeRoundKeys<N> {
+  /// The blocks of a key of this size. A key of `4k` words starts its schedule with its `k` blocks
+  /// and has `4k + 6` rounds.
+  const KEY_BLOCKS: usize = N.strict_sub(7).strict_div(4);
+
   /// Clear all round keys with `ct::zeroize`.
   pub(super) fn zeroize(&mut self) {
     // SAFETY: `self.rk` is a valid, aligned, fully-initialized [uint8x16_t; N].
@@ -41,89 +49,84 @@ impl<const N: usize> Drop for CeRoundKeys<N> {
   }
 }
 
-/// Hardware-accelerated AES-256 key expansion using AESE for SubWord.
-///
-/// The AESE instruction applies SubBytes to all 16 bytes. By broadcasting
-/// a 32-bit word to all 4 columns of the AES state, ShiftRows becomes a
-/// no-op (all columns identical), so `AESE(broadcast(w), 0)` = `SubWord(w)`.
-/// This replaces the portable algebraic S-box evaluation with one AESE
-/// instruction per SubWord operation.
-#[target_feature(enable = "aes,neon")]
-#[inline]
-/// # Safety
-///
-/// Caller must ensure the CPU supports `aes` and `neon`.
-pub(super) unsafe fn expand_key_hw(key: &[u8; 32]) -> Ce256RoundKeys {
-  // SAFETY: AES-256 key expansion with AES-CE because:
-  // 1. This function's caller guarantees AES-CE + NEON availability.
-  // 2. `key` is exactly 32 initialized bytes and both vector loads are in bounds.
-  // 3. The generated schedule fills all 15 AES-256 round keys before returning.
+/// The blocks of an AES-128 (`N` = 11) or AES-256 (`N` = 15) key, for [`expand_key`]. The second
+/// block of an AES-128 key is zero.
+#[inline(always)]
+pub(super) fn load_key<const N: usize>(key: &[u8]) -> [uint8x16_t; 2] {
+  assert_eq!(key.len(), CeRoundKeys::<N>::KEY_BLOCKS.strict_mul(16));
+  // SAFETY: NEON is the AArch64 baseline, and each load covers 16 bytes.
   unsafe {
-    let zero = vdupq_n_u8(0);
-    let rot_mask_bytes = [13u8, 14, 15, 12, 13, 14, 15, 12, 13, 14, 15, 12, 13, 14, 15, 12];
-    let splat_mask_bytes = [12u8, 13, 14, 15, 12, 13, 14, 15, 12, 13, 14, 15, 12, 13, 14, 15];
-    let rot_mask = vld1q_u8(rot_mask_bytes.as_ptr());
-    let splat_mask = vld1q_u8(splat_mask_bytes.as_ptr());
-    let rcon = [0x01u32, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40];
-
-    let mut keys = [vdupq_n_u8(0); 15];
-    let mut left = vld1q_u8(key.as_ptr());
-    let mut right = vld1q_u8(key.as_ptr().add(16));
-    keys[0] = left;
-    keys[1] = right;
-
-    let mut round = 0usize;
-    let mut out = 2usize;
-    while round < 7 {
-      let mut sub = vqtbl1q_u8(right, rot_mask);
-      sub = vaeseq_u8(sub, zero);
-      sub = veorq_u8(sub, vreinterpretq_u8_u32(vdupq_n_u32(rcon[round])));
-
-      let mut shifted = vextq_u8(zero, left, 12);
-      left = veorq_u8(left, shifted);
-      shifted = vextq_u8(zero, shifted, 12);
-      left = veorq_u8(left, shifted);
-      shifted = vextq_u8(zero, shifted, 12);
-      left = veorq_u8(left, shifted);
-      left = veorq_u8(left, sub);
-      keys[out] = left;
-      out = out.strict_add(1);
-
-      if round == 6 {
-        break;
-      }
-
-      let mut sub = vqtbl1q_u8(left, splat_mask);
-      sub = vaeseq_u8(sub, zero);
-
-      shifted = vextq_u8(zero, right, 12);
-      right = veorq_u8(right, shifted);
-      shifted = vextq_u8(zero, shifted, 12);
-      right = veorq_u8(right, shifted);
-      shifted = vextq_u8(zero, shifted, 12);
-      right = veorq_u8(right, shifted);
-      right = veorq_u8(right, sub);
-      keys[out] = right;
-      out = out.strict_add(1);
-
-      round = round.strict_add(1);
+    let mut blocks = [vdupq_n_u8(0); 2];
+    for (block, bytes) in blocks.iter_mut().zip(key.as_chunks::<16>().0) {
+      *block = vld1q_u8(bytes.as_ptr());
     }
-
-    CeRoundKeys { rk: keys }
+    blocks
   }
 }
 
-/// Non-inline entry point for hardware key expansion (called from the
-/// runtime-dispatch `aes256_expand_key`).
-#[target_feature(enable = "aes,neon")]
-/// # Safety
+/// Expand an AES-128 (`N` = 11) or AES-256 (`N` = 15) key into its round keys (FIPS 197 section 5.2).
+/// `key` holds its blocks, and AES-128 ignores the second one.
 ///
-/// Caller must ensure the CPU supports `aes` and `neon`.
-pub(super) unsafe fn expand_key(key: &[u8; 32]) -> Ce256RoundKeys {
-  // SAFETY: AES-256 hardware key expansion dispatch because:
-  // 1. This function has `#[target_feature(enable = "aes,neon")]`.
-  // 2. `key` is exactly 32 initialized bytes.
-  unsafe { expand_key_hw(key) }
+/// Each round key is `P(k) ^ s`. `P` adds to each word the words before it, and `k` is the key
+/// `KEY_BLOCKS` rounds earlier. `s` is the substituted last word of the key before, in each column.
+/// Two facts keep both parts separate, which makes the chain of dependent instructions shorter:
+///
+/// - `aese` adds its operands before it substitutes, so it takes the key before as its two parts.
+/// - `P(P(k))` is `k ^ (k << 64)`, and `P` of a word `w` in each column is `[w, 0, w, 0]`. So `P` of
+///   a round key needs only the key `KEY_BLOCKS` rounds before it and its own `s`.
+///
+/// # Safety
+/// The caller must establish AES-CE, and enable it for itself: this function inlines, so that the
+/// schedule goes from registers to its final place.
+#[inline(always)]
+pub(in crate::aead) unsafe fn expand_key<const N: usize>(key: [uint8x16_t; 2]) -> CeRoundKeys<N> {
+  // The constant of each group of `KEY_BLOCKS` round keys. Group 0 is the key.
+  const RCON: [u64; 11] = [0, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
+  let blocks = CeRoundKeys::<N>::KEY_BLOCKS;
+
+  // SAFETY: the caller establishes the features.
+  unsafe {
+    let zero = vdupq_n_u8(0);
+    let rot_word = vreinterpretq_u8_u32(vdupq_n_u32(0x0c0f_0e0d));
+    // `rk[i]` is `prefixes[i] ^ words[i]`.
+    let mut prefixes = [zero; N];
+    let mut words = [zero; N];
+    let mut rk = [zero; N];
+    prefixes[..blocks].copy_from_slice(&key[..blocks]);
+    rk[..blocks].copy_from_slice(&key[..blocks]);
+
+    // The compiler does not unroll a loop of this length, and then keeps the arrays on the stack.
+    macro_rules! rounds {
+      ($($round:literal)+) => {$(
+        let round: usize = $round;
+        let (group, back) = (round.strict_div(blocks), round.strict_sub(blocks));
+        let k = if group == 1 {
+          // No key comes before the first one. This is the inverse of `P`.
+          veorq_u8(key[back], vextq_u8::<12>(zero, key[back]))
+        } else {
+          rk[back.strict_sub(blocks)]
+        };
+        let word = vtrn1q_u32(vreinterpretq_u32_u8(words[back]), vreinterpretq_u32_u8(zero));
+        prefixes[round] = veorq_u8(veorq_u8(k, vextq_u8::<8>(zero, k)), vreinterpretq_u8_u32(word));
+        let (prefix, word) = (prefixes[round.strict_sub(1)], words[round.strict_sub(1)]);
+        words[round] = if round.strict_rem(blocks) == 0 {
+          // `prefixes[back]` holds the constant of the group before in each word, and `P` applies to it.
+          let rcon = RCON[group].strict_mul(0x1_0000_0001) ^ RCON[group.strict_sub(1)];
+          prefixes[round] = veorq_u8(prefixes[round], vreinterpretq_u8_u64(vdupq_n_u64(rcon)));
+          vaeseq_u8(vqtbl1q_u8(prefix, rot_word), vqtbl1q_u8(word, rot_word))
+        } else {
+          vaeseq_u8(vreinterpretq_u8_u32(vdupq_laneq_u32::<3>(vreinterpretq_u32_u8(prefix))), word)
+        };
+        rk[round] = veorq_u8(prefixes[round], words[round]);
+      )+};
+    }
+    if N == 11 {
+      rounds!(1 2 3 4 5 6 7 8 9 10);
+    } else {
+      rounds!(2 3 4 5 6 7 8 9 10 11 12 13 14);
+    }
+    CeRoundKeys { rk }
+  }
 }
 
 /// Encrypts one AES state with the expanded AES-CE schedule.
@@ -134,7 +137,7 @@ pub(super) unsafe fn expand_key(key: &[u8; 32]) -> Ce256RoundKeys {
 /// features.
 #[target_feature(enable = "aes,neon")]
 #[inline]
-unsafe fn encrypt_state_core<const N: usize>(keys: &CeRoundKeys<N>, mut state: uint8x16_t) -> uint8x16_t {
+pub(super) unsafe fn encrypt_state_core<const N: usize>(keys: &CeRoundKeys<N>, mut state: uint8x16_t) -> uint8x16_t {
   let k = &keys.rk;
   state = vaesmcq_u8(vaeseq_u8(state, k[0]));
   state = vaesmcq_u8(vaeseq_u8(state, k[1]));
@@ -162,7 +165,7 @@ unsafe fn encrypt_state_core<const N: usize>(keys: &CeRoundKeys<N>, mut state: u
 ///
 /// Caller must ensure the CPU supports `aes` and `neon`, and `block` points
 /// to a valid writable AES block.
-pub(super) unsafe fn encrypt_block_core<const N: usize>(keys: &CeRoundKeys<N>, block: &mut [u8; 16]) {
+pub(in crate::aead) unsafe fn encrypt_block_core<const N: usize>(keys: &CeRoundKeys<N>, block: &mut [u8; 16]) {
   // SAFETY: AES-CE AES single-block encryption because:
   // 1. This function has `#[target_feature(enable = "aes,neon")]`.
   // 2. The caller guarantees the current CPU supports AES-CE + NEON.
@@ -170,28 +173,6 @@ pub(super) unsafe fn encrypt_block_core<const N: usize>(keys: &CeRoundKeys<N>, b
   unsafe {
     let state = encrypt_state_core(keys, vld1q_u8(block.as_ptr()));
     vst1q_u8(block.as_mut_ptr(), state);
-  }
-}
-
-/// Keep GCM tail round keys inside a single-block leaf instead of caching them
-/// across the enclosing fused loop's calls. Review emitted spills per target.
-///
-/// # Safety
-/// Caller must ensure the CPU supports AES-CE and NEON.
-#[cfg(feature = "aes-gcm")]
-#[target_feature(enable = "aes,neon")]
-#[inline(never)]
-pub(super) unsafe fn encrypt_gcm_tail_block<const N: usize>(
-  keys: &CeRoundKeys<N>,
-  counter_block: &[u8; 16],
-  ctr: u32,
-  keystream: &mut [u8; 16],
-) {
-  // SAFETY: the caller establishes AES-CE and NEON; the typed references cover
-  // one initialized key schedule, one readable block and one writable block.
-  unsafe {
-    let block = gcm_ctr32_block(vld1q_u8(counter_block.as_ptr()), ctr);
-    vst1q_u8(keystream.as_mut_ptr(), encrypt_state_core(keys, block));
   }
 }
 
@@ -249,268 +230,6 @@ pub(super) unsafe fn encrypt_4blocks_core<const N: usize>(keys: &CeRoundKeys<N>,
   }
 }
 
-#[target_feature(enable = "aes,neon")]
-#[inline]
-/// # Safety
-///
-/// Caller must ensure the CPU supports `aes` and `neon`.
-pub(super) unsafe fn encrypt_6blocks_core<const N: usize>(keys: &CeRoundKeys<N>, blocks: &mut [[u8; 16]; 6]) {
-  // SAFETY: six-block AES ECB processing because:
-  // 1. This function's caller guarantees AES-CE + NEON availability.
-  // 2. `blocks` is a valid mutable reference to exactly six initialized AES blocks.
-  // 3. All vector loads and stores use fixed in-bounds block references.
-  unsafe {
-    let k = &keys.rk;
-    let mut s0 = vld1q_u8(blocks[0].as_ptr());
-    let mut s1 = vld1q_u8(blocks[1].as_ptr());
-    let mut s2 = vld1q_u8(blocks[2].as_ptr());
-    let mut s3 = vld1q_u8(blocks[3].as_ptr());
-    let mut s4 = vld1q_u8(blocks[4].as_ptr());
-    let mut s5 = vld1q_u8(blocks[5].as_ptr());
-
-    macro_rules! round6 {
-      ($round:expr) => {{
-        s0 = vaesmcq_u8(vaeseq_u8(s0, k[$round]));
-        s1 = vaesmcq_u8(vaeseq_u8(s1, k[$round]));
-        s2 = vaesmcq_u8(vaeseq_u8(s2, k[$round]));
-        s3 = vaesmcq_u8(vaeseq_u8(s3, k[$round]));
-        s4 = vaesmcq_u8(vaeseq_u8(s4, k[$round]));
-        s5 = vaesmcq_u8(vaeseq_u8(s5, k[$round]));
-      }};
-    }
-
-    round6!(0);
-    round6!(1);
-    round6!(2);
-    round6!(3);
-    round6!(4);
-    round6!(5);
-    round6!(6);
-    round6!(7);
-    round6!(8);
-    if N == 15 {
-      round6!(9);
-      round6!(10);
-      round6!(11);
-      round6!(12);
-    }
-
-    let (penultimate, last) = (k[N.strict_sub(2)], k[N.strict_sub(1)]);
-    s0 = veorq_u8(vaeseq_u8(s0, penultimate), last);
-    s1 = veorq_u8(vaeseq_u8(s1, penultimate), last);
-    s2 = veorq_u8(vaeseq_u8(s2, penultimate), last);
-    s3 = veorq_u8(vaeseq_u8(s3, penultimate), last);
-    s4 = veorq_u8(vaeseq_u8(s4, penultimate), last);
-    s5 = veorq_u8(vaeseq_u8(s5, penultimate), last);
-
-    vst1q_u8(blocks[0].as_mut_ptr(), s0);
-    vst1q_u8(blocks[1].as_mut_ptr(), s1);
-    vst1q_u8(blocks[2].as_mut_ptr(), s2);
-    vst1q_u8(blocks[3].as_mut_ptr(), s3);
-    vst1q_u8(blocks[4].as_mut_ptr(), s4);
-    vst1q_u8(blocks[5].as_mut_ptr(), s5);
-  }
-}
-
-#[cfg(feature = "aes-gcm")]
-#[inline]
-/// Convert one initialized GHASH byte vector to its big-endian `u128` value.
-///
-/// # Safety
-///
-/// The caller must execute this function only when AArch64 NEON is available.
-unsafe fn ghash_be_u128_from_vec(block: uint8x16_t) -> u128 {
-  // SAFETY: GHASH lane conversion because:
-  // 1. The caller is already inside an AArch64 NEON target scope.
-  // 2. `block` is an initialized vector register.
-  // 3. The byte reversal maps memory-order big-endian GHASH bytes to the little-endian lane
-  //    representation produced by `u128::from_be_bytes`.
-  unsafe {
-    let rev64 = vrev64q_u8(block);
-    let rev = vextq_u8(rev64, rev64, 8);
-    let lanes = vreinterpretq_u64_u8(rev);
-    (vgetq_lane_u64(lanes, 0) as u128) | ((vgetq_lane_u64(lanes, 1) as u128) << 64)
-  }
-}
-
-#[cfg(feature = "aes-gcm")]
-#[inline(always)]
-/// Split one GHASH accumulator into its low and high 64-bit NEON lanes.
-///
-/// # Safety
-///
-/// The caller must execute this function only when AArch64 NEON is available.
-unsafe fn ghash_u128_to_lanes(x: u128) -> uint64x2_t {
-  let [
-    lo_0,
-    lo_1,
-    lo_2,
-    lo_3,
-    lo_4,
-    lo_5,
-    lo_6,
-    lo_7,
-    hi_0,
-    hi_1,
-    hi_2,
-    hi_3,
-    hi_4,
-    hi_5,
-    hi_6,
-    hi_7,
-  ] = x.to_le_bytes();
-  let lo = u64::from_le_bytes([lo_0, lo_1, lo_2, lo_3, lo_4, lo_5, lo_6, lo_7]);
-  let hi = u64::from_le_bytes([hi_0, hi_1, hi_2, hi_3, hi_4, hi_5, hi_6, hi_7]);
-
-  // SAFETY: GHASH accumulator lane construction because:
-  // 1. The caller is already inside an AArch64 NEON target scope.
-  // 2. `vcreate_u64` initializes one 64-bit lane from an integer value.
-  // 3. `vcombine_u64` builds a fully initialized two-lane vector.
-  unsafe { vcombine_u64(vcreate_u64(lo), vcreate_u64(hi)) }
-}
-
-#[cfg(feature = "aes-gcm")]
-#[inline(always)]
-/// Reduce one 256-bit GHASH carryless product to two Montgomery-form lanes.
-///
-/// # Safety
-///
-/// The caller must execute this function only when AArch64 NEON is available and pass initialized low and high
-/// product halves.
-unsafe fn ghash_mont_reduce_neon(lo: uint64x2_t, hi: uint64x2_t) -> uint64x2_t {
-  // SAFETY: GHASH Montgomery reduction because:
-  // 1. The caller is already inside an AArch64 NEON target scope.
-  // 2. `lo` and `hi` are initialized carryless-product accumulator lanes.
-  // 3. All shifts use constant lane widths accepted by the NEON intrinsics.
-  unsafe {
-    let zero = vdupq_n_u64(0);
-    let left = veorq_u64(veorq_u64(vshlq_n_u64(lo, 63), vshlq_n_u64(lo, 62)), vshlq_n_u64(lo, 57));
-    let lo_folded = veorq_u64(lo, vextq_u64(zero, left, 1));
-    let right = veorq_u64(
-      veorq_u64(lo_folded, vshrq_n_u64(lo_folded, 1)),
-      veorq_u64(vshrq_n_u64(lo_folded, 2), vshrq_n_u64(lo_folded, 7)),
-    );
-    let left2 = veorq_u64(
-      veorq_u64(vshlq_n_u64(lo_folded, 63), vshlq_n_u64(lo_folded, 62)),
-      vshlq_n_u64(lo_folded, 57),
-    );
-    veorq_u64(veorq_u64(hi, right), vextq_u64(left2, zero, 1))
-  }
-}
-
-#[cfg(feature = "aes-gcm")]
-#[inline(always)]
-/// Finish the three Karatsuba accumulators and return the reduced GHASH value.
-///
-/// # Safety
-///
-/// The caller must execute this function only when AArch64 NEON is available and pass initialized low, high, and
-/// middle product accumulators for the same fold.
-unsafe fn ghash_finish_products(ll: uint64x2_t, hh: uint64x2_t, mm: uint64x2_t) -> u128 {
-  // SAFETY: GHASH Karatsuba accumulator finalization because:
-  // 1. The caller is already inside an AArch64 NEON target scope.
-  // 2. `ll`, `hh`, and `mm` are initialized low/high/middle product accumulators.
-  // 3. The final Montgomery reduction returns a two-lane value convertible to `u128`.
-  unsafe {
-    let mid = veorq_u64(veorq_u64(mm, ll), hh);
-    let zero = vdupq_n_u64(0);
-    let lo = veorq_u64(ll, vextq_u64(zero, mid, 1));
-    let hi = veorq_u64(hh, vextq_u64(mid, zero, 1));
-    let result = ghash_mont_reduce_neon(lo, hi);
-    (vgetq_lane_u64(result, 0) as u128) | ((vgetq_lane_u64(result, 1) as u128) << 64)
-  }
-}
-
-#[cfg(feature = "aes-gcm")]
-#[inline(always)]
-/// Load one ciphertext block without imposing an alignment requirement.
-///
-/// # Safety
-///
-/// The caller must execute this function only when AArch64 NEON is available. `ptr` must remain valid and readable
-/// for 16 initialized bytes for the duration of the call; it need not be aligned.
-unsafe fn gcm_load_ciphertext_block(ptr: *const u8) -> uint8x16_t {
-  // SAFETY: opaque 16-byte ciphertext load for GCM open because:
-  // 1. The caller passes a pointer into a 128-byte chunk already bounds-checked by the enclosing
-  //    decrypt helper.
-  // 2. `ldr qN, [xN]` accepts arbitrary byte alignment on supported AArch64 targets.
-  // 3. The asm output is used only as an initialized NEON vector for GHASH; it does not alias or
-  //    mutate the input buffer.
-  unsafe {
-    let block: uint8x16_t;
-    core::arch::asm!(
-      "ldr {block:q}, [{ptr}]",
-      block = lateout(vreg) block,
-      ptr = in(reg) ptr,
-      options(readonly, nostack, preserves_flags),
-    );
-    block
-  }
-}
-
-#[cfg(feature = "aes-gcm")]
-#[inline(always)]
-/// Load one GHASH key power as two unaligned 64-bit lanes.
-///
-/// # Safety
-///
-/// The caller must execute this function only when AArch64 NEON is available. `power` must remain valid and readable
-/// for one initialized `u128` for the duration of the call; it need not be aligned.
-unsafe fn ghash_load_power(power: *const u128) -> uint64x2_t {
-  // SAFETY: GHASH H-power vector load because:
-  // 1. The caller passes a pointer into a live H-power table.
-  // 2. `vld1q_u64` accepts arbitrary alignment.
-  // 3. The load reads exactly one initialized `u128` represented as two `u64` lanes.
-  unsafe { vld1q_u64(power.cast::<u64>()) }
-}
-
-#[cfg(feature = "aes-gcm")]
-macro_rules! ghash_fold_be_vec {
-  ($ll:ident, $hh:ident, $mm:ident, $block:expr, $idx:expr, $h_powers_rev:expr, $acc_lanes:expr) => {{
-    let rev64 = vrev64q_u8($block);
-    let rev = vextq_u8(rev64, rev64, 8);
-    let lanes = veorq_u64(vreinterpretq_u64_u8(rev), $acc_lanes);
-    let h = ghash_load_power($h_powers_rev.as_ptr().add($idx));
-
-    let b_poly = vreinterpretq_p64_u64(lanes);
-    let h_poly = vreinterpretq_p64_u64(h);
-    $ll = veorq_u64(
-      $ll,
-      vreinterpretq_u64_p128(vmull_p64(vgetq_lane_p64(b_poly, 0), vgetq_lane_p64(h_poly, 0))),
-    );
-    $hh = veorq_u64($hh, vreinterpretq_u64_p128(vmull_high_p64(b_poly, h_poly)));
-
-    let b_mid = veorq_u64(lanes, vextq_u64(lanes, lanes, 1));
-    let h_mid = veorq_u64(h, vextq_u64(h, h, 1));
-    let b_mid_poly = vreinterpretq_p64_u64(b_mid);
-    let h_mid_poly = vreinterpretq_p64_u64(h_mid);
-    $mm = veorq_u64(
-      $mm,
-      vreinterpretq_u64_p128(vmull_p64(vgetq_lane_p64(b_mid_poly, 0), vgetq_lane_p64(h_mid_poly, 0))),
-    );
-  }};
-}
-
-#[cfg(feature = "aes-gcm")]
-macro_rules! gcm_schedule_barrier {
-  ($s0:ident, $s1:ident, $s2:ident, $s3:ident, $s4:ident, $s5:ident, $s6:ident, $s7:ident, $ll:ident, $hh:ident, $mm:ident) => {{}};
-}
-
-#[cfg(feature = "aes-gcm")]
-#[inline(always)]
-/// Put one AES-GCM counter into the big-endian final lane of any counter block of the message.
-///
-/// # Safety
-///
-/// The caller must execute this function only when AArch64 NEON is available and pass an initialized counter base.
-unsafe fn gcm_ctr32_block(base: uint8x16_t, ctr: u32) -> uint8x16_t {
-  // SAFETY: GCM counter lane update because:
-  // 1. The caller is already inside an AArch64 NEON target scope.
-  // 2. Lane 3 maps to bytes 12..16 on little-endian AArch64 targets.
-  // 3. `swap_bytes` gives the required GCM big-endian counter byte order in memory.
-  unsafe { vreinterpretq_u8_u32(vsetq_lane_u32(ctr.swap_bytes(), vreinterpretq_u32_u8(base), 3)) }
-}
-
 #[cfg(feature = "aes-gcm-siv")]
 #[inline(always)]
 /// Build the fixed 96-bit suffix of an AES-GCM-SIV little-endian counter block.
@@ -543,687 +262,188 @@ unsafe fn gcmsiv_ctr32_block(base: uint8x16_t, ctr: u32) -> uint8x16_t {
   unsafe { vreinterpretq_u8_u32(vsetq_lane_u32(ctr, vreinterpretq_u32_u8(base), 0)) }
 }
 
+/// Derive the keys of one nonce (RFC 8452 section 4) in registers: the message authentication key,
+/// and the blocks of the message encryption key for [`expand_key`].
+///
+/// # Safety
+/// Caller must ensure the CPU supports `aes` and `neon`.
 #[cfg(feature = "aes-gcm-siv")]
 #[target_feature(enable = "aes,neon")]
 #[inline]
-/// # Safety
-///
-/// Caller must ensure the CPU supports `aes` and `neon`.
-pub(super) unsafe fn gcmsiv_derive_keys_core(keys: &Ce256RoundKeys, nonce: &[u8; 12]) -> ([u8; 16], [u8; 32]) {
-  // SAFETY: six-block AES-256 GCM-SIV KDF because:
-  // 1. This function's caller guarantees AES-CE + NEON availability.
-  // 2. The nonce is exactly 96 bits; counter blocks are constructed as LE32 counter || nonce.
-  // 3. Only the low 64 bits of each encrypted block are copied, matching RFC 8452 key derivation.
+pub(in crate::aead) unsafe fn gcmsiv_derive_keys<const N: usize>(
+  master: &CeRoundKeys<N>,
+  nonce: &[u8; 12],
+) -> (u128, [uint8x16_t; 2]) {
+  // SAFETY: this function enables AES-CE and NEON.
   unsafe {
-    let k = &keys.rk;
     let base = gcmsiv_ctr32_base(nonce);
-    let mut s0 = gcmsiv_ctr32_block(base, 0);
-    let mut s1 = gcmsiv_ctr32_block(base, 1);
-    let mut s2 = gcmsiv_ctr32_block(base, 2);
-    let mut s3 = gcmsiv_ctr32_block(base, 3);
-    let mut s4 = gcmsiv_ctr32_block(base, 4);
-    let mut s5 = gcmsiv_ctr32_block(base, 5);
-
-    macro_rules! round6 {
-      ($round:expr) => {{
-        s0 = vaesmcq_u8(vaeseq_u8(s0, k[$round]));
-        s1 = vaesmcq_u8(vaeseq_u8(s1, k[$round]));
-        s2 = vaesmcq_u8(vaeseq_u8(s2, k[$round]));
-        s3 = vaesmcq_u8(vaeseq_u8(s3, k[$round]));
-        s4 = vaesmcq_u8(vaeseq_u8(s4, k[$round]));
-        s5 = vaesmcq_u8(vaeseq_u8(s5, k[$round]));
-      }};
+    let mut blocks = [0, 1, 2, 3, 4, 5].map(|counter| gcmsiv_ctr32_block(base, counter));
+    // Only AES-256 takes key words from blocks 4 and 5.
+    let used = CeRoundKeys::<N>::KEY_BLOCKS.strict_mul(2).strict_add(2);
+    let (middle, [penultimate, last]) = master.rk.split_last_chunk().expect("a schedule has more than two keys");
+    for round_key in middle {
+      for block in &mut blocks[..used] {
+        *block = vaesmcq_u8(vaeseq_u8(*block, *round_key));
+      }
     }
-
-    round6!(0);
-    round6!(1);
-    round6!(2);
-    round6!(3);
-    round6!(4);
-    round6!(5);
-    round6!(6);
-    round6!(7);
-    round6!(8);
-    round6!(9);
-    round6!(10);
-    round6!(11);
-    round6!(12);
-
-    s0 = veorq_u8(vaeseq_u8(s0, k[13]), k[14]);
-    s1 = veorq_u8(vaeseq_u8(s1, k[13]), k[14]);
-    s2 = veorq_u8(vaeseq_u8(s2, k[13]), k[14]);
-    s3 = veorq_u8(vaeseq_u8(s3, k[13]), k[14]);
-    s4 = veorq_u8(vaeseq_u8(s4, k[13]), k[14]);
-    s5 = veorq_u8(vaeseq_u8(s5, k[13]), k[14]);
-
-    let mut auth_key = [0u8; 16];
-    let mut enc_key = [0u8; 32];
-    let low0 = vgetq_lane_u64(vreinterpretq_u64_u8(s0), 0).to_ne_bytes();
-    let low1 = vgetq_lane_u64(vreinterpretq_u64_u8(s1), 0).to_ne_bytes();
-    let low2 = vgetq_lane_u64(vreinterpretq_u64_u8(s2), 0).to_ne_bytes();
-    let low3 = vgetq_lane_u64(vreinterpretq_u64_u8(s3), 0).to_ne_bytes();
-    let low4 = vgetq_lane_u64(vreinterpretq_u64_u8(s4), 0).to_ne_bytes();
-    let low5 = vgetq_lane_u64(vreinterpretq_u64_u8(s5), 0).to_ne_bytes();
-    auth_key[0..8].copy_from_slice(&low0);
-    auth_key[8..16].copy_from_slice(&low1);
-    enc_key[0..8].copy_from_slice(&low2);
-    enc_key[8..16].copy_from_slice(&low3);
-    enc_key[16..24].copy_from_slice(&low4);
-    enc_key[24..32].copy_from_slice(&low5);
-
-    (auth_key, enc_key)
+    for block in &mut blocks[..used] {
+      *block = veorq_u8(vaeseq_u8(*block, *penultimate), *last);
+    }
+    // The low half of each block, in order.
+    let [authentication, low, high] = [0, 2, 4].map(|i: usize| {
+      let [first, second] = [blocks[i], blocks[i.strict_add(1)]].map(|block| vreinterpretq_u64_u8(block));
+      vtrn1q_u64(first, second)
+    });
+    (
+      vreinterpretq_p128_u64(authentication),
+      [vreinterpretq_u8_u64(low), vreinterpretq_u8_u64(high)],
+    )
   }
 }
 
-#[cfg(feature = "aes-gcm-siv")]
-#[target_feature(enable = "aes,neon")]
-#[inline]
-/// # Safety
-///
-/// Caller must ensure the CPU supports `aes` and `neon`.
-pub(super) unsafe fn gcmsiv_derive_keys_128_core(keys: &Ce128RoundKeys, nonce: &[u8; 12]) -> ([u8; 16], [u8; 16]) {
-  // SAFETY: four-block AES-128 GCM-SIV KDF because:
-  // 1. This function's caller guarantees AES-CE + NEON availability.
-  // 2. The nonce is exactly 96 bits; counter blocks are constructed as LE32 counter || nonce.
-  // 3. Only the low 64 bits of each encrypted block are copied, matching RFC 8452 key derivation.
-  unsafe {
-    let k = &keys.rk;
-    let base = gcmsiv_ctr32_base(nonce);
-    let mut s0 = gcmsiv_ctr32_block(base, 0);
-    let mut s1 = gcmsiv_ctr32_block(base, 1);
-    let mut s2 = gcmsiv_ctr32_block(base, 2);
-    let mut s3 = gcmsiv_ctr32_block(base, 3);
-
-    macro_rules! round4 {
-      ($round:expr) => {{
-        s0 = vaesmcq_u8(vaeseq_u8(s0, k[$round]));
-        s1 = vaesmcq_u8(vaeseq_u8(s1, k[$round]));
-        s2 = vaesmcq_u8(vaeseq_u8(s2, k[$round]));
-        s3 = vaesmcq_u8(vaeseq_u8(s3, k[$round]));
-      }};
-    }
-
-    round4!(0);
-    round4!(1);
-    round4!(2);
-    round4!(3);
-    round4!(4);
-    round4!(5);
-    round4!(6);
-    round4!(7);
-    round4!(8);
-
-    s0 = veorq_u8(vaeseq_u8(s0, k[9]), k[10]);
-    s1 = veorq_u8(vaeseq_u8(s1, k[9]), k[10]);
-    s2 = veorq_u8(vaeseq_u8(s2, k[9]), k[10]);
-    s3 = veorq_u8(vaeseq_u8(s3, k[9]), k[10]);
-
-    let mut auth_key = [0u8; 16];
-    let mut enc_key = [0u8; 16];
-    let low0 = vgetq_lane_u64(vreinterpretq_u64_u8(s0), 0).to_ne_bytes();
-    let low1 = vgetq_lane_u64(vreinterpretq_u64_u8(s1), 0).to_ne_bytes();
-    let low2 = vgetq_lane_u64(vreinterpretq_u64_u8(s2), 0).to_ne_bytes();
-    let low3 = vgetq_lane_u64(vreinterpretq_u64_u8(s3), 0).to_ne_bytes();
-    auth_key[0..8].copy_from_slice(&low0);
-    auth_key[8..16].copy_from_slice(&low1);
-    enc_key[0..8].copy_from_slice(&low2);
-    enc_key[8..16].copy_from_slice(&low3);
-
-    (auth_key, enc_key)
-  }
-}
-
-/// Encrypt four AES GCM counter blocks, XOR them into `data`, and return
-/// the resulting ciphertext lanes as `u128::from_be_bytes` GHASH inputs.
-///
-/// # Safety
-///
-/// Caller must ensure the CPU supports `aes` and `neon`, `data` has at least
-/// 64 writable bytes, and `counter_block` starts with the 96-bit GCM nonce.
+/// 16 indices for `tbl` from `start`, at most 16. The index of a byte outside the table gives zero.
 #[cfg(feature = "aes-gcm")]
-#[target_feature(enable = "aes,neon")]
-#[inline]
-pub(super) unsafe fn encrypt_ctr32_be_xor_4blocks_core<const N: usize>(
-  keys: &CeRoundKeys<N>,
-  counter_block: &[u8; 16],
-  ctr: u32,
-  data: &mut [u8],
-) -> [u128; 4] {
-  debug_assert!(data.len() >= 64);
+#[inline(always)]
+fn window(start: usize) -> uint8x16_t {
+  const INDICES: [u8; 32] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
+    31,
+  ];
+  let window = INDICES[start..].first_chunk::<16>().expect("a start of at most 16");
+  // SAFETY: NEON is the AArch64 baseline, and the load covers the 16 bytes of `window`.
+  unsafe { vld1q_u8(window.as_ptr()) }
+}
 
-  // SAFETY: four-block AES-GCM CTR processing because:
-  // 1. This function's caller guarantees AES-CE + NEON availability.
-  // 2. `data` has at least 64 writable bytes; all loads/stores use fixed 16-byte offsets within that
-  //    range.
-  // 3. Counter blocks are initialized before loading into vector registers.
+/// The bytes after the whole blocks of `bytes`, with zero padding.
+///
+/// A call of this function would make its caller store secret registers, so it always inlines.
+#[cfg(feature = "aes-gcm")]
+#[inline(always)]
+fn padded_rest(bytes: &[u8]) -> uint8x16_t {
+  // SAFETY: NEON is the AArch64 baseline, and the load covers the 16 bytes of `last`.
   unsafe {
-    let k = &keys.rk;
-    let base = vld1q_u8(counter_block.as_ptr());
-    let mut s0 = gcm_ctr32_block(base, ctr);
-    let mut s1 = gcm_ctr32_block(base, ctr.wrapping_add(1));
-    let mut s2 = gcm_ctr32_block(base, ctr.wrapping_add(2));
-    let mut s3 = gcm_ctr32_block(base, ctr.wrapping_add(3));
-
-    macro_rules! round4 {
-      ($round:expr) => {{
-        s0 = vaesmcq_u8(vaeseq_u8(s0, k[$round]));
-        s1 = vaesmcq_u8(vaeseq_u8(s1, k[$round]));
-        s2 = vaesmcq_u8(vaeseq_u8(s2, k[$round]));
-        s3 = vaesmcq_u8(vaeseq_u8(s3, k[$round]));
-      }};
+    match bytes.last_chunk::<16>() {
+      Some(last) => vqtbl1q_u8(vld1q_u8(last.as_ptr()), window(16usize.strict_sub(bytes.len() % 16))),
+      None => vreinterpretq_u8_p128(super::super::ghash::padded_block(bytes).to_be()),
     }
-
-    round4!(0);
-    round4!(1);
-    round4!(2);
-    round4!(3);
-    round4!(4);
-    round4!(5);
-    round4!(6);
-    round4!(7);
-    round4!(8);
-    if N == 15 {
-      round4!(9);
-      round4!(10);
-      round4!(11);
-      round4!(12);
-    }
-
-    s0 = veorq_u8(vaeseq_u8(s0, k[N.strict_sub(2)]), k[N.strict_sub(1)]);
-    s1 = veorq_u8(vaeseq_u8(s1, k[N.strict_sub(2)]), k[N.strict_sub(1)]);
-    s2 = veorq_u8(vaeseq_u8(s2, k[N.strict_sub(2)]), k[N.strict_sub(1)]);
-    s3 = veorq_u8(vaeseq_u8(s3, k[N.strict_sub(2)]), k[N.strict_sub(1)]);
-
-    let p0 = vld1q_u8(data.as_ptr());
-    let p1 = vld1q_u8(data.as_ptr().add(16));
-    let p2 = vld1q_u8(data.as_ptr().add(32));
-    let p3 = vld1q_u8(data.as_ptr().add(48));
-    let c0 = veorq_u8(p0, s0);
-    let c1 = veorq_u8(p1, s1);
-    let c2 = veorq_u8(p2, s2);
-    let c3 = veorq_u8(p3, s3);
-    vst1q_u8(data.as_mut_ptr(), c0);
-    vst1q_u8(data.as_mut_ptr().add(16), c1);
-    vst1q_u8(data.as_mut_ptr().add(32), c2);
-    vst1q_u8(data.as_mut_ptr().add(48), c3);
-
-    [
-      ghash_be_u128_from_vec(c0),
-      ghash_be_u128_from_vec(c1),
-      ghash_be_u128_from_vec(c2),
-      ghash_be_u128_from_vec(c3),
-    ]
   }
 }
 
-/// Encrypt eight AES GCM counter blocks, XOR them into `data`, and return
-/// the resulting ciphertext lanes in memory byte order.
+/// Seal or open `data` in place after its first `done` bytes, which are whole blocks, in one pass.
+///
+/// This folds the padded `aad` and then the padded ciphertext into the GHASH value `acc`, a big-endian
+/// number. The length block, if given, ends the message, and `acc` then becomes the tag.
+/// `counter_block` is the block of the first counter after `done`.
+///
+/// The AES states do not depend on each other, so an out-of-order CPU overlaps them, and the GHASH
+/// products share their reductions.
+///
+/// Out of line, so that no caller has to save the round keys and GHASH powers, which this function
+/// holds in registers. Review its emitted code for spills on each target.
 ///
 /// # Safety
-///
-/// Caller must ensure the CPU supports `aes` and `neon`, `data` has at least
-/// 128 writable bytes, and `counter_block` starts with the 96-bit GCM nonce.
+/// The CPU must support AES and PMULL.
 #[cfg(feature = "aes-gcm")]
+#[expect(
+  clippy::too_many_arguments,
+  reason = "a kernel boundary: keys, counter, GHASH state, and the parts of the message"
+)]
 #[target_feature(enable = "aes,neon")]
-#[inline]
-pub(super) unsafe fn encrypt_ctr32_be_xor_8blocks_core<const N: usize>(
+#[inline(never)]
+pub(in crate::aead) fn gcm_pass<const N: usize, const OPEN: bool>(
   keys: &CeRoundKeys<N>,
-  counter_block: &[u8; 16],
-  ctr: u32,
-  data: &mut [u8],
-) -> [uint8x16_t; 8] {
-  debug_assert!(data.len() >= 128);
-
-  // SAFETY: eight-block AES-GCM CTR processing because:
-  // 1. This function's caller guarantees AES-CE + NEON availability.
-  // 2. `data` has at least 128 writable bytes; all loads/stores use fixed 16-byte offsets within that
-  //    range.
-  // 3. Counter blocks are initialized before loading into vector registers.
-  unsafe {
-    let k = &keys.rk;
-    let base = vld1q_u8(counter_block.as_ptr());
-    let mut s0 = gcm_ctr32_block(base, ctr);
-    let mut s1 = gcm_ctr32_block(base, ctr.wrapping_add(1));
-    let mut s2 = gcm_ctr32_block(base, ctr.wrapping_add(2));
-    let mut s3 = gcm_ctr32_block(base, ctr.wrapping_add(3));
-    let mut s4 = gcm_ctr32_block(base, ctr.wrapping_add(4));
-    let mut s5 = gcm_ctr32_block(base, ctr.wrapping_add(5));
-    let mut s6 = gcm_ctr32_block(base, ctr.wrapping_add(6));
-    let mut s7 = gcm_ctr32_block(base, ctr.wrapping_add(7));
-
-    macro_rules! round8 {
-      ($round:expr) => {{
-        s0 = vaesmcq_u8(vaeseq_u8(s0, k[$round]));
-        s1 = vaesmcq_u8(vaeseq_u8(s1, k[$round]));
-        s2 = vaesmcq_u8(vaeseq_u8(s2, k[$round]));
-        s3 = vaesmcq_u8(vaeseq_u8(s3, k[$round]));
-        s4 = vaesmcq_u8(vaeseq_u8(s4, k[$round]));
-        s5 = vaesmcq_u8(vaeseq_u8(s5, k[$round]));
-        s6 = vaesmcq_u8(vaeseq_u8(s6, k[$round]));
-        s7 = vaesmcq_u8(vaeseq_u8(s7, k[$round]));
-      }};
-    }
-
-    round8!(0);
-    round8!(1);
-    round8!(2);
-    round8!(3);
-    round8!(4);
-    round8!(5);
-    round8!(6);
-    round8!(7);
-    round8!(8);
-    if N == 15 {
-      round8!(9);
-      round8!(10);
-      round8!(11);
-      round8!(12);
-    }
-
-    s0 = veorq_u8(vaeseq_u8(s0, k[N.strict_sub(2)]), k[N.strict_sub(1)]);
-    s1 = veorq_u8(vaeseq_u8(s1, k[N.strict_sub(2)]), k[N.strict_sub(1)]);
-    s2 = veorq_u8(vaeseq_u8(s2, k[N.strict_sub(2)]), k[N.strict_sub(1)]);
-    s3 = veorq_u8(vaeseq_u8(s3, k[N.strict_sub(2)]), k[N.strict_sub(1)]);
-    s4 = veorq_u8(vaeseq_u8(s4, k[N.strict_sub(2)]), k[N.strict_sub(1)]);
-    s5 = veorq_u8(vaeseq_u8(s5, k[N.strict_sub(2)]), k[N.strict_sub(1)]);
-    s6 = veorq_u8(vaeseq_u8(s6, k[N.strict_sub(2)]), k[N.strict_sub(1)]);
-    s7 = veorq_u8(vaeseq_u8(s7, k[N.strict_sub(2)]), k[N.strict_sub(1)]);
-
-    let p0 = vld1q_u8(data.as_ptr());
-    let p1 = vld1q_u8(data.as_ptr().add(16));
-    let p2 = vld1q_u8(data.as_ptr().add(32));
-    let p3 = vld1q_u8(data.as_ptr().add(48));
-    let p4 = vld1q_u8(data.as_ptr().add(64));
-    let p5 = vld1q_u8(data.as_ptr().add(80));
-    let p6 = vld1q_u8(data.as_ptr().add(96));
-    let p7 = vld1q_u8(data.as_ptr().add(112));
-    let c0 = veorq_u8(p0, s0);
-    let c1 = veorq_u8(p1, s1);
-    let c2 = veorq_u8(p2, s2);
-    let c3 = veorq_u8(p3, s3);
-    let c4 = veorq_u8(p4, s4);
-    let c5 = veorq_u8(p5, s5);
-    let c6 = veorq_u8(p6, s6);
-    let c7 = veorq_u8(p7, s7);
-    vst1q_u8(data.as_mut_ptr(), c0);
-    vst1q_u8(data.as_mut_ptr().add(16), c1);
-    vst1q_u8(data.as_mut_ptr().add(32), c2);
-    vst1q_u8(data.as_mut_ptr().add(48), c3);
-    vst1q_u8(data.as_mut_ptr().add(64), c4);
-    vst1q_u8(data.as_mut_ptr().add(80), c5);
-    vst1q_u8(data.as_mut_ptr().add(96), c6);
-    vst1q_u8(data.as_mut_ptr().add(112), c7);
-
-    [c0, c1, c2, c3, c4, c5, c6, c7]
-  }
-}
-
-#[cfg(feature = "aes-gcm")]
-#[target_feature(enable = "aes,neon")]
-#[inline]
-/// Encrypt eight AES-GCM blocks while folding the preceding ciphertext group.
-///
-/// # Safety
-///
-/// The caller must ensure AES, PMULL, and NEON are available; `data` contains at least 128 bytes; and the round keys,
-/// accumulator, GHASH powers, and preceding ciphertext lanes belong to the same GCM key and stream.
-pub(super) unsafe fn encrypt_ctr32_be_xor_8blocks_ghash_prev_bytes_core<const N: usize>(
-  keys: &CeRoundKeys<N>,
-  counter_block: &[u8; 16],
-  ctr: u32,
-  data: &mut [u8],
-  acc: u128,
   h_powers_rev: &[u128; 8],
-  prev_ciphertext: &[uint8x16_t; 8],
-) -> (u128, [uint8x16_t; 8]) {
-  debug_assert!(data.len() >= 128);
-
-  // SAFETY: eight-block AES-GCM encryption with previous ciphertext lanes because:
-  // 1. The caller guarantees AES-CE + PMULL availability.
-  // 2. `data` has at least 128 bytes and `prev_ciphertext` is an initialized eight-lane array.
-  // 3. `prev_ciphertext` is already-produced ciphertext, so folding it while encrypting this chunk
-  //    preserves GCM authentication order.
-  unsafe {
-    let k = &keys.rk;
-    let base = vld1q_u8(counter_block.as_ptr());
-    let mut s0 = gcm_ctr32_block(base, ctr);
-    let mut s1 = gcm_ctr32_block(base, ctr.wrapping_add(1));
-    let mut s2 = gcm_ctr32_block(base, ctr.wrapping_add(2));
-    let mut s3 = gcm_ctr32_block(base, ctr.wrapping_add(3));
-    let mut s4 = gcm_ctr32_block(base, ctr.wrapping_add(4));
-    let mut s5 = gcm_ctr32_block(base, ctr.wrapping_add(5));
-    let mut s6 = gcm_ctr32_block(base, ctr.wrapping_add(6));
-    let mut s7 = gcm_ctr32_block(base, ctr.wrapping_add(7));
-
-    let mut ll = vdupq_n_u64(0);
-    let mut hh = vdupq_n_u64(0);
-    let mut mm = vdupq_n_u64(0);
-    let acc_lanes = ghash_u128_to_lanes(acc);
-    let zero_lanes = vdupq_n_u64(0);
-
-    macro_rules! round8 {
-      ($round:expr) => {{
-        s0 = vaesmcq_u8(vaeseq_u8(s0, k[$round]));
-        s1 = vaesmcq_u8(vaeseq_u8(s1, k[$round]));
-        s2 = vaesmcq_u8(vaeseq_u8(s2, k[$round]));
-        s3 = vaesmcq_u8(vaeseq_u8(s3, k[$round]));
-        s4 = vaesmcq_u8(vaeseq_u8(s4, k[$round]));
-        s5 = vaesmcq_u8(vaeseq_u8(s5, k[$round]));
-        s6 = vaesmcq_u8(vaeseq_u8(s6, k[$round]));
-        s7 = vaesmcq_u8(vaeseq_u8(s7, k[$round]));
-      }};
-    }
-
-    round8!(0);
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    ghash_fold_be_vec!(ll, hh, mm, prev_ciphertext[0], 0, h_powers_rev, acc_lanes);
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    round8!(1);
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    ghash_fold_be_vec!(ll, hh, mm, prev_ciphertext[1], 1, h_powers_rev, zero_lanes);
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    round8!(2);
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    ghash_fold_be_vec!(ll, hh, mm, prev_ciphertext[2], 2, h_powers_rev, zero_lanes);
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    round8!(3);
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    ghash_fold_be_vec!(ll, hh, mm, prev_ciphertext[3], 3, h_powers_rev, zero_lanes);
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    round8!(4);
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    ghash_fold_be_vec!(ll, hh, mm, prev_ciphertext[4], 4, h_powers_rev, zero_lanes);
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    round8!(5);
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    ghash_fold_be_vec!(ll, hh, mm, prev_ciphertext[5], 5, h_powers_rev, zero_lanes);
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    round8!(6);
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    ghash_fold_be_vec!(ll, hh, mm, prev_ciphertext[6], 6, h_powers_rev, zero_lanes);
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    round8!(7);
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    ghash_fold_be_vec!(ll, hh, mm, prev_ciphertext[7], 7, h_powers_rev, zero_lanes);
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    round8!(8);
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    if N == 15 {
-      round8!(9);
-      gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    }
-    let acc = ghash_finish_products(ll, hh, mm);
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    if N == 15 {
-      round8!(10);
-      gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-      round8!(11);
-      gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-      round8!(12);
-    }
-
-    s0 = veorq_u8(vaeseq_u8(s0, k[N.strict_sub(2)]), k[N.strict_sub(1)]);
-    s1 = veorq_u8(vaeseq_u8(s1, k[N.strict_sub(2)]), k[N.strict_sub(1)]);
-    s2 = veorq_u8(vaeseq_u8(s2, k[N.strict_sub(2)]), k[N.strict_sub(1)]);
-    s3 = veorq_u8(vaeseq_u8(s3, k[N.strict_sub(2)]), k[N.strict_sub(1)]);
-    s4 = veorq_u8(vaeseq_u8(s4, k[N.strict_sub(2)]), k[N.strict_sub(1)]);
-    s5 = veorq_u8(vaeseq_u8(s5, k[N.strict_sub(2)]), k[N.strict_sub(1)]);
-    s6 = veorq_u8(vaeseq_u8(s6, k[N.strict_sub(2)]), k[N.strict_sub(1)]);
-    s7 = veorq_u8(vaeseq_u8(s7, k[N.strict_sub(2)]), k[N.strict_sub(1)]);
-
-    let p0 = vld1q_u8(data.as_ptr());
-    let p1 = vld1q_u8(data.as_ptr().add(16));
-    let p2 = vld1q_u8(data.as_ptr().add(32));
-    let p3 = vld1q_u8(data.as_ptr().add(48));
-    let p4 = vld1q_u8(data.as_ptr().add(64));
-    let p5 = vld1q_u8(data.as_ptr().add(80));
-    let p6 = vld1q_u8(data.as_ptr().add(96));
-    let p7 = vld1q_u8(data.as_ptr().add(112));
-    let c0 = veorq_u8(p0, s0);
-    let c1 = veorq_u8(p1, s1);
-    let c2 = veorq_u8(p2, s2);
-    let c3 = veorq_u8(p3, s3);
-    let c4 = veorq_u8(p4, s4);
-    let c5 = veorq_u8(p5, s5);
-    let c6 = veorq_u8(p6, s6);
-    let c7 = veorq_u8(p7, s7);
-    vst1q_u8(data.as_mut_ptr(), c0);
-    vst1q_u8(data.as_mut_ptr().add(16), c1);
-    vst1q_u8(data.as_mut_ptr().add(32), c2);
-    vst1q_u8(data.as_mut_ptr().add(48), c3);
-    vst1q_u8(data.as_mut_ptr().add(64), c4);
-    vst1q_u8(data.as_mut_ptr().add(80), c5);
-    vst1q_u8(data.as_mut_ptr().add(96), c6);
-    vst1q_u8(data.as_mut_ptr().add(112), c7);
-
-    (acc, [c0, c1, c2, c3, c4, c5, c6, c7])
-  }
-}
-
-#[cfg(feature = "aes-gcm")]
-#[target_feature(enable = "aes,neon")]
-#[inline]
-/// Fold and decrypt eight current AES-GCM ciphertext blocks.
-///
-/// # Safety
-///
-/// The caller must ensure AES, PMULL, and NEON are available; `data` contains at least 128 bytes; and the round keys,
-/// accumulator, and GHASH powers belong to the same GCM key and stream.
-pub(super) unsafe fn decrypt_ctr32_be_xor_8blocks_ghash_current_core<const N: usize>(
-  keys: &CeRoundKeys<N>,
   counter_block: &[u8; 16],
-  ctr: u32,
+  acc: &mut u128,
+  aad: &[u8],
   data: &mut [u8],
-  acc: u128,
-  h_powers_rev: &[u128; 8],
-) -> u128 {
-  debug_assert!(data.len() >= 128);
-
-  // SAFETY: eight-block AES-GCM decryption with current-ciphertext GHASH because:
-  // 1. The caller guarantees AES-CE + PMULL availability.
-  // 2. `data` has at least 128 bytes; all fixed vector loads/stores stay in bounds.
-  // 3. GHASH loads happen before plaintext stores, so authentication covers the original ciphertext
-  //    bytes.
+  done: usize,
+  lengths: Option<&[u8; 16]>,
+) {
+  let blocks = aad
+    .len()
+    .div_ceil(16)
+    .strict_add(data.len().strict_sub(done).div_ceil(16));
+  let blocks = blocks.strict_add(usize::from(lengths.is_some()));
+  let mut ghash = super::super::polyval::Aarch64Ghash::new(h_powers_rev, *acc, blocks);
+  // SAFETY: this function enables AES and NEON, and each load and store covers one complete block.
   unsafe {
-    let k = &keys.rk;
-    let base = vld1q_u8(counter_block.as_ptr());
-    let mut s0 = gcm_ctr32_block(base, ctr);
-    let mut s1 = gcm_ctr32_block(base, ctr.wrapping_add(1));
-    let mut s2 = gcm_ctr32_block(base, ctr.wrapping_add(2));
-    let mut s3 = gcm_ctr32_block(base, ctr.wrapping_add(3));
-    let mut s4 = gcm_ctr32_block(base, ctr.wrapping_add(4));
-    let mut s5 = gcm_ctr32_block(base, ctr.wrapping_add(5));
-    let mut s6 = gcm_ctr32_block(base, ctr.wrapping_add(6));
-    let mut s7 = gcm_ctr32_block(base, ctr.wrapping_add(7));
+    // The counter is a word in native byte order, so that an addition counts a block.
+    let mut counter = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(counter_block.as_ptr())));
+    let encrypt = |counter| encrypt_state_core(keys, vrev32q_u8(vreinterpretq_u8_u32(counter)));
+    // The mask of the tag comes first. After the GHASH, it would delay the end of the message.
+    let mask = match lengths {
+      Some(_) => encrypt(vsetq_lane_u32::<3>(1, counter)),
+      None => vdupq_n_u8(0),
+    };
 
-    let mut ll = vdupq_n_u64(0);
-    let mut hh = vdupq_n_u64(0);
-    let mut mm = vdupq_n_u64(0);
-    let acc_lanes = ghash_u128_to_lanes(acc);
-    let zero_lanes = vdupq_n_u64(0);
-    let data_ptr = data.as_ptr();
-
-    macro_rules! round8 {
-      ($round:expr) => {{
-        s0 = vaesmcq_u8(vaeseq_u8(s0, k[$round]));
-        s1 = vaesmcq_u8(vaeseq_u8(s1, k[$round]));
-        s2 = vaesmcq_u8(vaeseq_u8(s2, k[$round]));
-        s3 = vaesmcq_u8(vaeseq_u8(s3, k[$round]));
-        s4 = vaesmcq_u8(vaeseq_u8(s4, k[$round]));
-        s5 = vaesmcq_u8(vaeseq_u8(s5, k[$round]));
-        s6 = vaesmcq_u8(vaeseq_u8(s6, k[$round]));
-        s7 = vaesmcq_u8(vaeseq_u8(s7, k[$round]));
-      }};
+    let (blocks, rest) = aad.as_chunks::<16>();
+    for block in blocks {
+      ghash.absorb(vld1q_u8(block.as_ptr()));
+    }
+    if !rest.is_empty() {
+      ghash.absorb(padded_rest(aad));
     }
 
-    round8!(0);
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    ghash_fold_be_vec!(
-      ll,
-      hh,
-      mm,
-      gcm_load_ciphertext_block(data_ptr),
-      0,
-      h_powers_rev,
-      acc_lanes
-    );
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    round8!(1);
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    ghash_fold_be_vec!(
-      ll,
-      hh,
-      mm,
-      gcm_load_ciphertext_block(data_ptr.add(16)),
-      1,
-      h_powers_rev,
-      zero_lanes
-    );
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    round8!(2);
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    ghash_fold_be_vec!(
-      ll,
-      hh,
-      mm,
-      gcm_load_ciphertext_block(data_ptr.add(32)),
-      2,
-      h_powers_rev,
-      zero_lanes
-    );
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    round8!(3);
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    ghash_fold_be_vec!(
-      ll,
-      hh,
-      mm,
-      gcm_load_ciphertext_block(data_ptr.add(48)),
-      3,
-      h_powers_rev,
-      zero_lanes
-    );
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    round8!(4);
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    ghash_fold_be_vec!(
-      ll,
-      hh,
-      mm,
-      gcm_load_ciphertext_block(data_ptr.add(64)),
-      4,
-      h_powers_rev,
-      zero_lanes
-    );
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    round8!(5);
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    ghash_fold_be_vec!(
-      ll,
-      hh,
-      mm,
-      gcm_load_ciphertext_block(data_ptr.add(80)),
-      5,
-      h_powers_rev,
-      zero_lanes
-    );
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    round8!(6);
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    ghash_fold_be_vec!(
-      ll,
-      hh,
-      mm,
-      gcm_load_ciphertext_block(data_ptr.add(96)),
-      6,
-      h_powers_rev,
-      zero_lanes
-    );
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    round8!(7);
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    ghash_fold_be_vec!(
-      ll,
-      hh,
-      mm,
-      gcm_load_ciphertext_block(data_ptr.add(112)),
-      7,
-      h_powers_rev,
-      zero_lanes
-    );
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    round8!(8);
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    if N == 15 {
-      round8!(9);
-      gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
+    let rest = data.len() % 16;
+    // This load comes before the stores of the loop. A load of recent stores in parts would wait for them.
+    let last_input = if rest == 0 { vdupq_n_u8(0) } else { padded_rest(data) };
+    for block in data[done..].as_chunks_mut::<16>().0 {
+      let input = vld1q_u8(block.as_ptr());
+      let output = veorq_u8(input, encrypt(counter));
+      vst1q_u8(block.as_mut_ptr(), output);
+      ghash.absorb(if OPEN { input } else { output });
+      counter = vaddq_u32(counter, vsetq_lane_u32::<3>(1, vdupq_n_u32(0)));
     }
-    let acc = ghash_finish_products(ll, hh, mm);
-    gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-    if N == 15 {
-      round8!(10);
-      gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-      round8!(11);
-      gcm_schedule_barrier!(s0, s1, s2, s3, s4, s5, s6, s7, ll, hh, mm);
-      round8!(12);
+    if rest != 0 {
+      // The unused keystream stays in its register.
+      let used = vcltq_u8(window(16usize.strict_sub(rest)), vdupq_n_u8(16));
+      let output = veorq_u8(last_input, vandq_u8(encrypt(counter), used));
+      ghash.absorb(if OPEN { last_input } else { output });
+      if data.len() < 16 {
+        let mut output = vreinterpretq_p128_u8(output);
+        for byte in data {
+          *byte = output.to_le_bytes()[0];
+          output >>= 8;
+        }
+      } else {
+        // One store covers the end of the block before and the last bytes. `data` has at least 16
+        // bytes and thus a whole block before its rest.
+        let end = data.as_mut_ptr().add(data.len());
+        let before = vld1q_u8(end.sub(rest).sub(16));
+        vst1q_u8(end.sub(16), vqtbl2q_u8(uint8x16x2_t(before, output), window(rest)));
+      }
     }
 
-    s0 = veorq_u8(vaeseq_u8(s0, k[N.strict_sub(2)]), k[N.strict_sub(1)]);
-    s1 = veorq_u8(vaeseq_u8(s1, k[N.strict_sub(2)]), k[N.strict_sub(1)]);
-    s2 = veorq_u8(vaeseq_u8(s2, k[N.strict_sub(2)]), k[N.strict_sub(1)]);
-    s3 = veorq_u8(vaeseq_u8(s3, k[N.strict_sub(2)]), k[N.strict_sub(1)]);
-    s4 = veorq_u8(vaeseq_u8(s4, k[N.strict_sub(2)]), k[N.strict_sub(1)]);
-    s5 = veorq_u8(vaeseq_u8(s5, k[N.strict_sub(2)]), k[N.strict_sub(1)]);
-    s6 = veorq_u8(vaeseq_u8(s6, k[N.strict_sub(2)]), k[N.strict_sub(1)]);
-    s7 = veorq_u8(vaeseq_u8(s7, k[N.strict_sub(2)]), k[N.strict_sub(1)]);
-
-    let p0 = vld1q_u8(data.as_ptr());
-    let p1 = vld1q_u8(data.as_ptr().add(16));
-    let p2 = vld1q_u8(data.as_ptr().add(32));
-    let p3 = vld1q_u8(data.as_ptr().add(48));
-    let p4 = vld1q_u8(data.as_ptr().add(64));
-    let p5 = vld1q_u8(data.as_ptr().add(80));
-    let p6 = vld1q_u8(data.as_ptr().add(96));
-    let p7 = vld1q_u8(data.as_ptr().add(112));
-    vst1q_u8(data.as_mut_ptr(), veorq_u8(p0, s0));
-    vst1q_u8(data.as_mut_ptr().add(16), veorq_u8(p1, s1));
-    vst1q_u8(data.as_mut_ptr().add(32), veorq_u8(p2, s2));
-    vst1q_u8(data.as_mut_ptr().add(48), veorq_u8(p3, s3));
-    vst1q_u8(data.as_mut_ptr().add(64), veorq_u8(p4, s4));
-    vst1q_u8(data.as_mut_ptr().add(80), veorq_u8(p5, s5));
-    vst1q_u8(data.as_mut_ptr().add(96), veorq_u8(p6, s6));
-    vst1q_u8(data.as_mut_ptr().add(112), veorq_u8(p7, s7));
-
-    acc
+    if let Some(lengths) = lengths {
+      ghash.absorb(vld1q_u8(lengths.as_ptr()));
+    }
+    *acc = ghash.finish(mask);
   }
 }
 
-/// Seal every whole 128-byte batch of `len` bytes from `input` into `output` with the widest
-/// assembly kernel, and fold the ciphertext into `acc`. Returns the next counter and the bytes sealed.
+/// Seal or open every whole 128-byte batch of `len` bytes from `input` into `output` with the widest
+/// assembly kernel, and fold the ciphertext into `acc`. Returns the length of the batches.
 ///
 /// # Safety
 ///
 /// The caller must ensure AES, PMULL, and NEON are available; `input` is valid for `len` reads and `output` for `len`
-/// writes; the two are equal or disjoint; and the round keys, counter prefix, accumulator, and GHASH tables belong to
-/// the same GCM key and stream.
+/// writes; the two are equal or disjoint; and the round keys, counter block, accumulator, and GHASH tables belong to
+/// the same GCM key and message.
 #[cfg(all(feature = "aes-gcm", any(target_os = "macos", target_os = "linux")))]
-#[expect(
-  clippy::too_many_arguments,
-  reason = "a kernel boundary: key, counter, ranges, GHASH state and tables"
-)]
 #[target_feature(enable = "aes,neon")]
 #[inline]
-pub(super) unsafe fn encrypt_gcm_batches<const N: usize>(
+pub(in crate::aead) unsafe fn gcm_batches<const N: usize, const OPEN: bool>(
   keys: &CeRoundKeys<N>,
+  tables: &super::Aarch64GcmTables<'_>,
   counter_block: &[u8; 16],
-  ctr: u32,
+  acc: &mut u128,
   input: *const u8,
   output: *mut u8,
   len: usize,
-  acc: &mut u128,
-  tables: &super::Aarch64GcmTables<'_>,
-) -> (u32, usize) {
-  let mut state = asm::AesGcmAarch64State::new(*acc, ctr, input);
+) -> usize {
+  let counter = u32::from_be_bytes(*counter_block.last_chunk().expect("a 4-byte counter"));
+  let mut state = asm::AesGcmAarch64State::new(*acc, counter, input);
   // SAFETY: the caller establishes AES/PMULL/NEON, both ranges, and the key's tables. EOR3 has its own runtime check.
   // Each kernel reads one batch before it writes that batch, and reports its exact processed byte count.
   unsafe {
@@ -1231,10 +451,13 @@ pub(super) unsafe fn encrypt_gcm_batches<const N: usize>(
     if crate::platform::caps().has(crate::platform::caps::aarch64::PMULL_EOR3_READY)
       && let Some((powers, pair)) = tables.powers.batch_tables()
     {
-      asm_for_size!(
-        N,
-        rscrypto_aes128_gcm_seal_16x_eor3_aarch64,
-        rscrypto_aes256_gcm_seal_16x_eor3_aarch64,
+      gcm_kernel!(
+        [
+          rscrypto_aes128_gcm_seal_16x_eor3_aarch64,
+          rscrypto_aes256_gcm_seal_16x_eor3_aarch64,
+          rscrypto_aes128_gcm_open_16x_eor3_aarch64,
+          rscrypto_aes256_gcm_open_16x_eor3_aarch64,
+        ],
         keys.rk.as_ptr().cast::<u8>(),
         counter_block.as_ptr(),
         output,
@@ -1245,10 +468,13 @@ pub(super) unsafe fn encrypt_gcm_batches<const N: usize>(
         &raw mut state,
       );
     } else {
-      asm_for_size!(
-        N,
-        rscrypto_aes128_gcm_seal_8x_aarch64,
-        rscrypto_aes256_gcm_seal_8x_aarch64,
+      gcm_kernel!(
+        [
+          rscrypto_aes128_gcm_seal_8x_aarch64,
+          rscrypto_aes256_gcm_seal_8x_aarch64,
+          rscrypto_aes128_gcm_open_8x_aarch64,
+          rscrypto_aes256_gcm_open_8x_aarch64,
+        ],
         keys.rk.as_ptr().cast::<u8>(),
         counter_block.as_ptr(),
         output,
@@ -1259,157 +485,7 @@ pub(super) unsafe fn encrypt_gcm_batches<const N: usize>(
     }
   }
   *acc = state.acc();
-  (state.ctr, state.processed)
-}
-
-#[cfg(feature = "aes-gcm")]
-#[target_feature(enable = "aes,neon")]
-#[inline(never)]
-/// Encrypt complete 128-byte AES-GCM chunks and fold their ciphertext into GHASH.
-///
-/// # Safety
-///
-/// The caller must ensure AES, PMULL, and NEON are available; `data` contains at least 128 bytes; and the round keys,
-/// counter prefix, accumulator, and GHASH tables belong to the same GCM key and stream.
-pub(super) unsafe fn encrypt_ctr32_be_xor_ghash_128b_chunks_core<const N: usize>(
-  keys: &CeRoundKeys<N>,
-  counter_block: &[u8; 16],
-  mut ctr: u32,
-  data: &mut [u8],
-  acc: &mut u128,
-  tables: &super::Aarch64GcmTables<'_>,
-) -> (u32, usize) {
-  debug_assert!(data.len() >= 128);
-
-  // SAFETY: AES-GCM full-chunk loop because:
-  // 1. The caller guarantees AES-CE + PMULL availability.
-  // 2. The external assembly path receives the checked slice pointer/length and reports its exact
-  //    processed byte count.
-  // 3. The Rust fallback only creates 128-byte slices at offsets proven in bounds by the loop guards.
-  // 4. Previous ciphertext is carried as initialized NEON lanes between Rust fallback iterations.
-  // 5. The final pending lane aggregate folds the last encrypted 128-byte fallback chunk exactly
-  //    once.
-  unsafe {
-    let data_ptr = data.as_mut_ptr();
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    {
-      let sealed = encrypt_gcm_batches(keys, counter_block, ctr, data_ptr, data_ptr, data.len(), acc, tables);
-      if sealed.1 != 0 {
-        return sealed;
-      }
-    }
-
-    let mut offset = 0usize;
-
-    let first = core::slice::from_raw_parts_mut(data_ptr, 128);
-    let mut prev_blocks = encrypt_ctr32_be_xor_8blocks_core(keys, counter_block, ctr, first);
-    ctr = ctr.wrapping_add(8);
-    offset = offset.strict_add(128);
-
-    while offset.strict_add(128) <= data.len() {
-      let current = core::slice::from_raw_parts_mut(data_ptr.add(offset), 128);
-      let (next_acc, next_blocks) = encrypt_ctr32_be_xor_8blocks_ghash_prev_bytes_core(
-        keys,
-        counter_block,
-        ctr,
-        current,
-        *acc,
-        tables.h_powers_rev_8,
-        &prev_blocks,
-      );
-      *acc = next_acc;
-      prev_blocks = next_blocks;
-      ctr = ctr.wrapping_add(8);
-      offset = offset.strict_add(128);
-    }
-
-    *acc = super::super::polyval::aarch64_aggregate_8blocks_be_lanes_inline(*acc, tables.h_powers_rev_8, &prev_blocks);
-
-    (ctr, offset)
-  }
-}
-
-#[cfg(feature = "aes-gcm")]
-#[target_feature(enable = "aes,neon")]
-#[inline(never)]
-/// Fold and decrypt complete 128-byte AES-GCM ciphertext chunks.
-///
-/// # Safety
-///
-/// The caller must ensure AES, PMULL, and NEON are available and the round keys, counter prefix, accumulator, and
-/// GHASH tables belong to the same GCM key and stream. `data` may be shorter than one complete chunk.
-pub(super) unsafe fn decrypt_ctr32_be_xor_ghash_128b_chunks_core<const N: usize>(
-  keys: &CeRoundKeys<N>,
-  counter_block: &[u8; 16],
-  mut ctr: u32,
-  data: &mut [u8],
-  acc: &mut u128,
-  tables: &super::Aarch64GcmTables<'_>,
-) -> (u32, usize) {
-  // SAFETY: AES-GCM full-chunk open loop because:
-  // 1. The caller guarantees AES-CE + PMULL availability.
-  // 2. The external assembly path receives the checked slice pointer/length and reports its exact
-  //    processed byte count.
-  // 3. The Rust fallback creates each 128-byte mutable chunk only after proving it is in bounds.
-  // 4. Both paths fold ciphertext before plaintext stores.
-  unsafe {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    {
-      // While another thread computes the key's 16-power window, the 8-block kernel runs.
-      if crate::platform::caps().has(crate::platform::caps::aarch64::PMULL_EOR3_READY)
-        && let Some((powers, pair)) = tables.powers.batch_tables()
-      {
-        let mut state = asm::AesGcmAarch64State::new(*acc, ctr, data.as_ptr());
-        asm_for_size!(
-          N,
-          rscrypto_aes128_gcm_open_16x_eor3_aarch64,
-          rscrypto_aes256_gcm_open_16x_eor3_aarch64,
-          keys.rk.as_ptr().cast::<u8>(),
-          counter_block.as_ptr(),
-          data.as_mut_ptr(),
-          data.len(),
-          powers.as_ptr(),
-          super::aarch64_mid_powers(pair),
-          pair.as_ptr(),
-          &raw mut state,
-        );
-        if state.processed != 0 {
-          *acc = state.acc();
-          return (state.ctr, state.processed);
-        }
-      }
-
-      let mut state = asm::AesGcmAarch64State::new(*acc, ctr, data.as_ptr());
-      asm_for_size!(
-        N,
-        rscrypto_aes128_gcm_open_8x_aarch64,
-        rscrypto_aes256_gcm_open_8x_aarch64,
-        keys.rk.as_ptr().cast::<u8>(),
-        counter_block.as_ptr(),
-        data.as_mut_ptr(),
-        data.len(),
-        tables.h_powers_rev_8.as_ptr(),
-        &raw mut state,
-      );
-      if state.processed != 0 {
-        *acc = state.acc();
-        return (state.ctr, state.processed);
-      }
-    }
-
-    let data_ptr = data.as_mut_ptr();
-    let mut offset = 0usize;
-
-    while offset.strict_add(128) <= data.len() {
-      let current = core::slice::from_raw_parts_mut(data_ptr.add(offset), 128);
-      *acc =
-        decrypt_ctr32_be_xor_8blocks_ghash_current_core(keys, counter_block, ctr, current, *acc, tables.h_powers_rev_8);
-      ctr = ctr.wrapping_add(8);
-      offset = offset.strict_add(128);
-    }
-
-    (ctr, offset)
-  }
+  state.processed
 }
 
 /// Encrypt four AES GCM-SIV counter blocks and XOR them into `data`.
@@ -1421,7 +497,7 @@ pub(super) unsafe fn decrypt_ctr32_be_xor_ghash_128b_chunks_core<const N: usize>
 #[cfg(feature = "aes-gcm-siv")]
 #[target_feature(enable = "aes,neon")]
 #[inline]
-pub(super) unsafe fn encrypt_ctr32_le_xor_4blocks_core<const N: usize>(
+pub(in crate::aead) unsafe fn encrypt_ctr32_le_xor_4blocks_core<const N: usize>(
   keys: &CeRoundKeys<N>,
   iv_suffix: &[u8; 12],
   ctr: u32,
@@ -1492,7 +568,7 @@ pub(super) unsafe fn encrypt_ctr32_le_xor_4blocks_core<const N: usize>(
 #[cfg(feature = "aes-gcm-siv")]
 #[target_feature(enable = "aes,neon")]
 #[inline]
-pub(super) unsafe fn encrypt_ctr32_le_xor_8blocks_core<const N: usize>(
+pub(in crate::aead) unsafe fn encrypt_ctr32_le_xor_8blocks_core<const N: usize>(
   keys: &CeRoundKeys<N>,
   iv_suffix: &[u8; 12],
   ctr: u32,
@@ -1608,63 +684,6 @@ pub(super) unsafe fn encrypt_block_prefix_5<const N: usize>(keys: &CeRoundKeys<N
   }
 }
 
-// AES-128 (11 round keys, 10 rounds)
-
-/// Hardware-accelerated AES-128 key expansion using AESE for SubWord.
-#[target_feature(enable = "aes,neon")]
-#[inline]
-/// # Safety
-///
-/// Caller must ensure the CPU supports `aes` and `neon`.
-pub(super) unsafe fn expand_key_128_hw(key: &[u8; 16]) -> Ce128RoundKeys {
-  // SAFETY: AES-128 key expansion with AES-CE because:
-  // 1. This function's caller guarantees AES-CE + NEON availability.
-  // 2. `key` is exactly 16 initialized bytes and the vector load is in bounds.
-  // 3. The generated schedule fills all 11 AES-128 round keys before returning.
-  unsafe {
-    let zero = vdupq_n_u8(0);
-    let rot_mask_bytes = [13u8, 14, 15, 12, 13, 14, 15, 12, 13, 14, 15, 12, 13, 14, 15, 12];
-    let rot_mask = vld1q_u8(rot_mask_bytes.as_ptr());
-    let rcon = [0x01u32, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
-
-    let mut keys = [vdupq_n_u8(0); 11];
-    let mut state = vld1q_u8(key.as_ptr());
-    keys[0] = state;
-
-    let mut round = 0usize;
-    while round < 10 {
-      let mut sub = vqtbl1q_u8(state, rot_mask);
-      sub = vaeseq_u8(sub, zero);
-      sub = veorq_u8(sub, vreinterpretq_u8_u32(vdupq_n_u32(rcon[round])));
-
-      let mut shifted = vextq_u8(zero, state, 12);
-      state = veorq_u8(state, shifted);
-      shifted = vextq_u8(zero, shifted, 12);
-      state = veorq_u8(state, shifted);
-      shifted = vextq_u8(zero, shifted, 12);
-      state = veorq_u8(state, shifted);
-      state = veorq_u8(state, sub);
-
-      keys[round.strict_add(1)] = state;
-      round = round.strict_add(1);
-    }
-
-    Ce128RoundKeys { rk: keys }
-  }
-}
-
-/// Non-inline entry point for AES-128 hardware key expansion.
-#[target_feature(enable = "aes,neon")]
-/// # Safety
-///
-/// Caller must ensure the CPU supports `aes` and `neon`.
-pub(super) unsafe fn expand_key_128(key: &[u8; 16]) -> Ce128RoundKeys {
-  // SAFETY: AES-128 hardware key expansion dispatch because:
-  // 1. This function has `#[target_feature(enable = "aes,neon")]`.
-  // 2. `key` is exactly 16 initialized bytes.
-  unsafe { expand_key_128_hw(key) }
-}
-
 /// XOR a serial block stream into `state` and AES-128-encrypt after every block.
 ///
 /// # Safety
@@ -1707,23 +726,17 @@ pub(super) unsafe fn serial_128<W: super::Aes128Serial>(keys: &Ce128RoundKeys, w
 /// each middle round needs InvMixColumns of its key.
 ///
 /// # Safety
-/// Caller must ensure the CPU supports AES-CE (`target_feature = "aes"`).
+/// The CPU must support AES and PMULL.
 #[cfg(feature = "aes-gcm")]
 #[target_feature(enable = "aes,neon")]
-pub(super) unsafe fn expand_decrypt_key_128(key: &[u8; 16]) -> Ce128RoundKeys {
-  // SAFETY: target_feature gate guarantees AES-CE + NEON. The encryption schedule clears on drop.
-  unsafe {
-    let enc = expand_key_128_hw(key);
-    let mut rk = [vdupq_n_u8(0); 11];
-    rk[0] = enc.rk[10];
-    let mut round = 1usize;
-    while round < 10 {
-      rk[round] = vaesimcq_u8(enc.rk[10usize.strict_sub(round)]);
-      round = round.strict_add(1);
-    }
-    rk[10] = enc.rk[0];
-    Ce128RoundKeys { rk }
+pub(super) fn expand_decrypt_key_128(key: &[u8; 16]) -> Ce128RoundKeys {
+  // SAFETY: this function enables AES-CE and NEON.
+  let mut keys: Ce128RoundKeys = unsafe { expand_key(load_key::<11>(key)) };
+  keys.rk.reverse();
+  for round_key in &mut keys.rk[1..10] {
+    *round_key = vaesimcq_u8(*round_key);
   }
+  keys
 }
 
 /// Decrypt a single 16-byte block using AES-128 with AES-CE.
@@ -1750,119 +763,5 @@ pub(super) unsafe fn decrypt_block_128(keys: &Ce128RoundKeys, block: &mut [u8; 1
     state = vaesimcq_u8(vaesdq_u8(state, k[8]));
     state = vaesdq_u8(state, k[9]);
     vst1q_u8(block.as_mut_ptr(), veorq_u8(state, k[10]));
-  }
-}
-
-// Keep borrowed AES/GHASH key material inside one batch. Inlining these into
-// a loop can cache round keys and H powers in unowned caller stack slots.
-// These boundaries still require emitted-code spill review for each target.
-
-/// Fold padded data into the caller's GHASH accumulator using borrowed key tables.
-///
-/// # Safety
-/// The caller must establish AES, PMULL, and NEON availability.
-#[cfg(feature = "aes-gcm")]
-#[target_feature(enable = "aes,neon")]
-#[inline(never)]
-pub(super) unsafe fn update_gcm(tables: &super::Aarch64GcmTables<'_>, acc: &mut u128, data: &[u8]) {
-  // Preserve the borrowed boundary through interprocedural argument promotion.
-  let tables = core::hint::black_box(tables);
-  let acc = core::hint::black_box(acc);
-  // SAFETY: the caller establishes PMULL; all field elements and data are initialized.
-  *acc = unsafe {
-    super::super::ghash::ghash_update_padded_wide_aarch64(*acc, tables.h_powers_rev[3], tables.h_powers_rev, data)
-  };
-}
-
-/// Multiply one GHASH accumulator by the borrowed authentication key.
-///
-/// # Safety
-/// The caller must establish AES, PMULL, and NEON availability.
-#[cfg(feature = "aes-gcm")]
-#[target_feature(enable = "aes,neon")]
-#[inline(never)]
-pub(super) unsafe fn multiply_gcm(tables: &super::Aarch64GcmTables<'_>, acc: u128) -> u128 {
-  // Preserve the borrowed boundary through interprocedural argument promotion.
-  let tables = core::hint::black_box(tables);
-  // SAFETY: the caller establishes PMULL; the table borrows initialized field elements.
-  unsafe { super::super::polyval::aarch64_clmul128_reduce_inline(acc, tables.h_powers_rev[3]) }
-}
-
-/// Encrypt one four-block AES-GCM batch using borrowed key tables.
-///
-/// # Safety
-/// The caller must establish AES, PMULL, and NEON availability, provide at least
-/// 64 writable bytes, and use the counter and tables belonging to `keys`.
-#[cfg(feature = "aes-gcm")]
-#[target_feature(enable = "aes,neon")]
-#[inline(never)]
-pub(super) unsafe fn encrypt_gcm_four<const N: usize>(
-  keys: &CeRoundKeys<N>,
-  counter_block: &[u8; 16],
-  ctr: u32,
-  data: &mut [u8],
-  tables: &super::Aarch64GcmTables<'_>,
-  acc: &mut u128,
-) {
-  // SAFETY: the caller establishes AES/PMULL/NEON and the complete batch bounds.
-  // Ciphertext is authenticated with the existing production PMULL helper.
-  unsafe {
-    let blocks = encrypt_ctr32_be_xor_4blocks_core(keys, counter_block, ctr, data);
-    *acc = super::super::polyval::aarch64_aggregate_4blocks_inline(*acc, tables.h_powers_rev, &blocks);
-  }
-}
-
-/// Authenticate and decrypt one four-block AES-GCM batch using borrowed key tables.
-///
-/// # Safety
-/// The caller must establish AES, PMULL, and NEON availability, provide at least
-/// 64 writable bytes, and use the counter and tables belonging to `keys`.
-#[cfg(feature = "aes-gcm")]
-#[target_feature(enable = "aes,neon")]
-#[inline(never)]
-pub(super) unsafe fn decrypt_gcm_four<const N: usize>(
-  keys: &CeRoundKeys<N>,
-  counter_block: &[u8; 16],
-  ctr: u32,
-  data: &mut [u8],
-  tables: &super::Aarch64GcmTables<'_>,
-  acc: &mut u128,
-) {
-  // SAFETY: the caller establishes AES/PMULL/NEON and the complete batch bounds.
-  // Ciphertext is authenticated with the existing production PMULL helper.
-  unsafe {
-    let (ciphertext_blocks, _) = data.as_chunks::<16>();
-    let blocks = [
-      u128::from_be_bytes(ciphertext_blocks[0]),
-      u128::from_be_bytes(ciphertext_blocks[1]),
-      u128::from_be_bytes(ciphertext_blocks[2]),
-      u128::from_be_bytes(ciphertext_blocks[3]),
-    ];
-    let _ = encrypt_ctr32_be_xor_4blocks_core(keys, counter_block, ctr, data);
-    *acc = super::super::polyval::aarch64_aggregate_4blocks_inline(*acc, tables.h_powers_rev, &blocks);
-  }
-}
-
-/// Encrypt and authenticate one eight-block AES-GCM batch using borrowed key tables.
-///
-/// # Safety
-/// The caller must establish AES, PMULL, and NEON availability, provide at least
-/// 128 writable bytes, and use the counter and tables belonging to `keys`.
-#[cfg(feature = "aes-gcm")]
-#[target_feature(enable = "aes,neon")]
-#[inline(never)]
-pub(super) unsafe fn encrypt_gcm_eight<const N: usize>(
-  keys: &CeRoundKeys<N>,
-  counter_block: &[u8; 16],
-  ctr: u32,
-  data: &mut [u8],
-  tables: &super::Aarch64GcmTables<'_>,
-  acc: &mut u128,
-) {
-  // SAFETY: the caller establishes AES/PMULL/NEON and the complete batch bounds.
-  // The existing AES and PMULL helpers pass the resulting ciphertext lanes directly.
-  unsafe {
-    let blocks = encrypt_ctr32_be_xor_8blocks_core(keys, counter_block, ctr, data);
-    *acc = super::super::polyval::aarch64_aggregate_8blocks_be_lanes_inline(*acc, tables.h_powers_rev_8, &blocks);
   }
 }

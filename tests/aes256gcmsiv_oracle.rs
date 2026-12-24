@@ -7,7 +7,7 @@
 //!
 //! 1. Encrypt/decrypt round-trip matches RustCrypto oracle
 //! 2. Empty plaintext, empty AAD, both empty
-//! 3. Block boundary sizes (16-byte AES blocks)
+//! 3. Every length from 0 to 576 bytes
 //! 4. Large multi-block inputs
 //! 5. Tag forgery / ciphertext / AAD tampering rejection
 

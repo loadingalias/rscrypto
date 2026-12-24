@@ -48,494 +48,342 @@ fn split_u128_le(value: u128) -> (u64, u64) {
   )
 }
 
+/// The middle terms `x^127 + x^126 + x^121` of POLYVAL's polynomial, divided by `x^64`.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", target_feature = "sse2")))]
+const TAPS: u64 = 0xc200_0000_0000_0000;
+
 // x86_64 PCLMULQDQ backend
 
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 mod pclmul {
   use core::arch::x86_64::*;
 
-  /// Combined 128×128 carryless multiply + Montgomery reduce using PCLMULQDQ.
-  ///
-  /// Returns the 128-bit field product in GF(2^128) mod POLYVAL's polynomial.
+  use crate::backend::{from_m128, m128};
+
+  /// Add the product of `a` and `b` to the sum `low + middle·x^64 + high·x^128`.
   ///
   /// # Safety
-  /// Caller must ensure the CPU supports PCLMULQDQ and SSE2.
+  /// The CPU must support PCLMULQDQ.
   #[target_feature(enable = "pclmulqdq,sse2")]
   #[inline]
-  pub(super) unsafe fn clmul128_reduce(a: u128, b: u128) -> u128 {
-    // SAFETY: target_feature gate guarantees PCLMULQDQ + SSE2.
-    unsafe {
-      let a_xmm = _mm_loadu_si128(core::ptr::from_ref(&a).cast());
-      let b_xmm = _mm_loadu_si128(core::ptr::from_ref(&b).cast());
-
-      // Schoolbook 128×128 → 256-bit product (4 PCLMULQDQ instructions).
-      let lo = _mm_clmulepi64_si128(a_xmm, b_xmm, 0x00); // a_lo × b_lo
-      let hi = _mm_clmulepi64_si128(a_xmm, b_xmm, 0x11); // a_hi × b_hi
-      let m1 = _mm_clmulepi64_si128(a_xmm, b_xmm, 0x10); // a_hi × b_lo
-      let m2 = _mm_clmulepi64_si128(a_xmm, b_xmm, 0x01); // a_lo × b_hi
-      let mid = _mm_xor_si128(m1, m2);
-
-      // Assemble 256-bit product [lo_128 : hi_128].
-      let lo_128 = _mm_xor_si128(lo, _mm_slli_si128(mid, 8));
-      let hi_128 = _mm_xor_si128(hi, _mm_srli_si128(mid, 8));
-
-      // Montgomery reduction for x^128 + x^127 + x^126 + x^121 + 1.
-      let result = mont_reduce_sse2(lo_128, hi_128);
-
-      let mut out = 0u128;
-      _mm_storeu_si128(core::ptr::from_mut(&mut out).cast(), result);
-      out
-    }
+  fn add_product([low, middle, high]: [__m128i; 3], a: __m128i, b: __m128i) -> [__m128i; 3] {
+    let cross = _mm_xor_si128(_mm_clmulepi64_si128::<0x10>(a, b), _mm_clmulepi64_si128::<0x01>(a, b));
+    [
+      _mm_xor_si128(low, _mm_clmulepi64_si128::<0x00>(a, b)),
+      _mm_xor_si128(middle, cross),
+      _mm_xor_si128(high, _mm_clmulepi64_si128::<0x11>(a, b)),
+    ]
   }
 
-  /// Process 4 POLYVAL-domain blocks using PCLMULQDQ and one shared reduction.
+  /// The Montgomery reduction of `low + middle·x^64 + high·x^128`: its quotient by `x^128` modulo
+  /// POLYVAL's polynomial `P = x^128 + x^127 + x^126 + x^121 + 1`.
   ///
-  /// Computes `(acc ^ b0) * H^4 ^ b1 * H^3 ^ b2 * H^2 ^ b3 * H`.
+  /// Each `fold` divides by `x^64`. Its input plus `P` times the low word of the input has a zero
+  /// low word. So the quotient is the input with its words exchanged, plus the low word times
+  /// [`TAPS`](super::TAPS).
   ///
   /// # Safety
-  /// Caller must ensure PCLMULQDQ and SSE2 are available.
+  /// The CPU must support PCLMULQDQ.
+  #[target_feature(enable = "pclmulqdq,sse2")]
+  #[inline]
+  fn reduce([low, middle, high]: [__m128i; 3]) -> __m128i {
+    let taps = _mm_cvtsi64_si128(super::TAPS.cast_signed());
+    let fold = |x| _mm_xor_si128(_mm_shuffle_epi32::<0x4e>(x), _mm_clmulepi64_si128::<0x00>(x, taps));
+    _mm_xor_si128(high, fold(_mm_xor_si128(middle, fold(low))))
+  }
+
+  /// The POLYVAL field product of `a` and `b`.
+  ///
+  /// # Safety
+  /// The CPU must support PCLMULQDQ.
+  #[target_feature(enable = "pclmulqdq,sse2")]
+  #[inline]
+  pub(super) fn mul(a: __m128i, b: __m128i) -> __m128i {
+    reduce(add_product([_mm_setzero_si128(); 3], a, b))
+  }
+
+  /// [`mul`] on integers.
+  ///
+  /// # Safety
+  /// The CPU must support PCLMULQDQ.
+  #[target_feature(enable = "pclmulqdq,sse2")]
+  #[inline]
+  pub(in crate::aead) fn clmul128_reduce(a: u128, b: u128) -> u128 {
+    from_m128(mul(m128(a), m128(b)))
+  }
+
+  /// Write `[H^4, H^3, H^2, H]` to the four powers before `end`.
+  ///
+  /// # Safety
+  /// The four powers before `end` must be writable.
+  #[cfg(feature = "aes-gcm")]
+  #[target_feature(enable = "pclmulqdq,sse2")]
+  pub(super) unsafe fn powers_rev_4(h: __m128i, end: *mut u128) {
+    let h2 = mul(h, h);
+    // SAFETY: the caller's contract covers the four powers, and `u128` has the alignment of `__m128i`.
+    unsafe {
+      end
+        .sub(4)
+        .cast::<[__m128i; 4]>()
+        .write([mul(h2, h2), mul(h2, h), h2, h])
+    };
+  }
+
+  /// Process four field elements with one reduction:
+  /// `(acc ^ b0) * H^4 ^ b1 * H^3 ^ b2 * H^2 ^ b3 * H`.
+  ///
+  /// # Safety
+  /// The CPU must support PCLMULQDQ.
   #[cfg(any(feature = "aes-gcm", test))]
   #[target_feature(enable = "pclmulqdq,sse2")]
-  pub(super) unsafe fn aggregate_4blocks(acc: u128, h_powers_rev: &[u128; 4], blocks: &[u128; 4]) -> u128 {
-    // SAFETY: target_feature gate guarantees PCLMULQDQ + SSE2; all loads read initialized
-    // fixed-size stack/reference values.
-    unsafe {
-      let b0 = acc ^ blocks[0];
-      let d0 = _mm_loadu_si128(core::ptr::from_ref(&b0).cast());
-      let d1 = _mm_loadu_si128(core::ptr::from_ref(&blocks[1]).cast());
-      let d2 = _mm_loadu_si128(core::ptr::from_ref(&blocks[2]).cast());
-      let d3 = _mm_loadu_si128(core::ptr::from_ref(&blocks[3]).cast());
-      let h0 = _mm_loadu_si128(core::ptr::from_ref(&h_powers_rev[0]).cast());
-      let h1 = _mm_loadu_si128(core::ptr::from_ref(&h_powers_rev[1]).cast());
-      let h2 = _mm_loadu_si128(core::ptr::from_ref(&h_powers_rev[2]).cast());
-      let h3 = _mm_loadu_si128(core::ptr::from_ref(&h_powers_rev[3]).cast());
-
-      aggregate_xmms([d0, d1, d2, d3], [h0, h1, h2, h3])
+  #[inline]
+  pub(super) fn aggregate_4blocks(acc: u128, h_powers_rev: &[u128; 4], blocks: [__m128i; 4]) -> u128 {
+    let mut acc = m128(acc);
+    let mut sum = [_mm_setzero_si128(); 3];
+    for (block, power) in blocks.into_iter().zip(h_powers_rev) {
+      sum = add_product(sum, _mm_xor_si128(block, acc), m128(*power));
+      acc = _mm_setzero_si128();
     }
+    from_m128(reduce(sum))
   }
 
-  /// Process 4 big-endian GHASH blocks already held in XMM registers.
-  ///
-  /// The input registers contain ciphertext bytes in memory order. This helper reverses each lane
-  /// into the POLYVAL-domain representation used by GHASH internally, folds `acc` into the first
-  /// lane, and performs one 4-block aggregate.
+  /// [`aggregate_4blocks`] over GHASH blocks in memory byte order.
   ///
   /// # Safety
-  /// Caller must ensure PCLMULQDQ, SSE2, and SSSE3 are available.
+  /// The CPU must support PCLMULQDQ and SSSE3.
   #[cfg(feature = "aes-gcm")]
   #[target_feature(enable = "pclmulqdq,sse2,ssse3")]
-  pub(super) unsafe fn aggregate_4blocks_be_xmm(
-    acc: u128,
-    h_powers_rev: &[u128; 4],
-    raw0: __m128i,
-    raw1: __m128i,
-    raw2: __m128i,
-    raw3: __m128i,
-  ) -> u128 {
-    // SAFETY: target_feature gate guarantees PCLMULQDQ + SSE2 + SSSE3; all loads read initialized
-    // fixed-size references, and PSHUFB only shuffles bytes within each register.
-    unsafe {
-      let reverse_bytes = _mm_set_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
-      let acc_xmm = _mm_loadu_si128(core::ptr::from_ref(&acc).cast());
-      let d0 = _mm_xor_si128(_mm_shuffle_epi8(raw0, reverse_bytes), acc_xmm);
-      let d1 = _mm_shuffle_epi8(raw1, reverse_bytes);
-      let d2 = _mm_shuffle_epi8(raw2, reverse_bytes);
-      let d3 = _mm_shuffle_epi8(raw3, reverse_bytes);
-      let h0 = _mm_loadu_si128(core::ptr::from_ref(&h_powers_rev[0]).cast());
-      let h1 = _mm_loadu_si128(core::ptr::from_ref(&h_powers_rev[1]).cast());
-      let h2 = _mm_loadu_si128(core::ptr::from_ref(&h_powers_rev[2]).cast());
-      let h3 = _mm_loadu_si128(core::ptr::from_ref(&h_powers_rev[3]).cast());
-
-      aggregate_xmms([d0, d1, d2, d3], [h0, h1, h2, h3])
-    }
-  }
-
-  /// # Safety
-  /// Caller must ensure PCLMULQDQ and SSE2 are available.
-  #[cfg(any(feature = "aes-gcm", test))]
-  #[target_feature(enable = "pclmulqdq,sse2")]
   #[inline]
-  unsafe fn aggregate_xmms(data: [__m128i; 4], h: [__m128i; 4]) -> u128 {
-    // SAFETY: caller is inside a PCLMULQDQ + SSE2 target-feature chain.
-    unsafe {
-      let mut lo_sum = _mm_setzero_si128();
-      let mut hi_sum = _mm_setzero_si128();
-
-      macro_rules! fold_product {
-        ($data:expr, $h:expr) => {{
-          let lo = _mm_clmulepi64_si128($data, $h, 0x00);
-          let hi = _mm_clmulepi64_si128($data, $h, 0x11);
-          let m1 = _mm_clmulepi64_si128($data, $h, 0x10);
-          let m2 = _mm_clmulepi64_si128($data, $h, 0x01);
-          let mid = _mm_xor_si128(m1, m2);
-          lo_sum = _mm_xor_si128(lo_sum, _mm_xor_si128(lo, _mm_slli_si128(mid, 8)));
-          hi_sum = _mm_xor_si128(hi_sum, _mm_xor_si128(hi, _mm_srli_si128(mid, 8)));
-        }};
-      }
-
-      fold_product!(data[0], h[0]);
-      fold_product!(data[1], h[1]);
-      fold_product!(data[2], h[2]);
-      fold_product!(data[3], h[3]);
-
-      let result = mont_reduce_sse2(lo_sum, hi_sum);
-      let mut out = 0u128;
-      _mm_storeu_si128(core::ptr::from_mut(&mut out).cast(), result);
-      out
+  pub(in crate::aead) fn aggregate_4blocks_be(acc: u128, h_powers_rev: &[u128; 4], mut blocks: [__m128i; 4]) -> u128 {
+    let reverse_bytes = _mm_set_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    for block in &mut blocks {
+      *block = _mm_shuffle_epi8(*block, reverse_bytes);
     }
-  }
-
-  /// Montgomery reduction of a 256-bit product [lo:hi] modulo POLYVAL's polynomial.
-  ///
-  /// Equivalent to the portable `mont_reduce` but uses SSE2 lane-parallel shifts.
-  #[inline]
-  pub(super) fn mont_reduce_sse2(lo: __m128i, hi: __m128i) -> __m128i {
-    // SAFETY: caller guarantees SSE2 availability via target_feature chain.
-    unsafe {
-      // Phase 1: Compute left-shift contribution from both lo lanes.
-      // For POLYVAL: shifts by 63, 62, 57 correspond to polynomial taps 127, 126, 121.
-      let left = _mm_xor_si128(
-        _mm_xor_si128(_mm_slli_epi64(lo, 63), _mm_slli_epi64(lo, 62)),
-        _mm_slli_epi64(lo, 57),
-      );
-
-      // Fold v0's left shifts into v1 (cross-lane: lo→hi via byte shift).
-      // slli_si128(left, 8) moves the low 64 bits to the high 64 bits.
-      let lo_folded = _mm_xor_si128(lo, _mm_slli_si128(left, 8));
-
-      // Right-shift + identity contribution from [v0 : v1'].
-      let right = _mm_xor_si128(
-        _mm_xor_si128(lo_folded, _mm_srli_epi64(lo_folded, 1)),
-        _mm_xor_si128(_mm_srli_epi64(lo_folded, 2), _mm_srli_epi64(lo_folded, 7)),
-      );
-
-      // Left-shift contribution from v1' (Phase 2 → v2).
-      let left2 = _mm_xor_si128(
-        _mm_xor_si128(_mm_slli_epi64(lo_folded, 63), _mm_slli_epi64(lo_folded, 62)),
-        _mm_slli_epi64(lo_folded, 57),
-      );
-
-      // Final: hi XOR right XOR (left2's high lane shifted to low position).
-      _mm_xor_si128(_mm_xor_si128(hi, right), _mm_srli_si128(left2, 8))
-    }
+    aggregate_4blocks(acc, h_powers_rev, blocks)
   }
 }
 
-// aarch64 PMULL backend
+// aarch64 PMULL backend: the operations of `pclmul`
 
 #[cfg(target_arch = "aarch64")]
 mod pmull {
-  use super::split_u128_le;
-  use core::arch::aarch64::*;
+  use core::arch::{aarch64::*, asm};
 
-  /// Core PMULL multiply + reduce — `#[inline(always)]` for guaranteed inlining.
-  ///
-  /// Uses `#[target_feature]` because aarch64 intrinsics require matching
-  /// features on the immediate caller. Combined with `#[inline(always)]`,
-  /// the function body is inlined into the caller — no function call boundary,
-  /// no register spills.
+  // The intrinsics of these two instructions take integers. The compiler then loads the halves of a
+  // power into general registers, which needs four more instructions for each block.
+
+  /// The product of the low halves of `a` and `b`.
   ///
   /// # Safety
-  ///
-  /// The current CPU must support NEON and PMULL. The caller must enter through
-  /// an `aes,neon` target-feature scope selected by validated runtime capabilities.
-  #[target_feature(enable = "neon", enable = "aes")]
-  #[inline]
-  pub(super) unsafe fn clmul128_reduce_core(a: u128, b: u128) -> u128 {
-    // SAFETY: caller guarantees NEON + PMULL via target_feature chain.
-    unsafe {
-      let (a_lo, a_hi) = split_u128_le(a);
-      let (b_lo, b_hi) = split_u128_le(b);
-
-      // Karatsuba 128×128 → 256-bit product (3 PMULL instructions).
-      let ll = vreinterpretq_u64_p128(vmull_p64(a_lo, b_lo));
-      let hh = vreinterpretq_u64_p128(vmull_p64(a_hi, b_hi));
-      let mm = vreinterpretq_u64_p128(vmull_p64(a_lo ^ a_hi, b_lo ^ b_hi));
-      let mid = veorq_u64(veorq_u64(mm, ll), hh);
-
-      // Assemble 256-bit product [lo_128 : hi_128].
-      let zero = vdupq_n_u64(0);
-      let lo = veorq_u64(ll, vextq_u64(zero, mid, 1)); // ll XOR (mid << 64)
-      let hi = veorq_u64(hh, vextq_u64(mid, zero, 1)); // hh XOR (mid >> 64)
-
-      // Montgomery reduction for POLYVAL's polynomial.
-      let result = mont_reduce_neon(lo, hi);
-
-      // Extract result as u128 (LE).
-      let r_lo = vgetq_lane_u64(result, 0) as u128;
-      let r_hi = vgetq_lane_u64(result, 1) as u128;
-      r_lo | (r_hi << 64)
-    }
-  }
-
-  /// Square a POLYVAL element with two PMULL products and the existing reduction.
-  ///
-  /// The two cross terms cancel in characteristic two. Both halves therefore
-  /// square independently before the same Montgomery reduction as multiplication.
-  ///
-  /// # Safety
-  ///
-  /// Caller must establish NEON and PMULL availability.
-  #[cfg(all(feature = "aes-gcm", target_endian = "little", not(feature = "portable-only")))]
+  /// The CPU must support AES and PMULL.
   #[target_feature(enable = "aes,neon")]
   #[inline]
-  pub(super) unsafe fn square128_reduce(a: u128) -> u128 {
-    // SAFETY: the caller established NEON and PMULL. Scalar halves and every
-    // intermediate vector bit pattern are valid; the block dereferences no pointers.
+  fn mul_low(a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
+    let product;
+    // SAFETY: this function enables the instruction, which only reads `a` and `b` and writes `product`.
     unsafe {
-      let (lo, hi) = split_u128_le(a);
-      let ll = vreinterpretq_u64_p128(vmull_p64(lo, lo));
-      let hh = vreinterpretq_u64_p128(vmull_p64(hi, hi));
-      let result = mont_reduce_neon(ll, hh);
-      (vgetq_lane_u64(result, 0) as u128) | ((vgetq_lane_u64(result, 1) as u128) << 64)
+      asm!(
+        "pmull {product:v}.1q, {a:v}.1d, {b:v}.1d",
+        product = lateout(vreg) product,
+        a = in(vreg) a,
+        b = in(vreg) b,
+        options(pure, nomem, nostack, preserves_flags),
+      );
     }
+    product
   }
 
-  /// Write `[H^8, ..., H^2, H]` to `table`.
-  ///
-  /// Even powers square `H^m`, and odd powers multiply `H^m` by `H^(m + 1)`: the dependency
-  /// depth is logarithmic, four of the products are the cheaper squares, and every product is
-  /// inline. Montgomery products compose (`M(H^a, H^b) = H^(a + b)`), so each power equals the
-  /// serial chain exactly. Operand indices depend only on the public table length.
+  /// The product of the high halves of `a` and `b`.
   ///
   /// # Safety
-  ///
-  /// Caller must establish NEON and PMULL availability.
-  #[cfg(all(feature = "aes-gcm", target_endian = "little", not(feature = "portable-only")))]
+  /// The CPU must support AES and PMULL.
   #[target_feature(enable = "aes,neon")]
-  pub(super) unsafe fn powers_rev_8(h: u128, table: &mut [core::mem::MaybeUninit<u128>; 8]) {
-    // The exponent `e` is at index `8 - e`.
-    table[7].write(h);
-    // SAFETY: the caller established NEON and PMULL.
-    table[6].write(unsafe { square128_reduce(h) });
-    for m in 1..4usize {
-      // SAFETY: the caller established NEON and PMULL. The exponents `m` and `m + 1` are at
-      // most 4, and the statements above or an earlier iteration wrote them.
-      unsafe {
-        let low = table[8usize.strict_sub(m)].assume_init();
-        let high = table[7usize.strict_sub(m)].assume_init();
-        table[7usize.strict_sub(m.strict_mul(2))].write(clmul128_reduce_core(low, high));
-        table[6usize.strict_sub(m.strict_mul(2))].write(square128_reduce(high));
-      }
-    }
-  }
-
-  /// Combined 128×128 carryless multiply + Montgomery reduce using PMULL.
-  ///
-  /// Uses 4 `vmull_p64` instructions for the schoolbook product, then
-  /// lane-parallel NEON shifts for Montgomery reduction — the same
-  /// 2-pass fold-from-bottom structure as the SSE2 and portable paths.
-  ///
-  /// # Safety
-  /// Caller must ensure the CPU supports PMULL (gated via `target_feature = "aes"`
-  /// because ARM bundles PMULL in the crypto extension alongside AES).
-  #[target_feature(enable = "neon", enable = "aes")]
-  pub(super) unsafe fn clmul128_reduce(a: u128, b: u128) -> u128 {
-    // SAFETY: target_feature gate guarantees NEON + PMULL.
-    unsafe { clmul128_reduce_core(a, b) }
-  }
-
-  /// Montgomery reduction of [lo:hi] modulo POLYVAL's polynomial.
-  ///
-  /// Polynomial: x^128 + x^127 + x^126 + x^121 + 1
-  /// Shifts: 63, 62, 57 (complement of taps relative to 64-bit boundary)
-  ///
-  /// Uses NEON lane-parallel shifts (`vshlq_n_u64`, `vshrq_n_u64`) and
-  /// `vextq_u64` for cross-lane propagation — structurally identical to
-  /// the SSE2 `mont_reduce_sse2` path.
-  ///
-  /// # Safety
-  ///
-  /// The caller must execute in a NEON target-feature scope. Every bit pattern
-  /// in `lo` and `hi` is a valid unreduced field product.
   #[inline]
-  unsafe fn mont_reduce_neon(lo: uint64x2_t, hi: uint64x2_t) -> uint64x2_t {
-    // SAFETY: caller guarantees NEON availability via target_feature chain.
+  fn mul_high(a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
+    let product;
+    // SAFETY: this function enables the instruction, which only reads `a` and `b` and writes `product`.
     unsafe {
-      let zero = vdupq_n_u64(0);
-
-      // Phase 1: left-shift contribution from both lo lanes.
-      let left = veorq_u64(veorq_u64(vshlq_n_u64(lo, 63), vshlq_n_u64(lo, 62)), vshlq_n_u64(lo, 57));
-
-      // Fold lo[0]'s left shifts into lo[1] (cross-lane: lo → hi).
-      let lo_folded = veorq_u64(lo, vextq_u64(zero, left, 1));
-
-      // Right-shift + identity contribution.
-      let right = veorq_u64(
-        veorq_u64(lo_folded, vshrq_n_u64(lo_folded, 1)),
-        veorq_u64(vshrq_n_u64(lo_folded, 2), vshrq_n_u64(lo_folded, 7)),
+      asm!(
+        "pmull2 {product:v}.1q, {a:v}.2d, {b:v}.2d",
+        product = lateout(vreg) product,
+        a = in(vreg) a,
+        b = in(vreg) b,
+        options(pure, nomem, nostack, preserves_flags),
       );
-
-      // Phase 2: left-shift from lo_folded.
-      let left2 = veorq_u64(
-        veorq_u64(vshlq_n_u64(lo_folded, 63), vshlq_n_u64(lo_folded, 62)),
-        vshlq_n_u64(lo_folded, 57),
-      );
-
-      // Final: hi XOR right XOR (left2 >> 64).
-      veorq_u64(veorq_u64(hi, right), vextq_u64(left2, zero, 1))
     }
+    product
   }
 
-  /// 4-block wide Karatsuba multiply + single Montgomery reduction.
-  ///
-  /// Computes `(acc ^ b0) * H^4 ^ b1 * H^3 ^ b2 * H^2 ^ b3 * H` using
-  /// 12 independent `vmull_p64` instructions that the OOO core on Neoverse
-  /// V1/V2 (2 crypto pipes) can schedule freely, then a single reduction.
+  /// Add the product of `a` and `b` to the sum `low + middle·x^64 + high·x^128`.
   ///
   /// # Safety
-  ///
-  /// The current CPU must support NEON and PMULL. The caller must enter through
-  /// an `aes,neon` target-feature scope selected by validated runtime capabilities.
-  #[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv"))]
-  #[target_feature(enable = "neon", enable = "aes")]
+  /// The CPU must support AES and PMULL.
+  #[target_feature(enable = "aes,neon")]
   #[inline]
-  pub(super) unsafe fn aggregate_4blocks(acc: u128, h_powers_rev: &[u128; 4], blocks: &[u128; 4]) -> u128 {
-    // SAFETY: target_feature gate guarantees NEON + PMULL.
-    unsafe {
-      let b0 = acc ^ blocks[0];
-      let b1 = blocks[1];
-      let b2 = blocks[2];
-      let b3 = blocks[3];
-
-      // 12 vmull_p64: 4 blocks × 3 Karatsuba products.
-      let (b0_lo, b0_hi) = split_u128_le(b0);
-      let (h0_lo, h0_hi) = split_u128_le(h_powers_rev[0]);
-      let ll0 = vreinterpretq_u64_p128(vmull_p64(b0_lo, h0_lo));
-      let hh0 = vreinterpretq_u64_p128(vmull_p64(b0_hi, h0_hi));
-      let mm0 = vreinterpretq_u64_p128(vmull_p64(b0_lo ^ b0_hi, h0_lo ^ h0_hi));
-
-      let (b1_lo, b1_hi) = split_u128_le(b1);
-      let (h1_lo, h1_hi) = split_u128_le(h_powers_rev[1]);
-      let ll1 = vreinterpretq_u64_p128(vmull_p64(b1_lo, h1_lo));
-      let hh1 = vreinterpretq_u64_p128(vmull_p64(b1_hi, h1_hi));
-      let mm1 = vreinterpretq_u64_p128(vmull_p64(b1_lo ^ b1_hi, h1_lo ^ h1_hi));
-
-      let (b2_lo, b2_hi) = split_u128_le(b2);
-      let (h2_lo, h2_hi) = split_u128_le(h_powers_rev[2]);
-      let ll2 = vreinterpretq_u64_p128(vmull_p64(b2_lo, h2_lo));
-      let hh2 = vreinterpretq_u64_p128(vmull_p64(b2_hi, h2_hi));
-      let mm2 = vreinterpretq_u64_p128(vmull_p64(b2_lo ^ b2_hi, h2_lo ^ h2_hi));
-
-      let (b3_lo, b3_hi) = split_u128_le(b3);
-      let (h3_lo, h3_hi) = split_u128_le(h_powers_rev[3]);
-      let ll3 = vreinterpretq_u64_p128(vmull_p64(b3_lo, h3_lo));
-      let hh3 = vreinterpretq_u64_p128(vmull_p64(b3_hi, h3_hi));
-      let mm3 = vreinterpretq_u64_p128(vmull_p64(b3_lo ^ b3_hi, h3_lo ^ h3_hi));
-
-      // XOR the 4 products.
-      let ll = veorq_u64(veorq_u64(ll0, ll1), veorq_u64(ll2, ll3));
-      let hh = veorq_u64(veorq_u64(hh0, hh1), veorq_u64(hh2, hh3));
-      let mm = veorq_u64(veorq_u64(mm0, mm1), veorq_u64(mm2, mm3));
-
-      // Assemble + reduce (same as single-block path).
-      let mid = veorq_u64(veorq_u64(mm, ll), hh);
-      let zero = vdupq_n_u64(0);
-      let lo = veorq_u64(ll, vextq_u64(zero, mid, 1));
-      let hi = veorq_u64(hh, vextq_u64(mid, zero, 1));
-      let result = mont_reduce_neon(lo, hi);
-
-      let r_lo = vgetq_lane_u64(result, 0) as u128;
-      let r_hi = vgetq_lane_u64(result, 1) as u128;
-      r_lo | (r_hi << 64)
-    }
+  fn add_product([low, middle, high]: [uint64x2_t; 3], a: uint64x2_t, b: uint64x2_t) -> [uint64x2_t; 3] {
+    // `b` often comes from a table. If this exchanges `b`, the compiler loads its halves one by one.
+    let exchanged = vextq_u64::<1>(a, a);
+    let cross = veorq_u64(mul_low(exchanged, b), mul_high(exchanged, b));
+    [
+      veorq_u64(low, mul_low(a, b)),
+      veorq_u64(middle, cross),
+      veorq_u64(high, mul_high(a, b)),
+    ]
   }
 
-  /// 8-block GHASH aggregate from big-endian ciphertext lanes already held in NEON registers.
+  /// `pclmul::reduce`: the quotient of `low + middle·x^64 + high·x^128` by `x^128`, with two
+  /// carryless products.
   ///
   /// # Safety
+  /// The CPU must support AES and PMULL.
+  #[target_feature(enable = "aes,neon")]
+  #[inline]
+  fn reduce([low, middle, high]: [uint64x2_t; 3]) -> uint64x2_t {
+    let taps = vdupq_n_u64(super::TAPS);
+    let fold = |x| veorq_u64(vextq_u64::<1>(x, x), mul_low(x, taps));
+    veorq_u64(high, fold(veorq_u64(middle, fold(low))))
+  }
+
+  /// The POLYVAL field product of `a` and `b`.
   ///
-  /// The current CPU must support NEON and PMULL. The caller must enter through
-  /// an `aes,neon` target-feature scope selected by validated runtime capabilities.
+  /// # Safety
+  /// The CPU must support AES and PMULL.
+  #[target_feature(enable = "aes,neon")]
+  #[inline]
+  fn mul(a: uint64x2_t, b: uint64x2_t) -> uint64x2_t {
+    reduce(add_product([vdupq_n_u64(0); 3], a, b))
+  }
+
+  /// [`mul`] on integers.
+  ///
+  /// # Safety
+  /// The CPU must support AES and PMULL.
+  #[target_feature(enable = "aes,neon")]
+  #[inline]
+  pub(in crate::aead) fn clmul128_reduce(a: u128, b: u128) -> u128 {
+    vreinterpretq_p128_u64(mul(vreinterpretq_u64_p128(a), vreinterpretq_u64_p128(b)))
+  }
+
+  /// The square of `a`. Its two cross products are equal, so their sum is zero.
+  ///
+  /// # Safety
+  /// The CPU must support AES and PMULL.
   #[cfg(feature = "aes-gcm")]
-  #[target_feature(enable = "neon", enable = "aes")]
+  #[target_feature(enable = "aes,neon")]
   #[inline]
-  pub(super) unsafe fn aggregate_8blocks_be_lanes(
-    acc: u128,
-    h_powers_rev: &[u128; 8],
-    blocks: &[uint8x16_t; 8],
-  ) -> u128 {
-    // SAFETY: target_feature gate guarantees NEON + PMULL. The byte-reversal maps memory-order
-    // GHASH lanes to the little-endian POLYVAL-domain lane representation.
-    unsafe {
-      #[inline(always)]
-      /// Loads one little-endian field element into two NEON lanes.
-      ///
-      /// # Safety
-      ///
-      /// `power` must be valid to read one initialized `u128`. The caller must
-      /// execute in a NEON target-feature scope.
-      unsafe fn load_power(power: *const u128) -> uint64x2_t {
-        // SAFETY: caller passes a pointer into `h_powers_rev`; `vld1q_u64`
-        // accepts arbitrary alignment and reads exactly one initialized u128.
-        unsafe { vld1q_u64(power.cast::<u64>()) }
+  fn square(a: uint64x2_t) -> uint64x2_t {
+    reduce([mul_low(a, a), vdupq_n_u64(0), mul_high(a, a)])
+  }
+
+  /// Write `[H^8, ..., H^2, H]` to `table`, with a dependency depth of three.
+  ///
+  /// Montgomery products compose (`M(H^a, H^b) = H^(a + b)`), so every power equals the serial chain
+  /// exactly.
+  ///
+  /// # Safety
+  /// The CPU must support AES and PMULL.
+  #[cfg(feature = "aes-gcm")]
+  #[target_feature(enable = "aes,neon")]
+  pub(super) fn powers_rev_8(h: u128, table: &mut [core::mem::MaybeUninit<u128>; 8]) {
+    let h = vreinterpretq_u64_p128(h);
+    let h2 = square(h);
+    let (h3, h4) = (mul(h2, h), square(h2));
+    let powers = [square(h4), mul(h4, h3), square(h3), mul(h3, h2), h4, h3, h2, h];
+    for (slot, power) in table.iter_mut().zip(powers) {
+      slot.write(vreinterpretq_p128_u64(power));
+    }
+  }
+
+  /// POLYVAL after `acc` over `blocks`, with one reduction:
+  /// `(acc ^ b0) * H^K ^ b1 * H^(K - 1) ^ ... ^ b(K - 1) * H`.
+  ///
+  /// # Safety
+  /// The CPU must support AES and PMULL.
+  #[target_feature(enable = "aes,neon")]
+  #[inline]
+  fn aggregate<const K: usize>(acc: u128, h_powers_rev: &[u128; K], blocks: [uint64x2_t; K]) -> u128 {
+    let mut acc = vreinterpretq_u64_p128(acc);
+    let mut sum = [vdupq_n_u64(0); 3];
+    for (block, power) in blocks.into_iter().zip(h_powers_rev) {
+      sum = add_product(sum, veorq_u64(block, acc), vreinterpretq_u64_p128(*power));
+      acc = vdupq_n_u64(0);
+    }
+    vreinterpretq_p128_u64(reduce(sum))
+  }
+
+  /// [`aggregate`] over four field elements.
+  ///
+  /// # Safety
+  /// The CPU must support AES and PMULL.
+  #[target_feature(enable = "aes,neon")]
+  #[inline]
+  pub(in crate::aead) fn aggregate_4blocks(acc: u128, h_powers_rev: &[u128; 4], blocks: &[u128; 4]) -> u128 {
+    aggregate(acc, h_powers_rev, blocks.map(|block| vreinterpretq_u64_p128(block)))
+  }
+
+  /// GHASH of a number of blocks that is known at the start. Counted from the last block, each eight
+  /// blocks share one reduction.
+  #[cfg(feature = "aes-gcm")]
+  pub(in crate::aead) struct Ghash<'a> {
+    h_powers_rev: &'a [u128; 8],
+    /// The position of the next block in its group of eight.
+    at: usize,
+    /// The value after the last reduction.
+    acc: uint64x2_t,
+    /// The part of `acc` that the next block still has to take, with the high half first.
+    carry: uint64x2_t,
+    /// The products since the last reduction.
+    sum: [uint64x2_t; 3],
+  }
+
+  #[cfg(feature = "aes-gcm")]
+  impl<'a> Ghash<'a> {
+    /// The state before the first of `blocks` blocks, after the GHASH value `acc`.
+    ///
+    /// # Safety
+    /// The CPU must support AES and PMULL.
+    #[target_feature(enable = "aes,neon")]
+    #[inline]
+    pub(in crate::aead) fn new(h_powers_rev: &'a [u128; 8], acc: u128, blocks: usize) -> Self {
+      Self {
+        h_powers_rev,
+        at: blocks.wrapping_neg() % 8,
+        acc: vreinterpretq_u64_p128(acc),
+        carry: vreinterpretq_u64_p128(acc.rotate_left(64)),
+        sum: [vdupq_n_u64(0); 3],
       }
+    }
 
-      #[inline(always)]
-      /// Places one little-endian field element into two NEON lanes.
-      ///
-      /// # Safety
-      ///
-      /// The caller must execute in a NEON target-feature scope.
-      unsafe fn u128_to_lanes(x: u128) -> uint64x2_t {
-        let (lo, hi) = split_u128_le(x);
-        // SAFETY: caller is inside a NEON target scope. `vcreate_u64`
-        // initializes one 64-bit lane and `vcombine_u64` builds the pair.
-        unsafe { vcombine_u64(vcreate_u64(lo), vcreate_u64(hi)) }
+    /// Absorb the next block, in memory byte order.
+    ///
+    /// # Safety
+    /// The CPU must support AES and PMULL.
+    #[target_feature(enable = "aes,neon")]
+    #[inline]
+    pub(in crate::aead) fn absorb(&mut self, block: uint8x16_t) {
+      // The reversal of the bytes puts the high half first.
+      let block = veorq_u64(vreinterpretq_u64_u8(vrev64q_u8(block)), self.carry);
+      let power = vreinterpretq_u64_p128(self.h_powers_rev[self.at]);
+      self.sum = add_product(self.sum, vextq_u64::<1>(block, block), power);
+      self.carry = vdupq_n_u64(0);
+      self.at = self.at.strict_add(1) % 8;
+      if self.at == 0 {
+        self.acc = reduce(self.sum);
+        self.carry = vextq_u64::<1>(self.acc, self.acc);
+        self.sum = [vdupq_n_u64(0); 3];
       }
+    }
 
-      let mut ll = vdupq_n_u64(0);
-      let mut hh = vdupq_n_u64(0);
-      let mut mm = vdupq_n_u64(0);
-      let acc_lanes = u128_to_lanes(acc);
-
-      macro_rules! fold_product_with_acc {
-        ($idx:expr, $acc_lanes:expr) => {{
-          let rev64 = vrev64q_u8(blocks[$idx]);
-          let rev = vextq_u8(rev64, rev64, 8);
-          let lanes = veorq_u64(vreinterpretq_u64_u8(rev), $acc_lanes);
-          let h = load_power(h_powers_rev.as_ptr().add($idx));
-
-          let b_poly = vreinterpretq_p64_u64(lanes);
-          let h_poly = vreinterpretq_p64_u64(h);
-          ll = veorq_u64(
-            ll,
-            vreinterpretq_u64_p128(vmull_p64(vgetq_lane_p64(b_poly, 0), vgetq_lane_p64(h_poly, 0))),
-          );
-          hh = veorq_u64(hh, vreinterpretq_u64_p128(vmull_high_p64(b_poly, h_poly)));
-
-          let b_mid = veorq_u64(lanes, vextq_u64(lanes, lanes, 1));
-          let h_mid = veorq_u64(h, vextq_u64(h, h, 1));
-          let b_mid_poly = vreinterpretq_p64_u64(b_mid);
-          let h_mid_poly = vreinterpretq_p64_u64(h_mid);
-          mm = veorq_u64(
-            mm,
-            vreinterpretq_u64_p128(vmull_p64(
-              vgetq_lane_p64(b_mid_poly, 0),
-              vgetq_lane_p64(h_mid_poly, 0),
-            )),
-          );
-        }};
-      }
-
-      fold_product_with_acc!(0, acc_lanes);
-      fold_product_with_acc!(1, vdupq_n_u64(0));
-      fold_product_with_acc!(2, vdupq_n_u64(0));
-      fold_product_with_acc!(3, vdupq_n_u64(0));
-      fold_product_with_acc!(4, vdupq_n_u64(0));
-      fold_product_with_acc!(5, vdupq_n_u64(0));
-      fold_product_with_acc!(6, vdupq_n_u64(0));
-      fold_product_with_acc!(7, vdupq_n_u64(0));
-
-      let mid = veorq_u64(veorq_u64(mm, ll), hh);
-      let zero = vdupq_n_u64(0);
-      let lo = veorq_u64(ll, vextq_u64(zero, mid, 1));
-      let hi = veorq_u64(hh, vextq_u64(mid, zero, 1));
-      let result = mont_reduce_neon(lo, hi);
-
-      let r_lo = vgetq_lane_u64(result, 0) as u128;
-      let r_hi = vgetq_lane_u64(result, 1) as u128;
-      r_lo | (r_hi << 64)
+    /// The GHASH value after the last block, plus `mask`, a block in memory byte order.
+    ///
+    /// # Safety
+    /// The CPU must support AES and PMULL.
+    #[target_feature(enable = "aes,neon")]
+    #[inline]
+    pub(in crate::aead) fn finish(self, mask: uint8x16_t) -> u128 {
+      assert!(self.at == 0, "GHASH absorbs every counted block");
+      let mask = vreinterpretq_u64_u8(vrev64q_u8(mask));
+      vreinterpretq_p128_u64(veorq_u64(self.acc, vextq_u64::<1>(mask, mask)))
     }
   }
 }
@@ -641,9 +489,7 @@ mod s390x_vgfm {
 
   /// Montgomery reduction of a 256-bit product [lo:hi] modulo POLYVAL's polynomial.
   ///
-  /// Structurally identical to `mont_reduce_sse2` / `mont_reduce_neon`,
-  /// using s390x VESLG/VESRLG for per-lane shifts and VSLDB for cross-lane
-  /// byte shifts.
+  /// VESLG and VESRLG shift each lane, and VSLDB shifts bytes across the lanes.
   ///
   /// # Safety
   /// Caller must ensure the z/Vector facility is available.
@@ -1042,121 +888,98 @@ mod rv_scalar_clmul {
   }
 }
 
-// x86_64 VPCLMULQDQ wide backend (4-block aggregate)
+// x86_64 VPCLMULQDQ backend: the operations of `pclmul` on four lanes
 
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 mod vpclmul {
   use core::arch::x86_64::*;
 
-  /// `mont_reduce_sse2` on each 128-bit lane.
+  use super::pclmul;
+  #[cfg(feature = "aes-gcm")]
+  use crate::backend::{from_m128, m128};
+
+  /// Add the products of the lanes of `a` and `b` to the sums `low + middle·x^64 + high·x^128`.
   ///
   /// # Safety
-  /// Caller must ensure AVX-512F + AVX-512VL + AVX-512BW + AVX-512DQ + VPCLMULQDQ.
-  #[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv"))]
+  /// The CPU must support AVX-512F, AVX-512VL, AVX-512BW, AVX-512DQ, and VPCLMULQDQ.
   #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
   #[inline]
-  fn mont_reduce4(lo: __m512i, hi: __m512i) -> __m512i {
-    // Per-lane image of `pclmul::mont_reduce_sse2`: 64-bit element shifts stay within
-    // elements and the 8-byte shifts stay within each 128-bit lane.
-    let left = _mm512_xor_si512(
-      _mm512_xor_si512(_mm512_slli_epi64::<63>(lo), _mm512_slli_epi64::<62>(lo)),
-      _mm512_slli_epi64::<57>(lo),
+  fn add_products([low, middle, high]: [__m512i; 3], a: __m512i, b: __m512i) -> [__m512i; 3] {
+    let cross = _mm512_xor_si512(
+      _mm512_clmulepi64_epi128::<0x10>(a, b),
+      _mm512_clmulepi64_epi128::<0x01>(a, b),
     );
-    let lo_folded = _mm512_xor_si512(lo, _mm512_bslli_epi128::<8>(left));
-    let right = _mm512_xor_si512(
-      _mm512_xor_si512(lo_folded, _mm512_srli_epi64::<1>(lo_folded)),
-      _mm512_xor_si512(_mm512_srli_epi64::<2>(lo_folded), _mm512_srli_epi64::<7>(lo_folded)),
-    );
-    let left2 = _mm512_xor_si512(
-      _mm512_xor_si512(_mm512_slli_epi64::<63>(lo_folded), _mm512_slli_epi64::<62>(lo_folded)),
-      _mm512_slli_epi64::<57>(lo_folded),
-    );
-    _mm512_xor_si512(_mm512_xor_si512(hi, right), _mm512_bsrli_epi128::<8>(left2))
+    [
+      _mm512_xor_si512(low, _mm512_clmulepi64_epi128::<0x00>(a, b)),
+      _mm512_xor_si512(middle, cross),
+      _mm512_xor_si512(high, _mm512_clmulepi64_epi128::<0x11>(a, b)),
+    ]
   }
 
-  /// Four lane-wise Montgomery products `M(a_i, b_i)`, each equal to `pclmul::clmul128_reduce`.
+  /// `pclmul::reduce` on each lane.
   ///
   /// # Safety
-  /// Caller must ensure AVX-512F + AVX-512VL + AVX-512BW + AVX-512DQ + VPCLMULQDQ.
-  #[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv"))]
+  /// The CPU must support AVX-512F, AVX-512VL, AVX-512BW, AVX-512DQ, and VPCLMULQDQ.
+  #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
+  #[inline]
+  fn reduce4([low, middle, high]: [__m512i; 3]) -> __m512i {
+    let taps = _mm512_set1_epi64(super::TAPS.cast_signed());
+    let fold = |x| {
+      _mm512_xor_si512(
+        _mm512_shuffle_epi32::<0x4e>(x),
+        _mm512_clmulepi64_epi128::<0x00>(x, taps),
+      )
+    };
+    _mm512_xor_si512(high, fold(_mm512_xor_si512(middle, fold(low))))
+  }
+
+  /// `pclmul::mul` on each lane.
+  ///
+  /// # Safety
+  /// The CPU must support AVX-512F, AVX-512VL, AVX-512BW, AVX-512DQ, and VPCLMULQDQ.
   #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
   #[inline]
   fn mul4(a: __m512i, b: __m512i) -> __m512i {
-    let lo = _mm512_clmulepi64_epi128(a, b, 0x00);
-    let hi = _mm512_clmulepi64_epi128(a, b, 0x11);
-    let mid = _mm512_xor_si512(
-      _mm512_clmulepi64_epi128(a, b, 0x10),
-      _mm512_clmulepi64_epi128(a, b, 0x01),
-    );
-    let lo_128 = _mm512_xor_si512(lo, _mm512_bslli_epi128::<8>(mid));
-    let hi_128 = _mm512_xor_si512(hi, _mm512_bsrli_epi128::<8>(mid));
-    mont_reduce4(lo_128, hi_128)
+    reduce4(add_products([_mm512_setzero_si512(); 3], a, b))
   }
 
-  /// Fill `powers[i]` with `H^(i + 1)` four lanes at a time.
-  ///
-  /// After the scalar `H .. H^4`, each step multiplies every existing group of four by
-  /// `H^k`, where `k` is the current table length, doubling the table: 31 vector products
-  /// for 128 powers, and each step's products are independent. Montgomery products compose
-  /// (`M(H^a, H^b) = H^(a + b)`), so every lane equals the serial chain exactly. All indices
-  /// depend only on the public table length.
+  /// The sum of the four lanes.
   ///
   /// # Safety
-  /// Caller must ensure AVX-512F + AVX-512VL + AVX-512BW + AVX-512DQ + VPCLMULQDQ.
-  #[cfg(feature = "aes-gcm-siv")]
+  /// The CPU must support AVX-512F, AVX-512VL, AVX-512BW, AVX-512DQ, and VPCLMULQDQ.
   #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
-  pub(super) fn precompute_powers<const N: usize>(h: u128, powers: &mut [u128; N]) {
-    // The caller selects this path only for N >= 4 with N a multiple of 4.
-    debug_assert!(N >= 4 && N.is_multiple_of(4));
-    // SAFETY: PCLMULQDQ and SSE2 are part of this function's target features.
-    unsafe {
-      powers[0] = h;
-      powers[1] = super::pclmul::clmul128_reduce(h, h);
-      powers[2] = super::pclmul::clmul128_reduce(powers[1], h);
-      powers[3] = super::pclmul::clmul128_reduce(powers[1], powers[1]);
-    }
-    let mut filled = 4usize;
-    while filled < N {
-      let count = filled.min(N.strict_sub(filled));
-      let (done, rest) = powers.split_at_mut(filled);
-      let factor = _mm512_broadcast_i32x4(crate::backend::m128(done[filled.strict_sub(1)]));
-      for (source, target) in done[..count]
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(rest[..count].as_chunks_mut::<4>().0)
-      {
-        // SAFETY: each chunk is four initialized, contiguous u128 values (64 bytes), and
-        // unaligned loads and stores are permitted. `source` and `target` are disjoint.
-        unsafe {
-          let product = mul4(_mm512_loadu_si512(source.as_ptr().cast()), factor);
-          _mm512_storeu_si512(target.as_mut_ptr().cast(), product);
-        }
-      }
-      filled = filled.strict_add(count);
-    }
+  #[inline]
+  fn sum_lanes(lanes: __m512i) -> __m128i {
+    let pairs = _mm256_xor_si256(_mm512_castsi512_si256(lanes), _mm512_extracti64x4_epi64::<1>(lanes));
+    _mm_xor_si128(_mm256_castsi256_si128(pairs), _mm256_extracti128_si256::<1>(pairs))
+  }
+
+  /// `[H^4, H^3, H^2, H]`.
+  ///
+  /// Montgomery products compose (`M(H^a, H^b) = H^(a + b)`), so every power here and in
+  /// [`powers_rev_16`] equals the serial chain exactly.
+  ///
+  /// # Safety
+  /// The CPU must support AVX-512F, AVX-512VL, AVX-512BW, AVX-512DQ, and VPCLMULQDQ.
+  #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
+  #[inline]
+  pub(super) fn powers_rev_4(h: __m128i) -> __m512i {
+    let h2 = pclmul::mul(h, h);
+    let pair = _mm256_set_m128i(h, h2);
+    let squares = mul4(_mm512_zextsi256_si512(pair), _mm512_broadcast_i32x4(h2));
+    _mm512_inserti64x4::<1>(squares, pair)
   }
 
   /// Write `[H^16, ..., H^2, H]` to the 16 powers before `end`.
   ///
-  /// Five lane-wise products in registers, with a dependency depth of four: `H^2`, then `H^4`
-  /// and `H^3`, then one group of four, then two. Montgomery products compose
-  /// (`M(H^a, H^b) = H^(a + b)`), so every lane equals the serial chain exactly.
+  /// Six lane-wise products in registers, with a dependency depth of four.
   ///
   /// # Safety
-  /// Caller must ensure AVX-512F + AVX-512VL + AVX-512BW + AVX-512DQ + VPCLMULQDQ, and the 16
-  /// powers before `end` must be writable.
-  #[cfg(feature = "aes-gcm")]
+  /// The 16 powers before `end` must be writable.
   #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
-  pub(super) unsafe fn powers_rev_16(h: u128, end: *mut u128) {
-    let h1 = crate::backend::m128(h);
-    let h1_lane = _mm512_zextsi128_si512(h1);
-    let h2 = _mm512_castsi512_si128(mul4(h1_lane, h1_lane));
-    // `[H^2, H]` gives `[H^4, H^3]`, and both pairs form the first group of four.
-    let pair = _mm256_set_m128i(h1, h2);
-    let squares = mul4(_mm512_broadcast_i32x4(h2), _mm512_zextsi256_si512(pair));
-    let low = _mm512_inserti64x4::<1>(squares, pair);
-    let mid = mul4(low, _mm512_broadcast_i32x4(_mm512_castsi512_si128(squares)));
+  pub(super) unsafe fn powers_rev_16(h: __m128i, end: *mut u128) {
+    let low = powers_rev_4(h);
+    let mid = mul4(low, _mm512_broadcast_i32x4(_mm512_castsi512_si128(low)));
     let h8 = _mm512_broadcast_i32x4(_mm512_castsi512_si128(mid));
     // SAFETY: the caller's contract covers the four 64-byte stores, which fill the 16 powers
     // before `end`. Unaligned vector stores are permitted.
@@ -1200,275 +1023,37 @@ mod vpclmul {
     }
   }
 
-  /// Reduce four already packed POLYVAL-domain lanes into one accumulator.
+  /// Convert four big-endian GHASH lanes into POLYVAL-domain lanes, and XOR `acc` into the first.
   ///
   /// # Safety
-  /// Caller must ensure AVX-512F + AVX-512VL + AVX-512BW + AVX-512DQ +
-  /// VPCLMULQDQ + PCLMULQDQ + SSE2.
-  #[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv"))]
-  #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
-  #[inline]
-  unsafe fn aggregate_lanes(data: __m512i, h_powers_rev: &[u128; 4]) -> u128 {
-    // SAFETY: x86 VPCLMUL aggregation because:
-    // 1. This function's caller guarantees all required target features.
-    // 2. `data` contains four initialized POLYVAL-domain lanes and `h_powers_rev` has four powers.
-    unsafe {
-      // Load H powers [H^4, H^3, H^2, H].
-      let h_vec = _mm512_loadu_si512(h_powers_rev.as_ptr().cast());
-
-      // 4-way parallel Karatsuba: 3 VPCLMULQDQ instructions.
-      let lo = _mm512_clmulepi64_epi128(data, h_vec, 0x00); // a_lo * b_lo
-      let hi = _mm512_clmulepi64_epi128(data, h_vec, 0x11); // a_hi * b_hi
-      let data_mid = _mm512_xor_si512(data, _mm512_shuffle_epi32::<0x4e>(data));
-      let h_mid = _mm512_xor_si512(h_vec, _mm512_shuffle_epi32::<0x4e>(h_vec));
-      let mid = _mm512_xor_si512(
-        _mm512_xor_si512(_mm512_clmulepi64_epi128(data_mid, h_mid, 0x00), lo),
-        hi,
-      );
-
-      // Assemble per-lane 256-bit products [lo_128 : hi_128].
-      let lo_128 = _mm512_xor_si512(lo, _mm512_bslli_epi128(mid, 8));
-      let hi_128 = _mm512_xor_si512(hi, _mm512_bsrli_epi128(mid, 8));
-
-      // Reduce 4 lanes -> 1 lane via cascading XOR.
-      let lo_0 = _mm512_extracti64x2_epi64(lo_128, 0);
-      let lo_1 = _mm512_extracti64x2_epi64(lo_128, 1);
-      let lo_2 = _mm512_extracti64x2_epi64(lo_128, 2);
-      let lo_3 = _mm512_extracti64x2_epi64(lo_128, 3);
-      let lo_sum = _mm_xor_si128(_mm_xor_si128(lo_0, lo_1), _mm_xor_si128(lo_2, lo_3));
-
-      let hi_0 = _mm512_extracti64x2_epi64(hi_128, 0);
-      let hi_1 = _mm512_extracti64x2_epi64(hi_128, 1);
-      let hi_2 = _mm512_extracti64x2_epi64(hi_128, 2);
-      let hi_3 = _mm512_extracti64x2_epi64(hi_128, 3);
-      let hi_sum = _mm_xor_si128(_mm_xor_si128(hi_0, hi_1), _mm_xor_si128(hi_2, hi_3));
-
-      // Single Montgomery reduction.
-      let result = super::pclmul::mont_reduce_sse2(lo_sum, hi_sum);
-
-      let mut out = 0u128;
-      _mm_storeu_si128(core::ptr::from_mut(&mut out).cast(), result);
-      out
-    }
-  }
-
-  /// Reduce sixteen already packed POLYVAL-domain lanes into one accumulator.
-  ///
-  /// # Safety
-  /// Caller must ensure AVX-512F + AVX-512VL + AVX-512BW + AVX-512DQ +
-  /// VPCLMULQDQ + PCLMULQDQ + SSE2.
-  #[cfg(feature = "aes-gcm-siv")]
-  #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
-  #[inline]
-  unsafe fn aggregate_16_lanes(data: [__m512i; 4], h_powers_rev: &[u128; 16]) -> u128 {
-    // SAFETY: x86 VPCLMUL 16-block aggregation because:
-    // 1. This function's caller guarantees all required target features.
-    // 2. `data` contains sixteen initialized POLYVAL-domain lanes in order.
-    // 3. `h_powers_rev` contains exactly [H^16, H^15, ..., H], matching the lanes.
-    unsafe {
-      let mut lo_sum = _mm512_setzero_si512();
-      let mut hi_sum = _mm512_setzero_si512();
-
-      macro_rules! fold_lanes {
-        ($data:expr, $power_offset:expr) => {{
-          let h_vec = _mm512_loadu_si512(h_powers_rev.as_ptr().add($power_offset).cast());
-          let lo = _mm512_clmulepi64_epi128($data, h_vec, 0x00);
-          let hi = _mm512_clmulepi64_epi128($data, h_vec, 0x11);
-          let data_mid = _mm512_xor_si512($data, _mm512_shuffle_epi32::<0x4e>($data));
-          let h_mid = _mm512_xor_si512(h_vec, _mm512_shuffle_epi32::<0x4e>(h_vec));
-          let mid = _mm512_xor_si512(
-            _mm512_xor_si512(_mm512_clmulepi64_epi128(data_mid, h_mid, 0x00), lo),
-            hi,
-          );
-
-          lo_sum = _mm512_xor_si512(lo_sum, _mm512_xor_si512(lo, _mm512_bslli_epi128(mid, 8)));
-          hi_sum = _mm512_xor_si512(hi_sum, _mm512_xor_si512(hi, _mm512_bsrli_epi128(mid, 8)));
-        }};
-      }
-
-      fold_lanes!(data[0], 0);
-      fold_lanes!(data[1], 4);
-      fold_lanes!(data[2], 8);
-      fold_lanes!(data[3], 12);
-
-      let lo_0 = _mm512_extracti64x2_epi64(lo_sum, 0);
-      let lo_1 = _mm512_extracti64x2_epi64(lo_sum, 1);
-      let lo_2 = _mm512_extracti64x2_epi64(lo_sum, 2);
-      let lo_3 = _mm512_extracti64x2_epi64(lo_sum, 3);
-      let lo = _mm_xor_si128(_mm_xor_si128(lo_0, lo_1), _mm_xor_si128(lo_2, lo_3));
-
-      let hi_0 = _mm512_extracti64x2_epi64(hi_sum, 0);
-      let hi_1 = _mm512_extracti64x2_epi64(hi_sum, 1);
-      let hi_2 = _mm512_extracti64x2_epi64(hi_sum, 2);
-      let hi_3 = _mm512_extracti64x2_epi64(hi_sum, 3);
-      let hi = _mm_xor_si128(_mm_xor_si128(hi_0, hi_1), _mm_xor_si128(hi_2, hi_3));
-
-      let result = super::pclmul::mont_reduce_sse2(lo, hi);
-      let mut out = 0u128;
-      _mm_storeu_si128(core::ptr::from_mut(&mut out).cast(), result);
-      out
-    }
-  }
-
-  /// Convert four big-endian GHASH lanes into POLYVAL-domain lanes.
-  ///
-  /// # Safety
-  /// Caller must ensure AVX-512F + AVX-512VL + AVX-512BW + AVX-512DQ.
-  #[cfg(feature = "aes-gcm")]
-  #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq")]
-  #[inline]
-  unsafe fn be_lanes(raw: __m512i) -> __m512i {
-    let reverse_bytes = _mm512_set_epi32(
-      0x0001_0203,
-      0x0405_0607,
-      0x0809_0a0b,
-      0x0c0d_0e0f,
-      0x0001_0203,
-      0x0405_0607,
-      0x0809_0a0b,
-      0x0c0d_0e0f,
-      0x0001_0203,
-      0x0405_0607,
-      0x0809_0a0b,
-      0x0c0d_0e0f,
-      0x0001_0203,
-      0x0405_0607,
-      0x0809_0a0b,
-      0x0c0d_0e0f,
-    );
-    _mm512_shuffle_epi8(raw, reverse_bytes)
-  }
-
-  /// Convert four big-endian GHASH lanes and XOR `acc` into the first lane.
-  ///
-  /// # Safety
-  /// Caller must ensure AVX-512F + AVX-512VL + AVX-512BW + SSE2.
+  /// The CPU must support AVX-512F, AVX-512VL, AVX-512BW, AVX-512DQ, and VPCLMULQDQ.
   #[cfg(feature = "aes-gcm")]
   #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
   #[inline]
-  unsafe fn be_lanes_with_acc(acc: u128, raw: __m512i) -> __m512i {
-    // SAFETY: direct GHASH lane conversion because:
-    // 1. This function's caller guarantees the required x86 target features.
-    // 2. `raw` contains four initialized big-endian GHASH lanes and `acc` is initialized.
-    unsafe {
-      let data = be_lanes(raw);
-      let acc_lane = _mm512_zextsi128_si512(_mm_loadu_si128(core::ptr::from_ref(&acc).cast()));
-      _mm512_xor_si512(data, acc_lane)
-    }
+  fn be_lanes_with_acc(acc: u128, raw: __m512i) -> __m512i {
+    let reverse_bytes = _mm512_broadcast_i32x4(_mm_set_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15));
+    _mm512_xor_si512(
+      _mm512_shuffle_epi8(raw, reverse_bytes),
+      _mm512_zextsi128_si512(m128(acc)),
+    )
   }
 
-  /// Load four big-endian GHASH blocks and XOR `acc` into the first lane.
+  /// Process four big-endian GHASH blocks with one reduction.
   ///
   /// # Safety
-  /// Caller must ensure AVX-512F + AVX-512VL + AVX-512BW + SSE2.
+  /// The CPU must support AVX-512F, AVX-512VL, AVX-512BW, AVX-512DQ, and VPCLMULQDQ.
   #[cfg(feature = "aes-gcm")]
   #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
   #[inline]
-  unsafe fn load_be_4blocks(acc: u128, block_bytes: &[u8; 64]) -> __m512i {
-    // SAFETY: direct GHASH byte loading because:
-    // 1. This function's caller guarantees the required x86 target features.
-    // 2. `block_bytes` is exactly 64 initialized bytes and `acc` is an initialized field element.
-    unsafe {
-      let raw = _mm512_loadu_si512(block_bytes.as_ptr().cast());
-      be_lanes_with_acc(acc, raw)
-    }
-  }
-
-  /// Process 4 blocks in parallel using VPCLMULQDQ schoolbook-then-reduce.
-  ///
-  /// Computes: (acc ^ b0) * H4 ^ b1 * H3 ^ b2 * H2 ^ b3 * H
-  ///
-  /// The 4 schoolbook 128x128 products are computed in parallel with 4
-  /// `_mm512_clmulepi64_epi128` instructions, XOR'd together into one
-  /// 256-bit aggregate, then reduced with a single Montgomery reduction.
-  ///
-  /// # Safety
-  /// Caller must ensure AVX-512F + AVX-512VL + AVX-512BW + AVX-512DQ +
-  /// VPCLMULQDQ + PCLMULQDQ + SSE2.
-  #[cfg(any(feature = "aes-gcm", test))]
-  #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
-  pub(super) unsafe fn aggregate_4blocks(
-    acc: u128,
-    h_powers_rev: &[u128; 4], // [H^4, H^3, H^2, H]
-    blocks: &[u128; 4],       // [b0, b1, b2, b3] in correct domain
-  ) -> u128 {
-    // SAFETY: x86 VPCLMUL aggregation because:
-    // 1. This function's caller guarantees all required target features.
-    // 2. `blocks` and `h_powers_rev` are fixed 4-lane initialized arrays.
-    unsafe {
-      // XOR accumulator into the first block.
-      let mut block_data = *blocks;
-      block_data[0] ^= acc;
-      let data = _mm512_loadu_si512(block_data.as_ptr().cast());
-      aggregate_lanes(data, h_powers_rev)
-    }
-  }
-
-  /// Process 4 little-endian POLYVAL blocks directly from bytes.
-  ///
-  /// # Safety
-  /// Caller must ensure AVX-512F + AVX-512VL + AVX-512BW + AVX-512DQ +
-  /// VPCLMULQDQ + PCLMULQDQ + SSE2, and `block_ptr` must point at at least
-  /// 64 initialized bytes.
-  #[cfg(feature = "aes-gcm-siv")]
-  #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
-  pub(super) unsafe fn aggregate_4blocks_le_bytes(acc: u128, h_powers_rev: &[u128; 4], block_ptr: *const u8) -> u128 {
-    // SAFETY: direct-byte POLYVAL aggregation because:
-    // 1. This function's caller guarantees all required x86 target features.
-    // 2. `block_ptr` points at four initialized 16-byte POLYVAL blocks.
-    // 3. POLYVAL uses little-endian field encoding, so byte memory order already matches the lane
-    //    representation expected by `aggregate_lanes`.
-    unsafe {
-      let data = _mm512_loadu_si512(block_ptr.cast());
-      let acc_lane = _mm512_zextsi128_si512(_mm_loadu_si128(core::ptr::from_ref(&acc).cast()));
-      aggregate_lanes(_mm512_xor_si512(data, acc_lane), h_powers_rev)
-    }
-  }
-
-  /// Process 16 little-endian POLYVAL blocks directly from bytes.
-  ///
-  /// # Safety
-  /// Caller must ensure AVX-512F + AVX-512VL + AVX-512BW + AVX-512DQ +
-  /// VPCLMULQDQ + PCLMULQDQ + SSE2, and `block_ptr` must point at at least
-  /// 256 initialized bytes.
-  #[cfg(feature = "aes-gcm-siv")]
-  #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
-  pub(super) unsafe fn aggregate_16blocks_le_bytes(acc: u128, h_powers_rev: &[u128; 16], block_ptr: *const u8) -> u128 {
-    // SAFETY: direct-byte POLYVAL aggregation because:
-    // 1. This function's caller guarantees all required x86 target features.
-    // 2. `block_ptr` points at sixteen initialized 16-byte POLYVAL blocks.
-    // 3. Only the first lane receives the incoming accumulator, matching the POLYVAL recurrence.
-    unsafe {
-      let data0 = _mm512_loadu_si512(block_ptr.cast());
-      let acc_lane = _mm512_zextsi128_si512(_mm_loadu_si128(core::ptr::from_ref(&acc).cast()));
-      aggregate_16_lanes(
-        [
-          _mm512_xor_si512(data0, acc_lane),
-          _mm512_loadu_si512(block_ptr.add(64).cast()),
-          _mm512_loadu_si512(block_ptr.add(128).cast()),
-          _mm512_loadu_si512(block_ptr.add(192).cast()),
-        ],
-        h_powers_rev,
+  pub(in crate::aead) fn aggregate_4blocks_be_bytes(acc: u128, h_powers_rev: &[u128; 4], blocks: &[u8; 64]) -> u128 {
+    // SAFETY: each unaligned load covers 64 initialized bytes.
+    let (blocks, powers) = unsafe {
+      (
+        _mm512_loadu_si512(blocks.as_ptr().cast()),
+        _mm512_loadu_si512(h_powers_rev.as_ptr().cast()),
       )
-    }
-  }
-
-  /// Process 4 big-endian GHASH blocks directly from bytes.
-  ///
-  /// Equivalent to `aggregate_4blocks(acc, h_powers_rev, blocks)` with
-  /// `blocks[i] = u128::from_be_bytes(block_bytes[i])`, but keeps the
-  /// byte-reversal and lane packing in SIMD.
-  ///
-  /// # Safety
-  /// Caller must ensure AVX-512F + AVX-512VL + AVX-512BW + AVX-512DQ +
-  /// VPCLMULQDQ + PCLMULQDQ + SSE2.
-  #[cfg(feature = "aes-gcm")]
-  #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
-  pub(super) unsafe fn aggregate_4blocks_be_bytes(acc: u128, h_powers_rev: &[u128; 4], block_bytes: &[u8; 64]) -> u128 {
-    // SAFETY: direct-byte GHASH aggregation because:
-    // 1. This function's caller guarantees all required x86 target features.
-    // 2. `block_bytes` is exactly four initialized 16-byte GHASH blocks.
-    unsafe { aggregate_lanes(load_be_4blocks(acc, block_bytes), h_powers_rev) }
+    };
+    from_m128(sum_lanes(mul4(be_lanes_with_acc(acc, blocks), powers)))
   }
 
   /// Fold the first `count` big-endian GHASH lanes of `raw` with one reduction.
@@ -1482,238 +1067,122 @@ mod vpclmul {
   /// VPCLMULQDQ + PCLMULQDQ + SSE2, and `1 <= count <= 16`.
   #[cfg(feature = "aes-gcm")]
   #[inline(always)]
-  pub(super) unsafe fn aggregate_prefix_be_lanes(
-    acc: u128,
+  pub(in crate::aead) unsafe fn aggregate_prefix_be_lanes(
+    mut acc: u128,
     h_powers_rev: &[u128; 16],
     raw: &[__m512i; 4],
     count: usize,
   ) -> u128 {
     debug_assert!((1..=16).contains(&count));
-    // SAFETY: direct-lane GHASH aggregation because:
-    // 1. This function's caller guarantees all required x86 target features.
-    // 2. `raw` holds initialized lanes; lanes at or after `count` are zero, so
-    //    any power multiplies them to zero.
-    // 3. A group of four lanes before the last partial group loads powers
-    //    `H^(count-4g)..H^(count-4g-3)` from index `16-count+4g`, whose last
-    //    element is at most index 15. The partial group shifts `[H⁴..H]`, loaded
-    //    from index 12, so no load leaves the table.
+    // SAFETY: this helper inlines into a caller that establishes its target features. With `left`
+    // blocks from a group on, its powers start at `H^left`, `left` before the end of the table.
+    // The mask selects at most `left` of them, so no load leaves the table.
     unsafe {
-      let full = count.strict_div(4);
-      let partial = count.strict_rem(4);
-      let mut lo_sum = _mm512_setzero_si512();
-      let mut hi_sum = _mm512_setzero_si512();
+      let mut sums = [_mm512_setzero_si512(); 3];
       for (group, &lanes) in raw.iter().enumerate().take(count.div_ceil(4)) {
-        let data = if group == 0 {
-          be_lanes_with_acc(acc, lanes)
-        } else {
-          be_lanes(lanes)
-        };
-        let h_vec = if group < full {
-          _mm512_loadu_si512(
-            h_powers_rev
-              .as_ptr()
-              .add(16usize.strict_sub(count).strict_add(group.strict_mul(4)))
-              .cast(),
-          )
-        } else {
-          let last = _mm512_loadu_si512(h_powers_rev.as_ptr().add(12).cast());
-          let zero = _mm512_setzero_si512();
-          match partial {
-            1 => _mm512_alignr_epi64::<6>(zero, last),
-            2 => _mm512_alignr_epi64::<4>(zero, last),
-            _ => _mm512_alignr_epi64::<2>(zero, last),
-          }
-        };
-        let lo = _mm512_clmulepi64_epi128(data, h_vec, 0x00);
-        let hi = _mm512_clmulepi64_epi128(data, h_vec, 0x11);
-        let data_mid = _mm512_xor_si512(data, _mm512_shuffle_epi32::<0x4e>(data));
-        let h_mid = _mm512_xor_si512(h_vec, _mm512_shuffle_epi32::<0x4e>(h_vec));
-        let mid = _mm512_xor_si512(
-          _mm512_xor_si512(_mm512_clmulepi64_epi128(data_mid, h_mid, 0x00), lo),
-          hi,
+        let left = count.strict_sub(group.strict_mul(4));
+        let powers = _mm512_maskz_loadu_epi64(
+          u8::MAX >> 8usize.strict_sub(left.min(4).strict_mul(2)),
+          h_powers_rev.as_ptr().add(16usize.strict_sub(left)).cast(),
         );
-        lo_sum = _mm512_xor_si512(lo_sum, _mm512_xor_si512(lo, _mm512_bslli_epi128(mid, 8)));
-        hi_sum = _mm512_xor_si512(hi_sum, _mm512_xor_si512(hi, _mm512_bsrli_epi128(mid, 8)));
+        sums = add_products(sums, be_lanes_with_acc(acc, lanes), powers);
+        acc = 0;
       }
+      from_m128(sum_lanes(reduce4(sums)))
+    }
+  }
 
-      let lo_0 = _mm512_extracti64x2_epi64(lo_sum, 0);
-      let lo_1 = _mm512_extracti64x2_epi64(lo_sum, 1);
-      let lo_2 = _mm512_extracti64x2_epi64(lo_sum, 2);
-      let lo_3 = _mm512_extracti64x2_epi64(lo_sum, 3);
-      let lo = _mm_xor_si128(_mm_xor_si128(lo_0, lo_1), _mm_xor_si128(lo_2, lo_3));
+  /// POLYVAL after `acc` over the lanes of `blocks`, with one reduction. Each lane of `powers`
+  /// holds the power of its block, and zero for no block.
+  ///
+  /// # Safety
+  /// The CPU must support AVX-512F, AVX-512VL, AVX-512BW, AVX-512DQ, and VPCLMULQDQ.
+  #[cfg(feature = "aes-gcm-siv")]
+  #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
+  #[inline]
+  fn aggregate(acc: __m128i, powers: __m512i, blocks: __m512i) -> __m128i {
+    sum_lanes(mul4(_mm512_xor_si512(blocks, _mm512_zextsi128_si512(acc)), powers))
+  }
 
-      let hi_0 = _mm512_extracti64x2_epi64(hi_sum, 0);
-      let hi_1 = _mm512_extracti64x2_epi64(hi_sum, 1);
-      let hi_2 = _mm512_extracti64x2_epi64(hi_sum, 2);
-      let hi_3 = _mm512_extracti64x2_epi64(hi_sum, 3);
-      let hi = _mm_xor_si128(_mm_xor_si128(hi_0, hi_1), _mm_xor_si128(hi_2, hi_3));
-
-      let result = super::pclmul::mont_reduce_sse2(lo, hi);
-      let mut out = 0u128;
-      _mm_storeu_si128(core::ptr::from_mut(&mut out).cast(), result);
-      out
+  /// POLYVAL after `acc` over `data` with its zero padding, and then over the block `last`.
+  ///
+  /// Each group of at most four blocks takes one reduction with `powers`, which is
+  /// `[H^4, H^3, H^2, H]`. Each 16 blocks take one when `wide` holds `[H^16, ..., H]`.
+  ///
+  /// # Safety
+  /// Caller must ensure AVX-512F + AVX-512VL + AVX-512BW + AVX-512DQ + VPCLMULQDQ + PCLMULQDQ +
+  /// SSE2.
+  #[cfg(feature = "aes-gcm-siv")]
+  #[inline(always)]
+  pub(super) unsafe fn absorb(
+    mut acc: __m128i,
+    powers: __m512i,
+    wide: Option<&[u128; 16]>,
+    mut data: &[u8],
+    last: Option<__m128i>,
+  ) -> __m128i {
+    // SAFETY: this helper inlines into a caller that establishes its target features. Each whole
+    // load covers a 64-byte array, and the masked load accesses only the bytes of `rest`.
+    unsafe {
+      if let Some(wide) = wide {
+        let (windows, rest) = data.as_chunks::<256>();
+        for window in windows {
+          let mut sums = [_mm512_setzero_si512(); 3];
+          for (blocks, powers) in window.as_chunks::<64>().0.iter().zip(wide.as_chunks::<4>().0) {
+            let blocks = _mm512_xor_si512(_mm512_loadu_si512(blocks.as_ptr().cast()), _mm512_zextsi128_si512(acc));
+            sums = add_products(sums, blocks, _mm512_loadu_si512(powers.as_ptr().cast()));
+            acc = _mm_setzero_si128();
+          }
+          acc = sum_lanes(reduce4(sums));
+        }
+        data = rest;
+      }
+      let (groups, rest) = data.as_chunks::<64>();
+      for blocks in groups {
+        acc = aggregate(acc, powers, _mm512_loadu_si512(blocks.as_ptr().cast()));
+      }
+      let mut blocks = _mm512_setzero_si512();
+      let mut count = rest.len().div_ceil(16);
+      // An empty rest can have a dangling address. A masked load of no byte there is very slow on
+      // some CPUs.
+      if !rest.is_empty() {
+        blocks = _mm512_maskz_loadu_epi8(u64::MAX >> 64usize.strict_sub(rest.len()), rest.as_ptr().cast());
+      }
+      if let Some(last) = last {
+        if count == 4 {
+          acc = aggregate(acc, powers, blocks);
+          (blocks, count) = (_mm512_setzero_si512(), 0);
+        }
+        blocks = _mm512_mask_broadcast_i32x4(blocks, 0xf << count.strict_mul(4), last);
+        count = count.strict_add(1);
+      }
+      if count > 0 {
+        // `[H^count, ..., H]`, then zeros for the lanes without a block.
+        let powers = _mm512_maskz_compress_epi64(u8::MAX << 8usize.strict_sub(count.strict_mul(2)), powers);
+        acc = aggregate(acc, powers, blocks);
+      }
+      acc
     }
   }
 }
 
-// x86_64: inline helpers for fused GCM paths
-
-/// PCLMULQDQ-based 128×128 carryless multiply + Montgomery reduce.
-///
-/// # Safety
-/// Caller must ensure PCLMULQDQ and SSE2 are available.
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm"))]
-#[target_feature(enable = "pclmulqdq,sse2")]
-#[inline]
-pub(super) unsafe fn x86_clmul128_reduce_inline(a: u128, b: u128) -> u128 {
-  // SAFETY: x86 carryless multiply because:
-  // 1. Caller guarantees PCLMULQDQ and SSE2 availability.
-  // 2. `a` and `b` are initialized POLYVAL-domain field elements.
-  unsafe { pclmul::clmul128_reduce(a, b) }
-}
+pub(super) use self::{
+  pclmul::{
+    aggregate_4blocks_be as x86_pclmul_aggregate_4blocks_be_inline, clmul128_reduce as x86_clmul128_reduce_inline,
+  },
+  vpclmul::{
+    aggregate_4blocks_be_bytes as x86_aggregate_4blocks_be_bytes_inline,
+    aggregate_prefix_be_lanes as x86_aggregate_prefix_be_lanes_inline,
+  },
+};
 
-/// PCLMULQDQ 4-block aggregate helper for already domain-converted blocks.
-///
-/// # Safety
-/// Caller must ensure PCLMULQDQ and SSE2 are available.
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2", any(feature = "aes-gcm", test)))]
-#[target_feature(enable = "pclmulqdq,sse2")]
-#[inline]
-pub(super) unsafe fn x86_pclmul_aggregate_4blocks_inline(
-  acc: u128,
-  h_powers_rev: &[u128; 4],
-  blocks: &[u128; 4],
-) -> u128 {
-  // SAFETY: PCLMUL aggregate because:
-  // 1. Caller guarantees PCLMULQDQ and SSE2 availability.
-  // 2. `h_powers_rev` and `blocks` are initialized fixed-width inputs.
-  unsafe { pclmul::aggregate_4blocks(acc, h_powers_rev, blocks) }
-}
-
-/// 4-block VPCLMULQDQ aggregate helper for little-endian POLYVAL bytes.
-///
-/// # Safety
-/// Caller must ensure AVX-512F + AVX-512VL + AVX-512BW + AVX-512DQ +
-/// VPCLMULQDQ + PCLMULQDQ + SSE2 are available, and `block_ptr` points at
-/// at least 64 initialized bytes.
-/// 16-block VPCLMULQDQ aggregate helper for little-endian POLYVAL bytes.
-///
-/// # Safety
-/// Caller must ensure AVX-512F + AVX-512VL + AVX-512BW + AVX-512DQ +
-/// VPCLMULQDQ + PCLMULQDQ + SSE2 are available, and `block_ptr` points at
-/// at least 256 initialized bytes.
-/// PCLMULQDQ 4-block aggregate helper for big-endian GHASH bytes already in XMM registers.
-///
-/// # Safety
-/// Caller must ensure PCLMULQDQ, SSE2, and SSSE3 are available.
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm"))]
-#[target_feature(enable = "pclmulqdq,sse2,ssse3")]
-#[inline]
-pub(super) unsafe fn x86_pclmul_aggregate_4blocks_be_xmm_inline(
-  acc: u128,
-  h_powers_rev: &[u128; 4],
-  raw0: core::arch::x86_64::__m128i,
-  raw1: core::arch::x86_64::__m128i,
-  raw2: core::arch::x86_64::__m128i,
-  raw3: core::arch::x86_64::__m128i,
-) -> u128 {
-  // SAFETY: direct-register PCLMUL GHASH aggregation because:
-  // 1. Caller guarantees PCLMULQDQ, SSE2, and SSSE3 availability.
-  // 2. `raw*` contain initialized 16-byte GHASH blocks in memory byte order.
-  unsafe { pclmul::aggregate_4blocks_be_xmm(acc, h_powers_rev, raw0, raw1, raw2, raw3) }
-}
-
-/// 4-block VPCLMULQDQ aggregate helper that loads big-endian GHASH bytes directly.
-///
-/// # Safety
-/// Caller must ensure AVX-512F + AVX-512VL + AVX-512BW + AVX-512DQ +
-/// VPCLMULQDQ + PCLMULQDQ + SSE2 are available.
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm"))]
-#[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
-#[inline]
-pub(super) unsafe fn x86_aggregate_4blocks_be_bytes_inline(
-  acc: u128,
-  h_powers_rev: &[u128; 4],
-  block_bytes: &[u8; 64],
-) -> u128 {
-  // SAFETY: direct-byte VPCLMUL aggregation because:
-  // 1. Caller guarantees all required x86 target features.
-  // 2. `h_powers_rev` and `block_bytes` are fixed-size initialized inputs matching the backend
-  //    contract.
-  unsafe { vpclmul::aggregate_4blocks_be_bytes(acc, h_powers_rev, block_bytes) }
-}
-
-/// GHASH update over the first `count` big-endian lanes of four registers, with one reduction.
-///
-/// # Safety
-/// Caller must ensure AVX-512F + AVX-512VL + AVX-512BW + AVX-512DQ +
-/// VPCLMULQDQ + PCLMULQDQ + SSE2 are available, `1 <= count <= 16`, and every
-/// lane at or after `count` is zero.
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm"))]
-#[inline(always)]
-pub(super) unsafe fn x86_aggregate_prefix_be_lanes_inline(
-  acc: u128,
-  h_powers_rev: &[u128; 16],
-  raw: &[core::arch::x86_64::__m512i; 4],
-  count: usize,
-) -> u128 {
-  // SAFETY: the caller guarantees the target features, the lane count, and the
-  // zero lanes that `aggregate_prefix_be_lanes` requires.
-  unsafe { vpclmul::aggregate_prefix_be_lanes(acc, h_powers_rev, raw, count) }
-}
-
-// aarch64: inline helper for fused paths (#[target_feature] + #[inline(always)])
-
-/// PMULL-based 128×128 carryless multiply + Montgomery reduce, guaranteed
-/// to inline.
-///
-/// Hot-path helper for fused `#[target_feature(enable = "aes,neon")]`
-/// POLYVAL updates.
-///
-/// # Safety
-/// Caller must ensure PMULL is available.
-#[cfg(all(target_arch = "aarch64", any(feature = "aes-gcm", feature = "aes-gcm-siv")))]
-#[target_feature(enable = "neon", enable = "aes")]
-#[inline]
-pub(super) unsafe fn aarch64_clmul128_reduce_inline(a: u128, b: u128) -> u128 {
-  // SAFETY: PMULL reduction because:
-  // 1. This helper is only callable from an `aes,neon` target-feature scope.
-  // 2. The caller guarantees PMULL/AES availability on the current CPU.
-  // 3. `a` and `b` are plain 128-bit field elements with no pointer aliasing contract.
-  unsafe { pmull::clmul128_reduce_core(a, b) }
-}
-
-/// 4-block wide PMULL aggregate helper.
-///
-/// # Safety
-/// Caller must ensure PMULL is available.
-#[cfg(all(target_arch = "aarch64", any(feature = "aes-gcm", feature = "aes-gcm-siv")))]
-#[target_feature(enable = "neon", enable = "aes")]
-#[inline]
-pub(super) unsafe fn aarch64_aggregate_4blocks_inline(acc: u128, h_powers_rev: &[u128; 4], blocks: &[u128; 4]) -> u128 {
-  // SAFETY: PMULL aggregate call because:
-  // 1. Caller guarantees PMULL availability before invoking this unsafe helper.
-  // 2. `h_powers_rev` and `blocks` are fixed 4-lane arrays matching the backend contract.
-  unsafe { pmull::aggregate_4blocks(acc, h_powers_rev, blocks) }
-}
-
-/// 8-block wide PMULL aggregate helper for big-endian GHASH lanes already in NEON registers.
-///
-/// # Safety
-/// Caller must ensure PMULL is available.
 #[cfg(all(target_arch = "aarch64", feature = "aes-gcm"))]
-#[target_feature(enable = "neon", enable = "aes")]
-#[inline]
-pub(super) unsafe fn aarch64_aggregate_8blocks_be_lanes_inline(
-  acc: u128,
-  h_powers_rev: &[u128; 8],
-  blocks: &[core::arch::aarch64::uint8x16_t; 8],
-) -> u128 {
-  // SAFETY: PMULL aggregate call because:
-  // 1. Caller guarantees PMULL availability before invoking this unsafe helper.
-  // 2. `h_powers_rev` and `blocks` are fixed 8-lane initialized inputs.
-  unsafe { pmull::aggregate_8blocks_be_lanes(acc, h_powers_rev, blocks) }
-}
+pub(super) use self::pmull::Ghash as Aarch64Ghash;
+#[cfg(all(target_arch = "aarch64", feature = "aes-gcm-siv"))]
+pub(super) use self::pmull::{
+  aggregate_4blocks as aarch64_aggregate_4blocks_inline, clmul128_reduce as aarch64_clmul128_reduce_inline,
+};
 
 /// POWER VPMSUMD multiply + reduce helper.
 ///
@@ -2027,14 +1496,18 @@ impl GcmPowers {
     //    it counts is written before the slot is read as initialized. The other powers and the
     //    pair table are `MaybeUninit`.
     // 2. `end` is one past the table of at least 16 powers, so each branch writes inside it.
-    // 3. The capability test establishes the vector kernel's features.
+    // 3. The capability tests establish the features of the vector kernels.
     unsafe {
       let end = (&raw mut (*this).table).cast::<u128>().add(GCM_POWERS);
       let ready = cfg_select! {
         target_arch = "x86_64" => {{
-          if current_caps().has(crate::platform::caps::x86::VPCLMUL_READY) {
-            vpclmul::powers_rev_16(h, end);
+          let caps = current_caps();
+          if caps.has(crate::platform::caps::x86::VPCLMUL_READY) {
+            vpclmul::powers_rev_16(crate::backend::m128(h), end);
             16
+          } else if caps.has(crate::platform::caps::x86::PCLMULQDQ) {
+            pclmul::powers_rev_4(crate::backend::m128(h), end);
+            4
           } else {
             let h2 = clmul128_reduce(h, h);
             end
@@ -2187,37 +1660,37 @@ impl GcmPowers {
 /// `H^(e-8)·H^8`. Both recurrences produce the same Montgomery-domain powers. The table is
 /// filled in place, so no stack copy of the powers is left behind.
 #[cfg(all(feature = "aes-gcm", not(all(target_arch = "x86_64", target_feature = "sse2"))))]
+#[inline]
 pub(super) fn precompute_powers_rev<const N: usize>(
   h: u128,
   table: &mut [core::mem::MaybeUninit<u128>; N],
 ) -> &mut [u128; N] {
+  #[cfg(target_arch = "aarch64")]
+  if N == 8 && current_caps().has(crate::platform::caps::aarch64::PMULL) {
+    let table = core::ptr::from_mut(table);
+    // SAFETY: the capability test establishes PMULL, and NEON is the AArch64 baseline. The table has
+    // eight powers, and the function writes all of them.
+    return unsafe {
+      pmull::powers_rev_8(h, &mut *table.cast());
+      &mut *table.cast()
+    };
+  }
   // The exponent `e` is at index `N - e`.
-  let fill = |table: &mut [core::mem::MaybeUninit<u128>; N]| {
-    #[cfg(all(target_arch = "aarch64", target_endian = "little", not(feature = "portable-only")))]
-    if let Ok(table) = <&mut [_; 8]>::try_from(table.as_mut_slice())
-      && current_caps().has(crate::platform::caps::aarch64::PMULL)
-    {
-      // SAFETY: the capability test establishes PMULL and AArch64's NEON baseline.
-      unsafe { pmull::powers_rev_8(h, table) };
-      return;
-    }
-    for exponent in 1..=N {
-      // SAFETY: each operand has a lower exponent, which an earlier iteration wrote.
-      let power = unsafe {
-        match exponent {
-          1 => h,
-          2..=8 => clmul128_reduce(table[N.strict_sub(exponent).strict_add(1)].assume_init(), h),
-          _ => clmul128_reduce(
-            table[N.strict_sub(exponent).strict_add(8)].assume_init(),
-            table[N.strict_sub(8)].assume_init(),
-          ),
-        }
-      };
-      table[N.strict_sub(exponent)].write(power);
-    }
-  };
-  fill(table);
-  // SAFETY: `fill` wrote every power, and `MaybeUninit<u128>` has the layout of `u128`.
+  for exponent in 1..=N {
+    // SAFETY: each operand has a lower exponent, which an earlier iteration wrote.
+    let power = unsafe {
+      match exponent {
+        1 => h,
+        2..=8 => clmul128_reduce(table[N.strict_sub(exponent).strict_add(1)].assume_init(), h),
+        _ => clmul128_reduce(
+          table[N.strict_sub(exponent).strict_add(8)].assume_init(),
+          table[N.strict_sub(8)].assume_init(),
+        ),
+      }
+    };
+    table[N.strict_sub(exponent)].write(power);
+  }
+  // SAFETY: the loop wrote every power, and `MaybeUninit<u128>` has the layout of `u128`.
   unsafe { &mut *core::ptr::from_mut(table).cast() }
 }
 
@@ -2266,13 +1739,9 @@ pub(super) fn accumulate_4blocks(
 ) -> u128 {
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
   {
-    if crate::platform::caps().has(crate::platform::caps::x86::VPCLMUL_READY) {
-      // SAFETY: VPCLMULQDQ + AVX-512 availability verified via CPUID.
-      return unsafe { vpclmul::aggregate_4blocks(acc, h_powers_rev, blocks) };
-    }
     if crate::platform::caps().has(crate::platform::caps::x86::PCLMULQDQ) {
       // SAFETY: PCLMULQDQ availability verified via CPUID; x86_64 guarantees SSE2.
-      return unsafe { x86_pclmul_aggregate_4blocks_inline(acc, h_powers_rev, blocks) };
+      return unsafe { pclmul::aggregate_4blocks(acc, h_powers_rev, blocks.map(crate::backend::m128)) };
     }
   }
 
@@ -2282,7 +1751,7 @@ pub(super) fn accumulate_4blocks(
       // SAFETY: PMULL aggregate call because:
       // 1. Runtime caps confirmed PMULL support before entering the target-feature helper.
       // 2. `h_powers_rev` and `blocks` are fixed 4-lane arrays, matching the helper contract.
-      return unsafe { aarch64_aggregate_4blocks_inline(acc, h_powers_rev, blocks) };
+      return unsafe { pmull::aggregate_4blocks(acc, h_powers_rev, blocks) };
     }
   }
 
@@ -2325,189 +1794,49 @@ pub(super) fn accumulate_4blocks(
   clmul128_reduce(a, h)
 }
 
-/// Messages whose AAD or plaintext reaches this many bytes use 16-block POLYVAL windows; shorter
-/// ones use 4-block windows, which need three H powers instead of fifteen.
+/// Messages whose AAD or plaintext reaches this many bytes use 16-block POLYVAL windows. Shorter
+/// ones use only 4-block windows, which need no table of powers.
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm-siv"))]
 const X86_GCMSIV_WIDE_POLYVAL_BYTES: usize = 1024;
 
-/// Absorb `data` into a GCM-SIV POLYVAL accumulator: 16-block VPCLMUL windows when
-/// `h_powers_rev_16` is given, then 4-block windows, then single blocks. A final partial block is
-/// zero-padded as RFC 8452 requires.
-///
-/// # Safety
-/// Caller must ensure AVX-512F + AVX-512VL + AVX-512BW + AVX-512DQ + VPCLMULQDQ + PCLMULQDQ +
-/// SSE2, and must supply `h_powers_rev` whenever `data` holds 64 bytes or more.
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm-siv"))]
-#[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
-#[inline]
-unsafe fn x86_absorb_padded(
-  mut acc: u128,
-  h: u128,
-  h_powers_rev: &[u128; 4],
-  h_powers_rev_16: Option<&[u128; 16]>,
-  data: &[u8],
-) -> u128 {
-  // SAFETY: POLYVAL absorption because:
-  // 1. The caller guarantees every target feature of the window and multiply helpers.
-  // 2. Each window helper reads 256 or 64 bytes at `data[offset..]`, which the loop bounds
-  //    establish before the call.
-  unsafe {
-    let mut offset = 0usize;
-    if let Some(h16) = h_powers_rev_16 {
-      while offset.strict_add(256) <= data.len() {
-        acc = vpclmul::aggregate_16blocks_le_bytes(acc, h16, data.as_ptr().add(offset));
-        offset = offset.strict_add(256);
-      }
-    }
-    while offset.strict_add(64) <= data.len() {
-      acc = vpclmul::aggregate_4blocks_le_bytes(acc, h_powers_rev, data.as_ptr().add(offset));
-      offset = offset.strict_add(64);
-    }
-
-    let (blocks, tail) = data[offset..].as_chunks::<16>();
-    for block in blocks {
-      acc = pclmul::clmul128_reduce(acc ^ u128::from_le_bytes(*block), h);
-    }
-    if !tail.is_empty() {
-      let mut block = [0u8; 16];
-      block[..tail.len()].copy_from_slice(tail);
-      acc = pclmul::clmul128_reduce(acc ^ u128::from_le_bytes(block), h);
-    }
-    acc
-  }
-}
-
 /// The RFC 8452 section 5 tag input before its encryption: POLYVAL of the padded AAD, the padded
-/// message, and the length block, XORed with the nonce, with the top bit cleared. Clears the
-/// authentication key and the H powers it derives.
+/// message, and the length block, XORed with the nonce, with the top bit cleared.
+///
+/// `h` is the message authentication key, and `nonce` holds the nonce and four zero bytes. Both and
+/// the powers of `h` stay in registers. Only the table of the 16-block windows is in memory, and it
+/// is cleared.
 ///
 /// # Safety
-/// Caller must ensure AVX-512F + AVX-512VL + AVX-512BW + AVX-512DQ + VPCLMULQDQ + PCLMULQDQ +
-/// SSE2.
+/// The CPU must support AVX-512F, AVX-512VL, AVX-512BW, AVX-512DQ, and VPCLMULQDQ.
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm-siv"))]
 #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
 #[inline]
-pub(super) unsafe fn x86_gcmsiv_tag_input(
-  auth_key: &mut [u8; 16],
-  nonce: &[u8; 12],
+pub(super) fn x86_gcmsiv_tag_input(
+  h: core::arch::x86_64::__m128i,
+  nonce: core::arch::x86_64::__m128i,
   aad: &[u8],
   message: &[u8],
-) -> [u8; 16] {
-  let mut h = [u128::from_le_bytes(*auth_key)];
-  crate::traits::ct::zeroize(auth_key);
+) -> core::arch::x86_64::__m128i {
+  use core::arch::x86_64::*;
 
-  // The window width depends only on the public lengths. Each branch derives and clears only
-  // the H powers its windows use; inputs below 64 bytes need none.
-  let longest = aad.len().max(message.len());
-
-  let total_blocks = aad
-    .len()
-    .div_ceil(16)
-    .strict_add(message.len().div_ceil(16))
-    .strict_add(1);
-  if total_blocks <= 4 {
-    // SAFETY: the target features above cover the power and window helpers.
-    return unsafe { x86_gcmsiv_tag_input_short(&mut h, nonce, aad, message, total_blocks) };
+  let powers = vpclmul::powers_rev_4(h);
+  let mut wide = None;
+  // The window width depends only on the public lengths.
+  if aad.len().max(message.len()) >= X86_GCMSIV_WIDE_POLYVAL_BYTES {
+    // SAFETY: the table holds the 16 powers before its end.
+    unsafe { vpclmul::powers_rev_16(h, wide.insert([0u128; 16]).as_mut_ptr_range().end) };
   }
-
-  // SAFETY: GCM-SIV POLYVAL because:
-  // 1. This function's target features are exactly those of the power, window, and multiply
-  //    helpers.
-  // 2. Each branch supplies H^4..H^1 whenever an input reaches 64 bytes, and H^16..H^1 when it
-  //    requests 16-block windows.
+  let lengths = super::AeadByteLengths::from_usize(aad.len(), message.len()).to_le_bits_block();
+  let lengths = crate::backend::m128(u128::from_le_bytes(lengths));
+  // SAFETY: this function enables every target feature that `absorb` requires.
   let acc = unsafe {
-    if longest >= X86_GCMSIV_WIDE_POLYVAL_BYTES {
-      let mut powers = [0u128; 16];
-      vpclmul::precompute_powers(h[0], &mut powers);
-      let mut rev_16: [u128; 16] = core::array::from_fn(|i| powers[15usize.strict_sub(i)]);
-      let mut rev_4 = [powers[3], powers[2], powers[1], powers[0]];
-      let acc = x86_absorb_padded(0, h[0], &rev_4, Some(&rev_16), aad);
-      let acc = x86_absorb_padded(acc, h[0], &rev_4, Some(&rev_16), message);
-      crate::traits::ct::zeroize_words(&mut powers);
-      crate::traits::ct::zeroize_words(&mut rev_16);
-      crate::traits::ct::zeroize_words(&mut rev_4);
-      acc
-    } else if longest >= 64 {
-      let mut powers = [0u128; 4];
-      vpclmul::precompute_powers(h[0], &mut powers);
-      let mut rev_4 = [powers[3], powers[2], powers[1], powers[0]];
-      let acc = x86_absorb_padded(0, h[0], &rev_4, None, aad);
-      let acc = x86_absorb_padded(acc, h[0], &rev_4, None, message);
-      crate::traits::ct::zeroize_words(&mut powers);
-      crate::traits::ct::zeroize_words(&mut rev_4);
-      acc
-    } else {
-      let acc = x86_absorb_padded(0, h[0], &[0; 4], None, aad);
-      x86_absorb_padded(acc, h[0], &[0; 4], None, message)
-    }
+    let acc = vpclmul::absorb(_mm_setzero_si128(), powers, wide.as_ref(), aad, None);
+    vpclmul::absorb(acc, powers, wide.as_ref(), message, Some(lengths))
   };
-  let lengths = super::AeadByteLengths::from_usize(aad.len(), message.len()).to_le_bits_block();
-  // SAFETY: PCLMULQDQ and SSE2 are among this function's target features.
-  let mut acc = [unsafe { pclmul::clmul128_reduce(acc ^ u128::from_le_bytes(lengths), h[0]) }];
-
-  let mut input = acc[0].to_le_bytes();
-  for (byte, nonce_byte) in input.iter_mut().zip(nonce) {
-    *byte ^= nonce_byte;
+  if let Some(table) = &mut wide {
+    crate::traits::ct::zeroize_words(table);
   }
-  input[15] &= 0x7f;
-
-  crate::traits::ct::zeroize_words(&mut h);
-  crate::traits::ct::zeroize_words(&mut acc);
-  input
-}
-
-/// [`x86_gcmsiv_tag_input`] for transcripts of at most four blocks: the padded AAD, the padded
-/// message, and the length block, right-aligned behind zero blocks and absorbed in one 4-block
-/// window. The powers H^2..H^4 depend only on H, so they are computed off the message's critical
-/// path; leading zero blocks add nothing because the accumulator starts at zero. Clears `h`, the
-/// powers, and the transcript copy.
-///
-/// # Safety
-/// Caller must ensure AVX-512F + AVX-512VL + AVX-512BW + AVX-512DQ + VPCLMULQDQ + PCLMULQDQ +
-/// SSE2, and `total_blocks` must be the transcript's block count, at most four.
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm-siv"))]
-#[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
-#[inline]
-unsafe fn x86_gcmsiv_tag_input_short(
-  h: &mut [u128; 1],
-  nonce: &[u8; 12],
-  aad: &[u8],
-  message: &[u8],
-  total_blocks: usize,
-) -> [u8; 16] {
-  debug_assert!(total_blocks <= 4);
-  let mut transcript = [0u8; 64];
-  let mut offset = 4usize.strict_sub(total_blocks).strict_mul(16);
-  for part in [aad, message] {
-    transcript[offset..offset.strict_add(part.len())].copy_from_slice(part);
-    offset = offset.strict_add(part.len().div_ceil(16).strict_mul(16));
-  }
-  let lengths = super::AeadByteLengths::from_usize(aad.len(), message.len()).to_le_bits_block();
-  transcript[48..].copy_from_slice(&lengths);
-
-  let mut powers = [0u128; 4];
-  // SAFETY: GCM-SIV POLYVAL because:
-  // 1. This function's target features are exactly those of the power and window helpers.
-  // 2. `transcript` holds 64 initialized bytes, and `powers` holds H^1..H^4 before the window.
-  let mut acc = unsafe {
-    vpclmul::precompute_powers(h[0], &mut powers);
-    let mut rev_4 = [powers[3], powers[2], powers[1], powers[0]];
-    let acc = [vpclmul::aggregate_4blocks_le_bytes(0, &rev_4, transcript.as_ptr())];
-    crate::traits::ct::zeroize_words(&mut rev_4);
-    acc
-  };
-
-  let mut input = acc[0].to_le_bytes();
-  for (byte, nonce_byte) in input.iter_mut().zip(nonce) {
-    *byte ^= nonce_byte;
-  }
-  input[15] &= 0x7f;
-
-  crate::traits::ct::zeroize_words(h);
-  crate::traits::ct::zeroize_words(&mut acc);
-  crate::traits::ct::zeroize_words(&mut powers);
-  crate::traits::ct::zeroize(&mut transcript);
-  input
+  _mm_and_si128(_mm_xor_si128(acc, nonce), _mm_set_epi32(i32::MAX, -1, -1, -1))
 }
 
 /// POLYVAL accumulator state.
@@ -3446,37 +2775,6 @@ mod tests {
     }
   }
 
-  /// The AES-GCM-SIV four-lane power kernel equals the portable serial chain.
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm-siv"))]
-  #[test]
-  fn x86_gcmsiv_power_kernel_matches_portable_serial_chain() {
-    if !current_caps().has(crate::platform::caps::x86::VPCLMUL_READY) {
-      return;
-    }
-    for h in [
-      0,
-      1,
-      u128::MAX,
-      u128::from_le_bytes(RFC_H),
-      0x1287_3d5b_fedc_ba09_7654_3210_f0e1_d2c3,
-    ] {
-      let mut expected = [0u128; 16];
-      expected[0] = h;
-      for i in 1..16 {
-        expected[i] = clmul128_reduce_portable(expected[i - 1], h);
-      }
-      let mut wide = [0u128; 16];
-      let mut short = [0u128; 4];
-      // SAFETY: the capability check establishes every feature of the four-lane kernel.
-      unsafe {
-        vpclmul::precompute_powers(h, &mut wide);
-        vpclmul::precompute_powers(h, &mut short);
-      }
-      assert_eq!(wide, expected, "four-lane kernel for H = {h:#x}");
-      assert_eq!(short[..], expected[..4]);
-    }
-  }
-
   /// Verify accumulate_4blocks matches sequential block-by-block processing.
   #[test]
   fn accumulate_4blocks_matches_sequential() {
@@ -3508,60 +2806,53 @@ mod tests {
     assert_eq!(wide, seq, "4-block aggregate must match sequential processing");
   }
 
-  /// Verify the x86 GCM-SIV absorb matches serial POLYVAL over window and tail boundaries,
-  /// with and without 16-block windows.
+  /// The x86 GCM-SIV absorption equals the portable serial POLYVAL at each window and tail
+  /// boundary, with and without 16-block windows, and with and without a final block.
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm-siv"))]
   #[test]
-  fn x86_absorb_padded_matches_sequential_boundaries() {
-    if !crate::platform::caps().has(crate::platform::caps::x86::VPCLMUL_READY) {
+  fn x86_absorb_matches_portable_serial_updates() {
+    use crate::backend::{from_m128, m128};
+
+    #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
+    fn absorb(acc: u128, h: u128, wide: bool, data: &[u8], last: Option<u128>) -> u128 {
+      let mut table = [0u128; 16];
+      // SAFETY: the table holds the 16 powers before its end, and this function enables every
+      // target feature of the kernels.
+      let acc = unsafe {
+        vpclmul::powers_rev_16(m128(h), table.as_mut_ptr_range().end);
+        vpclmul::absorb(
+          m128(acc),
+          vpclmul::powers_rev_4(m128(h)),
+          wide.then_some(&table),
+          data,
+          last.map(m128),
+        )
+      };
+      from_m128(acc)
+    }
+
+    if !current_caps().has(crate::platform::caps::x86::VPCLMUL_READY) {
       return;
     }
     let h = u128::from_le_bytes(RFC_H);
-    let mut powers = [h; 16];
-    for i in 1..16 {
-      powers[i] = clmul128_reduce(powers[i - 1], h);
-    }
-    let h_powers_rev = [powers[3], powers[2], powers[1], powers[0]];
-    let h_powers_rev_16 = core::array::from_fn(|i| powers[15usize.strict_sub(i)]);
     let acc = 0x1122_3344_5566_7788_99aa_bbcc_ddee_ff00u128;
-    let lengths = [
-      0usize, 1, 15, 16, 17, 63, 64, 65, 127, 128, 129, 255, 256, 257, 319, 320, 321,
-    ];
-
-    for len in lengths {
-      let mut data = [0u8; 321];
-      let mut i = 0usize;
-      while i < len {
-        data[i] = i.to_le_bytes()[0].wrapping_mul(37).wrapping_add(19);
-        i = i.strict_add(1);
-      }
-
+    let data: [u8; 577] = core::array::from_fn(|i| i.to_le_bytes()[0].wrapping_mul(37).wrapping_add(19));
+    for len in [
+      0usize, 1, 15, 16, 17, 32, 48, 49, 63, 64, 65, 112, 127, 128, 129, 255, 256, 257, 319, 320, 321, 511, 512, 577,
+    ] {
       let mut expected = acc;
-      let mut offset = 0usize;
-      while offset.strict_add(16) <= len {
+      for chunk in data[..len].chunks(16) {
         let mut block = [0u8; 16];
-        block.copy_from_slice(&data[offset..offset.strict_add(16)]);
-        expected ^= u128::from_le_bytes(block);
-        expected = clmul128_reduce(expected, h);
-        offset = offset.strict_add(16);
+        block[..chunk.len()].copy_from_slice(chunk);
+        expected = clmul128_reduce_portable(expected ^ u128::from_le_bytes(block), h);
       }
-      if offset < len {
-        let mut block = [0u8; 16];
-        block[..len.strict_sub(offset)].copy_from_slice(&data[offset..len]);
-        expected ^= u128::from_le_bytes(block);
-        expected = clmul128_reduce(expected, h);
-      }
-
-      for window_16 in [Some(&h_powers_rev_16), None] {
-        // SAFETY: the capability check above established AVX-512 and VPCLMULQDQ, and both power
-        // tables are supplied.
-        let wide = unsafe { x86_absorb_padded(acc, h, &h_powers_rev, window_16, &data[..len]) };
-        assert_eq!(
-          wide,
-          expected,
-          "x86 absorb mismatch at len {len}, 16-block windows {}",
-          window_16.is_some()
-        );
+      for wide in [false, true] {
+        for last in [None, Some(0x0123_4567_89ab_cdef_0f1e_2d3c_4b5a_6978u128)] {
+          let expected = last.map_or(expected, |last| clmul128_reduce_portable(expected ^ last, h));
+          // SAFETY: the capability check establishes every feature of the function.
+          let actual = unsafe { absorb(acc, h, wide, &data[..len], last) };
+          assert_eq!(actual, expected, "len {len}, wide {wide}, last {last:?}");
+        }
       }
     }
   }

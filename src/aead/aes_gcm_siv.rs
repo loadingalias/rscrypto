@@ -63,7 +63,7 @@ where
       all(target_arch = "s390x", not(feature = "portable-only")),
       all(target_arch = "x86_64", target_feature = "sse2")
     ))]
-    let backend = select_backend(primitive, crate::platform::arch(), crate::platform::caps());
+    let backend = select_backend(primitive, crate::platform::Arch::current(), crate::platform::caps());
 
     Self {
       master_ek: cfg_select! {
@@ -97,19 +97,15 @@ where
       }
     }
 
-    // Fused path: entire encrypt in a single #[target_feature] scope.
     #[cfg(target_arch = "aarch64")]
     if matches!(
       self.backend,
       AeadBackend::Aarch64AesPmull | AeadBackend::Aarch64Sve2AesPmull
     ) {
-      // SAFETY: Direct AArch64 GCM-SIV KDF because:
-      // 1. Backend resolution selected an AArch64 AES+PMULL backend.
-      // 2. The method falls back to the portable KDF when `master_ek` is not an AES-CE schedule.
-      // 3. `nonce.as_bytes()` is exactly the 96-bit GCM-SIV nonce.
-      let (mut auth_key, mut enc_key) = unsafe { self.master_ek.aarch64_gcmsiv_derive_keys(nonce.as_bytes()) };
-      // SAFETY: AES-CE availability verified during backend resolution.
-      return Ok(unsafe { crypt_aarch64::<N, false>(&mut auth_key, &mut enc_key, nonce, aad, buffer, &[0; TAG_SIZE]) });
+      // SAFETY: backend resolution selected these variants only after it confirmed AES-CE and PMULL.
+      if let Some(tag) = unsafe { crypt_aarch64::<N, false>(&self.master_ek, nonce, aad, buffer, &[0; TAG_SIZE]) } {
+        return Ok(tag);
+      }
     }
 
     // Fused path: POWER8 crypto.
@@ -164,20 +160,15 @@ where
       }
     }
 
-    // Fused path: entire decrypt in a single #[target_feature] scope.
     #[cfg(target_arch = "aarch64")]
     if matches!(
       self.backend,
       AeadBackend::Aarch64AesPmull | AeadBackend::Aarch64Sve2AesPmull
     ) {
-      // SAFETY: Direct AArch64 GCM-SIV KDF because:
-      // 1. Backend resolution selected an AArch64 AES+PMULL backend.
-      // 2. The method falls back to the portable KDF when `master_ek` is not an AES-CE schedule.
-      // 3. `nonce.as_bytes()` is exactly the 96-bit GCM-SIV nonce.
-      let (mut auth_key, mut enc_key) = unsafe { self.master_ek.aarch64_gcmsiv_derive_keys(nonce.as_bytes()) };
-      // SAFETY: AES-CE availability verified during backend resolution.
-      let expected = unsafe { crypt_aarch64::<N, true>(&mut auth_key, &mut enc_key, nonce, aad, buffer, tag) };
-      return verify(&expected, tag, buffer);
+      // SAFETY: backend resolution selected these variants only after it confirmed AES-CE and PMULL.
+      if let Some(expected) = unsafe { crypt_aarch64::<N, true>(&self.master_ek, nonce, aad, buffer, tag) } {
+        return verify(&expected, tag, buffer);
+      }
     }
 
     // Fused path: POWER8 crypto.
@@ -587,32 +578,47 @@ unsafe fn crypt_x86<const N: usize, const OPEN: bool>(
   aad: &[u8],
   buffer: &mut [u8],
   received: &[u8; TAG_SIZE],
-) -> Option<[u8; TAG_SIZE]>
-where
-  AesEncKey<N>: AesKey,
-{
-  // SAFETY: fused x86 AES-GCM-SIV because:
-  // 1. This function enables every target feature required by the AES and POLYVAL helpers.
-  // 2. The KDF helper returns `None` unless `master_ek` holds AES-NI round keys.
-  // 3. The CTR helper accepts any buffer length.
-  unsafe {
-    let (mut auth_key, mut enc_key) = master_ek.x86_gcmsiv_derive_keys(nonce.as_bytes())?;
-    let enc_ek = AesEncKey::<N>::x86_expand(&enc_key);
-    ct::zeroize(enc_key.as_mut());
+) -> Option<[u8; TAG_SIZE]> {
+  use core::{
+    arch::x86_64::{_mm_or_si128, _mm_set_epi32},
+    hint::black_box,
+  };
 
+  use super::aes::{x86_ctr32_le_xor, x86_encrypt_state, x86_expand_key, x86_gcmsiv_derive_keys};
+  use crate::backend::{from_m128, m128, nonce_block};
+
+  let master = master_ek.x86_schedule()?;
+  let nonce = m128(nonce_block(nonce.as_bytes(), 0));
+  // The first counter block of a tag; see `counter_block`.
+  let counter = |tag| _mm_or_si128(tag, _mm_set_epi32(i32::MIN, 0, 0, 0));
+  // SAFETY: this function enables every target feature of the AES and POLYVAL helpers.
+  unsafe {
+    let (mut auth_key, enc_key) = x86_gcmsiv_derive_keys(master, nonce);
+    // The opaque reference makes each use load from this owner, which clears the schedule. Otherwise the
+    // compiler keeps the round keys in registers and spills them around the calls below.
+    let enc_ek = x86_expand_key::<N>(enc_key);
+    let enc_ek = black_box(&enc_ek);
     if OPEN {
-      AesEncKey::<N>::x86_ctr32_le_xor(&enc_ek, &counter_block(received), buffer);
+      // The counter kernel is a call, so the compiler would spill the authentication key. This owner
+      // holds the key instead, and clears it. The opaque reference makes the later load real.
+      let mut owner = crate::secret::ZeroizingBytes::<16>::zeroed();
+      *owner.as_mut_array() = from_m128(auth_key).to_le_bytes();
+      let saved = black_box(&owner);
+      x86_ctr32_le_xor(enc_ek, counter(m128(u128::from_le_bytes(*received))), buffer);
+      auth_key = m128(u128::from_le_bytes(*saved.as_array()));
     }
-    let mut tag = polyval::x86_gcmsiv_tag_input(&mut auth_key, nonce.as_bytes(), aad, buffer);
-    AesEncKey::<N>::x86_encrypt_block(&enc_ek, &mut tag);
+    let tag = x86_encrypt_state(enc_ek, polyval::x86_gcmsiv_tag_input(auth_key, nonce, aad, buffer));
     if !OPEN {
-      AesEncKey::<N>::x86_ctr32_le_xor(&enc_ek, &counter_block(&tag), buffer);
+      x86_ctr32_le_xor(enc_ek, counter(tag), buffer);
     }
-    Some(tag)
+    Some(from_m128(tag).to_le_bytes())
   }
 }
 
-/// Seal or open one message through the fused AArch64 AES-CE and PMULL scope.
+/// Seal or open one message through one AArch64 AES-CE and PMULL scope, with the per-nonce key
+/// derivation inside it. The schedule of the derived key is cleared before return.
+///
+/// Returns `None` without modifying `buffer` when the master schedule is not an AES-CE schedule.
 ///
 /// # Safety
 ///
@@ -621,26 +627,26 @@ where
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "aes,neon")]
 unsafe fn crypt_aarch64<const N: usize, const OPEN: bool>(
-  auth_key: &mut [u8; 16],
-  enc_key: &mut <AesEncKey<N> as AesKey>::Bytes,
+  master_ek: &AesEncKey<N>,
   nonce: &Nonce96,
   aad: &[u8],
   buffer: &mut [u8],
   received: &[u8; TAG_SIZE],
-) -> [u8; TAG_SIZE]
-where
-  AesEncKey<N>: AesKey,
-{
-  // SAFETY: fused AArch64 AES-GCM-SIV because:
-  // 1. This function has `#[target_feature(enable = "aes,neon")]`, and the caller establishes
-  //    AES-CE and PMULL.
-  // 2. Each CTR batch receives exactly the 128 or 64 bytes that it requires.
-  // 3. `auth_key`, `enc_key`, nonce, AAD, buffer, and tag are initialized caller-owned inputs.
+) -> Option<[u8; TAG_SIZE]> {
+  use super::aes::{
+    aarch64_ctr32_le_xor_4blocks, aarch64_ctr32_le_xor_8blocks, aarch64_encrypt_block, aarch64_expand_key,
+    aarch64_gcmsiv_derive_keys,
+  };
+
+  let master = master_ek.aarch64_schedule()?;
+  // SAFETY: this function enables AES-CE and NEON, and the caller establishes them and PMULL. Each
+  // CTR batch receives exactly the 128 or 64 bytes that it requires.
   unsafe {
-    let enc_ek = AesEncKey::<N>::aarch64_expand(enc_key);
-    ct::zeroize(enc_key.as_mut());
-    let h = u128::from_le_bytes(*auth_key);
-    ct::zeroize(auth_key);
+    let (h, enc_key) = aarch64_gcmsiv_derive_keys(master, nonce.as_bytes());
+    // The opaque reference makes each use load from this owner, which clears the schedule. Otherwise the
+    // compiler keeps the round keys in registers and spills them around the calls below.
+    let enc_ek = aarch64_expand_key::<N>(enc_key);
+    let enc_ek = core::hint::black_box(&enc_ek);
 
     // Eight-block batches, then at most one four-block batch, then single blocks.
     let ctr = |tag: &[u8; TAG_SIZE], buffer: &mut [u8]| {
@@ -651,17 +657,15 @@ where
         .expect("a 16-byte counter block ends in 12 bytes");
       let (chunks, rest) = buffer.as_chunks_mut::<128>();
       for chunk in chunks {
-        AesEncKey::<N>::aarch64_ctr32_le_xor_8blocks(&enc_ek, iv_suffix, ctr, chunk);
+        aarch64_ctr32_le_xor_8blocks(enc_ek, iv_suffix, ctr, chunk);
         ctr = ctr.wrapping_add(8);
       }
       let (chunks, rest) = rest.as_chunks_mut::<64>();
       for chunk in chunks {
-        AesEncKey::<N>::aarch64_ctr32_le_xor_4blocks(&enc_ek, iv_suffix, ctr, chunk);
+        aarch64_ctr32_le_xor_4blocks(enc_ek, iv_suffix, ctr, chunk);
         ctr = ctr.wrapping_add(4);
       }
-      ctr32_le_xor_blocks(&counter_block, ctr, rest, |block| {
-        AesEncKey::<N>::aarch64_encrypt_block(&enc_ek, block)
-      });
+      ctr32_le_xor_blocks(&counter_block, ctr, rest, |block| aarch64_encrypt_block(enc_ek, block));
     };
 
     if OPEN {
@@ -675,11 +679,11 @@ where
       |a, b| polyval::aarch64_clmul128_reduce_inline(a, b),
       |acc, powers, blocks| polyval::aarch64_aggregate_4blocks_inline(acc, powers, blocks),
     );
-    AesEncKey::<N>::aarch64_encrypt_block(&enc_ek, &mut tag);
+    aarch64_encrypt_block(enc_ek, &mut tag);
     if !OPEN {
       ctr(&tag, buffer);
     }
-    tag
+    Some(tag)
   }
 }
 

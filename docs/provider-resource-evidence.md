@@ -62,7 +62,7 @@ The tables give the largest budget over all ten builds, in KiB.
 | X-Wing key generation or decapsulation | 27 |
 | X-Wing encapsulation | 32 |
 | X-Wing decapsulation, prepared key | 14 |
-| HPKE single-shot seal or open, X25519 suite | 17 |
+| HPKE single-shot seal or open, X25519 suite | 8 |
 | HPKE single-shot seal or open, X-Wing suite | 15 |
 | HPKE `DeriveKeyPair`, X-Wing suite | 26 |
 | SLH-DSA-SHA2-128s key generation, signing, or verification | 6 |

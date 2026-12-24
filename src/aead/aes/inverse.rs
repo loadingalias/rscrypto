@@ -89,9 +89,9 @@ impl Drop for Aes128DecKey {
 pub(crate) fn aes128_expand_decrypt_key(key: &[u8; KEY_SIZE_128]) -> Aes128DecKey {
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
   {
-    if crate::platform::caps().has(crate::platform::caps::x86::AESNI) {
+    if crate::platform::caps().has(super::X86_AES) {
       return Aes128DecKey {
-        // SAFETY: AES-NI availability verified via CPUID above.
+        // SAFETY: the capability test establishes AES-NI and SSSE3.
         inner: Dec128Inner::X86AesNi(unsafe { ni::expand_decrypt_key_128(key) }),
       };
     }
@@ -243,8 +243,8 @@ mod tests {
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     backends.push(Backend {
       name: "aes-ni",
-      available: || crate::platform::caps().has(crate::platform::caps::x86::AESNI),
-      // SAFETY: the test calls this only when `available` reports AES-NI.
+      available: || crate::platform::caps().has(super::super::X86_AES),
+      // SAFETY: the test calls this only when `available` reports AES-NI and SSSE3.
       decrypt: |key, block| unsafe { ni::decrypt_block_128(&ni::expand_decrypt_key_128(key), block) },
     });
     #[cfg(target_arch = "aarch64")]

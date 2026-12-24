@@ -459,8 +459,9 @@ message. It can copy plaintext chunks into the reserved ciphertext region and en
 in place. The region can thus hold plaintext until the call returns. The core output guard clears
 the complete region on a slice-length mismatch, a sealing error, or an unwind. A sealing failure
 also clears the provider's appended bytes and restores the output vector's original length.
-The little-endian AArch64 AES-GCM path for 1 through 127 plaintext bytes copies no plaintext.
-Its 144-byte mask owner clears on return or unwind.
+On AArch64, one out-of-line pass seals and opens the AES-GCM bytes that no batch kernel takes.
+The reviewed Linux, macOS, and Windows builds keep its round keys, H powers, keystream, and
+encrypted J0 in registers and spill none of them.
 The native little-endian AArch64 ChaCha20 path retains bounded public span metadata and
 uses the existing integrated cipher/authenticator. It reads short seams into registers,
 without a plaintext staging allocation. Its `SealData` key copy follows the existing tag

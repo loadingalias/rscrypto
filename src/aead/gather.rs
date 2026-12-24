@@ -361,28 +361,6 @@ where
   Some((tag, output.finish()?))
 }
 
-/// Consume one mask batch across all input spans.
-#[cfg(all(target_arch = "aarch64", target_endian = "little", feature = "aes-gcm"))]
-#[inline(always)]
-pub(super) fn xor_keystream<'input, 'output>(
-  plaintext: impl IntoIterator<Item = &'input [u8]>,
-  out: &'output mut [MaybeUninit<u8>],
-  mask: &[u8],
-) -> Option<&'output mut [u8]> {
-  let mut output = Output::new(out);
-  let mut mask = mask.get(..output.storage.len())?;
-  for span in plaintext {
-    let (prefix, rest) = mask.split_at_checked(span.len())?;
-    let end = output.written.strict_add(span.len());
-    for ((out, plain), mask) in output.storage[output.written..end].iter_mut().zip(span).zip(prefix) {
-      out.write(plain ^ mask);
-    }
-    output.written = end;
-    mask = rest;
-  }
-  output.finish()
-}
-
 #[cfg(all(
   test,
   feature = "aes-gcm",

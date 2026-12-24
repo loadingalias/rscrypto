@@ -13,6 +13,7 @@
   feature = "aes-gcm",
   all(
     any(
+      feature = "aes-gcm-siv",
       feature = "chacha20poly1305",
       feature = "xchacha20poly1305",
       feature = "chacha20-rng"
@@ -51,6 +52,18 @@ pub(crate) fn nonce_block(nonce: &[u8; 12], last: u32) -> u128 {
 pub(crate) fn m128(value: u128) -> core::arch::x86_64::__m128i {
   // SAFETY: SSE2 is the x86-64 baseline; the load reads the 16 initialized bytes of `value`.
   unsafe { core::arch::x86_64::_mm_loadu_si128(core::ptr::from_ref(&value).cast()) }
+}
+
+/// The inverse of [`m128`].
+#[cfg(all(
+  target_arch = "x86_64",
+  target_feature = "sse2",
+  any(feature = "aes-gcm", feature = "aes-gcm-siv")
+))]
+#[inline(always)]
+pub(crate) fn from_m128(value: core::arch::x86_64::__m128i) -> u128 {
+  // SAFETY: both types have 16 bytes, and every bit pattern is a valid `u128`.
+  unsafe { core::mem::transmute::<core::arch::x86_64::__m128i, u128>(value) }
 }
 
 #[cfg(any(feature = "ascon-hash", feature = "ascon-aead"))]

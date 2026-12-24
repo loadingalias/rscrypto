@@ -18,6 +18,9 @@
 //!
 //! The AES-128 inverse cipher runs plain (not fixsliced) bitsliced rounds on the plain schedule,
 //! and builds InvSubBytes from the forward S-box circuit. [`inv_sub_bytes`] gives the proof.
+//!
+//! The functions that expand a key or process blocks do not inline. Their callers also hold the
+//! paths with AES instructions, and those paths must not pay for the stack frame of this cipher.
 
 use super::{BLOCK_SIZE, KEY_SIZE, KEY_SIZE_128};
 use crate::aead::aes_fixslice_round::{
@@ -51,6 +54,7 @@ impl<const N: usize> RoundKeys<N> {
   }
 
   /// Writes the fixsliced schedule of `key` in place, so the schedule never moves by value.
+  #[inline(never)]
   fn expand_key(&mut self, key: &[u8]) {
     const { assert!(N == 11 || N == 15) };
     let keys = &mut self.keys;
@@ -166,14 +170,14 @@ fn encrypt4<const N: usize>(keys: &RoundKeys<N>, blocks: [&[u8; BLOCK_SIZE]; 4])
   unpack(&state)
 }
 
-#[inline]
+#[inline(never)]
 pub(super) fn encrypt_block<const N: usize>(keys: &RoundKeys<N>, block: &mut [u8; BLOCK_SIZE]) {
   let [ciphertext, ..] = encrypt4(keys, [&*block; 4]);
   *block = ciphertext;
 }
 
 /// Encrypt each block of `blocks` in place, four in each bitsliced call.
-#[inline]
+#[inline(never)]
 pub(super) fn encrypt_blocks<const N: usize>(keys: &RoundKeys<N>, blocks: &mut [[u8; BLOCK_SIZE]]) {
   let (batches, tail) = blocks.as_chunks_mut::<4>();
   for batch in batches {
@@ -201,7 +205,7 @@ impl Fixslice128InvRoundKeys {
   pub(super) const ZERO: Self = Self { keys: [[0; 8]; 11] };
 
   /// Expand `key` into these round keys in place, as [`Fixslice128RoundKeys::expand`] does.
-  #[inline]
+  #[inline(never)]
   pub(super) fn expand(&mut self, key: &[u8; KEY_SIZE_128]) {
     expand_plain(&mut self.keys, key);
   }
@@ -217,7 +221,7 @@ impl Fixslice128InvRoundKeys {
 /// Each round is InvShiftRows, InvSubBytes, AddRoundKey, then InvMixColumns, on the plain
 /// bitsliced layout. The last round omits InvMixColumns.
 #[cfg(feature = "aes-gcm")]
-#[inline]
+#[inline(never)]
 pub(super) fn decrypt_block_128(keys: &Fixslice128InvRoundKeys, block: &mut [u8; BLOCK_SIZE]) {
   let [key_0, middle @ .., key_10] = &keys.keys;
   let mut state = pack([&*block; 4]);

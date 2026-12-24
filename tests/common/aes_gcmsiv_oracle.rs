@@ -61,14 +61,13 @@ fn oracle_both_empty() {
 }
 
 #[test]
-fn oracle_block_boundary_sizes() {
-  let key = [0x55u8; KEY_BYTES];
-  let nonce = [0x66u8; 12];
-  let aad = b"boundary";
-
-  for size in [1, 15, 16, 17, 31, 32, 33, 48, 63, 64, 65, 128, 256] {
-    let plaintext = vec![0xABu8; size];
-    assert_matches_oracle(&key, &nonce, aad, &plaintext);
+fn oracle_all_short_lengths() {
+  // Every tail before and after the 256-byte start of the widest CTR kernel. The AAD length changes
+  // too, so that the tails of the two inputs meet in many combinations.
+  for size in 0..=576usize {
+    let plaintext: Vec<u8> = (0..size).map(|i| i.to_le_bytes()[0].wrapping_mul(31)).collect();
+    let aad: Vec<u8> = (0..size % 97).map(|i| i.to_le_bytes()[0].wrapping_add(7)).collect();
+    assert_matches_oracle(&[0x55; KEY_BYTES], &[0x66; 12], &aad, &plaintext);
   }
 }
 

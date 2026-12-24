@@ -169,7 +169,7 @@ fn select_gcm_backend(arch: Arch, caps: Caps) -> AeadBackend {
     Arch::X86_64 => {
       if caps.has(x86::VAES_READY) && caps.has(x86::VPCLMUL_READY) && caps.has(x86::AESNI) {
         AeadBackend::X86VaesVpclmul
-      } else if caps.has(x86::AESNI) && caps.has(x86::PCLMULQDQ) {
+      } else if caps.has(x86::AESNI) && caps.has(x86::PCLMUL_READY) {
         AeadBackend::X86AesniPclmul
       } else {
         AeadBackend::Portable
@@ -299,7 +299,7 @@ mod tests {
       AeadBackend::Portable
     );
 
-    let aesni_caps = x86::AESNI | x86::PCLMULQDQ;
+    let aesni_caps = x86::AESNI | x86::PCLMUL_READY;
     assert_eq!(
       select_backend(AeadPrimitive::Aes256GcmSiv, Arch::X86_64, aesni_caps),
       AeadBackend::X86AesniPclmul

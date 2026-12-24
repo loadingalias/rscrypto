@@ -132,8 +132,8 @@ raw H; construction clears its copy after it derives the power table.
 Private AES-CE schedules retain exactly 176/240 initialized bytes at 16-byte alignment.
 
 Internal AArch64 GCM table descriptors borrow the context's H-power arrays. The enclosing
-`GhashAccumulator` owns the live authentication state; AAD and four-, eight-, and bulk-block
-helpers update it through a mutable borrow. These borrows add no secret owner or allocation.
+`GhashAccumulator` owns the live authentication state; the message pass and the batch kernels
+update it through a mutable borrow. These borrows add no secret owner or allocation.
 
 `AeadDirect` borrows its input and output for one synchronous call. AEGIS-256 uses its existing keyed state and block transform.
 XChaCha20-Poly1305 clears its derived subkey and one-time Poly1305 key on return or unwind.
@@ -151,8 +151,6 @@ plaintext owner, except as stated below. The output guard clears the complete ou
 that returns no ciphertext. The initialized-output and spare-capacity APIs return the same ciphertext and
 detached tag. The allocating append helper preserves existing output and extends its length only
 after checking that the returned initialized slice covers its complete reserved tail.
-On little-endian AArch64 with AES and PMULL, a gather of at most 127 bytes copies no plaintext. One 144-byte `ZeroizingBytes`
-owner holds its tag mask and payload masks. Its GHASH windows contain padded AAD, ciphertext, and their bit lengths.
 
 Segmented decryption borrows the caller's segments exclusively and retains no key. Its
 operation-local `ZeroizingBytes` owner holds the one block that crosses a segment boundary, first

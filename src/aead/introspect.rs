@@ -33,7 +33,7 @@ pub use crate::platform::DispatchInfo;
 ))]
 #[inline]
 fn backend_for(primitive: AeadPrimitive) -> &'static str {
-  select_backend(primitive, crate::platform::arch(), crate::platform::caps()).name()
+  select_backend(primitive, crate::platform::Arch::current(), crate::platform::caps()).name()
 }
 
 /// Returns the backend selected for `Aes256Gcm` on the current machine.

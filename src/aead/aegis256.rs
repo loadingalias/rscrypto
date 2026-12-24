@@ -210,8 +210,11 @@ mod s390x_vperm;
 ))]
 #[inline]
 fn resolve_backend() -> AeadBackend {
-  let caps = crate::platform::caps();
-  select_backend(AeadPrimitive::Aegis256, crate::platform::arch(), caps)
+  select_backend(
+    AeadPrimitive::Aegis256,
+    crate::platform::Arch::current(),
+    crate::platform::caps(),
+  )
 }
 
 // Key

@@ -8,15 +8,17 @@ where
   #[inline(always)]
   fn diag_derive_keys(&self, nonce: &Nonce96) -> ([u8; 16], <AesEncKey<N> as AesKey>::Bytes) {
     #[cfg(target_arch = "aarch64")]
-    if matches!(
-      self.backend,
-      AeadBackend::Aarch64AesPmull | AeadBackend::Aarch64Sve2AesPmull
-    ) {
-      // SAFETY: mirror the production AArch64 GCM-SIV key-derivation dispatch because:
-      // 1. Backend resolution selected an AArch64 AES+PMULL backend.
-      // 2. The method falls back to the portable KDF when `master_ek` is not an AES-CE schedule.
-      // 3. `nonce.as_bytes()` is exactly the 96-bit GCM-SIV nonce.
-      return unsafe { self.master_ek.aarch64_gcmsiv_derive_keys(nonce.as_bytes()) };
+    if let Some(master) = self.master_ek.aarch64_schedule() {
+      let mut enc_key = <AesEncKey<N> as AesKey>::Bytes::default();
+      // SAFETY: an AES-CE schedule shows that the CPU supports AES-CE. NEON is the AArch64 baseline.
+      let auth_key = unsafe {
+        let (auth_key, blocks) = crate::aead::aes::aarch64_gcmsiv_derive_keys(master, nonce.as_bytes());
+        for (bytes, block) in enc_key.as_mut().as_chunks_mut::<16>().0.iter_mut().zip(blocks) {
+          core::arch::aarch64::vst1q_u8(bytes.as_mut_ptr(), block);
+        }
+        auth_key.to_le_bytes()
+      };
+      return (auth_key, enc_key);
     }
     self.master_ek.gcmsiv_derive_keys(nonce.as_bytes())
   }

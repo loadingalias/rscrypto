@@ -7,11 +7,14 @@ pub(in crate::aead) struct NiRoundKeys<const N: usize> {
 }
 
 /// The AES-128 schedule: 11 round keys, 10 rounds.
+#[cfg(any(feature = "aes-gcm", feature = "aes-siv"))]
 pub(in crate::aead) type Ni128RoundKeys = NiRoundKeys<11>;
-/// The AES-256 schedule: 15 round keys, 14 rounds.
-pub(in crate::aead) type Ni256RoundKeys = NiRoundKeys<15>;
 
 impl<const N: usize> NiRoundKeys<N> {
+  /// The blocks of a key of this size. A key of `4k` words starts its schedule with its `k` blocks
+  /// and has `4k + 6` rounds.
+  const KEY_BLOCKS: usize = N.strict_sub(7).strict_div(4);
+
   #[cfg(all(
     any(target_os = "linux", target_os = "windows"),
     any(feature = "aes-gcm", feature = "aes-gcm-siv")
@@ -43,57 +46,62 @@ impl<const N: usize> Drop for NiRoundKeys<N> {
   }
 }
 
-/// AES-256 key expansion using AES-NI instructions.
+/// The blocks of an AES-128 (`N` = 11) or AES-256 (`N` = 15) key, for [`expand_key`]. The second
+/// block of an AES-128 key is zero.
+#[inline(always)]
+pub(super) fn load_key<const N: usize>(key: &[u8]) -> [__m128i; 2] {
+  assert_eq!(key.len(), NiRoundKeys::<N>::KEY_BLOCKS.strict_mul(16));
+  // SAFETY: SSE2 is the x86-64 baseline, and each load covers 16 bytes.
+  unsafe {
+    let mut blocks = [_mm_setzero_si128(); 2];
+    for (block, bytes) in blocks.iter_mut().zip(key.as_chunks::<16>().0) {
+      *block = _mm_loadu_si128(bytes.as_ptr().cast());
+    }
+    blocks
+  }
+}
+
+/// Expand an AES-128 (`N` = 11) or AES-256 (`N` = 15) key into its round keys (FIPS 197 section 5.2).
+/// `key` holds its blocks, and AES-128 ignores the second one.
+///
+/// `aesenclast` applies `SubWord` to a word that fills all four columns, where its ShiftRows moves
+/// nothing, and then adds its key operand. `aeskeygenassist` also gives that word, but takes about 13
+/// cycles on Intel CPUs.
 ///
 /// # Safety
-/// Caller must ensure the CPU supports AES-NI (`target_feature = "aes"`).
-#[target_feature(enable = "aes,sse2")]
-pub(super) unsafe fn expand_key(key: &[u8; 32]) -> Ni256RoundKeys {
-  // SAFETY: target_feature gate guarantees AES-NI + SSE2.
+/// The caller must establish AES-NI and SSSE3, and enable them for itself: this function inlines, so
+/// that the schedule goes from registers to its final place.
+#[inline(always)]
+pub(in crate::aead) unsafe fn expand_key<const N: usize>(key: [__m128i; 2]) -> NiRoundKeys<N> {
+  const RCON: [i32; 10] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
+  let blocks = NiRoundKeys::<N>::KEY_BLOCKS;
+
+  // SAFETY: the caller establishes the features.
   unsafe {
-    let mut rk = [_mm_setzero_si128(); 15];
-
-    rk[0] = _mm_loadu_si128(key.as_ptr().cast());
-    rk[1] = _mm_loadu_si128(key[16..].as_ptr().cast());
-
-    macro_rules! expand_even {
-      ($idx:expr, $prev_even:expr, $prev_odd:expr, $rcon:expr) => {{
-        let assist = _mm_aeskeygenassist_si128($prev_odd, $rcon);
-        let assist = _mm_shuffle_epi32(assist, 0xFF);
-        let mut t = $prev_even;
-        t = _mm_xor_si128(t, _mm_slli_si128(t, 4));
-        t = _mm_xor_si128(t, _mm_slli_si128(t, 4));
-        t = _mm_xor_si128(t, _mm_slli_si128(t, 4));
-        rk[$idx] = _mm_xor_si128(t, assist);
-      }};
+    // A round key is the substituted last word of the key before it, in each column, plus the
+    // prefix XOR of the key `blocks` rounds earlier: each word with the words before it.
+    let prefix_xor = |key: __m128i| {
+      let pairs = _mm_xor_si128(key, _mm_slli_si128::<4>(key));
+      _mm_xor_si128(pairs, _mm_slli_si128::<8>(pairs))
+    };
+    let mut rk = [_mm_setzero_si128(); N];
+    rk[..blocks].copy_from_slice(&key[..blocks]);
+    for (round, rcon) in (blocks..N).step_by(blocks).zip(RCON) {
+      let rcon = _mm_set1_epi32(rcon);
+      // `RotWord` of the last word, in each column.
+      let rotated = _mm_shuffle_epi8(rk[round.strict_sub(1)], _mm_set1_epi32(0x0c0f_0e0d));
+      let prefix = prefix_xor(rk[round.strict_sub(blocks)]);
+      if blocks == 1 {
+        // Both parts come from the last key, and the prefix takes longer.
+        rk[round] = _mm_xor_si128(prefix, _mm_aesenclast_si128(rotated, rcon));
+      } else {
+        rk[round] = _mm_aesenclast_si128(rotated, _mm_xor_si128(prefix, rcon));
+        if round.strict_add(1) < N {
+          let last = _mm_shuffle_epi32::<0xff>(rk[round]);
+          rk[round.strict_add(1)] = _mm_aesenclast_si128(last, prefix_xor(rk[round.strict_sub(1)]));
+        }
+      }
     }
-
-    macro_rules! expand_odd {
-      ($idx:expr, $prev_even:expr, $prev_odd:expr) => {{
-        let assist = _mm_aeskeygenassist_si128($prev_even, 0x00);
-        let assist = _mm_shuffle_epi32(assist, 0xAA);
-        let mut t = $prev_odd;
-        t = _mm_xor_si128(t, _mm_slli_si128(t, 4));
-        t = _mm_xor_si128(t, _mm_slli_si128(t, 4));
-        t = _mm_xor_si128(t, _mm_slli_si128(t, 4));
-        rk[$idx] = _mm_xor_si128(t, assist);
-      }};
-    }
-
-    expand_even!(2, rk[0], rk[1], 0x01);
-    expand_odd!(3, rk[2], rk[1]);
-    expand_even!(4, rk[2], rk[3], 0x02);
-    expand_odd!(5, rk[4], rk[3]);
-    expand_even!(6, rk[4], rk[5], 0x04);
-    expand_odd!(7, rk[6], rk[5]);
-    expand_even!(8, rk[6], rk[7], 0x08);
-    expand_odd!(9, rk[8], rk[7]);
-    expand_even!(10, rk[8], rk[9], 0x10);
-    expand_odd!(11, rk[10], rk[9]);
-    expand_even!(12, rk[10], rk[11], 0x20);
-    expand_odd!(13, rk[12], rk[11]);
-    expand_even!(14, rk[12], rk[13], 0x40);
-
     NiRoundKeys { rk }
   }
 }
@@ -199,7 +207,7 @@ pub(super) unsafe fn encrypt_16blocks<const N: usize>(
 /// The caller must ensure the CPU supports the x86 `aes` and `sse2` features.
 #[target_feature(enable = "aes,sse2")]
 #[inline]
-unsafe fn encrypt_state<const N: usize>(keys: &NiRoundKeys<N>, mut state: __m128i) -> __m128i {
+pub(in crate::aead) unsafe fn encrypt_state<const N: usize>(keys: &NiRoundKeys<N>, mut state: __m128i) -> __m128i {
   let k = &keys.rk;
   state = _mm_xor_si128(state, k[0]);
   for &rk in &k[1..N.strict_sub(1)] {
@@ -242,208 +250,50 @@ pub(super) unsafe fn encrypt_block_prefix_5<const N: usize>(keys: &NiRoundKeys<N
   }
 }
 
-// AES-128 (11 round keys, 10 rounds)
-
-/// AES-128 key expansion using AES-NI instructions.
+/// The four AES-GCM-SIV counter blocks from `counter` on. The counter is the first word of a block,
+/// little-endian, and wraps modulo 2^32 (RFC 8452 section 4).
 ///
 /// # Safety
-/// Caller must ensure the CPU supports AES-NI (`target_feature = "aes"`).
-#[target_feature(enable = "aes,sse2")]
-pub(super) unsafe fn expand_key_128(key: &[u8; 16]) -> Ni128RoundKeys {
-  // SAFETY: target_feature gate guarantees AES-NI + SSE2.
-  unsafe {
-    let mut rk = [_mm_setzero_si128(); 11];
-
-    rk[0] = _mm_loadu_si128(key.as_ptr().cast());
-
-    // AES-128 key schedule expands each round key from the previous one
-    // using AESKEYGENASSIST with the rcon for that round.
-    macro_rules! expand_step {
-      ($idx:expr, $prev:expr, $rcon:expr) => {{
-        let assist = _mm_aeskeygenassist_si128($prev, $rcon);
-        let assist = _mm_shuffle_epi32(assist, 0xFF);
-        let mut t = $prev;
-        t = _mm_xor_si128(t, _mm_slli_si128(t, 4));
-        t = _mm_xor_si128(t, _mm_slli_si128(t, 4));
-        t = _mm_xor_si128(t, _mm_slli_si128(t, 4));
-        rk[$idx] = _mm_xor_si128(t, assist);
-      }};
-    }
-
-    expand_step!(1, rk[0], 0x01);
-    expand_step!(2, rk[1], 0x02);
-    expand_step!(3, rk[2], 0x04);
-    expand_step!(4, rk[3], 0x08);
-    expand_step!(5, rk[4], 0x10);
-    expand_step!(6, rk[5], 0x20);
-    expand_step!(7, rk[6], 0x40);
-    expand_step!(8, rk[7], 0x80);
-    expand_step!(9, rk[8], 0x1b);
-    expand_step!(10, rk[9], 0x36);
-
-    Ni128RoundKeys { rk }
-  }
+/// The CPU must support AVX-512F.
+#[cfg(feature = "aes-gcm-siv")]
+#[target_feature(enable = "avx512f")]
+#[inline]
+pub(super) fn gcmsiv_counter_blocks(counter: __m128i) -> __m512i {
+  let increments = _mm512_set_epi32(0, 0, 0, 3, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 0);
+  _mm512_add_epi32(_mm512_broadcast_i32x4(counter), increments)
 }
 
-/// Derive AES-128-GCM-SIV per-message keys in one four-lane VAES operation.
+/// Derive the keys of one nonce (RFC 8452 section 4) in registers: the message authentication key,
+/// and the blocks of the message encryption key for [`expand_key`].
+///
+/// `nonce` holds the nonce and four zero bytes.
 ///
 /// # Safety
 /// Caller must ensure AVX-512F + AVX-512VL + VAES + AES + SSE2.
 #[cfg(feature = "aes-gcm-siv")]
 #[target_feature(enable = "aes,sse2,avx512f,avx512vl,vaes")]
 #[inline]
-pub(super) unsafe fn gcmsiv_derive_keys_128(keys: &Ni128RoundKeys, nonce: &[u8; 12]) -> ([u8; 16], [u8; 16]) {
-  // SAFETY: four-lane AES-128-GCM-SIV KDF because:
-  // 1. This function's target features enable every instruction used below.
-  // 2. The counter helper constructs the four RFC 8452 KDF inputs directly in SIMD lanes.
-  // 3. The low 64 bits extracted from each encrypted lane are exactly the RFC 8452 subkey words.
-  unsafe {
-    let suffix_words = [
-      u32::from_le_bytes([nonce[0], nonce[1], nonce[2], nonce[3]]),
-      u32::from_le_bytes([nonce[4], nonce[5], nonce[6], nonce[7]]),
-      u32::from_le_bytes([nonce[8], nonce[9], nonce[10], nonce[11]]),
-    ];
-    let input = super::x86_gcmsiv_ctr_blocks_le_4(suffix_words, 0);
-    let output = encrypt_4blocks(keys, input);
-    let lane0 = _mm512_castsi512_si128(output);
-    let lane1 = _mm512_extracti32x4_epi32::<1>(output);
-    let lane2 = _mm512_extracti32x4_epi32::<2>(output);
-    let lane3 = _mm512_extracti32x4_epi32::<3>(output);
-
-    let mut auth_key = [0u8; 16];
-    auth_key[..8].copy_from_slice(&_mm_cvtsi128_si64(lane0).cast_unsigned().to_le_bytes());
-    auth_key[8..].copy_from_slice(&_mm_cvtsi128_si64(lane1).cast_unsigned().to_le_bytes());
-
-    let mut enc_key = [0u8; 16];
-    enc_key[..8].copy_from_slice(&_mm_cvtsi128_si64(lane2).cast_unsigned().to_le_bytes());
-    enc_key[8..].copy_from_slice(&_mm_cvtsi128_si64(lane3).cast_unsigned().to_le_bytes());
-
-    (auth_key, enc_key)
-  }
-}
-
-/// XOR at most four AES-GCM-SIV CTR blocks in one VAES operation.
-///
-/// # Safety
-/// Caller must ensure AVX-512F + AVX-512VL + VAES + AES + SSE2 and `data.len() <= 64`.
-#[cfg(feature = "aes-gcm-siv")]
-#[target_feature(enable = "aes,sse2,avx512f,avx512vl,vaes")]
-#[inline]
-pub(super) unsafe fn ctr32_le_xor_short<const N: usize>(
-  keys: &NiRoundKeys<N>,
-  initial_counter: &[u8; 16],
-  data: &mut [u8],
-) {
-  // SAFETY: the target features above cover the counter, AES, and XOR helpers, and the caller
-  // bounds `data` to four blocks.
-  unsafe { xor_keystream_lanes(encrypt_4blocks(keys, gcmsiv_counter_lanes(initial_counter)), data) }
-}
-
-/// The four GCM-SIV counter blocks that start at `initial_counter`: its little-endian 32-bit
-/// counter word incremented per lane, and its remaining twelve bytes unchanged.
-///
-/// # Safety
-/// Caller must ensure AVX-512F + AVX-512VL + SSE2.
-#[cfg(feature = "aes-gcm-siv")]
-#[target_feature(enable = "sse2,avx512f,avx512vl")]
-#[inline]
-unsafe fn gcmsiv_counter_lanes(initial_counter: &[u8; 16]) -> __m512i {
-  let word = |i: usize| {
-    u32::from_le_bytes([
-      initial_counter[i],
-      initial_counter[i.strict_add(1)],
-      initial_counter[i.strict_add(2)],
-      initial_counter[i.strict_add(3)],
-    ])
+pub(in crate::aead) unsafe fn gcmsiv_derive_keys<const N: usize>(
+  master: &NiRoundKeys<N>,
+  nonce: __m128i,
+) -> (__m128i, [__m128i; 2]) {
+  // SAFETY: this function enables every target feature of `encrypt_4blocks`.
+  let encrypt = |counter| unsafe { encrypt_4blocks(master, gcmsiv_counter_blocks(counter)) };
+  let counter = _mm_slli_si128::<4>(nonce);
+  let first = encrypt(counter);
+  // Only AES-256 takes key words from blocks 4 and 5.
+  let second = if N == 15 {
+    encrypt(_mm_or_si128(counter, _mm_cvtsi32_si128(4)))
+  } else {
+    first
   };
-  // SAFETY: the target features above cover the counter-lane construction.
-  unsafe { super::x86_gcmsiv_ctr_blocks_le_4([word(4), word(8), word(12)], word(0)) }
-}
-
-/// XOR the first `data.len()` bytes of four keystream lanes into `data`.
-///
-/// # Safety
-/// Caller must ensure AVX-512F + AVX-512VL + SSE2 and `data.len() <= 64`.
-#[cfg(feature = "aes-gcm-siv")]
-#[target_feature(enable = "sse2,avx512f,avx512vl")]
-#[inline]
-unsafe fn xor_keystream_lanes(keystream: __m512i, data: &mut [u8]) {
-  debug_assert!(data.len() <= 64);
-
-  // SAFETY: keystream XOR because:
-  // 1. This function's target features enable every instruction used below.
-  // 2. Complete-block SIMD loads and stores use fixed `[u8; 16]` references from `data`.
-  // 3. The partial tail uses a local initialized lane buffer and writes only `tail.len()` bytes.
-  unsafe {
-    let lanes = [
-      _mm512_castsi512_si128(keystream),
-      _mm512_extracti32x4_epi32::<1>(keystream),
-      _mm512_extracti32x4_epi32::<2>(keystream),
-      _mm512_extracti32x4_epi32::<3>(keystream),
-    ];
-
-    let (blocks, tail) = data.as_chunks_mut::<16>();
-    for (block, lane) in blocks.iter_mut().zip(lanes) {
-      let input = _mm_loadu_si128(block.as_ptr().cast());
-      _mm_storeu_si128(block.as_mut_ptr().cast(), _mm_xor_si128(input, lane));
-    }
-
-    if !tail.is_empty() {
-      let mut lane = [0u8; 16];
-      _mm_storeu_si128(lane.as_mut_ptr().cast(), lanes[blocks.len()]);
-      for (byte, mask) in tail.iter_mut().zip(lane) {
-        *byte ^= mask;
-      }
-      crate::traits::ct::zeroize(&mut lane);
-    }
-  }
-}
-
-/// Derive AES-256-GCM-SIV per-message keys in two four-lane VAES operations.
-///
-/// RFC 8452 section 4 encrypts six counter blocks: the low eight bytes of blocks 0 and 1 form the
-/// authentication key, and those of blocks 2 to 5 form the encryption key.
-///
-/// # Safety
-/// Caller must ensure AVX-512F + AVX-512VL + VAES + AES + SSE2.
-#[cfg(feature = "aes-gcm-siv")]
-#[target_feature(enable = "aes,sse2,avx512f,avx512vl,vaes")]
-#[inline]
-pub(super) unsafe fn gcmsiv_derive_keys_256(keys: &Ni256RoundKeys, nonce: &[u8; 12]) -> ([u8; 16], [u8; 32]) {
-  // SAFETY: AES-256-GCM-SIV KDF because:
-  // 1. This function's target features enable every instruction used below.
-  // 2. The counter helper constructs counter blocks 0 to 7; lanes 6 and 7 are unused.
-  // 3. The low 64 bits extracted from each used lane are exactly the RFC 8452 subkey words.
-  unsafe {
-    let suffix_words = [
-      u32::from_le_bytes([nonce[0], nonce[1], nonce[2], nonce[3]]),
-      u32::from_le_bytes([nonce[4], nonce[5], nonce[6], nonce[7]]),
-      u32::from_le_bytes([nonce[8], nonce[9], nonce[10], nonce[11]]),
-    ];
-    let low = encrypt_4blocks(keys, super::x86_gcmsiv_ctr_blocks_le_4(suffix_words, 0));
-    let high = encrypt_4blocks(keys, super::x86_gcmsiv_ctr_blocks_le_4(suffix_words, 4));
-    let words = [
-      _mm_cvtsi128_si64(_mm512_castsi512_si128(low)),
-      _mm_cvtsi128_si64(_mm512_extracti32x4_epi32::<1>(low)),
-      _mm_cvtsi128_si64(_mm512_extracti32x4_epi32::<2>(low)),
-      _mm_cvtsi128_si64(_mm512_extracti32x4_epi32::<3>(low)),
-      _mm_cvtsi128_si64(_mm512_castsi512_si128(high)),
-      _mm_cvtsi128_si64(_mm512_extracti32x4_epi32::<1>(high)),
-    ];
-
-    let mut auth_key = [0u8; 16];
-    let mut enc_key = [0u8; 32];
-    for (chunk, word) in auth_key
-      .as_chunks_mut::<8>()
-      .0
-      .iter_mut()
-      .chain(enc_key.as_chunks_mut::<8>().0.iter_mut())
-      .zip(words)
-    {
-      *chunk = word.cast_unsigned().to_le_bytes();
-    }
-    (auth_key, enc_key)
-  }
+  // The low half of each block, in order.
+  let keys = _mm512_permutex2var_epi64(first, _mm512_set_epi64(14, 12, 10, 8, 6, 4, 2, 0), second);
+  let encryption_key = [
+    _mm512_extracti32x4_epi32::<1>(keys),
+    _mm512_extracti32x4_epi32::<2>(keys),
+  ];
+  (_mm512_castsi512_si128(keys), encryption_key)
 }
 
 /// Run a sequence of dependent AES-128 blocks inside the AES-NI target-feature scope.
@@ -471,23 +321,17 @@ pub(super) unsafe fn serial_128<W: super::Aes128Serial>(keys: &Ni128RoundKeys, w
 /// round keys, which is the form that `aesdec` consumes.
 ///
 /// # Safety
-/// Caller must ensure the CPU supports AES-NI (`target_feature = "aes"`).
+/// The CPU must support AES-NI and SSSE3.
 #[cfg(feature = "aes-gcm")]
-#[target_feature(enable = "aes,sse2")]
-pub(super) unsafe fn expand_decrypt_key_128(key: &[u8; 16]) -> Ni128RoundKeys {
-  // SAFETY: target_feature gate guarantees AES-NI + SSE2. The encryption schedule clears on drop.
-  unsafe {
-    let enc = expand_key_128(key);
-    let mut rk = [_mm_setzero_si128(); 11];
-    rk[0] = enc.rk[10];
-    let mut round = 1usize;
-    while round < 10 {
-      rk[round] = _mm_aesimc_si128(enc.rk[10usize.strict_sub(round)]);
-      round = round.strict_add(1);
-    }
-    rk[10] = enc.rk[0];
-    Ni128RoundKeys { rk }
+#[target_feature(enable = "aes,ssse3")]
+pub(super) fn expand_decrypt_key_128(key: &[u8; 16]) -> Ni128RoundKeys {
+  // SAFETY: this function enables AES-NI and SSSE3.
+  let mut keys: Ni128RoundKeys = unsafe { expand_key(load_key::<11>(key)) };
+  keys.rk.reverse();
+  for round_key in &mut keys.rk[1..10] {
+    *round_key = _mm_aesimc_si128(*round_key);
   }
+  keys
 }
 
 /// Decrypt a single 16-byte block using AES-128 with AES-NI.
