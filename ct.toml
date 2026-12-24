@@ -10258,7 +10258,6 @@ sites = [
 reason = "Signing converts R to affine coordinates. Z of an extended point is never zero, the coordinates are always canonical, and the signature publishes R."
 sites = [
   { symbol = "<rscrypto::auth::curve25519_edwards::point::ExtendedPoint>::to_affine", kind = "UninitCondition", max_count = 1 },
-  { symbol = "rscrypto::auth::ed25519::x86_64_asm::extended_point_from_affine", kind = "UninitCondition", max_count = 2 },
 ]
 
 [memcheck.declassified.ecdsa_key_check]

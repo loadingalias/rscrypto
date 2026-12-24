@@ -31,11 +31,17 @@ const _: unsafe fn(&[u8; 32]) -> point::ExtendedPoint = point_avx2::scalar_mul_b
 const _: unsafe fn(&[u8; 32]) -> point::ExtendedPoint = point_avx2::scalar_mul_basepoint_ifma;
 
 /// Dispatch `[s]B` (fixed-base scalar mul) to the fastest validated CT path.
-#[cfg(not(all(
-  all(target_arch = "x86_64", target_feature = "sse2"),
-  target_os = "linux",
-  not(any(test, miri, feature = "portable-only"))
-)))]
+///
+/// A build in which assembly serves both Ed25519 and X25519 does not compile it.
+#[cfg(any(
+  test,
+  miri,
+  feature = "portable-only",
+  not(any(
+    all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
+    all(target_arch = "x86_64", target_feature = "sse2", target_os = "linux")
+  ))
+))]
 #[must_use]
 pub(crate) fn basepoint_mul_dispatch(scalar_bytes: &[u8; 32]) -> point::ExtendedPoint {
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]

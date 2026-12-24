@@ -772,23 +772,73 @@ fn sign_with_expanded(expanded: &hash::ExpandedSecret, public: &Ed25519PublicKey
   signature
 }
 
-#[inline]
-#[must_use]
-fn basepoint_mul_encoded_dispatch(scalar_bytes: &[u8; SECRET_KEY_LENGTH]) -> [u8; PUBLIC_KEY_LENGTH] {
-  cfg_select! {
+// Fixed-base multiplication by a secret scalar: the encoding of `[s]B` for a signature, and the
+// public key, which keeps the affine point of its encoding for verification.
+cfg_select! {
+  any(
     all(
       target_arch = "aarch64",
       any(target_os = "macos", target_os = "linux"),
       not(feature = "portable-only"),
       not(miri)
-    ) => aarch64_asm::basepoint_mul_encoded(scalar_bytes),
+    ),
     all(
       all(target_arch = "x86_64", target_feature = "sse2"),
       target_os = "linux",
       not(feature = "portable-only"),
       not(miri)
-    ) => x86_64_asm::basepoint_mul_encoded(scalar_bytes),
-    _ => basepoint_mul_dispatch(scalar_bytes).to_bytes().unwrap_or_default(),
+    )
+  ) => {
+    #[cfg(target_arch = "aarch64")]
+    use aarch64_asm as fixed_base;
+    #[cfg(target_arch = "x86_64")]
+    use x86_64_asm as fixed_base;
+
+    /// The canonical affine coordinates `[x, y]` of `[s]B`, in little-endian words.
+    #[inline]
+    fn basepoint_mul_affine(scalar_bytes: &[u8; SECRET_KEY_LENGTH]) -> [[u64; 4]; 2] {
+      let mut words = scalar::decode_words_le(scalar_bytes);
+      let affine = fixed_base::basepoint_mul(&words);
+      ct::zeroize_words_no_fence(&mut words);
+      affine
+    }
+
+    #[inline]
+    fn encode_affine([x, y]: &[[u64; 4]; 2]) -> [u8; PUBLIC_KEY_LENGTH] {
+      let mut bytes = scalar::to_bytes(y);
+      bytes[PUBLIC_KEY_LENGTH - 1] |= ((x[0] & 1) as u8) << 7;
+      bytes
+    }
+
+    #[inline]
+    #[must_use]
+    fn basepoint_mul_encoded_dispatch(scalar_bytes: &[u8; SECRET_KEY_LENGTH]) -> [u8; PUBLIC_KEY_LENGTH] {
+      encode_affine(&basepoint_mul_affine(scalar_bytes))
+    }
+
+    #[inline]
+    #[must_use]
+    fn public_key_from_scalar(scalar_bytes: &[u8; SECRET_KEY_LENGTH]) -> Ed25519PublicKey {
+      let affine = basepoint_mul_affine(scalar_bytes);
+      let [x, y] = affine.map(|words| field::FieldElement::from_low_255_bits(&scalar::to_bytes(&words)));
+      Ed25519PublicKey::from_basepoint_mul(encode_affine(&affine), point::ExtendedPoint::from_affine(x, y))
+    }
+  }
+  _ => {
+    use crate::auth::curve25519_edwards::basepoint_mul_dispatch;
+
+    #[inline]
+    #[must_use]
+    fn basepoint_mul_encoded_dispatch(scalar_bytes: &[u8; SECRET_KEY_LENGTH]) -> [u8; PUBLIC_KEY_LENGTH] {
+      basepoint_mul_dispatch(scalar_bytes).to_bytes().unwrap_or_default()
+    }
+
+    #[inline]
+    #[must_use]
+    fn public_key_from_scalar(scalar_bytes: &[u8; SECRET_KEY_LENGTH]) -> Ed25519PublicKey {
+      let point = basepoint_mul_dispatch(scalar_bytes);
+      Ed25519PublicKey::from_basepoint_mul(point.to_bytes().unwrap_or_default(), point)
+    }
   }
 }
 
@@ -872,47 +922,6 @@ const SMALL_ORDER_ENCODINGS: [[u8; PUBLIC_KEY_LENGTH]; 8] = [
 fn is_small_order_encoded(bytes: &[u8; PUBLIC_KEY_LENGTH]) -> bool {
   // These bytes belong to the public key or the signature.
   SMALL_ORDER_ENCODINGS.contains(bytes)
-}
-
-#[cfg(not(all(
-  all(target_arch = "x86_64", target_feature = "sse2"),
-  target_os = "linux",
-  not(feature = "portable-only"),
-  not(miri)
-)))]
-pub(crate) use crate::auth::curve25519_edwards::basepoint_mul_dispatch;
-
-#[inline]
-#[must_use]
-fn public_key_from_scalar(scalar_bytes: &[u8; SECRET_KEY_LENGTH]) -> Ed25519PublicKey {
-  cfg_select! {
-    all(
-      all(target_arch = "x86_64", target_feature = "sse2"),
-      target_os = "linux",
-      not(feature = "portable-only"),
-      not(miri)
-    ) => {{
-      let (bytes, point) = x86_64_asm::basepoint_mul_public(scalar_bytes);
-      Ed25519PublicKey::from_basepoint_mul(bytes, point)
-    }}
-    _ => {{
-      let point = basepoint_mul_dispatch(scalar_bytes);
-      cfg_select! {
-        all(
-          target_arch = "aarch64",
-          any(target_os = "macos", target_os = "linux"),
-          not(feature = "portable-only"),
-          not(miri)
-        ) => {
-          let (bytes, point) = aarch64_asm::encode_public_point(point);
-        }
-        _ => {
-          let bytes = point.to_bytes().unwrap_or_default();
-        }
-      }
-      Ed25519PublicKey::from_basepoint_mul(bytes, point)
-    }}
-  }
 }
 
 /// Dispatch `[s]B + [h]A` (Straus double-scalar mul) to the fastest
@@ -1206,38 +1215,28 @@ mod tests {
     )
   ))]
   #[test]
-  fn asm_basepoint_mul_encoded_matches_portable() {
-    use crate::hashes::crypto::Sha512;
-
+  fn assembly_matches_portable_fixed_base_multiplication() {
     let mut one = [0u8; Ed25519SecretKey::LENGTH];
     one[0] = 1;
-    let digest = Sha512::digest(b"rscrypto-ed25519-signing-nonce-test");
-    let reduced = scalar::to_bytes(&scalar::reduce_bytes_mod_order(&digest));
+    let digest = super::Sha512::digest(b"rscrypto-ed25519-signing-nonce-test");
+    let nonce = scalar::to_bytes(&scalar::reduce_bytes_mod_order(&digest));
+    // The least and the greatest clamped secret scalar. Both exceed the group order.
+    let mut least = [0u8; Ed25519SecretKey::LENGTH];
+    least[31] = 0x40;
+    let mut greatest = [0xffu8; Ed25519SecretKey::LENGTH];
+    greatest[0] = 0xf8;
+    greatest[31] = 0x7f;
 
-    for scalar_bytes in [[0u8; Ed25519SecretKey::LENGTH], one, reduced] {
-      let portable = point::ExtendedPoint::scalar_mul_basepoint(&scalar_bytes)
+    for scalar_bytes in [[0u8; Ed25519SecretKey::LENGTH], one, nonce, least, greatest] {
+      let portable = point::ExtendedPoint::scalar_mul_basepoint(&scalar_bytes);
+      let encoded = portable
         .to_bytes()
         .expect("basepoint multiplication produces an encodable Edwards point");
-      let asm = super::basepoint_mul_encoded_dispatch(&scalar_bytes);
+      let public = super::public_key_from_scalar(&scalar_bytes);
 
-      assert_eq!(asm, portable);
-
-      #[cfg(all(
-        all(target_arch = "x86_64", target_feature = "sse2"),
-        target_os = "linux",
-        not(feature = "portable-only"),
-        not(miri)
-      ))]
-      {
-        let (asm_public, asm_point) = super::x86_64_asm::basepoint_mul_public(&scalar_bytes);
-        assert_eq!(asm_public, portable);
-        assert_eq!(
-          asm_point
-            .to_bytes()
-            .expect("assembly basepoint multiplication produces an encodable Edwards point"),
-          portable
-        );
-      }
+      assert_eq!(super::basepoint_mul_encoded_dispatch(&scalar_bytes), encoded);
+      assert_eq!(public.to_bytes(), encoded);
+      assert!(public.point().is_some_and(|point| point.equals_projective(&portable)));
     }
   }
 
