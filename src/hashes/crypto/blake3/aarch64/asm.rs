@@ -68,30 +68,6 @@ pub(super) unsafe extern "C" fn rscrypto_blake3_hash1_chunk_cv_aarch64_unix_linu
   )
 }
 
-/// Compresses the first 15 blocks of one full chunk, then writes the chaining value and the last
-/// block.
-///
-/// # Safety
-///
-/// `input` is readable for 1024 bytes. `key` points to eight readable words.
-/// `out_cv` is writable for eight words. `out_last_block` is writable for 64
-/// bytes. The outputs are disjoint from each other and from the inputs.
-#[cfg(target_os = "linux")]
-#[unsafe(naked)]
-pub(super) unsafe extern "C" fn rscrypto_blake3_hash1_chunk_state_aarch64_unix_linux(
-  input: *const u8,
-  key: *const u32,
-  counter: u64,
-  flags: u32,
-  out_cv: *mut u32,
-  out_last_block: *mut u8,
-) {
-  hash1_chunk_body!(
-    rscrypto_blake3_hash1_chunk_state_aarch64_unix_linux,
-    "asm/rscrypto_blake3_hash1_chunk_state_aarch64_unix_linux.s"
-  )
-}
-
 /// Compresses `num_blocks` full blocks into a chunk chaining value and advances
 /// `*blocks_compressed`.
 ///
@@ -154,30 +130,6 @@ pub(super) unsafe extern "C" fn rscrypto_blake3_hash1_chunk_cv_aarch64_apple_dar
   hash1_chunk_body!(
     rscrypto_blake3_hash1_chunk_cv_aarch64_apple_darwin,
     "asm/rscrypto_blake3_hash1_chunk_cv_aarch64_apple_darwin.s"
-  )
-}
-
-/// Compresses the first 15 blocks of one full chunk, then writes the chaining value and the last
-/// block.
-///
-/// # Safety
-///
-/// `input` is readable for 1024 bytes. `key` points to eight readable words.
-/// `out_cv` is writable for eight words. `out_last_block` is writable for 64
-/// bytes. The outputs are disjoint from each other and from the inputs.
-#[cfg(target_os = "macos")]
-#[unsafe(naked)]
-pub(super) unsafe extern "C" fn rscrypto_blake3_hash1_chunk_state_aarch64_apple_darwin(
-  input: *const u8,
-  key: *const u32,
-  counter: u64,
-  flags: u32,
-  out_cv: *mut u32,
-  out_last_block: *mut u8,
-) {
-  hash1_chunk_body!(
-    rscrypto_blake3_hash1_chunk_state_aarch64_apple_darwin,
-    "asm/rscrypto_blake3_hash1_chunk_state_aarch64_apple_darwin.s"
   )
 }
 

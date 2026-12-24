@@ -121,6 +121,8 @@ A restored virtual-machine snapshot or another copied memory image is not detect
 - **BLAKE3 wasm32:** `simd128` enables four-lane chunk hashing, parent reduction, and equal-length
   digest batching through `core::arch::wasm32`. Serial compression remains portable. The artifact requires a
   SIMD128-capable engine. Builds without `simd128`, or with `portable-only`, use the portable backend.
+- **BLAKE3 on POWER, IBM Z, and RISC-V** hashes complete chunks and parent nodes in four lanes when dispatch
+  selects the vector backend. Serial compression of chunk blocks remains portable.
 - **P-256 ECDH** is a standalone leaf feature with a safe Rust reference implementation on every
   supported target.
   - Apple and Linux AArch64 select embedded s2n-bignum fixed-base and arbitrary-point assembly

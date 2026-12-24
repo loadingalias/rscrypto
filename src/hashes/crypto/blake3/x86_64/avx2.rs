@@ -1,17 +1,10 @@
-//! BLAKE3 x86_64 AVX2 throughput kernel (8-way).
-
-// Supported OS builds still keep the assembly ABI around for sub-degree tails
-// and parent reductions. The owned intrinsic body is also used directly for
-// full contiguous batches and by diagnostic benches.
+//! BLAKE3 x86_64 AVX2 throughput kernels (8-way and 2-way).
 
 use core::arch::x86_64::*;
 
-use super::super::{CHUNK_END, CHUNK_LEN, CHUNK_START};
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-use super::super::{OUT_LEN, PARENT};
 use super::{
-  super::{BLOCK_LEN, BLOCK_LEN_U32, IV, portable::MSG_SCHEDULE},
-  HashManyRequest, counter_high, counter_low,
+  super::{BLOCK_LEN, BLOCK_LEN_U32, CHUNK_END, CHUNK_LEN, CHUNK_START, IV, OUT_LEN, portable::MSG_SCHEDULE},
+  HashManyRequest, counter_after, counter_high, counter_low, first_flags, last_flags,
 };
 
 pub(crate) const DEGREE: usize = 8;
@@ -397,14 +390,12 @@ unsafe fn load_counters(counter: u64, increment_counter: bool) -> (__m256i, __m2
   }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 macro_rules! avx2_shuffle {
   ($z:expr, $y:expr, $x:expr, $w:expr) => {
     ($z << 6) | ($y << 4) | ($x << 2) | $w
   };
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 macro_rules! shuffle2 {
   ($a:expr, $b:expr, $c:expr) => {
     _mm256_castps_si256(_mm256_shuffle_ps(_mm256_castsi256_ps($a), _mm256_castsi256_ps($b), $c))
@@ -415,7 +406,6 @@ macro_rules! shuffle2 {
 ///
 /// AVX2 must be available, and both pointers must be readable for 16 bytes
 /// starting at `offset`.
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[inline(always)]
 unsafe fn load2x128(lo: *const u8, hi: *const u8, offset: usize) -> __m256i {
   // SAFETY: Loading two 128-bit halves into one YMM register because:
@@ -432,7 +422,6 @@ unsafe fn load2x128(lo: *const u8, hi: *const u8, offset: usize) -> __m256i {
 /// # Safety
 ///
 /// AVX2 must be available.
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[inline(always)]
 unsafe fn set2x128(row: __m128i) -> __m256i {
   // SAFETY: Duplicating one 128-bit row into both halves because:
@@ -444,7 +433,6 @@ unsafe fn set2x128(row: __m128i) -> __m256i {
 /// # Safety
 ///
 /// AVX2 must be available.
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[inline(always)]
 unsafe fn g1_2(
   row0: &mut __m256i,
@@ -471,7 +459,6 @@ unsafe fn g1_2(
 /// # Safety
 ///
 /// AVX2 must be available.
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[inline(always)]
 unsafe fn g2_2(
   row0: &mut __m256i,
@@ -498,7 +485,6 @@ unsafe fn g2_2(
 /// # Safety
 ///
 /// AVX2 must be available.
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[inline(always)]
 unsafe fn diagonalize_2(row0: &mut __m256i, row2: &mut __m256i, row3: &mut __m256i) {
   // SAFETY: Two-lane AVX2 diagonalization because:
@@ -514,7 +500,6 @@ unsafe fn diagonalize_2(row0: &mut __m256i, row2: &mut __m256i, row3: &mut __m25
 /// # Safety
 ///
 /// AVX2 must be available.
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[inline(always)]
 unsafe fn undiagonalize_2(row0: &mut __m256i, row2: &mut __m256i, row3: &mut __m256i) {
   // SAFETY: Two-lane AVX2 undiagonalization because:
@@ -530,7 +515,6 @@ unsafe fn undiagonalize_2(row0: &mut __m256i, row2: &mut __m256i, row3: &mut __m
 /// # Safety
 ///
 /// AVX2 must be available.
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[inline(always)]
 unsafe fn compress2_pre(
   [mut row0, mut row1, mut row2, mut row3]: [__m256i; 4],
@@ -634,7 +618,6 @@ unsafe fn compress2_pre(
 /// # Safety
 ///
 /// AVX2 must be available.
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[inline(always)]
 unsafe fn iv_row2x128() -> __m256i {
   // SAFETY: Duplicating the fixed BLAKE3 IV row because:
@@ -653,7 +636,6 @@ unsafe fn iv_row2x128() -> __m256i {
 /// # Safety
 ///
 /// AVX2 must be available and `out` must be writable for two chaining values.
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[inline(always)]
 unsafe fn store2_cvs(row0: __m256i, row1: __m256i, out: *mut u8) {
   // SAFETY: Storing two 32-byte CVs from two independent 128-bit lanes because:
@@ -671,143 +653,60 @@ unsafe fn store2_cvs(row0: __m256i, row1: __m256i, out: *mut u8) {
   }
 }
 
+/// Hashes two chunks with consecutive counters, or two parent blocks. Each 128-bit half holds one input.
+///
 /// # Safety
 ///
-/// AVX2 must be available.
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-#[inline(always)]
-unsafe fn compress2_parent_pre(
+/// AVX2 must be available, and `out` must be writable for two chaining values.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn hash2_owned<const LEN: usize>(
+  inputs: [&[u8; LEN]; 2],
   key: &[u32; 8],
-  m0: __m256i,
-  m1: __m256i,
-  m2: __m256i,
-  m3: __m256i,
+  counter: u64,
   flags: u32,
-) -> [__m256i; 4] {
-  // SAFETY: Parent-specific two-lane setup because:
-  // 1. The caller only reaches this helper with AVX2 available.
-  // 2. `key` is a fixed 8-word array.
-  // 3. `m0..m3` are the two 64-byte parent blocks.
+  out: *mut u8,
+) {
+  let next = counter_after::<LEN>(counter, 1);
+  let [first, second] = inputs.map(|input| input.as_chunks::<BLOCK_LEN>().0);
+  // SAFETY: this function enables AVX2, each load reads 16 bytes of one complete block, and the caller
+  // provides two writable chaining values.
   unsafe {
-    compress2_pre(
-      [
-        set2x128(_mm_loadu_si128(key.as_ptr().cast())),
-        set2x128(_mm_loadu_si128(key.as_ptr().add(4).cast())),
-        iv_row2x128(),
-        set2x128(_mm_setr_epi32(
-          0,
-          0,
-          BLOCK_LEN_U32.cast_signed(),
-          (PARENT | flags).cast_signed(),
-        )),
-      ],
-      [m0, m1, m2, m3],
-    )
-  }
-}
-
-/// Owned AVX2 reducer for exactly two parent blocks.
-///
-/// # Safety
-///
-/// The caller must ensure:
-/// 1. AVX2 is available on the current CPU.
-/// 2. `parents[0]` and `parents[1]` are each readable for one 64-byte parent block.
-/// 3. `out` is writable for two 32-byte CV outputs.
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-#[target_feature(enable = "avx2")]
-pub(crate) unsafe fn parent_cv2_owned(parents: &[*const u8; 2], key: &[u32; 8], flags: u32, out: *mut u8) {
-  // SAFETY: Two-parent AVX2 CV reduction because:
-  // 1. This function requires AVX2 at the target-feature boundary.
-  // 2. The caller guarantees both parent blocks are readable for 64 bytes.
-  // 3. The caller guarantees `out` is writable for two OUT_LEN-byte CVs.
-  unsafe {
-    let [mut row0, mut row1, row2, row3] = compress2_parent_pre(
-      key,
-      load2x128(parents[0], parents[1], 0),
-      load2x128(parents[0], parents[1], 16),
-      load2x128(parents[0], parents[1], 32),
-      load2x128(parents[0], parents[1], 48),
-      flags,
-    );
-    row0 = xor(row0, row2);
-    row1 = xor(row1, row3);
-    store2_cvs(row0, row1, out);
-  }
-}
-
-/// Owned AVX2 reducer for exactly two contiguous full chunks.
-///
-/// # Safety
-///
-/// The caller must ensure:
-/// 1. AVX2 is available on the current CPU.
-/// 2. `input` is readable for two full BLAKE3 chunks.
-/// 3. `out` is writable for two 32-byte CV outputs.
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-#[target_feature(enable = "avx2")]
-pub(crate) unsafe fn hash2_chunks_owned(input: *const u8, key: &[u32; 8], counter: u64, flags: u32, out: *mut u8) {
-  // SAFETY: Two-chunk AVX2 CV reduction because:
-  // 1. This function requires AVX2 at the target-feature boundary.
-  // 2. The caller guarantees two full chunks are readable from `input`.
-  // 3. The caller guarantees `out` is writable for two OUT_LEN-byte CVs.
-  // 4. Each 128-bit half tracks one chunk independently.
-  unsafe {
-    let input1 = input.add(CHUNK_LEN);
     let mut row0 = set2x128(_mm_loadu_si128(key.as_ptr().cast()));
     let mut row1 = set2x128(_mm_loadu_si128(key.as_ptr().add(4).cast()));
-
-    let counter0_low = counter_low(counter).cast_signed();
-    let counter0_high = counter_high(counter).cast_signed();
-    let counter1 = counter.wrapping_add(1);
-    let counter1_low = counter_low(counter1).cast_signed();
-    let counter1_high = counter_high(counter1).cast_signed();
-    let block_len = BLOCK_LEN_U32.cast_signed();
-
-    for block_idx in 0..(CHUNK_LEN / BLOCK_LEN) {
-      let mut block_flags = flags;
-      if block_idx == 0 {
-        block_flags |= CHUNK_START;
+    let mut block_flags = flags | first_flags::<LEN>();
+    for (index, (first, second)) in first.iter().zip(second).enumerate() {
+      if index.strict_add(1) == LEN / BLOCK_LEN {
+        block_flags |= last_flags::<LEN>();
       }
-      if block_idx.strict_add(1) == CHUNK_LEN / BLOCK_LEN {
-        block_flags |= CHUNK_END;
-      }
-
-      let row2 = iv_row2x128();
-      let row3 = _mm256_inserti128_si256(
-        _mm256_castsi128_si256(_mm_setr_epi32(
-          counter0_low,
-          counter0_high,
-          block_len,
-          block_flags.cast_signed(),
-        )),
-        _mm_setr_epi32(counter1_low, counter1_high, block_len, block_flags.cast_signed()),
-        1,
+      let row3 = _mm256_setr_epi32(
+        counter_low(counter).cast_signed(),
+        counter_high(counter).cast_signed(),
+        BLOCK_LEN_U32.cast_signed(),
+        block_flags.cast_signed(),
+        counter_low(next).cast_signed(),
+        counter_high(next).cast_signed(),
+        BLOCK_LEN_U32.cast_signed(),
+        block_flags.cast_signed(),
       );
-      let offset = block_idx.strict_mul(BLOCK_LEN);
-      let [mut v0, mut v1, v2, v3] = compress2_pre(
-        [row0, row1, row2, row3],
+      let (first, second) = (first.as_ptr(), second.as_ptr());
+      let [v0, v1, v2, v3] = compress2_pre(
+        [row0, row1, iv_row2x128(), row3],
         [
-          load2x128(input, input1, offset),
-          load2x128(input, input1, offset.strict_add(16)),
-          load2x128(input, input1, offset.strict_add(32)),
-          load2x128(input, input1, offset.strict_add(48)),
+          load2x128(first, second, 0),
+          load2x128(first, second, 16),
+          load2x128(first, second, 32),
+          load2x128(first, second, 48),
         ],
       );
-      v0 = xor(v0, v2);
-      v1 = xor(v1, v3);
-      row0 = v0;
-      row1 = v1;
+      row0 = xor(v0, v2);
+      row1 = xor(v1, v3);
+      block_flags = flags;
     }
-
     store2_cvs(row0, row1, out);
   }
 }
 
 /// Owned Rust-intrinsic implementation of the 8-way hash-many kernel.
-///
-/// This stays callable on platforms where production dispatch still prefers
-/// assembly, so diagnostic benches can measure the owned candidate directly.
 ///
 /// # Safety
 ///
@@ -1072,21 +971,6 @@ pub(crate) unsafe fn hash_chunks_and_partial8(
     }
   }
   u8::try_from(partial_blocks).expect("unfinished BLAKE3 chunk has fewer than sixteen compressed blocks")
-}
-
-/// Hash `DEGREE` independent inputs in parallel.
-///
-/// # Safety
-///
-/// Caller must ensure AVX2 is available and that all input pointers are valid
-/// for `blocks * BLOCK_LEN` bytes.
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-#[target_feature(enable = "avx2")]
-pub(crate) unsafe fn hash8(request: HashManyRequest<'_, DEGREE>) {
-  // SAFETY: Forwarding to the owned AVX2 implementation because:
-  // 1. This function has the same AVX2 target-feature requirement.
-  // 2. The caller's pointer/output contract is identical to `hash8_owned`.
-  unsafe { hash8_owned(request) }
 }
 
 /// Generate 8 root output blocks (64 bytes each) in parallel.

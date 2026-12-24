@@ -348,10 +348,7 @@ unsafe fn transpose_msg_vecs16(inputs: &[*const u8; 16], block_offset: usize) ->
   }
 }
 
-/// Owned Rust-intrinsic implementation of the 16-way contiguous hash-many kernel.
-///
-/// This stays callable on platforms where production dispatch still prefers
-/// assembly, so diagnostic benches can measure the owned candidate directly.
+/// Owned Rust-intrinsic implementation of the 16-way hash-many kernel.
 ///
 /// # Safety
 ///
@@ -452,56 +449,6 @@ unsafe fn store16(h_vecs: &[__m512i; 8], out: *mut u8) {
       storeu256(lo[chunk], out.add(chunk.strict_mul(OUT_LEN)));
       storeu256(hi[chunk], out.add(chunk.strict_add(8).strict_mul(OUT_LEN)));
     }
-  }
-}
-
-/// Owned Rust-intrinsic implementation of the 16-way contiguous chunk kernel.
-///
-/// This is optimized for the contiguous chunk hashing hot path, where inputs
-/// are arranged as `CHUNK_LEN`-byte blocks back-to-back.
-///
-/// # Safety
-///
-/// Caller must ensure AVX-512F + AVX-512VL + AVX-512DQ + AVX2 are available,
-/// and `input`/`out` are valid for `DEGREE * CHUNK_LEN` and
-/// `DEGREE * OUT_LEN` bytes respectively.
-#[target_feature(enable = "avx512f,avx512vl,avx512dq,avx2")]
-pub(crate) unsafe fn hash16_contiguous_owned(input: *const u8, key: &[u32; 8], counter: u64, flags: u32, out: *mut u8) {
-  // SAFETY: Forward to the generic owned AVX-512 hash-many implementation because:
-  // 1. The caller guarantees AVX-512F/VL/DQ plus AVX2 availability.
-  // 2. The constructed lane pointers stay within the contiguous 16-chunk input.
-  // 3. `out` is writable for `DEGREE * OUT_LEN` bytes.
-  // 4. `hash16_owned` receives a full 16-lane batch and the chunk start/end flags.
-  unsafe {
-    let inputs = [
-      input,
-      input.add(CHUNK_LEN),
-      input.add(2 * CHUNK_LEN),
-      input.add(3 * CHUNK_LEN),
-      input.add(4 * CHUNK_LEN),
-      input.add(5 * CHUNK_LEN),
-      input.add(6 * CHUNK_LEN),
-      input.add(7 * CHUNK_LEN),
-      input.add(8 * CHUNK_LEN),
-      input.add(9 * CHUNK_LEN),
-      input.add(10 * CHUNK_LEN),
-      input.add(11 * CHUNK_LEN),
-      input.add(12 * CHUNK_LEN),
-      input.add(13 * CHUNK_LEN),
-      input.add(14 * CHUNK_LEN),
-      input.add(15 * CHUNK_LEN),
-    ];
-    hash16_owned(HashManyRequest {
-      inputs: &inputs,
-      blocks: CHUNK_LEN / BLOCK_LEN,
-      key,
-      counter,
-      increment_counter: true,
-      flags,
-      flags_start: super::super::CHUNK_START,
-      flags_end: super::super::CHUNK_END,
-      out,
-    });
   }
 }
 
@@ -782,24 +729,6 @@ pub(crate) unsafe fn hash_chunks_and_partial4_avx512vl(
   unsafe { super::sse41::hash_chunks_and_partial4(input, key, counter, flags, out) }
 }
 
-/// Hash 16 contiguous independent inputs in parallel.
-///
-/// This is optimized for the contiguous chunk hashing hot path, where inputs
-/// are arranged as `CHUNK_LEN`-byte blocks back-to-back.
-///
-/// # Safety
-///
-/// Caller must ensure AVX-512 is available, and `input`/`out` are valid for
-/// `DEGREE * CHUNK_LEN` and `DEGREE * OUT_LEN` bytes respectively.
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-#[target_feature(enable = "avx512f,avx512vl,avx512dq,avx2")]
-pub(crate) unsafe fn hash16_contiguous(input: *const u8, key: &[u32; 8], counter: u64, flags: u32, out: *mut u8) {
-  // SAFETY: Forwarding to the owned AVX-512 implementation because:
-  // 1. This function has the same AVX-512F/VL/DQ + AVX2 target-feature requirement.
-  // 2. The caller's pointer/output contract is identical to `hash16_contiguous_owned`.
-  unsafe { hash16_contiguous_owned(input, key, counter, flags, out) }
-}
-
 /// Generate 16 root output blocks (64 bytes each) in parallel.
 ///
 /// Each lane uses an independent `output_block_counter` (`counter + lane`), but
@@ -1034,47 +963,4 @@ pub(crate) unsafe fn root_output_blocks2(
   // SAFETY: AVX-512 implies the delegated SSE4.1 path is legal on x86_64, and
   // callers guarantee that `out` is valid for two 64-byte output blocks.
   unsafe { super::sse41::root_output_blocks2(chaining_value, block_words, counter, block_len, flags, out) }
-}
-
-/// Compress one BLAKE3 block with a latency-oriented schedule.
-///
-/// This uses the same dependency-chain schedule as the SSE4.1/AVX2 single-block
-/// path (no 16-lane broadcast + lane extraction), while keeping this entrypoint
-/// AVX-512-gated for mixed-workload dispatching.
-///
-/// # Safety
-/// Caller must ensure AVX-512F + AVX-512VL + AVX2 + SSE4.1 + SSSE3 are available.
-#[target_feature(enable = "avx512f,avx512vl,avx2,sse4.1,ssse3")]
-pub(crate) unsafe fn compress_block(
-  chaining_value: &[u32; 8],
-  block_words: &[u32; 16],
-  counter: u64,
-  block_len: u32,
-  flags: u32,
-) -> [u32; 16] {
-  // SAFETY: AVX-512/AVX2/SSE4.1/SSSE3 intrinsics are available via this function's
-  // #[target_feature] attribute. Pointer accesses are to valid fixed-size array references.
-  unsafe {
-    let m0 = _mm_loadu_si128(block_words.as_ptr().cast());
-    let m1 = _mm_loadu_si128(block_words.as_ptr().add(4).cast());
-    let m2 = _mm_loadu_si128(block_words.as_ptr().add(8).cast());
-    let m3 = _mm_loadu_si128(block_words.as_ptr().add(12).cast());
-    let [mut row0, mut row1, mut row2, mut row3] =
-      super::compress_pre_sse41_impl(chaining_value, [m0, m1, m2, m3], counter, block_len, flags);
-
-    let cv_lo = _mm_loadu_si128(chaining_value.as_ptr().cast());
-    let cv_hi = _mm_loadu_si128(chaining_value.as_ptr().add(4).cast());
-
-    row0 = _mm_xor_si128(row0, row2);
-    row1 = _mm_xor_si128(row1, row3);
-    row2 = _mm_xor_si128(row2, cv_lo);
-    row3 = _mm_xor_si128(row3, cv_hi);
-
-    let mut out = [0u32; 16];
-    _mm_storeu_si128(out.as_mut_ptr().cast(), row0);
-    _mm_storeu_si128(out.as_mut_ptr().add(4).cast(), row1);
-    _mm_storeu_si128(out.as_mut_ptr().add(8).cast(), row2);
-    _mm_storeu_si128(out.as_mut_ptr().add(12).cast(), row3);
-    out
-  }
 }

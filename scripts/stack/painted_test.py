@@ -59,7 +59,7 @@ def test_library_fails_above_the_cap_or_a_declared_buffer() -> None:
   records = "".join(
     f"  Entry {{\n    Functions: [{name}]\n    Size: 0x{size:X}\n  }}\n"
     for name, size in [
-      ("rscrypto::hashes::crypto::blake3::kernels::round4_simd", DEBUG_FRAME_CAP),
+      ("rscrypto::hashes::crypto::blake3::vector::round", DEBUG_FRAME_CAP),
       ("<[u8; 64] as rscrypto::Large>::run", DEBUG_FRAME_CAP + 16),
       (f"{reader}::<false, std::fs::File>", buffer),
       (f"{reader}::<true, std::fs::File>", buffer + 16),

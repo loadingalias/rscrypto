@@ -33,9 +33,19 @@ Keyed BLAKE3 batches clear the decoded key on drop. Derive-key batches borrow th
 Both clear temporary digests. The AVX-512 path also clears the padded final blocks of each group of sixteen inputs.
 The [batch inventory](secret-ownership.md#blake3-mixed-batches) describes these buffers.
 In keyed and derive-key modes, `merge_level` clears the child and parent slots it uses.
-These guards cover normal return and ordinary unwinding after population. Existing Portable state, outer
-by-value keys, native fallbacks, plain-array unwind, returned outputs and
-compiler/register/spill copies remain separate limitations.
+These guards cover normal return and ordinary unwinding after population.
+
+In keyed and derive-key modes, each BLAKE3 kernel clears the arrays that it fills, once, before it returns.
+They hold decoded message words, padded blocks, and chaining values. The AVX2 assembly clears its stack frame.
+The other BLAKE3 assembly stores no input, key, or chaining value on the stack.
+Construction, `reset`, and tree merges write keys and chaining values in place.
+[BLAKE3 kernel scratch](secret-ownership.md#blake3-kernel-scratch) lists the owners.
+
+BLAKE3 does not overwrite its dead stack. This claim excludes:
+
+- message words, keys, and chaining values that the compiler spills from scalar and vector registers;
+- the stack copy that remains when a caller moves a hasher, a subtree, or a chaining value;
+- kernel arrays after an unwind, which only a broken internal invariant can cause.
 
 On AArch64, `with_data_independent_timing` passes the result of each scope through a compiler
 barrier, so the result gets its own stack slot inside the call. The scope reads the result into its
@@ -65,23 +75,16 @@ on normal return and unwinding after construction. A review of the native code
 found the clears and fences of this owner, and of the fixed input
 allocation that preceded the current reader storage. The current storage clears
 through the same `ct::zeroize` and has no separate machine-code review.
-The recursive return copy, caller-side CV argument and recursive plain arrays
-remain outside that scope. This does not close the separate Portable-state,
-outer-key, native-fallback or compiler-spill findings.
+The return copy and the plain arrays of the recursion remain outside that scope.
+Keyed and derive-key readers do not use this path.
 
-The BLAKE3 SIMD128 backend clears its named vector, tail, parent, and output scratch in keyed
+The BLAKE3 SIMD128 backend clears its named vector, tail, and output scratch in keyed
 and derive-key modes. It wipes a block's padding only when the block received input.
-The parent caller's outer by-value key copies have no explicit cleanup, and compiler-made key spills
-are outside these clears.
 
 The BLAKE3 partial-chunk forest clears its populated leaf, parent and frontier
 scratch on normal return and unwinding in keyed and derive-key modes. Its NEON lane
-worker clears named vector working storage in every mode. Abort exits, the AVX-512
-lane workers' register and spill copies, and by-value frontier copies before the
-existing stack merge remain outside this claim.
-
-The shared BLAKE3 root-output fallback clears its decoded words and compression output
-after copying them in keyed and derive-key modes.
+worker clears named vector working storage in every mode. Abort exits and the AVX-512
+lane workers' register and spill copies remain outside this claim.
 
 | Owner or operation | When cleanup happens |
 | --- | --- |
@@ -690,10 +693,10 @@ The x86 IFMA powers have compile-only evidence.
 for the secrets of the call. It boots an RV32 and a Cortex-M3 board in QEMU, with the native and the portable backend.
 [`scripts/README.md`](../scripts/README.md#residue-measurement) describes the method and its controls.
 
-The run of 2026-12-23, with `nightly-2026-10-24` and QEMU 11.2.0, found no secret byte after these calls,
-on both boards and with both backends. The harness fails if one remains.
+The run of 2026-12-24, with `nightly-2026-10-24` and QEMU 11.2.0, found no 16 consecutive bytes of a secret
+after these calls, on both boards and with both backends. The harness fails if it finds them.
 
-| Family | Calls that leave no secret byte |
+| Family | Calls that leave no 16 consecutive secret bytes |
 | --- | --- |
 | ML-KEM, all sets | `generate_keypair_in`, `try_from_slice_in`, `from_pkcs8_der_in` |
 | ML-DSA, all sets | `keypair_from_seed_in`, `from_pkcs8_der_in` |
@@ -701,7 +704,7 @@ on both boards and with both backends. The harness fails if one remains.
 | Composite ML-DSA, both pairs | `generate_keypair_in`, `try_from_slice_in`, `from_pkcs8_der_in`, and signing with a key held in place |
 | X-Wing | Key generation, `prepare_in`, encapsulation, and decapsulation, apart from the returned shared secret |
 | HPKE, both suites | `derive_keypair_in`, and `setup_in` for both roles |
-| Symmetric | HKDF extract, HMAC and PBKDF2 key setup, HMAC with a long key, and BLAKE3 keyed hashing and key derivation |
+| Symmetric | HKDF extract, HMAC and PBKDF2 key setup, HMAC with a long key, BLAKE3 keyed hashing, and BLAKE3 key derivation, one-shot and streaming |
 
 A call that returns its secret by value leaves up to three copies of it, whole or in part, on the dead stack.
 This applies to ML-KEM, ML-DSA, SLH-DSA, and composite keys, HPKE contexts and keys, and the X-Wing shared secret.
@@ -723,6 +726,9 @@ Use an `*_in` form to avoid the copies.
 
 - A clean scan is an observation of one build. It does not prove that every slot is always overwritten.
 - The scans read the dead stack and the freed allocations, not registers.
+- The board harness does not find words that the compiler spills in another order. A search of the same snapshots
+  for single 32-bit words found such spills after BLAKE3 calls, after HMAC, HKDF, and PBKDF2 key setup,
+  after X-Wing HPKE setup, and after key generation and import of ML-DSA-65 with P-256.
 - No native run covers Windows.
 - Prepared ML-KEM state is not measured. An earlier harness found 4.2 to 6.4 KiB of it on the stack
   after by-value import, preparation, and decapsulation.

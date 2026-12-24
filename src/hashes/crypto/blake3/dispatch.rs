@@ -246,22 +246,7 @@ pub(crate) fn kernel_name_for_len(len: usize) -> &'static str {
 #[inline]
 #[must_use]
 pub(crate) fn xof(data: &[u8]) -> super::Blake3XofReader {
-  let kernel = size_class_kernel(data.len());
-
-  // Lean path for single-chunk inputs: directly construct Blake3XofReader without
-  // going through root_output_oneshot / single_chunk_output / OutputState.
-  if data.len() <= super::CHUNK_LEN {
-    return super::xof_oneshot_single_chunk(kernel, super::IV, 0, data);
-  }
-
-  let output = super::root_output_oneshot(
-    kernel,
-    &super::IV,
-    0,
-    super::control::policy_kind_from_flags(0, true),
-    data,
-  );
-  super::Blake3XofReader::from_output(output)
+  super::xof_oneshot(size_class_kernel(data.len()), &super::IV, 0, data)
 }
 
 #[inline]

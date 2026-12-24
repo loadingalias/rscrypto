@@ -10,17 +10,11 @@ use core::arch::wasm32::{
 };
 
 use super::{
-  BLOCK_LEN, CHUNK_END, CHUNK_LEN, CHUNK_START, DERIVE_KEY_MATERIAL, IV, KEYED_HASH, OUT_LEN, PARENT, ROOT,
-  first_8_words, portable, portable::MSG_SCHEDULE,
+  BLOCK_LEN, CHUNK_END, CHUNK_LEN, CHUNK_START, IV, OUT_LEN, PARENT, ROOT, kernels::secret, portable::MSG_SCHEDULE,
 };
 use crate::traits::ct;
 
 const DEGREE: usize = 4;
-
-#[inline(always)]
-fn secret(flags: u32) -> bool {
-  flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) != 0
-}
 
 /// Clear explicit vector scratch; the caller supplies one fence after all scratch.
 #[inline(always)]
@@ -50,44 +44,6 @@ fn g(mut a: v128, mut b: v128, mut c: v128, mut d: v128, x: v128, y: v128) -> (v
   c = u32x4_add(c, d);
   b = rotate_right::<7>(v128_xor(b, c));
   (a, b, c, d)
-}
-
-#[inline]
-pub(super) fn chunk_compress_blocks(cv: &mut [u32; 8], counter: u64, flags: u32, count: &mut u8, blocks: &[u8]) {
-  let (blocks, tail) = blocks.as_chunks::<BLOCK_LEN>();
-  debug_assert!(tail.is_empty());
-  let mut words = [0u32; 16];
-  let mut output = [0u32; 16];
-  for block in blocks {
-    words = portable::block_words(block);
-    let start = if *count == 0 { CHUNK_START } else { 0 };
-    output = super::compress_words(cv, &words, counter, 64, flags | start);
-    *cv = first_8_words(output);
-    *count = count.strict_add(1);
-  }
-  if secret(flags) {
-    ct::zeroize_words_no_fence(&mut words);
-    ct::zeroize_words_no_fence(&mut output);
-    ct::zeroize_fence();
-  }
-}
-
-#[inline]
-pub(super) fn parent_cv(mut left: [u32; 8], mut right: [u32; 8], mut key: [u32; 8], flags: u32) -> [u32; 8] {
-  let mut block = [0u32; 16];
-  block[..8].copy_from_slice(&left);
-  block[8..].copy_from_slice(&right);
-  let mut output = super::compress_words(&key, &block, 0, 64, flags | PARENT);
-  let cv = first_8_words(output);
-  if secret(flags) {
-    ct::zeroize_words_no_fence(&mut left);
-    ct::zeroize_words_no_fence(&mut right);
-    ct::zeroize_words_no_fence(&mut key);
-    ct::zeroize_words_no_fence(&mut block);
-    ct::zeroize_words_no_fence(&mut output);
-    ct::zeroize_fence();
-  }
-  cv
 }
 
 #[inline(always)]
@@ -297,20 +253,15 @@ pub(super) unsafe fn hash4_roots(inputs: [*const u8; DEGREE], len: usize, out: &
   unsafe { hash4::<false, true>(inputs, len, &IV, [0; DEGREE], 0, out) };
 }
 
-/// Reduce four adjacent child pairs directly into their parent CVs.
+/// Computes the chaining values of four parent blocks.
 pub(super) fn parent_cvs4(
-  children: &[[u8; OUT_LEN]; 2 * DEGREE],
+  parents: &[[u8; BLOCK_LEN]; DEGREE],
   key: &[u32; 8],
   flags: u32,
   out: &mut [[u8; OUT_LEN]; DEGREE],
 ) {
-  let base = children.as_ptr().cast::<u8>();
-  let inputs = core::array::from_fn(|lane: usize| {
-    // SAFETY: children contains four contiguous 64-byte pairs. The offset
-    // selects the beginning of one pair within that same borrowed array.
-    unsafe { base.add(lane.strict_mul(BLOCK_LEN)) }
-  });
+  let inputs = parents.each_ref().map(|parent| parent.as_ptr());
   // SAFETY: each input covers one complete parent block. The exclusive output
-  // borrow cannot overlap children, and parent counters are all zero.
+  // borrow cannot overlap an input, and parent counters are all zero.
   unsafe { hash4::<true, false>(inputs, BLOCK_LEN, key, [0; DEGREE], flags, out) };
 }

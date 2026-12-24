@@ -7,8 +7,8 @@
 use core::mem::MaybeUninit;
 
 use super::{
-  Blake3, Blake3DeriveContext, Blake3XofReader, CHUNK_LEN, DERIVE_KEY_MATERIAL, IV, KEYED_HASH, OUT_LEN, RootEmitState,
-  dispatch, kernels, parent_output, words8_from_le_bytes_32, words8_to_le_bytes,
+  Blake3, Blake3DeriveContext, Blake3XofReader, CHUNK_LEN, DERIVE_KEY_MATERIAL, IV, KEYED_HASH, OUT_LEN, OutputState,
+  SecretWords, dispatch, kernels, kernels::secret, parent_output, words8_from_le_bytes_32, words8_to_le_bytes,
 };
 use crate::traits::{Digest as _, ct};
 
@@ -146,14 +146,14 @@ impl Blake3Tree {
     let max_len = max_subtree_len(input_offset)?;
     let chunk_counter = input_offset / CHUNK_LEN_U64;
 
-    let mut hasher = Blake3::new_internal(&self.key_words, self.flags);
-    hasher.chunk_state.chunk_counter = chunk_counter;
-    Ok(Blake3Subtree {
-      hasher,
+    let mut subtree = Blake3Subtree {
+      hasher: Blake3::new_internal(self.flags),
       input_offset,
       len: 0,
       max_len,
-    })
+    };
+    subtree.hasher.start(&self.key_words, chunk_counter);
+    Ok(subtree)
   }
 
   /// Merge two adjacent subtrees into their non-root parent.
@@ -171,21 +171,20 @@ impl Blake3Tree {
     right: &Blake3ChainingValue,
   ) -> Result<Blake3ChainingValue, Blake3SubtreeError> {
     let len = self.check_merge(left, right)?;
-    let (mut left_words, mut right_words) = (left.words(), right.words());
-    let mut words = kernels::parent_cv_inline(merge_kernel(), left_words, right_words, self.key_words, self.flags);
-    let cv = Blake3ChainingValue {
-      bytes: words8_to_le_bytes(&words),
+    let mut words = right.words();
+    kernels::parent_cv_inline(
+      merge_kernel(),
+      &left.words().0,
+      &mut words.0,
+      &self.key_words,
+      self.flags,
+    );
+    Ok(Blake3ChainingValue {
+      bytes: words8_to_le_bytes(&words.0),
       input_offset: left.input_offset,
       len,
       flags: self.flags,
-    };
-    if self.flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) != 0 {
-      ct::zeroize_words_no_fence(&mut left_words);
-      ct::zeroize_words_no_fence(&mut right_words);
-      ct::zeroize_words_no_fence(&mut words);
-      ct::zeroize_fence();
-    }
-    Ok(cv)
+    })
   }
 
   /// Merge adjacent pairs of child chaining values into non-root parents.
@@ -272,14 +271,14 @@ impl Blake3Tree {
       parents: [const { MaybeUninit::uninit() }; MERGE_LEVEL_PARENTS],
       children_len: 0,
       parents_len: 0,
-      secret: self.flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) != 0,
+      secret: secret(self.flags),
     };
     for (children, out) in children
       .chunks(MERGE_LEVEL_PARENTS * 2)
       .zip(out.chunks_mut(MERGE_LEVEL_PARENTS))
     {
       for (child, slot) in children.iter().zip(&mut scratch.children) {
-        slot.write(child.words());
+        slot.write(words8_from_le_bytes_32(&child.bytes));
       }
       for slot in scratch
         .parents
@@ -298,7 +297,7 @@ impl Blake3Tree {
           scratch.parents[..out.len()].assume_init_mut(),
         )
       };
-      kernels::parent_cvs_many_from_cvs_inline(kernel, child_words, self.key_words, self.flags, parents);
+      kernels::parent_cvs_many_from_cvs_inline(kernel, child_words, &self.key_words, self.flags, parents);
       for ((pair, words), parent) in children.as_chunks::<2>().0.iter().zip(parents.iter()).zip(out) {
         *parent = Blake3ChainingValue {
           bytes: words8_to_le_bytes(words),
@@ -323,14 +322,7 @@ impl Blake3Tree {
     right: &Blake3ChainingValue,
   ) -> Result<[u8; OUT_LEN], Blake3SubtreeError> {
     self.check_root_merge(left, right)?;
-    let (mut left, mut right) = (left.words(), right.words());
-    let output = parent_output(merge_kernel(), &left, &right, &self.key_words, self.flags);
-    if self.flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) != 0 {
-      ct::zeroize_words_no_fence(&mut left);
-      ct::zeroize_words_no_fence(&mut right);
-      ct::zeroize_fence();
-    }
-    Ok(output.root_hash_bytes())
+    Ok(self.root_output(left, right).root_hash_bytes())
   }
 
   /// Merge the two children of the root into an extendable output reader.
@@ -344,13 +336,17 @@ impl Blake3Tree {
     right: &Blake3ChainingValue,
   ) -> Result<Blake3XofReader, Blake3SubtreeError> {
     self.check_root_merge(left, right)?;
-    Ok(Blake3XofReader::new(RootEmitState::from_parent(
+    Ok(Blake3XofReader::new(self.root_output(left, right)))
+  }
+
+  fn root_output(&self, left: &Blake3ChainingValue, right: &Blake3ChainingValue) -> OutputState {
+    parent_output(
       merge_kernel(),
-      left.words(),
-      right.words(),
-      self.key_words,
+      &left.words().0,
+      &right.words().0,
+      &self.key_words,
       self.flags,
-    )))
+    )
   }
 
   /// Rebuild a chaining value received from elsewhere, such as a remote store.
@@ -395,46 +391,21 @@ impl Blake3Tree {
     let dispatch = dispatch::hasher_dispatch();
     // On x86-64, a full chunk takes the one-lane assembly of `hash_many`. The streaming chunk
     // kernel compresses one block for each call, and on AArch64 it is the faster portable one.
-    let mut words = if cfg!(target_arch = "x86_64") && chunk.len() == CHUNK_LEN {
-      let mut bytes = [0u8; OUT_LEN];
+    let mut words = SecretWords([0; 8], self.flags);
+    if cfg!(target_arch = "x86_64") && chunk.len() == CHUNK_LEN {
       let kernel = kernels::kernel(dispatch.bulk_kernel_id_for_update(usize::MAX));
-      // SAFETY: `chunk` holds one full chunk, `bytes` holds one CV, and dispatch selected the
-      // kernel after it checked the CPU features.
-      unsafe {
-        (kernel.hash_many_contiguous)(
-          chunk.as_ptr(),
-          1,
-          &self.key_words,
-          counter,
-          self.flags,
-          bytes.as_mut_ptr(),
-        )
-      };
-      let words = words8_from_le_bytes_32(&bytes);
-      if self.flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) != 0 {
-        ct::zeroize(&mut bytes);
-      }
-      words
+      let out = core::slice::from_mut(&mut words.0);
+      super::hash_full_chunks_cvs_serial(kernel, &self.key_words, self.flags, counter, chunk, out);
     } else {
-      super::single_chunk_output(
-        kernels::kernel(dispatch.stream_kernel_id()),
-        &self.key_words,
-        counter,
-        self.flags,
-        chunk,
-      )
-      .chaining_value()
-    };
-    let cv = Blake3ChainingValue {
-      bytes: words8_to_le_bytes(&words),
+      let kernel = kernels::kernel(dispatch.stream_kernel_id());
+      words.0 = *super::single_chunk_output(kernel, &self.key_words, counter, self.flags, chunk).chaining_value();
+    }
+    Blake3ChainingValue {
+      bytes: words8_to_le_bytes(&words.0),
       input_offset,
       len: chunk.len() as u64,
       flags: self.flags,
-    };
-    if self.flags & (KEYED_HASH | DERIVE_KEY_MATERIAL) != 0 {
-      ct::zeroize_words(&mut words);
     }
-    cv
   }
 
   /// Validate a parent merge and return the parent's input length.
@@ -582,15 +553,12 @@ impl Blake3Subtree {
     if self.len == 0 {
       return Err(Blake3SubtreeError::Empty);
     }
-    let mut words = self.hasher.root_output().chaining_value();
-    let cv = Blake3ChainingValue {
-      bytes: words8_to_le_bytes(&words),
+    Ok(Blake3ChainingValue {
+      bytes: words8_to_le_bytes(self.hasher.root_output().chaining_value()),
       input_offset: self.input_offset,
       len: self.len,
       flags: self.hasher.chunk_state.flags,
-    };
-    ct::zeroize_words(&mut words);
-    Ok(cv)
+    })
   }
 
   /// Offset of this subtree's first byte in the whole input.
@@ -671,8 +639,8 @@ impl Blake3ChainingValue {
     false
   }
 
-  fn words(&self) -> [u32; 8] {
-    words8_from_le_bytes_32(&self.bytes)
+  fn words(&self) -> SecretWords {
+    SecretWords(words8_from_le_bytes_32(&self.bytes), self.flags)
   }
 }
 

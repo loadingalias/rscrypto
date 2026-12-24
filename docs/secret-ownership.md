@@ -435,8 +435,8 @@ caller-selected `Allocator` and returns `Box<XWingPreparedDecapsulationKey, A>`.
 - The one-shot tree borrows the key. Streaming initialization copies it directly into the hasher and its chunk state.
 - An aligned streaming subtree uses one scratch buffer for up to 128 leaves and 64 parents.
   In keyed and derive-key modes, its destructor clears the reserved slots, including on unwind during a kernel call.
-- Streaming finalization borrows the left siblings from the stack.
-  It clears the temporary right chaining value after each merge in keyed and derive-key modes.
+- Streaming finalization borrows the left siblings from the stack. Each merge replaces the right chaining
+  value in place, and its owner clears it on drop in keyed and derive-key modes.
 - Each parent output copies the child chaining values from borrowed storage into its own block.
 - In keyed or derive-key mode, subtrees and chaining values hold secret-derived state.
   A clone copies that state.
@@ -448,9 +448,7 @@ caller-selected `Allocator` and returns `Box<XWingPreparedDecapsulationKey, A>`.
 (1,536 bytes). In keyed and derive-key modes, its destructor clears each slot
 that a batch populated, then fences. Plain trees hold chaining values of public
 input and skip the clear. All shape and pair validation precedes scratch
-population and output mutation. The tree's
-existing outer by-value key arguments and backend scratch retain their separate
-cleanup limits.
+population and output mutation. The kernels borrow the key of the tree.
 
 ### BLAKE3 mixed batches
 
@@ -493,9 +491,9 @@ responsibility.
 
 The plain parallel reader on Linux AArch64 also owns a 64-byte `ParentBlock`.
 Its destructor clears all 64 bytes after the two child chaining values enter the
-hasher, including unwinding after construction. The recursive helper's separate
-return temporary, a caller-side left-CV argument and recursive plain arrays remain
-outside this claim. Keyed and derive-key readers do not enter this path.
+hasher, including unwinding after construction. The return temporary and the plain
+arrays of the recursive helper remain outside this claim. Keyed and derive-key
+readers do not enter this path.
 
 ### BLAKE3 WASM scratch
 
@@ -516,10 +514,18 @@ outside this claim. Keyed and derive-key readers do not enter this path.
 - Nothing clears these slots. Native targets hold the word in a register and create no copy.
 - This adds no public secret owner or serialization path.
 
-### BLAKE3 root-output scratch
+### BLAKE3 kernel scratch
 
-- Shared root-output helpers own decoded block words and compression-output scratch.
-- Keyed and derive-key operations clear these explicit copies after their last use.
+- A kernel call owns the block words that it decodes, its padded last block, and the chaining values and
+  compression output that it does not return.
+- Keyed and derive-key calls clear these arrays once, after the last use. Plain calls skip the clear.
+- `SecretWords` owns a decoded key or a chaining value outside the hasher.
+  `OutputState` owns the input chaining value and the last block of a chunk or a parent, and compresses in place.
+  Both clear on drop in keyed and derive-key modes.
+- The AVX2 assembly clears the message words and the state row in its frame in these modes. The AVX-512 and AArch64
+  assembly keep only counters, flags, lengths, pointers, and saved registers in their frames.
+- Vector kernels hold messages and states in registers. The compiler spills what does not fit, and only the
+  SIMD128 backend and the NEON partial-chunk worker clear these vectors.
 - Returned chaining values and XOF output remain owned by their existing callers.
   This adds no public secret owner or serialization path.
 
@@ -535,8 +541,8 @@ outside this claim. Keyed and derive-key readers do not enter this path.
 - The NEON lane worker clears its named vector working storage in every mode. The
   AVX-512 lane workers have no named working owner; their register copies and spills
   retain the documented machine-code evidence boundary.
-- Frontier chaining values pass by value to the existing stack merge, which clears
-  its copies in secret modes. The partial chunk's chaining value moves into the
+- The stack merge replaces each frontier chaining value in place and clears it in
+  secret modes. The partial chunk's chaining value moves into the
   hasher's existing chunk state. This adds no public secret owner or serialization path.
 
 ### Password-hashing memory

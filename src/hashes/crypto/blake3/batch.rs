@@ -38,7 +38,7 @@ impl Blake3 {
       outputs.len(),
       "Blake3::keyed_digest_batch needs one output per input"
     );
-    let mut key_words = SecretWords([0; 8]);
+    let mut key_words = SecretWords([0; 8], KEYED_HASH);
     for (word, bytes) in key_words.0.iter_mut().zip(key.as_chunks::<4>().0) {
       *word = u32::from_le_bytes(*bytes);
     }

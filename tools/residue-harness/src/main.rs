@@ -1443,16 +1443,17 @@ const fn stream_bytes<const N: usize>(seed: u32) -> [u8; N] {
   bytes
 }
 
-/// BLAKE3 key and four 1-KiB chunks of input, so hashing runs two parent
-/// compressions below the root. The derive-key scenario treats the input as
+/// BLAKE3 key, and four 1-KiB chunks and a partial chunk of input, so hashing runs
+/// three parent compressions below the root. The derive-key scenarios treat the input as
 /// key material.
 const BLAKE3_KEY: [u8; 32] = stream_bytes(0xB1A3_E001);
-static BLAKE3_INPUT: [u8; 4096] = stream_bytes(0xB1A3_E002);
+static BLAKE3_INPUT: [u8; 4296] = stream_bytes(0xB1A3_E002);
 const BLAKE3_CONTEXT: &str = "rscrypto residue harness BLAKE3 derive_key";
 
 mod blake3_keyed {
   use super::*;
-  use blake3::hazmat::HasherExt as _;
+  use blake3::hazmat::{HasherExt as _, Mode, merge_subtrees_non_root};
+  use rscrypto::Digest as _;
 
   pub(super) fn keyed_hash() {
     let hash = rscrypto::Blake3::keyed_digest(black_box(&BLAKE3_KEY), black_box(&BLAKE3_INPUT));
@@ -1464,24 +1465,43 @@ mod blake3_keyed {
     black_box(&key);
   }
 
-  /// The first chunk's chaining value, from the reference implementation.
-  fn first_chunk_cv(mut hasher: blake3::Hasher) -> [u8; 32] {
-    hasher.set_input_offset(0);
-    hasher.update(&BLAKE3_INPUT[..1024]);
-    hasher.finalize_non_root()
+  /// Updates that end inside a block, so the hasher also compresses its own buffered blocks.
+  pub(super) fn derive_key_stream() {
+    let mut hasher = rscrypto::Blake3::new_derive_key(black_box(BLAKE3_CONTEXT));
+    for part in black_box(&BLAKE3_INPUT).chunks(200) {
+      hasher.update(part);
+    }
+    let key = hasher.finalize();
+    black_box(&key);
+  }
+
+  /// All of the input, and every chaining value below the root, from the reference implementation.
+  fn message_needles(hasher: &blake3::Hasher, mode: Mode<'_>) {
+    needle("message", &BLAKE3_INPUT);
+    let chunks: [[u8; 32]; 5] = core::array::from_fn(|index| {
+      let offset = index.strict_mul(1024);
+      let mut hasher = hasher.clone();
+      hasher.set_input_offset(offset as u64);
+      hasher.update(&BLAKE3_INPUT[offset..BLAKE3_INPUT.len().min(offset.strict_add(1024))]);
+      hasher.finalize_non_root()
+    });
+    needle("chunk_cvs", chunks.as_flattened());
+    let left = merge_subtrees_non_root(&chunks[0], &chunks[1], mode);
+    let right = merge_subtrees_non_root(&chunks[2], &chunks[3], mode);
+    let parents = [left, right, merge_subtrees_non_root(&left, &right, mode)];
+    needle("parent_cvs", parents.as_flattened());
   }
 
   pub(super) fn keyed_needles() {
     needle("key", &BLAKE3_KEY);
-    needle("chunk0_cv", &first_chunk_cv(blake3::Hasher::new_keyed(&BLAKE3_KEY)));
+    message_needles(&blake3::Hasher::new_keyed(&BLAKE3_KEY), Mode::KeyedHash(&BLAKE3_KEY));
   }
 
   pub(super) fn derive_key_needles() {
     let context_key = blake3::hazmat::hash_derive_key_context(BLAKE3_CONTEXT);
-    needle("key_material_block0", &BLAKE3_INPUT[..64]);
-    needle(
-      "chunk0_cv",
-      &first_chunk_cv(blake3::Hasher::new_from_context_key(&context_key)),
+    message_needles(
+      &blake3::Hasher::new_from_context_key(&context_key),
+      Mode::DeriveKeyMaterial(&context_key),
     );
   }
 }
@@ -2297,6 +2317,12 @@ const SCENARIOS: &[Scenario] = &[
     "blake3-derive-key",
     "none",
     blake3_keyed::derive_key,
+    blake3_keyed::derive_key_needles
+  ),
+  scenario!(
+    "blake3-derive-key-stream",
+    "none",
+    blake3_keyed::derive_key_stream,
     blake3_keyed::derive_key_needles
   ),
   scenario!(

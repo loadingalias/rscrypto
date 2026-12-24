@@ -112,6 +112,12 @@ fn blake3_all_modes_match_reference_for_every_two_chunk_length() {
       };
       whole.squeeze(&mut actual);
       assert_eq!(actual, expected, "whole-input/XOF mode={mode} len={len}");
+
+      // A reset keeps the mode and the key, and drops the chunk, the tree, and a pending chunk.
+      hasher.reset();
+      hasher.update(data);
+      hasher.finalize_xof().squeeze(&mut actual);
+      assert_eq!(actual, expected, "reset mode={mode} len={len}");
     }
   }
 }

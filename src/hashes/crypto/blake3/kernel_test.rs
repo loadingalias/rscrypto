@@ -648,7 +648,7 @@ mod tests {
         for (flags, key, reference) in &modes {
           let output = OneshotTree::new(id, key, *flags).root_output(kernel_for_id(id), data);
           let mut got = [0u8; 131];
-          Blake3XofReader::from_output(output).squeeze(&mut got);
+          Blake3XofReader::new(output).squeeze(&mut got);
           let mut want = [0u8; 131];
           reference.clone().update(data).finalize_xof().fill(&mut want);
           assert_eq!(got, want, "{id:?} chunks={chunks} last={last} flags={flags}");
@@ -669,7 +669,7 @@ mod tests {
 
     use super::super::{
       BLOCK_LEN, CHUNK_END, CHUNK_LEN, CHUNK_START, DERIVE_KEY_MATERIAL, IV, KEYED_HASH, PartialLanes, kernels,
-      portable, words8_to_le_bytes,
+      words8_to_le_bytes,
     };
 
     #[cfg(target_arch = "aarch64")]
@@ -679,7 +679,7 @@ mod tests {
     let passes = {
       let mut passes: Vec<(&str, PartialLanes, usize)> = Vec::new();
       let vl = kernels::avx512vl_partial_lane_available();
-      let full = kernels::avx512_partial_lane_available();
+      let full = kernels::avx512_owned_lanes_available();
       if vl {
         passes.push((
           "avx512vl4",
@@ -743,15 +743,15 @@ mod tests {
             let mut block = [0u8; BLOCK_LEN];
             block[..rest.len()].copy_from_slice(rest);
             let start = if blocks == 0 { CHUNK_START } else { 0 };
-            let finished = kernels::compress_block_inline(
+            let mut partial_cv = out[whole];
+            kernels::compress_block_inline(
               Blake3KernelId::Portable,
-              &out[whole],
-              &portable::block_words(&block),
+              &mut partial_cv,
+              &block,
               counter + whole as u64,
               u32::try_from(rest.len()).expect("block length"),
               flags | start | CHUNK_END,
             );
-            let partial_cv: [u32; 8] = finished[..8].try_into().expect("eight CV words");
             let expected = upstream_cv(reference, counter + whole as u64, &input[whole * CHUNK_LEN..]);
             assert_eq!(words8_to_le_bytes(&partial_cv), expected, "{context} partial lane");
           }
@@ -859,8 +859,8 @@ mod tests {
           let data = &storage[offset..];
           for counter in [0u64, 16, (1 << 32) - 16, (1 << 54) - 16] {
             for (flags, key, initial) in &modes {
-              let mut seed = Blake3::new_internal(key, *flags);
-              seed.chunk_state.chunk_counter = counter;
+              let mut seed = Blake3::new_internal(*flags);
+              seed.start(key, counter);
               let mut expected_frontier = seed.clone();
               expected_frontier.update_with(&data[..full * CHUNK_LEN + 1], portable, portable);
               if let Some(initial) = initial {

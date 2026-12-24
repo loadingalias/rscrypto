@@ -27,10 +27,10 @@ mod asm;
 
 // Constants
 use super::{
-  BLOCK_LEN, CHUNK_END, CHUNK_LEN, CHUNK_START, IV, OUT_LEN, PARENT, ROOT, portable, portable::MSG_SCHEDULE,
+  BLOCK_LEN, BLOCK_LEN_U32, CHUNK_END, CHUNK_LEN, CHUNK_START, IV, OUT_LEN, PARENT, ROOT, kernels::secret, portable,
+  portable::MSG_SCHEDULE,
 };
-
-const BLOCK_LEN_U32: u32 = 64;
+use crate::traits::ct;
 
 #[inline(always)]
 fn counter_words(counter: u64) -> (u32, u32) {
@@ -469,22 +469,63 @@ unsafe fn permute_msg(m0: uint32x4_t, m1: uint32x4_t, m2: uint32x4_t, m3: uint32
   }
 }
 
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "neon")]
-#[inline]
-/// Runs the NEON compression core without its final output transform.
+/// Loads one block of any alignment.
 ///
 /// # Safety
 ///
-/// The current CPU must support NEON, and `block` must be readable for
-/// `BLOCK_LEN` bytes.
-unsafe fn compress_neon_core(
-  chaining_value: &[u32; 8],
-  block: *const u8,
+/// The current CPU must support NEON, and `block` must be readable for `BLOCK_LEN` bytes.
+#[inline(always)]
+unsafe fn load_block(block: *const u8) -> [uint32x4_t; 4] {
+  // SAFETY: the caller provides NEON and 64 readable bytes, and byte loads accept each alignment.
+  unsafe {
+    [
+      vreinterpretq_u32_u8(vld1q_u8(block)),
+      vreinterpretq_u32_u8(vld1q_u8(block.add(16))),
+      vreinterpretq_u32_u8(vld1q_u8(block.add(32))),
+      vreinterpretq_u32_u8(vld1q_u8(block.add(48))),
+    ]
+  }
+}
+
+/// Loads the two rows of a chaining value.
+///
+/// # Safety
+///
+/// The current CPU must support NEON.
+#[inline(always)]
+unsafe fn load_cv(cv: &[u32; 8]) -> [uint32x4_t; 2] {
+  // SAFETY: the caller provides NEON, and `cv` holds two rows.
+  unsafe { [vld1q_u32(cv.as_ptr()), vld1q_u32(cv.as_ptr().add(4))] }
+}
+
+/// Stores the two rows of a chaining value at any alignment.
+///
+/// # Safety
+///
+/// The current CPU must support NEON, and `out` must be writable for `OUT_LEN` bytes.
+#[inline(always)]
+unsafe fn store_cv([low, high]: [uint32x4_t; 2], out: *mut u8) {
+  // SAFETY: the caller provides NEON and 32 writable bytes, and byte stores accept each alignment.
+  unsafe {
+    vst1q_u8(out, vreinterpretq_u8_u32(low));
+    vst1q_u8(out.add(16), vreinterpretq_u8_u32(high));
+  }
+}
+
+/// Compresses one loaded block. Returns the rows of the new chaining value.
+///
+/// # Safety
+///
+/// The current CPU must support NEON.
+#[target_feature(enable = "neon")]
+#[inline]
+unsafe fn compress_neon(
+  [mut row0, mut row1]: [uint32x4_t; 2],
+  [mut m0, mut m1, mut m2, mut m3]: [uint32x4_t; 4],
   counter: u64,
   block_len: u32,
   flags: u32,
-) -> (uint32x4_t, uint32x4_t, uint32x4_t, uint32x4_t, uint32x4_t, uint32x4_t) {
+) -> [uint32x4_t; 2] {
   const {
     assert!(
       cfg!(target_endian = "little"),
@@ -492,38 +533,16 @@ unsafe fn compress_neon_core(
     );
   }
 
-  #[inline(always)]
-  /// # Safety
-  ///
-  /// The current CPU must support NEON, and `src` must be readable for 16 bytes.
-  unsafe fn loadu_u32x4(src: *const u8) -> uint32x4_t {
-    // SAFETY: NEON intrinsics and pointer ops are sound: intrinsics require NEON via #[target_feature],
-    // pointers are within bounds of caller-provided slices.
-    unsafe {
-      // Load as bytes to avoid alignment requirements. The BLAKE3 message block
-      // can be arbitrarily aligned (e.g., buffered `[u8; 64]` on the stack).
-      vreinterpretq_u32_u8(vld1q_u8(src))
-    }
-  }
-
   // SAFETY: NEON intrinsics and pointer ops are sound: intrinsics require NEON via #[target_feature],
   // pointers are within bounds of caller-provided slices.
   unsafe {
-    // Load state into 4 vectors (rows of the BLAKE3 state matrix)
-    let mut row0 = vld1q_u32(chaining_value.as_ptr());
-    let mut row1 = vld1q_u32(chaining_value.as_ptr().add(4));
+    // The four vectors are the rows of the BLAKE3 state matrix.
     let mut row2 = vld1q_u32(IV.as_ptr());
 
     // Build row3 from counter, block_len, and flags.
     let (counter_lo, counter_hi) = counter_words(counter);
     let row3_arr: [u32; 4] = [counter_lo, counter_hi, block_len, flags];
     let mut row3 = vld1q_u32(row3_arr.as_ptr());
-
-    // Load message words into 4 vectors (standard order).
-    let mut m0 = loadu_u32x4(block);
-    let mut m1 = loadu_u32x4(block.add(16));
-    let mut m2 = loadu_u32x4(block.add(32));
-    let mut m3 = loadu_u32x4(block.add(48));
 
     macro_rules! g {
       ($a:expr, $b:expr, $c:expr, $d:expr, $mx:expr, $my:expr) => {{
@@ -582,64 +601,46 @@ unsafe fn compress_neon_core(
       }
     }
 
-    let cv_lo = vld1q_u32(chaining_value.as_ptr());
-    let cv_hi = vld1q_u32(chaining_value.as_ptr().add(4));
-    (row0, row1, row2, row3, cv_lo, cv_hi)
+    [veorq_u32(row0, row2), veorq_u32(row1, row3)]
   }
 }
 
-/// BLAKE3 compress function using NEON intrinsics.
+/// Compresses one block of any alignment in place.
 ///
 /// # Safety
 ///
-/// Caller must ensure NEON is available (`target_feature = "neon"`).
-#[cfg(target_arch = "aarch64")]
+/// The current CPU must support NEON, and `block` must be readable for `BLOCK_LEN` bytes.
+// Keep the rounds out of the callers. Streaming code compresses single blocks with the portable kernel.
 #[target_feature(enable = "neon")]
-pub(crate) unsafe fn compress_neon(
-  chaining_value: &[u32; 8],
-  block_words: &[u32; 16],
-  counter: u64,
-  block_len: u32,
-  flags: u32,
-) -> [u32; 16] {
-  // SAFETY: NEON intrinsics and pointer ops are sound: intrinsics require NEON via #[target_feature],
-  // pointers are within bounds of caller-provided slices.
-  unsafe { compress_neon_bytes(chaining_value, block_words.as_ptr().cast(), counter, block_len, flags) }
-}
-
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "neon")]
-/// Compresses one byte-oriented block and returns the full compression output.
-///
-/// # Safety
-///
-/// The current CPU must support NEON, and `block` must be readable for
-/// `BLOCK_LEN` bytes.
-unsafe fn compress_neon_bytes(
-  chaining_value: &[u32; 8],
+#[inline(never)]
+pub(crate) unsafe fn compress_in_place_neon(
+  cv: &mut [u32; 8],
   block: *const u8,
   counter: u64,
   block_len: u32,
   flags: u32,
-) -> [u32; 16] {
-  // SAFETY: NEON intrinsics and pointer ops are sound: intrinsics require NEON via #[target_feature],
-  // pointers are within bounds of caller-provided slices.
+) {
+  // SAFETY: this function enables NEON, the caller provides one readable block, and `cv` holds 32 bytes.
   unsafe {
-    let (mut row0, mut row1, mut row2, mut row3, cv_lo, cv_hi) =
-      compress_neon_core(chaining_value, block, counter, block_len, flags);
+    let rows = compress_neon(load_cv(cv), load_block(block), counter, block_len, flags);
+    store_cv(rows, cv.as_mut_ptr().cast());
+  }
+}
 
-    row0 = veorq_u32(row0, row2);
-    row1 = veorq_u32(row1, row3);
-    row2 = veorq_u32(row2, cv_lo);
-    row3 = veorq_u32(row3, cv_hi);
-
-    // Store result
-    let mut out = [0u32; 16];
-    vst1q_u32(out.as_mut_ptr(), row0);
-    vst1q_u32(out.as_mut_ptr().add(4), row1);
-    vst1q_u32(out.as_mut_ptr().add(8), row2);
-    vst1q_u32(out.as_mut_ptr().add(12), row3);
-    out
+/// Replaces `right` with the parent of `left` and `right`.
+///
+/// # Safety
+///
+/// The current CPU must support NEON.
+#[target_feature(enable = "neon")]
+#[inline(never)]
+pub(crate) unsafe fn parent_cv_neon(left: &[u32; 8], right: &mut [u32; 8], key: &[u32; 8], flags: u32) {
+  // SAFETY: this function enables NEON, and `right` holds 32 writable bytes.
+  unsafe {
+    let [m0, m1] = load_cv(left);
+    let [m2, m3] = load_cv(right);
+    let rows = compress_neon(load_cv(key), [m0, m1, m2, m3], 0, BLOCK_LEN_U32, PARENT | flags);
+    store_cv(rows, right.as_mut_ptr().cast());
   }
 }
 
@@ -1125,126 +1126,46 @@ pub(crate) unsafe fn chunk_cv_one_chunk_aarch64_out(
       target_os = "macos" => {
         asm::rscrypto_blake3_hash1_chunk_cv_aarch64_apple_darwin(input, key.as_ptr(), counter, flags, out);
       }
-      _ => chunk_cv_one_chunk_neon_out(input, key, counter, flags, out),
+      _ => {
+        let chunk = &*input.cast::<[u8; CHUNK_LEN]>();
+        let blocks = chunk.as_chunks::<BLOCK_LEN>().0;
+        store_cv(
+          compress_blocks_neon(load_cv(key), blocks, counter, flags, CHUNK_START, CHUNK_END),
+          out,
+        );
+      }
     }
   }
 }
 
-/// Hash exactly one full chunk with the per-block NEON compressor and write its CV bytes.
+/// Compresses blocks of one chunk with the per-block NEON compressor. `first` and `last` are the added
+/// flags of the first and the last block. The rows of the chaining value stay in registers between the
+/// blocks.
 ///
 /// # Safety
 ///
-/// The CPU supports NEON. `input` is readable for `CHUNK_LEN` bytes, and `out` is writable for
-/// `OUT_LEN` bytes.
+/// The CPU supports NEON.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 #[target_feature(enable = "neon")]
-unsafe fn chunk_cv_one_chunk_neon_out(input: *const u8, key: &[u32; 8], counter: u64, flags: u32, out: *mut u8) {
-  // SAFETY: NEON is enabled, and the caller's bounds cover each block read and the output write.
-  unsafe {
-    let mut cv = *key;
-    for block_idx in 0..(CHUNK_LEN / BLOCK_LEN) {
-      let block = input.add(block_idx.strict_mul(BLOCK_LEN));
-
-      let start = if block_idx == 0 { CHUNK_START } else { 0 };
-      let end = if block_idx.strict_add(1) == (CHUNK_LEN / BLOCK_LEN) {
-        super::CHUNK_END
-      } else {
-        0
-      };
-      cv = compress_cv_neon_bytes(&cv, block, counter, BLOCK_LEN_U32, flags | start | end);
-    }
-
-    for (j, &word) in cv.iter().enumerate() {
-      let bytes = word.to_le_bytes();
-      core::ptr::copy_nonoverlapping(bytes.as_ptr(), out.add(j.strict_mul(4)), 4);
-    }
-  }
-}
-
-/// Hash exactly one full chunk (1024B) and write the *pre-final-block* CV plus the last block
-/// bytes.
-///
-/// This produces the internal state needed to build an `OutputState` for a full chunk:
-/// - `out_cv` receives the chaining value after blocks 0..14.
-/// - `out_last_block` receives the raw bytes of block 15 (64B).
-///
-/// # Safety
-///
-/// - `input` must point to exactly `CHUNK_LEN` readable bytes.
-/// - `out_cv` must point to at least 8 writable `u32`s.
-/// - `out_last_block` must point to at least `BLOCK_LEN` writable bytes.
 #[inline]
-pub(crate) unsafe fn chunk_state_one_chunk_aarch64_out(
-  input: *const u8,
-  key: &[u32; 8],
+unsafe fn compress_blocks_neon(
+  mut rows: [uint32x4_t; 2],
+  blocks: &[[u8; BLOCK_LEN]],
   counter: u64,
   flags: u32,
-  out_cv: *mut u32,
-  out_last_block: *mut u8,
-) {
-  // SAFETY: the caller provides `CHUNK_LEN` readable input bytes, eight writable CV words,
-  // `BLOCK_LEN` writable last-block bytes, and NEON.
-  unsafe {
-    cfg_select! {
-      target_os = "linux" => {
-        asm::rscrypto_blake3_hash1_chunk_state_aarch64_unix_linux(
-          input,
-          key.as_ptr(),
-          counter,
-          flags,
-          out_cv,
-          out_last_block,
-        );
-      }
-      target_os = "macos" => {
-        asm::rscrypto_blake3_hash1_chunk_state_aarch64_apple_darwin(
-          input,
-          key.as_ptr(),
-          counter,
-          flags,
-          out_cv,
-          out_last_block,
-        );
-      }
-      _ => chunk_state_one_chunk_neon_out(input, key, counter, flags, out_cv, out_last_block),
+  first: u32,
+  last: u32,
+) -> [uint32x4_t; 2] {
+  let mut block_flags = flags | first;
+  for (index, block) in blocks.iter().enumerate() {
+    if index.strict_add(1) == blocks.len() {
+      block_flags |= last;
     }
+    // SAFETY: this function enables NEON, and `block` is one complete block.
+    rows = unsafe { compress_neon(rows, load_block(block.as_ptr()), counter, BLOCK_LEN_U32, block_flags) };
+    block_flags = flags;
   }
-}
-
-/// Compress blocks 0 to 14 of one full chunk with the per-block NEON compressor, then write the CV
-/// and the bytes of block 15.
-///
-/// # Safety
-///
-/// The CPU supports NEON. `input` is readable for `CHUNK_LEN` bytes, `out_cv` is writable for eight
-/// words, and `out_last_block` is writable for `BLOCK_LEN` bytes.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-#[target_feature(enable = "neon")]
-unsafe fn chunk_state_one_chunk_neon_out(
-  input: *const u8,
-  key: &[u32; 8],
-  counter: u64,
-  flags: u32,
-  out_cv: *mut u32,
-  out_last_block: *mut u8,
-) {
-  // SAFETY: NEON is enabled, and the caller's bounds cover each block read and both output writes.
-  unsafe {
-    // Fallback: per-block NEON compressor for blocks 0..14, then copy the final block bytes.
-    let mut cv = *key;
-    for block_idx in 0usize..15 {
-      let block = input.add(block_idx.strict_mul(BLOCK_LEN));
-
-      let start = if block_idx == 0 { CHUNK_START } else { 0 };
-      cv = compress_cv_neon_bytes(&cv, block, counter, BLOCK_LEN_U32, flags | start);
-    }
-
-    // Store cv.
-    core::ptr::copy_nonoverlapping(cv.as_ptr(), out_cv, 8);
-
-    // Copy final block bytes.
-    core::ptr::copy_nonoverlapping(input.add(15usize.strict_mul(BLOCK_LEN)), out_last_block, BLOCK_LEN);
-  }
+  rows
 }
 
 /// Hash exactly one full chunk (1024B) and return the *root* hash bytes.
@@ -1433,7 +1354,7 @@ pub(crate) unsafe fn hash_chunks_and_partial_neon(
         // access, and this view ends before another field is borrowed.
         let words =
           unsafe { core::slice::from_raw_parts_mut(vectors.as_mut_ptr().cast::<u32>(), vectors.len().strict_mul(4)) };
-        crate::traits::ct::zeroize_words_no_fence(words);
+        ct::zeroize_words_no_fence(words);
       }
       clear(&mut self.cv);
       clear(&mut self.message);
@@ -1525,87 +1446,52 @@ pub(crate) unsafe fn hash_chunks_and_partial_neon(
   u8::try_from(partial_blocks).expect("unfinished BLAKE3 chunk has fewer than sixteen compressed blocks")
 }
 
-/// Compute many parent CVs from child-CV bytes using the NEON hash4 kernel.
-///
-/// `children` is interpreted as `[left0, right0, left1, right1, ...]`.
-/// This path is alignment-agnostic and is the canonical aarch64 parent combine
-/// fast path (asm is only used for chunk-state loops).
+/// Computes the chaining value of each parent block with the four-lane kernel.
 ///
 /// # Safety
 ///
-/// The current CPU must support NEON. `children.len()` must equal
-/// `2 * out.len()`.
+/// The current CPU must support NEON.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
 pub(crate) unsafe fn parent_cvs_many_neon(
-  children: &[[u8; OUT_LEN]],
-  key_words: [u32; 8],
+  parents: &[[u8; BLOCK_LEN]],
+  key_words: &[u32; 8],
   flags: u32,
   out: &mut [[u8; OUT_LEN]],
 ) {
-  debug_assert_eq!(children.len(), out.len().strict_mul(2));
-  if out.is_empty() {
-    return;
-  }
+  debug_assert_eq!(parents.len(), out.len());
+  let parent = Hash4Flags {
+    base: PARENT | flags,
+    start: 0,
+    end: 0,
+  };
+  let (groups, rest) = parents.as_chunks::<4>();
+  let (out_groups, out_rest) = out.as_chunks_mut::<4>();
 
-  let parent_flags = PARENT | flags;
-
-  // SAFETY: NEON intrinsics and pointer ops are sound: intrinsics require NEON via #[target_feature],
-  // pointers are within bounds of caller-provided slices.
+  // SAFETY: this function enables NEON, and each pointer references one complete parent block.
   unsafe {
-    let mut idx = 0usize;
-    while idx < out.len() {
-      let rem = core::cmp::min(4usize, out.len().strict_sub(idx));
-      let last_child = idx.strict_add(rem).strict_sub(1).strict_mul(2);
-      let last_ptr = children[last_child].as_ptr();
-      let mut ptrs = [last_ptr; 4];
-      for (lane, ptr) in ptrs.iter_mut().enumerate().take(rem) {
-        let child = idx.strict_add(lane).strict_mul(2);
-        *ptr = children[child].as_ptr();
+    for (blocks, out) in groups.iter().zip(out_groups) {
+      let blocks = blocks.each_ref().map(|block| block.as_ptr());
+      hash4_neon(blocks, BLOCK_LEN, key_words, 0, false, parent, out);
+    }
+    if let Some(last) = rest.last() {
+      let mut blocks = [last.as_ptr(); 4];
+      for (lane, block) in blocks.iter_mut().zip(rest) {
+        *lane = block.as_ptr();
       }
-
-      if rem == 4 {
-        let out4 = out[idx..]
-          .first_chunk_mut::<4>()
-          .expect("four remaining BLAKE3 parents provide four output slots");
-        hash4_neon(
-          ptrs,
-          BLOCK_LEN,
-          &key_words,
-          0,
-          false,
-          Hash4Flags {
-            base: parent_flags,
-            start: 0,
-            end: 0,
-          },
-          out4,
-        );
-      } else {
-        let mut tmp = [[0u8; OUT_LEN]; 4];
-        hash4_neon(
-          ptrs,
-          BLOCK_LEN,
-          &key_words,
-          0,
-          false,
-          Hash4Flags {
-            base: parent_flags,
-            start: 0,
-            end: 0,
-          },
-          &mut tmp,
-        );
-        out[idx..idx.strict_add(rem)].copy_from_slice(&tmp[..rem]);
+      let mut lanes = [[0u8; OUT_LEN]; 4];
+      hash4_neon(blocks, BLOCK_LEN, key_words, 0, false, parent, &mut lanes);
+      out_rest.copy_from_slice(&lanes[..rest.len()]);
+      if secret(flags) {
+        ct::zeroize(lanes.as_flattened_mut());
       }
-      idx = idx.strict_add(rem);
     }
   }
 }
 
 // High-level kernel wrappers
 
-/// NEON chunk compression: process multiple 64-byte blocks.
+/// Compresses the next complete blocks of one chunk.
 ///
 /// # Safety
 ///
@@ -1620,103 +1506,33 @@ pub(crate) unsafe fn chunk_compress_blocks_neon(
   blocks_compressed: &mut u8,
   blocks: &[u8],
 ) {
-  debug_assert_eq!(blocks.len() % BLOCK_LEN, 0);
-
-  // SAFETY: NEON intrinsics and pointer ops are sound: intrinsics require NEON via #[target_feature],
-  // pointers are within bounds of caller-provided slices.
+  let (blocks, remainder) = blocks.as_chunks::<BLOCK_LEN>();
+  debug_assert!(remainder.is_empty());
+  if blocks.is_empty() {
+    return;
+  }
+  // SAFETY: this function enables NEON, and `blocks` holds at least one complete block. The chaining value
+  // and the block count are exclusive borrows.
   unsafe {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-      let num_blocks = blocks.len() / BLOCK_LEN;
-      if num_blocks != 0 {
-        // SAFETY: pointers/length satisfy asm contract.
+    cfg_select! {
+      any(target_os = "linux", target_os = "macos") => {
         chunk_compress_blocks_asm(
-          blocks.as_ptr(),
+          blocks.as_ptr().cast(),
           chaining_value.as_mut_ptr(),
           chunk_counter,
           flags,
-          core::ptr::from_mut(blocks_compressed),
-          num_blocks,
+          blocks_compressed,
+          blocks.len(),
         );
-        return;
+      }
+      _ => {
+        let first = if *blocks_compressed == 0 { CHUNK_START } else { 0 };
+        let rows = compress_blocks_neon(load_cv(chaining_value), blocks, chunk_counter, flags, first, 0);
+        store_cv(rows, chaining_value.as_mut_ptr().cast());
+        let count = u8::try_from(blocks.len()).expect("a BLAKE3 chunk holds at most 16 blocks");
+        *blocks_compressed = blocks_compressed.strict_add(count);
       }
     }
-
-    let (block_slices, remainder) = blocks.as_chunks::<BLOCK_LEN>();
-    debug_assert!(remainder.is_empty());
-    for block_bytes in block_slices {
-      let start = if *blocks_compressed == 0 { CHUNK_START } else { 0 };
-      *chaining_value = compress_cv_neon_bytes(
-        chaining_value,
-        block_bytes.as_ptr(),
-        chunk_counter,
-        BLOCK_LEN_U32,
-        flags | start,
-      );
-      *blocks_compressed = blocks_compressed.strict_add(1);
-    }
-  }
-}
-
-/// NEON CV-only compression.
-///
-/// Returns the 8-word chaining value result (row0^row2, row1^row3), avoiding
-/// materializing the full 16-word compression output.
-///
-/// # Safety
-///
-/// The current CPU must support NEON, and `block` must be readable for
-/// `BLOCK_LEN` bytes.
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "neon")]
-pub(crate) unsafe fn compress_cv_neon_bytes(
-  chaining_value: &[u32; 8],
-  block: *const u8,
-  counter: u64,
-  block_len: u32,
-  flags: u32,
-) -> [u32; 8] {
-  // SAFETY: NEON intrinsics and pointer ops are sound: intrinsics require NEON via #[target_feature],
-  // pointers are within bounds of caller-provided slices.
-  unsafe {
-    let (mut row0, mut row1, row2, row3, _cv_lo, _cv_hi) =
-      compress_neon_core(chaining_value, block, counter, block_len, flags);
-    row0 = veorq_u32(row0, row2);
-    row1 = veorq_u32(row1, row3);
-
-    let mut out = [0u32; 8];
-    vst1q_u32(out.as_mut_ptr(), row0);
-    vst1q_u32(out.as_mut_ptr().add(4), row1);
-    out
-  }
-}
-
-/// NEON parent CV computation.
-///
-/// # Safety
-///
-/// Caller must ensure NEON is available.
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "neon")]
-pub(crate) unsafe fn parent_cv_neon(
-  left_child_cv: [u32; 8],
-  right_child_cv: [u32; 8],
-  key_words: [u32; 8],
-  flags: u32,
-) -> [u32; 8] {
-  let mut block_words = [0u32; 16];
-  block_words[..8].copy_from_slice(&left_child_cv);
-  block_words[8..].copy_from_slice(&right_child_cv);
-  // SAFETY: NEON intrinsics and pointer ops are sound: intrinsics require NEON via #[target_feature],
-  // pointers are within bounds of caller-provided slices.
-  unsafe {
-    compress_cv_neon_bytes(
-      &key_words,
-      block_words.as_ptr().cast(),
-      0,
-      BLOCK_LEN_U32,
-      PARENT | flags,
-    )
   }
 }
 

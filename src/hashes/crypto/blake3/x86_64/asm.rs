@@ -13,6 +13,8 @@
 
 use core::arch::naked_asm;
 
+use super::HashManyRequest;
+
 // On Windows, we intentionally call the upstream-derived assembly using the
 // SysV64 calling convention, to avoid the (very expensive) Windows x64 ABI
 // callee-saved XMM/YMM register requirements. This is safe because these
@@ -20,6 +22,8 @@ use core::arch::naked_asm;
 // SysV64 is also the C calling convention of Linux and macOS.
 
 /// AVX2 `hash_many` routine.
+///
+/// Keyed hashing and key derivation clear the message words that the routine keeps in its frame.
 ///
 /// # Safety
 ///
@@ -113,7 +117,7 @@ unsafe extern "sysv64" fn rscrypto_blake3_xof_many_avx512(
 ///
 /// # Safety
 ///
-/// The caller upholds the contract of `compress_in_place_avx512_mut`, and `block_len` and `flags` fit in a byte.
+/// The caller upholds the contract of `compress_in_place_avx512`, and `block_len` and `flags` fit in a byte.
 #[unsafe(naked)]
 unsafe extern "sysv64" fn rscrypto_blake3_compress_in_place_avx512(
   cv: *mut u32,
@@ -135,120 +139,70 @@ unsafe extern "sysv64" fn rscrypto_blake3_compress_in_place_avx512(
   );
 }
 
-/// Raw parameters for an x86 BLAKE3 hash-many assembly call.
-pub(crate) struct HashManyRequest {
-  /// Input pointer array.
-  pub(crate) inputs: *const *const u8,
-  /// Number of input pointers.
-  pub(crate) num_inputs: usize,
-  /// Complete BLAKE3 blocks in each input.
-  pub(crate) blocks: usize,
-  /// Eight-word chaining key.
-  pub(crate) key: *const u32,
-  /// Initial chunk counter.
-  pub(crate) counter: u64,
-  /// Whether to advance the counter for each input.
-  pub(crate) increment_counter: bool,
-  /// Flags applied to every block.
-  pub(crate) flags: u8,
-  /// Flags added to the first block.
-  pub(crate) flags_start: u8,
-  /// Flags added to the last block.
-  pub(crate) flags_end: u8,
-  /// Destination for one chaining value per input.
-  pub(crate) out: *mut u8,
+/// Narrows a block length or a set of flags to the type of the assembly ABI.
+#[inline(always)]
+pub(super) fn abi_byte(value: u32) -> u8 {
+  u8::try_from(value).expect("a BLAKE3 block length and flags fit the assembly ABI")
 }
 
-/// AVX2 `hash_many` assembly entrypoint.
+/// AVX2 `hash_many` assembly entrypoint. It hashes the first `num_inputs` lanes of `request`.
 ///
 /// # Safety
 ///
 /// The caller must ensure:
 /// 1. AVX2 is available on the current CPU.
-/// 2. `inputs` points to `num_inputs` readable input pointers.
-/// 3. Every input pointer is readable for `blocks * 64` bytes.
-/// 4. `key` points to 8 readable little-endian BLAKE3 key words.
-/// 5. `out` is writable for `num_inputs * 32` bytes.
-/// 6. The output range does not alias any input range or `key`.
-/// 7. `num_inputs`, `blocks`, counters, and flags are public values.
+/// 2. `num_inputs` is at most `DEGREE`.
+/// 3. The first `num_inputs` input pointers are readable for `blocks * 64` bytes.
+/// 4. `out` is writable for `num_inputs * 32` bytes, and it does not overlap an input or the key.
+/// 5. `num_inputs`, `blocks`, counters, and flags are public values.
 #[inline(always)]
-pub(crate) unsafe fn hash_many_avx2(request: HashManyRequest) {
-  let HashManyRequest {
-    inputs,
-    num_inputs,
-    blocks,
-    key,
-    counter,
-    increment_counter,
-    flags,
-    flags_start,
-    flags_end,
-    out,
-  } = request;
-  // SAFETY: AVX2 `hash_many` assembly call because:
-  // 1. The caller upholds this wrapper's CPU-feature contract.
-  // 2. The caller upholds the input pointer, key, output, and aliasing contracts.
-  // 3. The assembly branches only on public sizes, counters, and flags.
+pub(crate) unsafe fn hash_many_avx2<const DEGREE: usize>(request: HashManyRequest<'_, DEGREE>, num_inputs: usize) {
+  // SAFETY: the caller upholds the feature, pointer, and aliasing contracts of the assembly. The assembly
+  // branches only on public sizes, counters, and flags.
   unsafe {
     rscrypto_blake3_hash_many_avx2(
-      inputs,
+      request.inputs.as_ptr(),
       num_inputs,
-      blocks,
-      key,
-      counter,
-      increment_counter,
-      flags,
-      flags_start,
-      flags_end,
-      out,
-    )
-  };
+      request.blocks,
+      request.key.as_ptr(),
+      request.counter,
+      request.increment_counter,
+      abi_byte(request.flags),
+      abi_byte(request.flags_start),
+      abi_byte(request.flags_end),
+      request.out,
+    );
+  }
 }
 
-/// AVX-512 `hash_many` assembly entrypoint.
+/// AVX-512 `hash_many` assembly entrypoint. It hashes the first `num_inputs` lanes of `request`.
 ///
 /// # Safety
 ///
 /// The caller must ensure:
 /// 1. AVX-512F, AVX-512VL, AVX-512BW, AVX-512DQ, and AVX-512CD are available on the current CPU.
-/// 2. `inputs` points to `num_inputs` readable input pointers.
-/// 3. Every input pointer is readable for `blocks * 64` bytes.
-/// 4. `key` points to 8 readable little-endian BLAKE3 key words.
-/// 5. `out` is writable for `num_inputs * 32` bytes.
-/// 6. The output range does not alias any input range or `key`.
-/// 7. `num_inputs`, `blocks`, counters, and flags are public values.
+/// 2. `num_inputs` is at most `DEGREE`.
+/// 3. The first `num_inputs` input pointers are readable for `blocks * 64` bytes.
+/// 4. `out` is writable for `num_inputs * 32` bytes, and it does not overlap an input or the key.
+/// 5. `num_inputs`, `blocks`, counters, and flags are public values.
 #[inline(always)]
-pub(crate) unsafe fn hash_many_avx512(request: HashManyRequest) {
-  let HashManyRequest {
-    inputs,
-    num_inputs,
-    blocks,
-    key,
-    counter,
-    increment_counter,
-    flags,
-    flags_start,
-    flags_end,
-    out,
-  } = request;
-  // SAFETY: AVX-512 `hash_many` assembly call because:
-  // 1. The caller upholds this wrapper's CPU-feature contract.
-  // 2. The caller upholds the input pointer, key, output, and aliasing contracts.
-  // 3. The assembly branches only on public sizes, counters, and flags.
+pub(crate) unsafe fn hash_many_avx512<const DEGREE: usize>(request: HashManyRequest<'_, DEGREE>, num_inputs: usize) {
+  // SAFETY: the caller upholds the feature, pointer, and aliasing contracts of the assembly. The assembly
+  // branches only on public sizes, counters, and flags.
   unsafe {
     rscrypto_blake3_hash_many_avx512(
-      inputs,
+      request.inputs.as_ptr(),
       num_inputs,
-      blocks,
-      key,
-      counter,
-      increment_counter,
-      flags,
-      flags_start,
-      flags_end,
-      out,
-    )
-  };
+      request.blocks,
+      request.key.as_ptr(),
+      request.counter,
+      request.increment_counter,
+      abi_byte(request.flags),
+      abi_byte(request.flags_start),
+      abi_byte(request.flags_end),
+      request.out,
+    );
+  }
 }
 
 /// AVX-512 root-output/XOF assembly entrypoint.
@@ -282,37 +236,6 @@ pub(crate) unsafe fn xof_many_avx512(
   }
 }
 
-/// Single-block compress using AVX-512 assembly (CV-only output).
-///
-/// # Safety
-///
-/// The caller must ensure:
-/// 1. AVX-512F and AVX-512VL are available on the current CPU.
-/// 2. `block` is readable for 64 bytes.
-/// 3. `block_len <= 255` and `flags <= 255`.
-/// 4. `block`, `counter`, `block_len`, and `flags` are public values.
-#[inline(always)]
-pub(crate) unsafe fn compress_in_place_avx512(
-  cv: &[u32; 8],
-  block: *const u8,
-  counter: u64,
-  block_len: u32,
-  flags: u32,
-) -> [u32; 8] {
-  let block_len = u8::try_from(block_len).expect("BLAKE3 block length fits the assembly ABI");
-  let flags = u8::try_from(flags).expect("BLAKE3 flags fit the assembly ABI");
-  let mut cv_out = *cv;
-  // SAFETY: AVX-512 single-block assembly call because:
-  // 1. The caller upholds this wrapper's CPU-feature contract.
-  // 2. `cv_out` is a local 8-word CV and is writable for the assembly call.
-  // 3. The caller guarantees `block` is readable for one BLAKE3 block.
-  // 4. Debug assertions document the ABI narrowing for `block_len` and `flags`.
-  unsafe {
-    rscrypto_blake3_compress_in_place_avx512(cv_out.as_mut_ptr(), block, counter, block_len, flags);
-  }
-  cv_out
-}
-
 /// Single-block compress using AVX-512 assembly, mutating the CV in place.
 ///
 /// # Safety
@@ -324,21 +247,18 @@ pub(crate) unsafe fn compress_in_place_avx512(
 /// 4. `block_len <= 255` and `flags <= 255`.
 /// 5. `block`, `counter`, `block_len`, and `flags` are public values.
 #[inline(always)]
-pub(crate) unsafe fn compress_in_place_avx512_mut(
+pub(crate) unsafe fn compress_in_place_avx512(
   cv: &mut [u32; 8],
   block: *const u8,
   counter: u64,
   block_len: u32,
   flags: u32,
 ) {
-  let block_len = u8::try_from(block_len).expect("BLAKE3 block length fits the assembly ABI");
-  let flags = u8::try_from(flags).expect("BLAKE3 flags fit the assembly ABI");
   // SAFETY: AVX-512 in-place single-block assembly call because:
   // 1. The caller upholds this wrapper's CPU-feature contract.
   // 2. `cv` is writable for 8 words and the mutable borrow prevents another Rust alias.
   // 3. The caller guarantees `block` is readable for one BLAKE3 block and does not alias `cv`.
-  // 4. Debug assertions document the ABI narrowing for `block_len` and `flags`.
   unsafe {
-    rscrypto_blake3_compress_in_place_avx512(cv.as_mut_ptr(), block, counter, block_len, flags);
+    rscrypto_blake3_compress_in_place_avx512(cv.as_mut_ptr(), block, counter, abi_byte(block_len), abi_byte(flags));
   }
 }
