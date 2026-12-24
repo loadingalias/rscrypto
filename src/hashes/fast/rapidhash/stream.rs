@@ -1,8 +1,8 @@
-use core::hash::{BuildHasher, Hasher};
+use core::hash::{BuildHasher, Hash, Hasher};
 
 use super::{
-  DEFAULT_SECRETS, RapidSecrets, premix_seed, rapid_mix, rapid_mum, rapidhash_core, rapidhash_seed_cpp, read_u32_le,
-  read_u64_le, u128_words,
+  DEFAULT_SECRETS, RapidSecrets, merge_lanes, mix_chunk, mix_chunks, premix_seed, rapid_mix, rapidhash_core,
+  rapidhash_seed_cpp, rapidhash_short, rapidhash_tail, u128_words,
 };
 
 const CHUNK_SIZE: usize = 112;
@@ -51,115 +51,41 @@ impl RapidStreamHasher {
     self.buffered = 0;
   }
 
-  #[inline(always)]
-  fn write_chunk(lanes: &mut [u64; 7], secrets: &[u64; 7], chunk: &[u8; CHUNK_SIZE]) {
-    let mut lane = 0usize;
-    while lane < lanes.len() {
-      let offset = lane.strict_mul(16);
-      lanes[lane] = rapid_mix(
-        read_u64_le(chunk, offset) ^ secrets[lane],
-        read_u64_le(chunk, offset.strict_add(8)) ^ lanes[lane],
-      );
-      lane = lane.strict_add(1);
-    }
-  }
-
-  #[cold]
+  /// Absorb a write that completes at least one chunk. The buffer keeps the last 1 to 112 bytes.
   #[inline(never)]
-  fn write_inner(&mut self, data: &[u8]) {
-    let lanes = self.lanes.get_or_insert([self.initial_seed; 7]);
-    let remaining = if self.buffered == 0 {
-      data
-    } else {
-      let copy_len = CHUNK_SIZE.strict_sub(self.buffered);
-      let chunk_start = PREVIOUS_TAIL_SIZE.strict_add(self.buffered);
-      self.buffer[chunk_start..BUFFER_SIZE].copy_from_slice(&data[..copy_len]);
-      let chunk = &self.buffer[PREVIOUS_TAIL_SIZE..].as_chunks::<CHUNK_SIZE>().0[0];
-      Self::write_chunk(lanes, &DEFAULT_SECRETS, chunk);
-      &data[copy_len..]
-    };
-
-    let stop = remaining
-      .len()
-      .saturating_sub(1)
-      .strict_div(CHUNK_SIZE)
-      .strict_mul(CHUNK_SIZE);
-    let mut last_chunk = None;
-    let mut offset = 0usize;
-    while offset < stop {
-      let end = offset.strict_add(CHUNK_SIZE);
-      let chunk = &remaining[offset..end].as_chunks::<CHUNK_SIZE>().0[0];
-      Self::write_chunk(lanes, &DEFAULT_SECRETS, chunk);
-      last_chunk = Some(chunk);
-      offset = end;
+  fn write_chunks(&mut self, data: &[u8]) {
+    let mut lanes = self.lanes.unwrap_or([self.initial_seed; 7]);
+    let mut remaining = data;
+    if self.buffered != 0 {
+      let (head, rest) = data.split_at(CHUNK_SIZE.strict_sub(self.buffered));
+      self.buffer[PREVIOUS_TAIL_SIZE.strict_add(self.buffered)..].copy_from_slice(head);
+      lanes = mix_chunk(lanes, &self.buffer[PREVIOUS_TAIL_SIZE..], &DEFAULT_SECRETS);
+      remaining = rest;
     }
 
-    if let Some(chunk) = last_chunk {
-      self.buffer[..PREVIOUS_TAIL_SIZE].copy_from_slice(&chunk[CHUNK_SIZE - PREVIOUS_TAIL_SIZE..]);
-    } else {
-      debug_assert!(self.buffered != 0);
-      self
-        .buffer
-        .copy_within(BUFFER_SIZE - PREVIOUS_TAIL_SIZE..BUFFER_SIZE, 0);
-    }
+    let (lanes, tail) = mix_chunks(lanes, remaining, &DEFAULT_SECRETS);
+    self.lanes = Some(lanes);
 
-    let tail = &remaining[offset..];
+    // The digest of a short tail reads back into the chunk before it.
+    match remaining[..remaining.len().strict_sub(tail.len())].last_chunk::<PREVIOUS_TAIL_SIZE>() {
+      Some(previous) => self.buffer[..PREVIOUS_TAIL_SIZE].copy_from_slice(previous),
+      None => self.buffer.copy_within(CHUNK_SIZE.., 0),
+    }
     self.buffer[PREVIOUS_TAIL_SIZE..PREVIOUS_TAIL_SIZE.strict_add(tail.len())].copy_from_slice(tail);
     self.buffered = tail.len();
   }
 
   #[inline(always)]
   fn digest(&self) -> u64 {
-    let mut seed = self.initial_seed;
-    let (mut a, mut b, remainder);
-
-    if self.lanes.is_none() && self.buffered <= 16 {
-      let data = &self.buffer[PREVIOUS_TAIL_SIZE..PREVIOUS_TAIL_SIZE.strict_add(self.buffered)];
-      if data.len() >= 4 {
-        seed ^= data.len() as u64;
-        if data.len() >= 8 {
-          a = read_u64_le(data, 0);
-          b = read_u64_le(data, data.len().strict_sub(8));
-        } else {
-          a = read_u32_le(data, 0) as u64;
-          b = read_u32_le(data, data.len().strict_sub(4)) as u64;
-        }
-      } else if !data.is_empty() {
-        a = ((data[0] as u64) << 45) | data[data.len().strict_sub(1)] as u64;
-        b = data[data.len() >> 1] as u64;
-      } else {
-        a = 0;
-        b = 0;
+    let data = &self.buffer[..PREVIOUS_TAIL_SIZE.strict_add(self.buffered)];
+    let seed = match self.lanes {
+      Some(lanes) => merge_lanes(lanes),
+      None if self.buffered <= 16 => {
+        return rapidhash_short(&data[PREVIOUS_TAIL_SIZE..], self.initial_seed, &DEFAULT_SECRETS);
       }
-      remainder = data.len() as u64;
-    } else {
-      if let Some(lanes) = self.lanes {
-        seed = lanes.into_iter().fold(0, |merged, lane| merged ^ lane);
-      }
-
-      let tail = &self.buffer[PREVIOUS_TAIL_SIZE..PREVIOUS_TAIL_SIZE.strict_add(self.buffered)];
-      if tail.len() > 16 {
-        seed = rapid_mix(read_u64_le(tail, 0) ^ DEFAULT_SECRETS[2], read_u64_le(tail, 8) ^ seed);
-        for (offset, secret) in [(16usize, 2usize), (32, 1), (48, 1), (64, 2), (80, 1)] {
-          if tail.len() > offset.strict_add(16) {
-            seed = rapid_mix(
-              read_u64_le(tail, offset) ^ DEFAULT_SECRETS[secret],
-              read_u64_le(tail, offset.strict_add(8)) ^ seed,
-            );
-          }
-        }
-      }
-
-      let data = &self.buffer[..PREVIOUS_TAIL_SIZE.strict_add(self.buffered)];
-      a = read_u64_le(data, data.len().strict_sub(16)) ^ tail.len() as u64;
-      b = read_u64_le(data, data.len().strict_sub(8));
-      remainder = self.buffered as u64;
-    }
-
-    a ^= DEFAULT_SECRETS[1];
-    b ^= seed;
-    (a, b) = rapid_mum(a, b);
-    rapid_mix(a ^ 0xaaaa_aaaa_aaaa_aaaa, b ^ DEFAULT_SECRETS[1] ^ remainder)
+      None => self.initial_seed,
+    };
+    rapidhash_tail(data, PREVIOUS_TAIL_SIZE, seed, &DEFAULT_SECRETS)
   }
 }
 
@@ -188,7 +114,7 @@ impl Hasher for RapidStreamHasher {
       self.buffer[start..end].copy_from_slice(bytes);
       self.buffered = self.buffered.strict_add(bytes.len());
     } else {
-      self.write_inner(bytes);
+      self.write_chunks(bytes);
     }
   }
 
@@ -210,61 +136,8 @@ impl Hasher for RapidStreamHasher {
 /// public constructor or deterministic default.
 #[derive(Clone, Copy)]
 pub struct RapidHasher {
-  seed: u64,
-  sponge: u128,
-  sponge_bits: u8,
-  /// The state's derived schedule; `None` selects the public default secrets.
-  secrets: Option<[u64; 7]>,
-}
-
-impl RapidHasher {
-  #[inline]
-  const fn deterministic(seed: u64) -> Self {
-    Self {
-      seed,
-      sponge: 0,
-      sponge_bits: 0,
-      secrets: None,
-    }
-  }
-
-  #[inline]
-  const fn randomized(seed: u64, secrets: [u64; 7]) -> Self {
-    Self {
-      seed,
-      sponge: 0,
-      sponge_bits: 0,
-      secrets: Some(secrets),
-    }
-  }
-
-  #[inline(always)]
-  const fn word0(&self) -> u64 {
-    match &self.secrets {
-      Some(secrets) => secrets[0],
-      None => DEFAULT_SECRETS[0],
-    }
-  }
-
-  #[inline(always)]
-  fn flush_sponge(&mut self) {
-    if self.sponge_bits != 0 {
-      let (low, high) = u128_words(self.sponge);
-      self.seed = rapid_mix(low ^ self.seed, high ^ self.word0());
-      self.sponge = 0;
-      self.sponge_bits = 0;
-    }
-  }
-
-  #[inline(always)]
-  fn digest(&self) -> u64 {
-    if self.sponge_bits == 0 {
-      self.seed
-    } else {
-      let (low, high) = u128_words(self.sponge);
-      rapid_mix(low ^ self.seed, high ^ self.word0())
-    }
-  }
+  sponge: Sponge,
+  secrets: [u64; 7],
 }
 
 impl core::fmt::Debug for RapidHasher {
@@ -273,92 +146,105 @@ impl core::fmt::Debug for RapidHasher {
   }
 }
 
-// Keep byte hashing out of fixed-size key callers; inlining either schedule bloats collection
-// paths.
-#[inline(never)]
-fn hash_randomized(bytes: &[u8], seed: u64, secrets: &[u64; 7]) -> u64 {
-  rapidhash_core(bytes, seed, secrets)
+/// [`RapidHasher`] over a borrowed schedule, so `hash_one` copies no secrets.
+struct BorrowingHasher<'a> {
+  sponge: Sponge,
+  secrets: &'a [u64; 7],
 }
 
-#[inline(never)]
-fn hash_deterministic(bytes: &[u8], seed: u64) -> u64 {
-  rapidhash_core(bytes, seed, &DEFAULT_SECRETS)
+/// `BuildHasher::hash_one` for a state with this seed and schedule.
+#[inline]
+fn hash_one<T: Hash>(value: T, seed: u64, secrets: &[u64; 7]) -> u64 {
+  let mut hasher = BorrowingHasher {
+    sponge: Sponge::new(seed),
+    secrets,
+  };
+  value.hash(&mut hasher);
+  hasher.finish()
 }
 
-macro_rules! write_integer {
-  (@convert unsigned, $value:expr) => {
-    $value as u128
-  };
-  (@convert signed, $value:expr) => {
-    $value.cast_unsigned() as u128
-  };
-  ($kind:ident; $($method:ident, $ty:ty),+ $(,)?) => {
-    $(
-      #[inline(always)]
-      fn $method(&mut self, value: $ty) {
-        let bits = u8::try_from(<$ty>::BITS).expect("Rust integer width should fit in u8");
-        let value = write_integer!(@convert $kind, value);
-        let next_bits = self.sponge_bits.strict_add(bits);
-        if next_bits <= 128 {
-          self.sponge |= value << self.sponge_bits;
-          self.sponge_bits = next_bits;
-        } else {
-          self.flush_sponge();
-          self.sponge = value;
-          self.sponge_bits = bits;
-        }
-      }
-    )+
-  };
+/// The state of a collection hash: the seed, and up to 128 bits of buffered integers.
+#[derive(Clone, Copy)]
+struct Sponge {
+  seed: u64,
+  buffer: u128,
+  bits: u32,
 }
 
-impl Hasher for RapidHasher {
+impl Sponge {
   #[inline(always)]
-  fn write(&mut self, bytes: &[u8]) {
-    if bytes.is_empty() {
-      return;
+  const fn new(seed: u64) -> Self {
+    Self {
+      seed,
+      buffer: 0,
+      bits: 0,
     }
-    self.flush_sponge();
-    self.seed = match &self.secrets {
-      Some(secrets) => hash_randomized(bytes, self.seed, secrets),
-      None => hash_deterministic(bytes, self.seed),
-    };
   }
 
   #[inline(always)]
-  fn finish(&self) -> u64 {
-    self.digest()
+  fn digest(&self, secrets: &[u64; 7]) -> u64 {
+    if self.bits == 0 {
+      self.seed
+    } else {
+      let (low, high) = u128_words(self.buffer);
+      rapid_mix(low ^ self.seed, high ^ secrets[0])
+    }
   }
 
-  write_integer!(
-    unsigned;
-    write_u8, u8,
-    write_u16, u16,
-    write_u32, u32,
-    write_u64, u64,
-    write_usize, usize,
-  );
-  write_integer!(
-    signed;
-    write_i8, i8,
-    write_i16, i16,
-    write_i32, i32,
-    write_i64, i64,
-    write_isize, isize,
-  );
-
+  /// Buffer an integer of `bits` bits, after the buffered ones are mixed in when it does not fit.
   #[inline(always)]
-  fn write_u128(&mut self, value: u128) {
-    self.flush_sponge();
-    self.sponge = value;
-    self.sponge_bits = 128;
+  fn write_integer(&mut self, value: u128, bits: u32, secrets: &[u64; 7]) {
+    if self.bits > 128u32.strict_sub(bits) {
+      *self = Self::new(self.digest(secrets));
+    }
+    self.buffer |= value << self.bits;
+    self.bits = self.bits.strict_add(bits);
   }
 
   #[inline(always)]
-  fn write_i128(&mut self, value: i128) {
-    self.write_u128(value.cast_unsigned());
+  fn write(&mut self, bytes: &[u8], secrets: &[u64; 7]) {
+    if !bytes.is_empty() {
+      *self = Self::new(rapidhash_core(bytes, self.digest(secrets), secrets));
+    }
   }
 }
+
+macro_rules! impl_hasher {
+  ($hasher:ty; $($method:ident, $ty:ty),+ $(,)?) => {
+    impl Hasher for $hasher {
+      #[inline(always)]
+      fn write(&mut self, bytes: &[u8]) {
+        self.sponge.write(bytes, &self.secrets);
+      }
+
+      #[inline(always)]
+      fn finish(&self) -> u64 {
+        self.sponge.digest(&self.secrets)
+      }
+
+      // The default signed methods forward to these.
+      $(
+        #[inline(always)]
+        fn $method(&mut self, value: $ty) {
+          self.sponge.write_integer(value as u128, <$ty>::BITS, &self.secrets);
+        }
+      )+
+    }
+  };
+  ($($hasher:ty),+) => {
+    $(impl_hasher!(
+      $hasher;
+      write_u8, u8,
+      write_u16, u16,
+      write_u32, u32,
+      write_u64, u64,
+      write_u128, u128,
+      write_usize, usize,
+    );)+
+  };
+}
+
+impl_hasher!(RapidHasher, BorrowingHasher<'_>);
 
 /// Deterministic [`BuildHasher`] for reproducible, trusted collection keys.
 ///
@@ -387,7 +273,15 @@ impl BuildHasher for RapidSeededState {
 
   #[inline]
   fn build_hasher(&self) -> Self::Hasher {
-    RapidHasher::deterministic(self.seed)
+    RapidHasher {
+      sponge: Sponge::new(self.seed),
+      secrets: DEFAULT_SECRETS,
+    }
+  }
+
+  #[inline]
+  fn hash_one<T: Hash>(&self, value: T) -> u64 {
+    hash_one(value, self.seed, &DEFAULT_SECRETS)
   }
 }
 
@@ -428,7 +322,15 @@ impl BuildHasher for RapidRandomState {
 
   #[inline]
   fn build_hasher(&self) -> Self::Hasher {
-    RapidHasher::randomized(self.seed, self.secrets)
+    RapidHasher {
+      sponge: Sponge::new(self.seed),
+      secrets: self.secrets,
+    }
+  }
+
+  #[inline]
+  fn hash_one<T: Hash>(&self, value: T) -> u64 {
+    hash_one(value, self.seed, &self.secrets)
   }
 }
 
@@ -441,7 +343,6 @@ impl core::fmt::Debug for RapidRandomState {
 #[cfg(test)]
 mod tests {
   use alloc::vec::Vec;
-  use core::hash::{BuildHasher, Hash};
 
   #[cfg(not(miri))]
   use proptest::prelude::*;
@@ -623,6 +524,30 @@ mod tests {
       RapidSeededState::new(1).hash_one(b"collection key"),
       RapidSeededState::new(2).hash_one(b"collection key")
     );
+  }
+
+  /// Maps call `hash_one`. Code that finds a map entry from its own hash can drive `build_hasher`.
+  #[test]
+  fn hash_one_matches_the_built_hasher() {
+    #[expect(
+      clippy::manual_hash_one,
+      reason = "the test compares `hash_one` with the built hasher"
+    )]
+    fn assert_key<T: Hash + ?Sized>(state: &impl BuildHasher, key: &T) {
+      let mut hasher = state.build_hasher();
+      key.hash(&mut hasher);
+      assert_eq!(state.hash_one(key), hasher.finish());
+    }
+    fn assert_state(state: &impl BuildHasher) {
+      let input = data(300);
+      for len in [0, 1, 3, 4, 8, 16, 17, 112, 113, 300] {
+        assert_key(state, &input[..len]);
+      }
+      assert_key(state, &(7u8, u64::MAX, -1i128, [0xa5u8; 32], "field"));
+    }
+
+    assert_state(&RapidSeededState::new(42));
+    assert_state(&random_state(42));
   }
 
   #[test]

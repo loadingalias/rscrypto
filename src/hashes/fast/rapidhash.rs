@@ -164,130 +164,106 @@ const fn rapidhash_finish(a: u64, b: u64, remainder: u64, secrets: &[u64; 7]) ->
 }
 
 #[inline(always)]
-const fn rapidhash_core(data: &[u8], mut seed: u64, secrets: &[u64; 7]) -> u64 {
+const fn rapidhash_core(data: &[u8], seed: u64, secrets: &[u64; 7]) -> u64 {
+  if data.len() <= 16 {
+    rapidhash_short(data, seed, secrets)
+  } else if data.len() <= 112 {
+    rapidhash_tail(data, 0, seed, secrets)
+  } else {
+    rapidhash_core_large(data, seed, secrets)
+  }
+}
+
+/// Hash at most 16 bytes.
+#[inline(always)]
+const fn rapidhash_short(data: &[u8], mut seed: u64, secrets: &[u64; 7]) -> u64 {
   let mut a = 0u64;
   let mut b = 0u64;
 
-  if data.len() <= 16 {
-    if data.len() >= 4 {
-      seed ^= data.len() as u64;
-      if data.len() >= 8 {
-        a = read_u64_le(data, 0);
-        b = read_u64_le(data, data.len().strict_sub(8));
-      } else {
-        a = read_u32_le(data, 0) as u64;
-        b = read_u32_le(data, data.len().strict_sub(4)) as u64;
-      }
-    } else if !data.is_empty() {
-      a = ((data[0] as u64) << 45) | data[data.len().strict_sub(1)] as u64;
-      b = data[data.len() >> 1] as u64;
+  if data.len() >= 4 {
+    seed ^= data.len() as u64;
+    if data.len() >= 8 {
+      a = read_u64_le(data, 0);
+      b = read_u64_le(data, data.len().strict_sub(8));
+    } else {
+      a = read_u32_le(data, 0) as u64;
+      b = read_u32_le(data, data.len().strict_sub(4)) as u64;
     }
-
-    a ^= secrets[1];
-    b ^= seed;
-    (a, b) = rapid_mum(a, b);
-    return rapidhash_finish(a, b, data.len() as u64, secrets);
+  } else if !data.is_empty() {
+    a = ((data[0] as u64) << 45) | data[data.len().strict_sub(1)] as u64;
+    b = data[data.len() >> 1] as u64;
   }
 
-  if data.len() <= 112 {
-    return rapidhash_tail(data, 0, seed, secrets);
-  }
-
-  rapidhash_core_large(data, seed, secrets)
+  a ^= secrets[1];
+  b ^= seed;
+  (a, b) = rapid_mum(a, b);
+  rapidhash_finish(a, b, data.len() as u64, secrets)
 }
 
 // Keep the large-input schedule out of short-input callers.
 #[inline(never)]
-const fn rapidhash_core_large(data: &[u8], mut seed: u64, secrets: &[u64; 7]) -> u64 {
-  let mut offset = 0usize;
-  if data.len() > 112 {
-    let mut see1 = seed;
-    let mut see2 = seed;
-    let mut see3 = seed;
-    let mut see4 = seed;
-    let mut see5 = seed;
-    let mut see6 = seed;
-
-    while data.len().strict_sub(offset) > 224 {
-      // Validate the span once so the fixed-size safe reads need no per-load bounds checks.
-      let (_, remaining) = data.split_at(offset);
-      let (block, _) = remaining.split_at(224);
-      let (first, second) = block.split_at(112);
-      seed = rapid_mix(read_u64_le(first, 0) ^ secrets[0], read_u64_le(first, 8) ^ seed);
-      see1 = rapid_mix(read_u64_le(first, 16) ^ secrets[1], read_u64_le(first, 24) ^ see1);
-      see2 = rapid_mix(read_u64_le(first, 32) ^ secrets[2], read_u64_le(first, 40) ^ see2);
-      see3 = rapid_mix(read_u64_le(first, 48) ^ secrets[3], read_u64_le(first, 56) ^ see3);
-      see4 = rapid_mix(read_u64_le(first, 64) ^ secrets[4], read_u64_le(first, 72) ^ see4);
-      see5 = rapid_mix(read_u64_le(first, 80) ^ secrets[5], read_u64_le(first, 88) ^ see5);
-      see6 = rapid_mix(read_u64_le(first, 96) ^ secrets[6], read_u64_le(first, 104) ^ see6);
-
-      seed = rapid_mix(read_u64_le(second, 0) ^ secrets[0], read_u64_le(second, 8) ^ seed);
-      see1 = rapid_mix(read_u64_le(second, 16) ^ secrets[1], read_u64_le(second, 24) ^ see1);
-      see2 = rapid_mix(read_u64_le(second, 32) ^ secrets[2], read_u64_le(second, 40) ^ see2);
-      see3 = rapid_mix(read_u64_le(second, 48) ^ secrets[3], read_u64_le(second, 56) ^ see3);
-      see4 = rapid_mix(read_u64_le(second, 64) ^ secrets[4], read_u64_le(second, 72) ^ see4);
-      see5 = rapid_mix(read_u64_le(second, 80) ^ secrets[5], read_u64_le(second, 88) ^ see5);
-      see6 = rapid_mix(read_u64_le(second, 96) ^ secrets[6], read_u64_le(second, 104) ^ see6);
-      offset = offset.strict_add(224);
-    }
-
-    if data.len().strict_sub(offset) > 112 {
-      let (_, remaining) = data.split_at(offset);
-      let (block, _) = remaining.split_at(112);
-      seed = rapid_mix(read_u64_le(block, 0) ^ secrets[0], read_u64_le(block, 8) ^ seed);
-      see1 = rapid_mix(read_u64_le(block, 16) ^ secrets[1], read_u64_le(block, 24) ^ see1);
-      see2 = rapid_mix(read_u64_le(block, 32) ^ secrets[2], read_u64_le(block, 40) ^ see2);
-      see3 = rapid_mix(read_u64_le(block, 48) ^ secrets[3], read_u64_le(block, 56) ^ see3);
-      see4 = rapid_mix(read_u64_le(block, 64) ^ secrets[4], read_u64_le(block, 72) ^ see4);
-      see5 = rapid_mix(read_u64_le(block, 80) ^ secrets[5], read_u64_le(block, 88) ^ see5);
-      see6 = rapid_mix(read_u64_le(block, 96) ^ secrets[6], read_u64_le(block, 104) ^ see6);
-      offset = offset.strict_add(112);
-    }
-
-    seed ^= see1;
-    see2 ^= see3;
-    see4 ^= see5;
-    seed ^= see6;
-    see2 ^= see4;
-    seed ^= see2;
-  }
-
-  rapidhash_tail(data, offset, seed, secrets)
+const fn rapidhash_core_large(data: &[u8], seed: u64, secrets: &[u64; 7]) -> u64 {
+  let (lanes, tail) = mix_chunks([seed; 7], data, secrets);
+  rapidhash_tail(data, data.len().strict_sub(tail.len()), merge_lanes(lanes), secrets)
 }
 
+/// Mix `data` into the lanes until 1 to 112 bytes remain. Return the lanes and the rest.
+#[inline(always)]
+const fn mix_chunks<'a>(mut lanes: [u64; 7], mut data: &'a [u8], secrets: &[u64; 7]) -> ([u64; 7], &'a [u8]) {
+  while data.len() > 112 {
+    let (chunk, rest) = data.split_at(112);
+    lanes = mix_chunk(lanes, chunk, secrets);
+    data = rest;
+  }
+  (lanes, data)
+}
+
+/// Mix one 112-byte chunk. The lanes pass by value: lanes that stay in memory make the compiler
+/// pack them into vectors around each scalar multiplication.
+#[inline(always)]
+const fn mix_chunk(lanes: [u64; 7], chunk: &[u8], secrets: &[u64; 7]) -> [u64; 7] {
+  let [lane0, lane1, lane2, lane3, lane4, lane5, lane6] = lanes;
+  [
+    mix_block(lane0, chunk, 0, secrets[0]),
+    mix_block(lane1, chunk, 16, secrets[1]),
+    mix_block(lane2, chunk, 32, secrets[2]),
+    mix_block(lane3, chunk, 48, secrets[3]),
+    mix_block(lane4, chunk, 64, secrets[4]),
+    mix_block(lane5, chunk, 80, secrets[5]),
+    mix_block(lane6, chunk, 96, secrets[6]),
+  ]
+}
+
+/// Mix the 16 bytes at `offset` into `lane`. The second word loads first: the compiler orders the
+/// factors by their loads, and this order saves a register copy for each multiplication on x86-64.
+#[inline(always)]
+const fn mix_block(lane: u64, data: &[u8], offset: usize, secret: u64) -> u64 {
+  let lane = lane ^ read_u64_le(data, offset.strict_add(8));
+  rapid_mix(read_u64_le(data, offset) ^ secret, lane)
+}
+
+#[inline(always)]
+const fn merge_lanes(lanes: [u64; 7]) -> u64 {
+  let [lane0, lane1, lane2, lane3, lane4, lane5, lane6] = lanes;
+  (lane0 ^ lane1) ^ (lane2 ^ lane3) ^ (lane4 ^ lane5) ^ lane6
+}
+
+/// Hash the last 1 to 112 bytes, from `offset`. `data` holds at least 16 bytes.
 #[inline(always)]
 const fn rapidhash_tail(data: &[u8], offset: usize, mut seed: u64, secrets: &[u64; 7]) -> u64 {
   let remainder = data.len().strict_sub(offset);
   if remainder > 16 {
-    seed = rapid_mix(
-      read_u64_le(data, offset) ^ secrets[2],
-      read_u64_le(data, offset.strict_add(8)) ^ seed,
-    );
+    seed = mix_block(seed, data, offset, secrets[2]);
     if remainder > 32 {
-      seed = rapid_mix(
-        read_u64_le(data, offset.strict_add(16)) ^ secrets[2],
-        read_u64_le(data, offset.strict_add(24)) ^ seed,
-      );
+      seed = mix_block(seed, data, offset.strict_add(16), secrets[2]);
       if remainder > 48 {
-        seed = rapid_mix(
-          read_u64_le(data, offset.strict_add(32)) ^ secrets[1],
-          read_u64_le(data, offset.strict_add(40)) ^ seed,
-        );
+        seed = mix_block(seed, data, offset.strict_add(32), secrets[1]);
         if remainder > 64 {
-          seed = rapid_mix(
-            read_u64_le(data, offset.strict_add(48)) ^ secrets[1],
-            read_u64_le(data, offset.strict_add(56)) ^ seed,
-          );
+          seed = mix_block(seed, data, offset.strict_add(48), secrets[1]);
           if remainder > 80 {
-            seed = rapid_mix(
-              read_u64_le(data, offset.strict_add(64)) ^ secrets[2],
-              read_u64_le(data, offset.strict_add(72)) ^ seed,
-            );
+            seed = mix_block(seed, data, offset.strict_add(64), secrets[2]);
             if remainder > 96 {
-              seed = rapid_mix(
-                read_u64_le(data, offset.strict_add(80)) ^ secrets[1],
-                read_u64_le(data, offset.strict_add(88)) ^ seed,
-              );
+              seed = mix_block(seed, data, offset.strict_add(80), secrets[1]);
             }
           }
         }
