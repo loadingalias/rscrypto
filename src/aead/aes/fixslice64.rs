@@ -22,13 +22,13 @@
 //! The functions that expand a key or process blocks do not inline. Their callers also hold the
 //! paths with AES instructions, and those paths must not pay for the stack frame of this cipher.
 
-use super::{BLOCK_SIZE, KEY_SIZE, KEY_SIZE_128};
+use super::BLOCK_SIZE;
 use crate::aead::aes_fixslice_round::{
   State, add_sbox_constant, mix_columns, pack, rotate, shift_rows, sub_bytes, unpack,
 };
 
 /// The key schedule round constants of FIPS 197 section 5.2.
-const ROUND_CONSTANTS: [u8; 10] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
+pub(super) const ROUND_CONSTANTS: [u8; 10] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
 
 /// Column 0 of each row lane.
 const COLUMN_0: u64 = 0x000f_000f_000f_000f;
@@ -38,24 +38,13 @@ pub(super) struct RoundKeys<const N: usize> {
   keys: [State; N],
 }
 
-/// The fixsliced AES-256 encryption schedule.
-pub(super) type FixsliceRoundKeys = RoundKeys<15>;
-
-/// The fixsliced AES-128 encryption schedule.
-pub(super) type Fixslice128RoundKeys = RoundKeys<11>;
-
 impl<const N: usize> RoundKeys<N> {
   /// The storage that `expand` fills, for example inside a new allocation.
   pub(super) const ZERO: Self = Self { keys: [[0; 8]; N] };
 
-  #[inline]
-  pub(super) fn zeroize(&mut self) {
-    crate::traits::ct::zeroize_words(self.keys.as_flattened_mut());
-  }
-
   /// Writes the fixsliced schedule of `key` in place, so the schedule never moves by value.
   #[inline(never)]
-  fn expand_key(&mut self, key: &[u8]) {
+  pub(super) fn expand(&mut self, key: &[u8]) {
     const { assert!(N == 11 || N == 15) };
     let keys = &mut self.keys;
     expand_plain(keys, key);
@@ -74,19 +63,9 @@ impl<const N: usize> RoundKeys<N> {
   }
 }
 
-impl FixsliceRoundKeys {
-  /// Expands `key` into these round keys in place.
-  #[inline]
-  pub(super) fn expand(&mut self, key: &[u8; KEY_SIZE]) {
-    self.expand_key(key);
-  }
-}
-
-impl Fixslice128RoundKeys {
-  /// Expands `key` into these round keys in place.
-  #[inline]
-  pub(super) fn expand(&mut self, key: &[u8; KEY_SIZE_128]) {
-    self.expand_key(key);
+impl<const N: usize> Drop for RoundKeys<N> {
+  fn drop(&mut self) {
+    crate::traits::ct::zeroize_words(self.keys.as_flattened_mut());
   }
 }
 
@@ -170,25 +149,22 @@ fn encrypt4<const N: usize>(keys: &RoundKeys<N>, blocks: [&[u8; BLOCK_SIZE]; 4])
   unpack(&state)
 }
 
-#[inline(never)]
+#[inline]
 pub(super) fn encrypt_block<const N: usize>(keys: &RoundKeys<N>, block: &mut [u8; BLOCK_SIZE]) {
-  let [ciphertext, ..] = encrypt4(keys, [&*block; 4]);
-  *block = ciphertext;
+  encrypt_blocks(keys, core::slice::from_mut(block));
 }
 
 /// Encrypt each block of `blocks` in place, four in each bitsliced call.
 #[inline(never)]
 pub(super) fn encrypt_blocks<const N: usize>(keys: &RoundKeys<N>, blocks: &mut [[u8; BLOCK_SIZE]]) {
-  let (batches, tail) = blocks.as_chunks_mut::<4>();
-  for batch in batches {
-    *batch = encrypt4(keys, batch.each_ref());
-  }
-  if let Some(last) = tail.last() {
-    // The lanes after the tail repeat its last block.
-    let mut output = encrypt4(keys, core::array::from_fn(|lane| tail.get(lane).unwrap_or(last)));
-    for (block, ciphertext) in tail.iter_mut().zip(&output) {
+  for batch in blocks.chunks_mut(4) {
+    // The lanes after a short batch repeat its last block.
+    let last = batch.len().strict_sub(1);
+    let mut output = encrypt4(keys, core::array::from_fn(|lane| &batch[lane.min(last)]));
+    for (block, ciphertext) in batch.iter_mut().zip(&output) {
       *block = *ciphertext;
     }
+    // The output can be a keystream.
     crate::traits::ct::zeroize(output.as_flattened_mut());
   }
 }
@@ -204,14 +180,16 @@ impl Fixslice128InvRoundKeys {
   /// The storage that [`Self::expand`] fills, for example inside a new allocation.
   pub(super) const ZERO: Self = Self { keys: [[0; 8]; 11] };
 
-  /// Expand `key` into these round keys in place, as [`Fixslice128RoundKeys::expand`] does.
+  /// Expand `key` into these round keys in place, as [`RoundKeys::expand`] does.
   #[inline(never)]
-  pub(super) fn expand(&mut self, key: &[u8; KEY_SIZE_128]) {
+  pub(super) fn expand(&mut self, key: &[u8; super::KEY_SIZE_128]) {
     expand_plain(&mut self.keys, key);
   }
+}
 
-  #[inline]
-  pub(super) fn zeroize(&mut self) {
+#[cfg(feature = "aes-gcm")]
+impl Drop for Fixslice128InvRoundKeys {
+  fn drop(&mut self) {
     crate::traits::ct::zeroize_words(self.keys.as_flattened_mut());
   }
 }

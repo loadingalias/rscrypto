@@ -1,4 +1,13 @@
+#[cfg(any(test, feature = "aes-gcm", feature = "aes-gcm-siv", feature = "aes-siv"))]
+use core::arch::asm;
 use core::arch::x86_64::*;
+
+#[cfg(feature = "aes-gcm")]
+use super::super::polyval::{X86Polyval, x86_absorb, x86_reverse_bytes as reverse_bytes};
+#[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv"))]
+use super::padded_block;
+#[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv"))]
+use crate::backend::{from_m128, m128};
 
 /// AES round keys stored as `N` × 128-bit values for AES-NI: 11 for AES-128 and 15 for AES-256.
 #[repr(C, align(16))]
@@ -11,6 +20,12 @@ pub(in crate::aead) struct NiRoundKeys<const N: usize> {
 pub(in crate::aead) type Ni128RoundKeys = NiRoundKeys<11>;
 
 impl<const N: usize> NiRoundKeys<N> {
+  /// The storage that a key expansion fills.
+  pub(super) const ZERO: Self = Self {
+    // SAFETY: a vector of integers can hold zero.
+    rk: [unsafe { core::mem::zeroed() }; N],
+  };
+
   /// The blocks of a key of this size. A key of `4k` words starts its schedule with its `k` blocks
   /// and has `4k + 6` rounds.
   const KEY_BLOCKS: usize = N.strict_sub(7).strict_div(4);
@@ -30,19 +45,14 @@ impl<const N: usize> NiRoundKeys<N> {
   pub(super) fn round_keys(&self) -> &[__m128i; N] {
     &self.rk
   }
-
-  /// Clear all round keys with `ct::zeroize`.
-  pub(super) fn zeroize(&mut self) {
-    // SAFETY: `self.rk` is a valid, aligned, fully-initialized [__m128i; N].
-    // Reinterpreting as a byte slice for zeroization is sound.
-    let bytes = unsafe { core::slice::from_raw_parts_mut(self.rk.as_mut_ptr().cast::<u8>(), N.strict_mul(16)) };
-    crate::traits::ct::zeroize(bytes);
-  }
 }
 
 impl<const N: usize> Drop for NiRoundKeys<N> {
   fn drop(&mut self) {
-    self.zeroize();
+    // SAFETY: `self.rk` is a valid, aligned, fully-initialized [__m128i; N].
+    // Reinterpreting as a byte slice for zeroization is sound.
+    let bytes = unsafe { core::slice::from_raw_parts_mut(self.rk.as_mut_ptr().cast::<u8>(), N.strict_mul(16)) };
+    crate::traits::ct::zeroize(bytes);
   }
 }
 
@@ -125,42 +135,54 @@ pub(super) unsafe fn encrypt_4blocks<const N: usize>(keys: &NiRoundKeys<N>, bloc
   _mm512_aesenclast_epi128(state, _mm512_broadcast_i32x4(k[N.strict_sub(1)]))
 }
 
-/// Encrypt 4 blocks in parallel using classic AES-NI.
+/// Define the encryption of `$count` independent states with AES-NI.
 ///
-/// # Safety
-/// Caller must ensure AES-NI and SSE2 are available.
+/// Assembly leaves each round key in its schedule until its round. The compiler has too few registers
+/// for the states and all round keys: from intrinsics, it copies round keys to its stack frame, where
+/// nothing clears them.
 #[cfg(any(test, feature = "aes-gcm", feature = "aes-gcm-siv", feature = "aes-siv"))]
-#[target_feature(enable = "aes,sse2")]
-#[inline]
-pub(super) unsafe fn encrypt_4blocks_aesni<const N: usize>(
-  keys: &NiRoundKeys<N>,
-  b0: __m128i,
-  b1: __m128i,
-  b2: __m128i,
-  b3: __m128i,
-) -> (__m128i, __m128i, __m128i, __m128i) {
-  let k = &keys.rk;
-  let rk0 = k[0];
-  let mut s0 = _mm_xor_si128(b0, rk0);
-  let mut s1 = _mm_xor_si128(b1, rk0);
-  let mut s2 = _mm_xor_si128(b2, rk0);
-  let mut s3 = _mm_xor_si128(b3, rk0);
-
-  for &rk in &k[1..N.strict_sub(1)] {
-    s0 = _mm_aesenc_si128(s0, rk);
-    s1 = _mm_aesenc_si128(s1, rk);
-    s2 = _mm_aesenc_si128(s2, rk);
-    s3 = _mm_aesenc_si128(s3, rk);
-  }
-
-  let last = k[N.strict_sub(1)];
-  (
-    _mm_aesenclast_si128(s0, last),
-    _mm_aesenclast_si128(s1, last),
-    _mm_aesenclast_si128(s2, last),
-    _mm_aesenclast_si128(s3, last),
-  )
+macro_rules! define_encrypt_sse {
+  ($name:ident, $count:literal, $($state:ident)+) => {
+    /// Encrypt independent states. The instructions have the SSE encoding, which is slow in code that
+    /// uses AVX.
+    ///
+    /// # Safety
+    /// The CPU must support AES-NI.
+    #[target_feature(enable = "aes,sse2")]
+    #[inline]
+    fn $name<const N: usize>(keys: &NiRoundKeys<N>, [$(mut $state),+]: [__m128i; $count]) -> [__m128i; $count] {
+      // SAFETY: this function enables the instructions. They read the `N` round keys, which are
+      // aligned to 16 bytes, and write only registers.
+      unsafe {
+        asm!(
+          "movdqa {key}, xmmword ptr [{keys}]",
+          $(concat!("pxor {", stringify!($state), "}, {key}"),)+
+          ".irp offset, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208",
+          ".if \\offset < {last}",
+          "movdqa {key}, xmmword ptr [{keys} + \\offset]",
+          $(concat!("aesenc {", stringify!($state), "}, {key}"),)+
+          ".endif",
+          ".endr",
+          "movdqa {key}, xmmword ptr [{keys} + {last}]",
+          $(concat!("aesenclast {", stringify!($state), "}, {key}"),)+
+          keys = in(reg) keys.rk.as_ptr(),
+          key = out(xmm_reg) _,
+          last = const 16 * (N - 1),
+          $($state = inout(xmm_reg) $state,)+
+          options(pure, readonly, nostack, preserves_flags),
+        );
+      }
+      [$($state),+]
+    }
+  };
 }
+
+#[cfg(any(test, feature = "aes-gcm", feature = "aes-gcm-siv", feature = "aes-siv"))]
+define_encrypt_sse!(encrypt_1_sse, 1, a);
+#[cfg(any(test, feature = "aes-gcm", feature = "aes-gcm-siv", feature = "aes-siv"))]
+define_encrypt_sse!(encrypt_4_sse, 4, a b c d);
+#[cfg(feature = "aes-gcm-siv")]
+define_encrypt_sse!(encrypt_6_sse, 6, a b c d e f);
 
 /// Encrypt 16 blocks as four independent VAES-512 dependency chains.
 ///
@@ -296,21 +318,202 @@ pub(in crate::aead) unsafe fn gcmsiv_derive_keys<const N: usize>(
   (_mm512_castsi512_si128(keys), encryption_key)
 }
 
-/// Run a sequence of dependent AES-128 blocks inside the AES-NI target-feature scope.
+/// [`gcmsiv_derive_keys`] with AES-NI alone.
+///
+/// # Safety
+/// The CPU must support AES-NI.
+#[cfg(feature = "aes-gcm-siv")]
+#[target_feature(enable = "aes,sse2")]
+#[inline]
+pub(in crate::aead) fn gcmsiv_derive_keys_aesni<const N: usize>(
+  master: &NiRoundKeys<N>,
+  nonce: __m128i,
+) -> (__m128i, [__m128i; 2]) {
+  let counter = _mm_slli_si128::<4>(nonce);
+  let block = |index| _mm_or_si128(counter, _mm_cvtsi32_si128(index));
+  let low_halves = |a, b| _mm_unpacklo_epi64(a, b);
+  // Only AES-256 takes key words from blocks 4 and 5.
+  if N == 15 {
+    let [a, b, c, d, e, f] = encrypt_6_sse(master, [0, 1, 2, 3, 4, 5].map(block));
+    (low_halves(a, b), [low_halves(c, d), low_halves(e, f)])
+  } else {
+    let [a, b, c, d] = encrypt_4_sse(master, [0, 1, 2, 3].map(block));
+    (low_halves(a, b), [low_halves(c, d), _mm_setzero_si128()])
+  }
+}
+
+/// The counter `blocks` blocks after `counter`, whose low word counts modulo 2^32.
+#[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv"))]
+#[inline(always)]
+fn ahead(counter: __m128i, blocks: i32) -> __m128i {
+  // SAFETY: SSE2 is the x86-64 baseline.
+  unsafe { _mm_add_epi32(counter, _mm_cvtsi32_si128(blocks)) }
+}
+
+/// XOR `stream` into `bytes`. Returns the block before and after.
+#[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv"))]
+#[inline(always)]
+fn xor_block(bytes: &mut [u8; 16], stream: __m128i) -> (__m128i, __m128i) {
+  let input = m128(u128::from_ne_bytes(*bytes));
+  // SAFETY: SSE2 is the x86-64 baseline.
+  let output = unsafe { _mm_xor_si128(input, stream) };
+  *bytes = from_m128(output).to_ne_bytes();
+  (input, output)
+}
+
+/// XOR the AES stream of the counters from `counter` on into `rest`, which has less than 64 bytes.
+///
+/// `block` makes the AES input of a counter. `each` takes every block of `rest` before and after, the
+/// last one with zero padding.
+///
+/// # Safety
+/// The caller must establish AES-NI, and enable it for itself: this function inlines.
+#[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv"))]
+#[inline(always)]
+unsafe fn ctr32_xor_rest<const N: usize>(
+  keys: &NiRoundKeys<N>,
+  mut counter: __m128i,
+  rest: &mut [u8],
+  block: impl Fn(__m128i) -> __m128i,
+  mut each: impl FnMut((__m128i, __m128i)),
+) {
+  // SAFETY: the caller establishes AES-NI, and SSE2 is the x86-64 baseline.
+  unsafe {
+    // The states do not depend on each other, so an out-of-order CPU overlaps them.
+    let (blocks, tail) = rest.as_chunks_mut::<16>();
+    for bytes in blocks {
+      let [stream] = encrypt_1_sse(keys, [block(counter)]);
+      each(xor_block(bytes, stream));
+      counter = ahead(counter, 1);
+    }
+    if !tail.is_empty() {
+      let [stream] = encrypt_1_sse(keys, [block(counter)]);
+      // The unused stream stays in its register.
+      let len = _mm_set1_epi8(tail.len().to_le_bytes()[0].cast_signed());
+      let used = _mm_cmpgt_epi8(len, _mm_set_epi8(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0));
+      let input = m128(padded_block(tail).swap_bytes());
+      let output = _mm_xor_si128(input, _mm_and_si128(stream, used));
+      let mut bytes = output;
+      for byte in tail {
+        *byte = _mm_cvtsi128_si32(bytes).to_le_bytes()[0];
+        bytes = _mm_srli_si128::<1>(bytes);
+      }
+      each((input, output));
+    }
+  }
+}
+
+/// AES-GCM-SIV CTR from the block `counter` on with AES-NI, for any length. The counter is the first
+/// word of the block, little-endian, and wraps modulo 2^32 (RFC 8452 section 4).
+///
+/// # Safety
+/// The CPU must support AES-NI.
+#[cfg(feature = "aes-gcm-siv")]
+#[target_feature(enable = "aes,sse2")]
+#[inline]
+pub(in crate::aead) fn ctr32_le_xor<const N: usize>(keys: &NiRoundKeys<N>, mut counter: __m128i, data: &mut [u8]) {
+  let (groups, rest) = data.as_chunks_mut::<64>();
+  for group in groups {
+    let streams = encrypt_4_sse(keys, [0, 1, 2, 3].map(|lane| ahead(counter, lane)));
+    for (bytes, stream) in group.as_chunks_mut::<16>().0.iter_mut().zip(streams) {
+      xor_block(bytes, stream);
+    }
+    counter = ahead(counter, 4);
+  }
+  // SAFETY: this function enables AES-NI.
+  unsafe { ctr32_xor_rest(keys, counter, rest, |counter| counter, |_| {}) };
+}
+
+/// Seal or open `data` in place with AES-NI and PCLMULQDQ, in one pass.
+///
+/// This folds the padded `aad` and then the padded ciphertext into the GHASH value `acc`, a big-endian
+/// number. The length block, if given, ends the message, and `acc` then becomes the tag.
+/// `counter_block` is the block of the first counter, and `h_powers_rev` is `[H^4, H^3, H^2, H]`.
+///
+/// Out of line, because code with AVX must not hold its SSE instructions. Review its emitted code for
+/// spills on each target.
+///
+/// # Safety
+/// The CPU must support AES-NI, PCLMULQDQ, and SSSE3.
+#[cfg(feature = "aes-gcm")]
+#[target_feature(enable = "aes,pclmulqdq,sse2,ssse3")]
+#[inline(never)]
+pub(in crate::aead) fn gcm_pass<const N: usize, const OPEN: bool>(
+  keys: &NiRoundKeys<N>,
+  h_powers_rev: &[u128; 4],
+  counter_block: &[u8; 16],
+  acc: &mut u128,
+  aad: &[u8],
+  data: &mut [u8],
+  lengths: Option<&[u8; 16]>,
+) {
+  // Both GHASH and the counter take a block as a big-endian number.
+  let reverse = |block| reverse_bytes(block);
+  let number = |block: &[u8; 16]| reverse(m128(u128::from_ne_bytes(*block)));
+  let mut counter = number(counter_block);
+
+  let mut ghash = X86Polyval::new(h_powers_rev, x86_absorb::<true>(m128(*acc), h_powers_rev, aad, None), 0);
+  let (groups, rest) = data.as_chunks_mut::<64>();
+  for index in 0..groups.len() {
+    let streams = encrypt_4_sse(keys, [0, 1, 2, 3].map(|lane| reverse(ahead(counter, lane))));
+    counter = ahead(counter, 4);
+    if OPEN {
+      ghash.absorb_group::<true>(&groups[index]);
+    }
+    for (bytes, stream) in groups[index].as_chunks_mut::<16>().0.iter_mut().zip(streams) {
+      xor_block(bytes, stream);
+    }
+    // The ciphertext of this group waits for AES, and its GHASH would wait with it and fill the
+    // scheduler of the CPU. The ciphertext of the group before is ready.
+    if !OPEN && index > 0 {
+      ghash.absorb_group::<true>(&groups[index.strict_sub(1)]);
+    }
+  }
+
+  // The mask of the tag comes before the last blocks. After their GHASH, it would delay the tag.
+  let mut mask = _mm_setzero_si128();
+  if lengths.is_some() {
+    let first = _mm_castps_si128(_mm_move_ss(
+      _mm_castsi128_ps(counter),
+      _mm_castsi128_ps(_mm_cvtsi32_si128(1)),
+    ));
+    let [block] = encrypt_1_sse(keys, [reverse(first)]);
+    mask = reverse(block);
+  }
+  if !OPEN && let Some(group) = groups.last() {
+    ghash.absorb_group::<true>(group);
+  }
+  let blocks = rest.len().div_ceil(16).strict_add(usize::from(lengths.is_some()));
+  let mut ghash = X86Polyval::new(h_powers_rev, ghash.finish(), blocks);
+  // SAFETY: this function enables AES-NI.
+  unsafe {
+    ctr32_xor_rest(keys, counter, rest, reverse, |(input, output)| {
+      ghash.absorb(reverse(if OPEN { input } else { output }));
+    });
+  }
+  if let Some(lengths) = lengths {
+    ghash.absorb(number(lengths));
+  }
+  *acc = from_m128(_mm_xor_si128(ghash.finish(), mask));
+}
+
+/// Run a sequence of AES-128 blocks inside the AES-NI target-feature scope.
 ///
 /// # Safety
 /// Caller must ensure the CPU supports AES-NI (`target_feature = "aes"`).
-#[cfg(feature = "aes-gcm")]
+#[cfg(any(feature = "aes-gcm", feature = "aes-siv"))]
 #[target_feature(enable = "aes,sse2")]
 pub(super) unsafe fn serial_128<W: super::Aes128Serial>(keys: &Ni128RoundKeys, work: W) -> W::Output {
   // SAFETY: the closure inherits this function's AES-NI + SSE2 scope. Each unaligned load and
   // store covers one complete 16-byte block value.
-  work.run(|block| unsafe {
+  work.run(|left, right| unsafe {
     let mut output = [0u8; 16];
-    _mm_storeu_si128(
-      output.as_mut_ptr().cast(),
-      encrypt_state(keys, _mm_loadu_si128(block.as_ptr().cast())),
+    let block = _mm_xor_si128(
+      _mm_loadu_si128(left.as_ptr().cast()),
+      _mm_loadu_si128(right.as_ptr().cast()),
     );
+    let [state] = encrypt_1_sse(keys, [block]);
+    _mm_storeu_si128(output.as_mut_ptr().cast(), state);
     output
   })
 }
@@ -363,28 +566,26 @@ pub(super) unsafe fn decrypt_block_128(keys: &Ni128RoundKeys, block: &mut [u8; 1
 
 /// Encrypt independent AES blocks in four-way AES-NI batches.
 ///
+/// Out of line, because code with AVX must not hold its SSE instructions.
+///
 /// # Safety
 /// Caller must ensure the CPU supports AES-NI (`target_feature = "aes"`).
 #[cfg(any(test, feature = "aes-gcm", feature = "aes-gcm-siv", feature = "aes-siv"))]
 #[target_feature(enable = "aes,sse2")]
+#[inline(never)]
 pub(super) unsafe fn encrypt_blocks<const N: usize>(keys: &NiRoundKeys<N>, blocks: &mut [[u8; 16]]) {
   // SAFETY: AES-NI + SSE2 are enabled. Every load and store is through a complete initialized
   // block reference, and four-block batches hold disjoint mutable elements.
   unsafe {
     let (batches, remainder) = blocks.as_chunks_mut::<4>();
     for batch in batches {
-      let b0 = _mm_loadu_si128(batch[0].as_ptr().cast());
-      let b1 = _mm_loadu_si128(batch[1].as_ptr().cast());
-      let b2 = _mm_loadu_si128(batch[2].as_ptr().cast());
-      let b3 = _mm_loadu_si128(batch[3].as_ptr().cast());
-      let (b0, b1, b2, b3) = encrypt_4blocks_aesni(keys, b0, b1, b2, b3);
-      _mm_storeu_si128(batch[0].as_mut_ptr().cast(), b0);
-      _mm_storeu_si128(batch[1].as_mut_ptr().cast(), b1);
-      _mm_storeu_si128(batch[2].as_mut_ptr().cast(), b2);
-      _mm_storeu_si128(batch[3].as_mut_ptr().cast(), b3);
+      let states = batch.each_ref().map(|block| _mm_loadu_si128(block.as_ptr().cast()));
+      for (block, state) in batch.iter_mut().zip(encrypt_4_sse(keys, states)) {
+        _mm_storeu_si128(block.as_mut_ptr().cast(), state);
+      }
     }
     for block in remainder {
-      let state = encrypt_state(keys, _mm_loadu_si128(block.as_ptr().cast()));
+      let [state] = encrypt_1_sse(keys, [_mm_loadu_si128(block.as_ptr().cast())]);
       _mm_storeu_si128(block.as_mut_ptr().cast(), state);
     }
   }
@@ -414,24 +615,5 @@ pub(super) unsafe fn encrypt_blocks_vaes512<const N: usize>(keys: &NiRoundKeys<N
       _mm512_storeu_si512(ptr.add(192).cast(), b3);
     }
     encrypt_blocks(keys, remainder);
-  }
-}
-
-/// XOR a serial block stream into `state` and AES-128-encrypt after every block.
-///
-/// # Safety
-/// Caller must ensure the CPU supports AES-NI (`target_feature = "aes"`).
-#[cfg(feature = "aes-siv")]
-#[target_feature(enable = "aes,sse2")]
-pub(super) unsafe fn xor_encrypt_blocks_128(keys: &Ni128RoundKeys, state: &mut [u8; 16], blocks: &[[u8; 16]]) {
-  // SAFETY: AES-NI + SSE2 are enabled. Inputs are complete initialized blocks; the only write is
-  // the final fixed-size state store. The loop count depends solely on public input length.
-  unsafe {
-    let mut chain = _mm_loadu_si128(state.as_ptr().cast());
-    for block in blocks {
-      chain = _mm_xor_si128(chain, _mm_loadu_si128(block.as_ptr().cast()));
-      chain = encrypt_state(keys, chain);
-    }
-    _mm_storeu_si128(state.as_mut_ptr().cast(), chain);
   }
 }

@@ -7,38 +7,38 @@
 //! checks on each reviewed target that every registered worker's linked depth
 //! fits within its scrub.
 
+use core::mem::MaybeUninit;
+
 /// Overwrite `WORDS` eight-byte words of dead stack below the caller's frame.
-#[cfg(any(feature = "ml-kem", feature = "ml-dsa", feature = "aes-gcm"))]
+#[cfg(any(
+  feature = "ml-kem",
+  feature = "ml-dsa",
+  feature = "aes-gcm",
+  feature = "aes-gcm-siv",
+  feature = "aes-siv",
+  all(feature = "aegis256", test),
+))]
 #[inline(never)]
 pub(crate) fn scrub_dead_stack<const WORDS: usize>() {
-  const { assert!(WORDS.is_multiple_of(4)) };
-  // Leave the buffer uninitialized so only the volatile stores write it.
-  // Volatile stores cannot be elided, and no later access depends on their
-  // order, so no fence is needed.
-  let mut scratch = core::mem::MaybeUninit::<[u64; WORDS]>::uninit();
-  let words = scratch.as_mut_ptr().cast::<u64>();
-  // Four stores per iteration let cores with two store ports retire the
-  // scrub faster than a one-store loop.
-  for index in (0..WORDS).step_by(4) {
-    // SAFETY: the word count is a multiple of four, so `index + 3` is below
-    // the array length and every pointer stays inside this local, properly
-    // aligned `[u64; N]` allocation. Writing a `u64` needs no prior
-    // initialization, and the buffer is never read.
-    unsafe {
-      words.add(index).write_volatile(0);
-      words.add(index.strict_add(1)).write_volatile(0);
-      words.add(index.strict_add(2)).write_volatile(0);
-      words.add(index.strict_add(3)).write_volatile(0);
+  // The widest register that each CPU of the target can store.
+  cfg_select! {
+    all(target_arch = "x86_64", target_feature = "sse2") => {
+      // SAFETY: SSE2 is a target feature of this build.
+      let zero = unsafe { core::arch::x86_64::_mm_setzero_si128() };
+    }
+    all(target_arch = "aarch64", target_feature = "neon") => {
+      // SAFETY: NEON is a target feature of this build.
+      let zero = unsafe { core::arch::aarch64::vdupq_n_u8(0) };
+    }
+    _ => {
+      let zero = 0u64;
     }
   }
+  overwrite::<_, WORDS>(zero);
 }
 
 /// [`scrub_dead_stack`] with 64-byte stores, for x86-64 workers that run only
 /// with AVX-512.
-///
-/// The buffer keeps eight-byte alignment, so the frame needs no realignment
-/// and the buffer starts where an eight-byte buffer would. Words before its
-/// first and after its last 64-byte boundary take eight-byte stores.
 ///
 /// # Safety
 ///
@@ -56,31 +56,38 @@ pub(crate) fn scrub_dead_stack<const WORDS: usize>() {
 #[inline(never)]
 #[target_feature(enable = "avx512f")]
 pub(crate) unsafe fn scrub_dead_stack_avx512<const WORDS: usize>() {
-  use core::arch::x86_64::{__m512i, _mm512_setzero_si512};
+  overwrite::<_, WORDS>(core::arch::x86_64::_mm512_setzero_si512());
+}
 
-  let mut scratch = core::mem::MaybeUninit::<[u64; WORDS]>::uninit();
-  let words = scratch.as_mut_ptr().cast::<u64>();
-  // `align_offset` may report that it cannot align; all words then take
-  // eight-byte stores.
-  let head = words.align_offset(64).min(WORDS);
-  let registers = WORDS.strict_sub(head).strict_div(8);
-  let middle = head.strict_add(registers.strict_mul(8));
-  // SAFETY: every index is below `WORDS`, so each pointer stays inside this
-  // local `[u64; WORDS]` allocation. `words + head` is 64-byte aligned when
-  // `registers > 0`, and each register store covers eight words before
-  // `middle`. Writing needs no prior initialization, and the buffer is never
-  // read. Volatile stores cannot be elided.
-  unsafe {
-    for index in 0..head {
-      words.add(index).write_volatile(0);
+/// Overwrite a local buffer of `WORDS` eight-byte words with copies of `zero`, a register that holds
+/// only zero bits.
+///
+/// The buffer keeps eight-byte alignment, so the frame needs no realignment and the buffer starts
+/// where the dead frames did. Words before its first and after its last register boundary take
+/// eight-byte stores.
+#[inline(always)]
+fn overwrite<Register: Copy, const WORDS: usize>(zero: Register) {
+  // Leave the buffer uninitialized so only the volatile stores write it.
+  // Volatile stores cannot be elided, and no later access depends on their
+  // order, so no fence is needed.
+  let mut buffer = [const { MaybeUninit::<u64>::uninit() }; WORDS];
+  // SAFETY: `MaybeUninit` accepts any contents, so the words can also hold uninitialized registers.
+  let (head, registers, tail) = unsafe { buffer.align_to_mut::<MaybeUninit<Register>>() };
+  for word in head.iter_mut().chain(tail) {
+    // SAFETY: the exclusive slot is valid for an aligned write, which needs no prior contents.
+    unsafe { word.as_mut_ptr().write_volatile(0) };
+  }
+  // Four stores per iteration let cores with two store ports retire the
+  // scrub faster than a one-store loop.
+  let (groups, rest) = registers.as_chunks_mut::<4>();
+  for group in groups {
+    for register in group {
+      // SAFETY: as for the words above.
+      unsafe { register.as_mut_ptr().write_volatile(zero) };
     }
-    #[expect(clippy::cast_ptr_alignment, reason = "`head` aligns this pointer to 64 bytes")]
-    let lanes = words.add(head).cast::<__m512i>();
-    for index in 0..registers {
-      lanes.add(index).write_volatile(_mm512_setzero_si512());
-    }
-    for index in middle..WORDS {
-      words.add(index).write_volatile(0);
-    }
+  }
+  for register in rest {
+    // SAFETY: as for the words above.
+    unsafe { register.as_mut_ptr().write_volatile(zero) };
   }
 }

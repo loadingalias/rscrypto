@@ -15,28 +15,23 @@ where
   /// Return the GHASH accumulator for diagnostic backend comparison.
   #[inline(always)]
   fn diag_ghash(&self, aad: &[u8], ciphertext: &[u8]) -> [u8; 16] {
-    let h_polyval = self.h_powers_4()[3];
-    let mut acc = GhashAccumulator(0);
-    if self.should_use_wide_ghash(aad.len(), ciphertext.len()) {
-      acc.0 = ghash_update_padded_wide(acc.0, h_polyval, self.h_powers_4(), aad);
-      acc.0 = ghash_update_padded_wide(acc.0, h_polyval, self.h_powers_4(), ciphertext);
-    } else {
-      acc.0 = ghash_update_padded(acc.0, h_polyval, aad);
-      acc.0 = ghash_update_padded(acc.0, h_polyval, ciphertext);
-    }
-    let length_block = match crate::aead::AeadByteLengths::try_new_bit_lengths(aad.len(), ciphertext.len()) {
-      Ok(lengths) => lengths.to_be_bits_block(),
-      Err(_) => return [0u8; 16],
+    let Ok(lengths) = crate::aead::AeadByteLengths::try_new_bit_lengths(aad.len(), ciphertext.len()) else {
+      return [0u8; 16];
     };
-    acc.0 ^= u128::from_be_bytes(length_block);
-    acc.0 = polyval::clmul128_reduce(acc.0, h_polyval);
-    acc.0.to_be_bytes()
+    ghash(
+      Clmul::select(),
+      0,
+      self.h_powers_4(),
+      aad,
+      ciphertext,
+      Some(&lengths.to_be_bits_block()),
+    )
+    .to_be_bytes()
   }
   /// Encrypt a diagnostic GHASH accumulator into the final tag.
   #[inline(always)]
   fn diag_tag_aes(&self, nonce: &Nonce96, acc: &[u8; 16]) -> [u8; 16] {
-    let j0 = counter_block(nonce, 1);
-    self.encrypt_j0_tag(&j0, u128::from_be_bytes(*acc))
+    (u128::from_be_bytes(*acc) ^ self.tag_mask(nonce)).to_be_bytes()
   }
 }
 

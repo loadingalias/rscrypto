@@ -165,6 +165,9 @@ pub(crate) mod poly1305;
   feature = "ml-kem",
   feature = "ml-dsa",
   feature = "aes-gcm",
+  feature = "aes-gcm-siv",
+  feature = "aes-siv",
+  all(feature = "aegis256", test),
   all(
     target_arch = "x86_64",
     target_feature = "sse2",

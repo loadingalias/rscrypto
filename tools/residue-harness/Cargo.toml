@@ -16,6 +16,7 @@ portable-only = ["rscrypto/portable-only"]
 native-mldsa = ["rscrypto/std"]
 capture-mldsa = ["native-mldsa"]
 native-slhdsa = ["rscrypto/std"]
+native-aes = ["rscrypto/std", "rscrypto/aes-gcm-siv", "rscrypto/aes-siv"]
 
 [[bin]]
 name = "rscrypto-residue-harness"
@@ -34,5 +35,12 @@ test = false
 name = "rscrypto-slhdsa-residue-native"
 path = "src/slhdsa_native.rs"
 required-features = ["native-slhdsa"]
+bench = false
+test = false
+
+[[bin]]
+name = "rscrypto-aes-residue-native"
+path = "src/aes_native.rs"
+required-features = ["native-aes"]
 bench = false
 test = false

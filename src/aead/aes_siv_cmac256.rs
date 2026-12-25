@@ -11,9 +11,6 @@ use crate::traits::ct;
 const BLOCK_SIZE: usize = 16;
 const KEY_SIZE: usize = 32;
 const TAG_SIZE: usize = 16;
-const CTR_BATCH_BLOCKS: usize = 8;
-#[cfg(target_arch = "x86_64")]
-const CTR_WIDE_BATCH_BLOCKS: usize = 16;
 
 define_aead_key_type!(AesSivCmac256Key, KEY_SIZE, "AES-SIV-CMAC-256 secret key (32 bytes).");
 
@@ -91,8 +88,10 @@ impl fmt::Debug for AesSivCmac256Nonce<'_> {
 pub struct AesSivCmac256 {
   cmac_key: aes::Aes128EncKey,
   ctr_key: aes::Aes128EncKey,
-  cmac_subkey1: [u8; BLOCK_SIZE],
-  cmac_subkey2: [u8; BLOCK_SIZE],
+  /// K1 and K2, for a complete and for a padded last block (NIST SP 800-38B section 6.1).
+  subkeys: [[u8; BLOCK_SIZE]; 2],
+  /// The CMAC of the zero block, which starts each S2V (RFC 5297 section 2.4).
+  zero_mac: [u8; BLOCK_SIZE],
 }
 
 impl fmt::Debug for AesSivCmac256 {
@@ -103,8 +102,8 @@ impl fmt::Debug for AesSivCmac256 {
 
 impl Drop for AesSivCmac256 {
   fn drop(&mut self) {
-    ct::zeroize_no_fence(&mut self.cmac_subkey1);
-    ct::zeroize_no_fence(&mut self.cmac_subkey2);
+    ct::zeroize_no_fence(self.subkeys.as_flattened_mut());
+    ct::zeroize_no_fence(&mut self.zero_mac);
     core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
   }
 }
@@ -129,23 +128,25 @@ impl AesSivCmac256 {
     let ctr_key_bytes = ctr_key_bytes
       .first_chunk::<16>()
       .expect("AES-SIV-CMAC-256 key has two fixed 16-byte halves");
-    let cmac_key = aes::aes128_expand_key(cmac_key_bytes);
-    let ctr_key = aes::aes128_expand_key(ctr_key_bytes);
+    let mut cipher = Self {
+      cmac_key: aes::Aes128EncKey::expand(cmac_key_bytes),
+      ctr_key: aes::Aes128EncKey::expand(ctr_key_bytes),
+      subkeys: [[0; BLOCK_SIZE]; 2],
+      zero_mac: [0; BLOCK_SIZE],
+    };
+    cipher.init();
+    cipher
+  }
 
-    let mut l = [0u8; BLOCK_SIZE];
-    cmac_key.encrypt_block(&mut l);
-    let mut cmac_subkey1 = l;
-    double_block(&mut cmac_subkey1);
-    let mut cmac_subkey2 = cmac_subkey1;
-    double_block(&mut cmac_subkey2);
-    ct::zeroize(&mut l);
-
-    Self {
-      cmac_key,
-      ctr_key,
-      cmac_subkey1,
-      cmac_subkey2,
-    }
+  /// Compute the values that depend only on the CMAC key.
+  #[inline]
+  fn init(&mut self) {
+    let _scrub = self.cmac_key.scrub();
+    let constants = Constants {
+      subkeys: &mut self.subkeys,
+      zero_mac: &mut self.zero_mac,
+    };
+    aes::aes128_serial(&self.cmac_key, constants);
   }
 
   /// Rebuild a typed synthetic-IV tag from raw bytes.
@@ -162,6 +163,7 @@ impl AesSivCmac256 {
   /// Encrypt `buffer` in place and return its detached synthetic-IV tag.
   #[must_use]
   pub fn seal_in_place(&self, nonce: AesSivCmac256Nonce<'_>, aad: &[u8], buffer: &mut [u8]) -> AesSivCmac256Tag {
+    let _scrub = self.cmac_key.scrub();
     let tag = self.s2v(&[aad, nonce.as_bytes()], buffer);
     self.ctr_xor(&tag, buffer);
     AesSivCmac256Tag::from_bytes(tag)
@@ -178,6 +180,7 @@ impl AesSivCmac256 {
     buffer: &mut [u8],
     tag: &AesSivCmac256Tag,
   ) -> Result<(), OpenError> {
+    let _scrub = self.cmac_key.scrub();
     self.ctr_xor(tag.as_bytes(), buffer);
     let mut computed = self.s2v(&[aad, nonce.as_bytes()], buffer);
     let accepted = ct::fixed_eq(&computed, tag.as_bytes());
@@ -240,180 +243,142 @@ impl AesSivCmac256 {
     self.open_in_place(nonce, aad, out, &tag)
   }
 
-  fn cmac_step(&self, state: &mut [u8; BLOCK_SIZE], block: &[u8]) {
-    for (state_byte, input_byte) in state.iter_mut().zip(block) {
-      *state_byte ^= *input_byte;
-    }
-    self.cmac_key.encrypt_block(state);
-  }
-
-  fn cmac(&self, input: &[u8]) -> [u8; BLOCK_SIZE] {
-    let mut state = [0u8; BLOCK_SIZE];
-    let mut final_block = [0u8; BLOCK_SIZE];
-
-    if input.is_empty() {
-      final_block[0] = 0x80;
-      xor_block(&mut final_block, &self.cmac_subkey2);
-    } else {
-      let remainder = input.len().strict_rem(BLOCK_SIZE);
-      let final_len = if remainder == 0 { BLOCK_SIZE } else { remainder };
-      let prefix_len = input.len().strict_sub(final_len);
-      let (prefix, final_input) = input.split_at(prefix_len);
-      let (prefix_blocks, prefix_tail) = prefix.as_chunks::<BLOCK_SIZE>();
-      debug_assert!(prefix_tail.is_empty());
-      if !prefix_blocks.is_empty() {
-        aes::aes128_xor_encrypt_blocks(&self.cmac_key, &mut state, prefix_blocks);
-      }
-      final_block[..final_input.len()].copy_from_slice(final_input);
-      if final_input.len() == BLOCK_SIZE {
-        xor_block(&mut final_block, &self.cmac_subkey1);
-      } else {
-        final_block[final_input.len()] = 0x80;
-        xor_block(&mut final_block, &self.cmac_subkey2);
-      }
-    }
-
-    self.cmac_step(&mut state, &final_block);
-    ct::zeroize(&mut final_block);
-    state
-  }
-
-  fn cmac_xorend(&self, input: &[u8], suffix: &[u8; BLOCK_SIZE]) -> [u8; BLOCK_SIZE] {
-    debug_assert!(input.len() >= BLOCK_SIZE);
-    let suffix_start = input.len().strict_sub(BLOCK_SIZE);
-    let prefix_len = suffix_start.strict_sub(suffix_start.strict_rem(BLOCK_SIZE));
-    let (prefix, affected) = input.split_at(prefix_len);
-    let mut state = [0u8; BLOCK_SIZE];
-    let (prefix_blocks, prefix_tail) = prefix.as_chunks::<BLOCK_SIZE>();
-    debug_assert!(prefix_tail.is_empty());
-    if !prefix_blocks.is_empty() {
-      aes::aes128_xor_encrypt_blocks(&self.cmac_key, &mut state, prefix_blocks);
-    }
-
-    let mut offset = 0usize;
-    while affected.len().strict_sub(offset) > BLOCK_SIZE {
-      let mut block = [0u8; BLOCK_SIZE];
-      block.copy_from_slice(&affected[offset..offset.strict_add(BLOCK_SIZE)]);
-      xor_suffix_window(&mut block, prefix_len.strict_add(offset), suffix_start, suffix);
-      self.cmac_step(&mut state, &block);
-      ct::zeroize(&mut block);
-      offset = offset.strict_add(BLOCK_SIZE);
-    }
-
-    let final_input = &affected[offset..];
-    let mut final_block = [0u8; BLOCK_SIZE];
-    final_block[..final_input.len()].copy_from_slice(final_input);
-    xor_suffix_window(&mut final_block, prefix_len.strict_add(offset), suffix_start, suffix);
-    if final_input.len() == BLOCK_SIZE {
-      xor_block(&mut final_block, &self.cmac_subkey1);
-    } else {
-      final_block[final_input.len()] = 0x80;
-      xor_block(&mut final_block, &self.cmac_subkey2);
-    }
-    self.cmac_step(&mut state, &final_block);
-    ct::zeroize(&mut final_block);
-    state
-  }
-
+  /// The synthetic IV of `components` and `plaintext` (RFC 5297 section 2.4).
+  #[inline]
   fn s2v(&self, components: &[&[u8]], plaintext: &[u8]) -> [u8; BLOCK_SIZE] {
-    let mut d = self.cmac(&[0u8; BLOCK_SIZE]);
-    for component in components {
-      double_block(&mut d);
-      let mut component_tag = self.cmac(component);
-      xor_block(&mut d, &component_tag);
-      ct::zeroize(&mut component_tag);
-    }
-
-    let tag = if plaintext.len() >= BLOCK_SIZE {
-      self.cmac_xorend(plaintext, &d)
-    } else {
-      double_block(&mut d);
-      for (dst, src) in d.iter_mut().zip(plaintext) {
-        *dst ^= *src;
-      }
-      d[plaintext.len()] ^= 0x80;
-      self.cmac(&d)
-    };
-    ct::zeroize(&mut d);
-    tag
+    aes::aes128_serial(
+      &self.cmac_key,
+      S2v {
+        subkeys: &self.subkeys,
+        zero_mac: &self.zero_mac,
+        components,
+        plaintext,
+      },
+    )
   }
 
+  /// XOR the counter stream of `tag` into `data` (RFC 5297 section 2.5).
+  #[inline]
   fn ctr_xor(&self, tag: &[u8; TAG_SIZE], data: &mut [u8]) {
-    if data.is_empty() {
-      return;
-    }
-
     #[cfg(target_arch = "x86_64")]
-    if data.len() >= CTR_WIDE_BATCH_BLOCKS.strict_mul(BLOCK_SIZE) {
-      self.ctr_xor_batched::<CTR_WIDE_BATCH_BLOCKS>(tag, data);
-      return;
+    if data.len() >= 16 * BLOCK_SIZE && crate::platform::caps().has(crate::platform::caps::x86::VAES_READY) {
+      return self.ctr_xor_batches::<16>(tag, data);
     }
-
-    self.ctr_xor_batched::<CTR_BATCH_BLOCKS>(tag, data);
+    self.ctr_xor_batches::<8>(tag, data);
   }
 
-  fn ctr_xor_batched<const BATCH_BLOCKS: usize>(&self, tag: &[u8; TAG_SIZE], data: &mut [u8]) {
-    debug_assert!(BATCH_BLOCKS > 0);
+  /// [`Self::ctr_xor`] with `BATCH` blocks in each call of the cipher.
+  ///
+  /// Out of line, as a worker of the caller's scrub.
+  #[inline(never)]
+  fn ctr_xor_batches<const BATCH: usize>(&self, tag: &[u8; TAG_SIZE], data: &mut [u8]) {
     let mut initial = *tag;
     initial[8] &= 0x7f;
     initial[12] &= 0x7f;
     let mut counter = u128::from_be_bytes(initial);
-    let mut keystream = [[0u8; BLOCK_SIZE]; BATCH_BLOCKS];
-    let mut offset = 0usize;
-
-    while offset < data.len() {
-      let remaining = data.len().strict_sub(offset);
-      let whole_blocks = remaining.strict_div(BLOCK_SIZE);
-      let partial_block = usize::from(remaining.strict_rem(BLOCK_SIZE) != 0);
-      let block_count = whole_blocks.strict_add(partial_block).min(BATCH_BLOCKS);
-
-      for (lane, block) in keystream[..block_count].iter_mut().enumerate() {
-        *block = counter.wrapping_add(lane as u128).to_be_bytes();
+    let mut keystream = [[0u8; BLOCK_SIZE]; BATCH];
+    for chunk in data.chunks_mut(BATCH.strict_mul(BLOCK_SIZE)) {
+      let blocks = &mut keystream[..chunk.len().div_ceil(BLOCK_SIZE)];
+      for block in blocks.iter_mut() {
+        *block = counter.to_be_bytes();
+        counter = counter.wrapping_add(1);
       }
-      self.ctr_key.encrypt_blocks_ecb(&mut keystream[..block_count]);
-
-      for block in &keystream[..block_count] {
-        let take = data.len().strict_sub(offset).min(BLOCK_SIZE);
-        for (output, mask) in data[offset..offset.strict_add(take)].iter_mut().zip(block) {
-          *output ^= *mask;
-        }
-        offset = offset.strict_add(take);
+      self.ctr_key.encrypt_blocks_ecb(blocks);
+      for (byte, mask) in chunk.iter_mut().zip(blocks.as_flattened()) {
+        *byte ^= *mask;
       }
-
-      counter = counter.wrapping_add(block_count as u128);
-      ct::zeroize_no_fence(keystream.as_flattened_mut());
     }
-
-    ct::zeroize_no_fence(&mut initial);
-    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    ct::zeroize(keystream.as_flattened_mut());
   }
 }
 
-#[inline]
-fn xor_block(left: &mut [u8; BLOCK_SIZE], right: &[u8; BLOCK_SIZE]) {
-  for (left_byte, right_byte) in left.iter_mut().zip(right) {
-    *left_byte ^= *right_byte;
+/// The values that depend only on the CMAC key.
+struct Constants<'a> {
+  subkeys: &'a mut [[u8; BLOCK_SIZE]; 2],
+  zero_mac: &'a mut [u8; BLOCK_SIZE],
+}
+
+impl aes::Aes128Serial for Constants<'_> {
+  type Output = ();
+
+  #[inline(always)]
+  fn run(self, mut encrypt: impl FnMut([u8; BLOCK_SIZE], [u8; BLOCK_SIZE]) -> [u8; BLOCK_SIZE]) {
+    const ZERO: [u8; BLOCK_SIZE] = [0; BLOCK_SIZE];
+    let k1 = double(u128::from_be_bytes(encrypt(ZERO, ZERO)));
+    *self.subkeys = [k1.to_be_bytes(), double(k1).to_be_bytes()];
+    // The zero block is complete, so its CMAC input is K1.
+    *self.zero_mac = encrypt(ZERO, k1.to_be_bytes());
   }
 }
 
-#[inline]
-fn double_block(block: &mut [u8; BLOCK_SIZE]) {
-  let mut carry = 0u8;
-  for byte in block.iter_mut().rev() {
-    let next_carry = *byte >> 7;
-    *byte = (*byte << 1) | carry;
-    carry = next_carry;
-  }
-  block[BLOCK_SIZE.strict_sub(1)] ^= 0x87 & 0u8.wrapping_sub(carry);
+/// S2V over `components`, and then over `plaintext` as the last one.
+struct S2v<'a> {
+  subkeys: &'a [[u8; BLOCK_SIZE]; 2],
+  zero_mac: &'a [u8; BLOCK_SIZE],
+  components: &'a [&'a [u8]],
+  plaintext: &'a [u8],
 }
 
-fn xor_suffix_window(block: &mut [u8; BLOCK_SIZE], block_start: usize, suffix_start: usize, suffix: &[u8; BLOCK_SIZE]) {
-  for (index, byte) in block.iter_mut().enumerate() {
-    let position = block_start.strict_add(index);
-    if position >= suffix_start && position < suffix_start.strict_add(BLOCK_SIZE) {
-      *byte ^= suffix[position.strict_sub(suffix_start)];
+impl aes::Aes128Serial for S2v<'_> {
+  type Output = [u8; BLOCK_SIZE];
+
+  #[inline(always)]
+  fn run(self, mut encrypt: impl FnMut([u8; BLOCK_SIZE], [u8; BLOCK_SIZE]) -> [u8; BLOCK_SIZE]) -> [u8; BLOCK_SIZE] {
+    let mut d = u128::from_be_bytes(*self.zero_mac);
+    for component in self.components {
+      d = double(d) ^ u128::from_be_bytes(cmac(self.subkeys, component, 0, &mut encrypt));
+    }
+    if self.plaintext.len() >= BLOCK_SIZE {
+      cmac(self.subkeys, self.plaintext, d, &mut encrypt)
+    } else {
+      let last = aes::padded_block(self.plaintext) ^ padding(self.plaintext.len());
+      encrypt((double(d) ^ last).to_be_bytes(), self.subkeys[0])
     }
   }
+}
+
+/// CMAC (NIST SP 800-38B section 6.2) of `message` after an XOR of `end` into its last 16 bytes. A
+/// shorter message needs a zero `end`. `encrypt` encrypts the XOR of two blocks.
+#[inline(always)]
+fn cmac(
+  subkeys: &[[u8; BLOCK_SIZE]; 2],
+  message: &[u8],
+  end: u128,
+  encrypt: &mut impl FnMut([u8; BLOCK_SIZE], [u8; BLOCK_SIZE]) -> [u8; BLOCK_SIZE],
+) -> [u8; BLOCK_SIZE] {
+  // The last block has 1 to 16 bytes, or none for an empty message.
+  let whole = message.len().saturating_sub(1).strict_div(BLOCK_SIZE);
+  let (blocks, last) = message.split_at(whole.strict_mul(BLOCK_SIZE));
+  let last_bits = u32::try_from(last.len().strict_mul(8)).expect("a block has at most 128 bits");
+
+  let mut state = [0u8; BLOCK_SIZE];
+  if let Some((before_last, blocks)) = blocks.as_chunks::<BLOCK_SIZE>().0.split_last() {
+    for block in blocks {
+      state = encrypt(state, *block);
+    }
+    let end = end.checked_shr(last_bits).unwrap_or(0);
+    state = encrypt(state, (u128::from_be_bytes(*before_last) ^ end).to_be_bytes());
+  }
+  let end = end.checked_shl(128u32.strict_sub(last_bits)).unwrap_or(0);
+  let (subkey, padding) = if last.len() == BLOCK_SIZE {
+    (subkeys[0], 0)
+  } else {
+    (subkeys[1], padding(last.len()))
+  };
+  let input = aes::padded_block(last) ^ padding ^ end ^ u128::from_be_bytes(subkey);
+  encrypt(state, input.to_be_bytes())
+}
+
+/// The padding of a block after its first `len` bytes: a one bit and then zeros.
+#[inline(always)]
+const fn padding(len: usize) -> u128 {
+  (1 << 127) >> len.strict_mul(8)
+}
+
+/// Multiplication by x in GF(2^128) (RFC 5297 section 2.3).
+#[inline(always)]
+const fn double(block: u128) -> u128 {
+  (block << 1) ^ (0x87 & (block >> 127).wrapping_neg())
 }
 
 #[cfg(test)]

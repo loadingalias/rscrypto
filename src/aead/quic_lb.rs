@@ -110,7 +110,7 @@ impl QuicLbCipher {
     }
     let len = server_id_len.strict_add(nonce_len);
     Some(Self {
-      encrypt: aes::aes128_expand_key(&key.0),
+      encrypt: aes::Aes128EncKey::expand(&key.0),
       decrypt: (len == SINGLE_PASS_LEN).then(|| aes::aes128_expand_decrypt_key(&key.0)),
       layout: Layout::new(len),
       server_id_len: u8::try_from(server_id_len).ok()?,
@@ -143,17 +143,15 @@ impl QuicLbCipher {
   /// The octets after `server_id_len + nonce_len` are unchanged, and the output does not depend on
   /// them.
   pub fn encrypt(&self, block: &mut [u8; MAX_LEN]) {
-    let len = self.len();
-    if len == SINGLE_PASS_LEN {
+    if self.len() == SINGLE_PASS_LEN {
       let (head, _) = block
         .split_first_chunk_mut::<SINGLE_PASS_LEN>()
         .expect("a 19-octet buffer");
-      self.encrypt.encrypt_block(head);
-      return;
+      let _scrub = self.encrypt.scrub();
+      aes::aes128_serial(&self.encrypt, OneBlock(head));
+    } else {
+      self.passes(block, 1, 4);
     }
-    let mut halves = self.layout.split(block);
-    self.passes(&mut halves, 1, 4);
-    self.layout.join(&halves, block);
   }
 
   /// Decrypt the ciphertext at the start of `block` and leave the server ID in its first
@@ -163,28 +161,28 @@ impl QuicLbCipher {
   /// the server ID is set to zero.
   pub fn decrypt_server_id(&self, block: &mut [u8; MAX_LEN]) {
     if let Some(decrypt) = &self.decrypt {
+      let _scrub = decrypt.scrub();
       let (head, _) = block
         .split_first_chunk_mut::<SINGLE_PASS_LEN>()
         .expect("a 19-octet buffer");
       aes::aes128_decrypt_block(decrypt, head);
     } else {
-      let mut halves = self.layout.split(block);
       // When the server ID fits in the left half, pass 1 recovers only nonce octets.
       let last = if self.server_id_len > self.nonce_len { 1 } else { 2 };
-      self.passes(&mut halves, 4, last);
-      self.layout.join(&halves, block);
+      self.passes(block, 4, last);
     }
     ct::zeroize(&mut block[self.server_id_len()..]);
   }
 
-  /// Run the Feistel passes from `first` to `last`, in either direction, as one sequence of
-  /// dependent AES blocks.
+  /// Run the Feistel passes from `first` to `last` over `block`, in either direction, as one
+  /// sequence of dependent AES blocks.
   #[inline]
-  fn passes(&self, halves: &mut Halves, first: u8, last: u8) {
+  fn passes(&self, block: &mut [u8; MAX_LEN], first: u8, last: u8) {
+    let _scrub = self.encrypt.scrub();
     aes::aes128_serial(
       &self.encrypt,
       Feistel {
-        halves,
+        block,
         layout: &self.layout,
         first,
         last,
@@ -193,9 +191,22 @@ impl QuicLbCipher {
   }
 }
 
-/// The Feistel passes of section 5.4.2.3 over two halves, from pass `first` to pass `last`.
+/// The single pass of section 5.4.1: one AES block in place.
+struct OneBlock<'a>(&'a mut [u8; SINGLE_PASS_LEN]);
+
+impl aes::Aes128Serial for OneBlock<'_> {
+  type Output = ();
+
+  #[inline(always)]
+  fn run(self, mut encrypt: impl FnMut([u8; 16], [u8; 16]) -> [u8; 16]) {
+    *self.0 = encrypt(*self.0, [0; 16]);
+  }
+}
+
+/// The Feistel passes of section 5.4.2.3 over the two halves of `block`, from pass `first` to pass
+/// `last`.
 struct Feistel<'a> {
-  halves: &'a mut Halves,
+  block: &'a mut [u8; MAX_LEN],
   layout: &'a Layout,
   first: u8,
   last: u8,
@@ -207,17 +218,18 @@ impl aes::Aes128Serial for Feistel<'_> {
   /// Each pass expands one half, encrypts it with `encrypt`, truncates the result to the half
   /// length, and XORs it into the other half. Odd passes read the left half and write the right.
   /// The halves, the masks, the expanded block, and its encryption are local values, which the
-  /// fused backends keep in vector registers. The halves write back once, and clear on drop.
+  /// fused backends keep in registers from the read of `block` to its write.
   #[inline(always)]
-  fn run(self, mut encrypt: impl FnMut([u8; 16]) -> [u8; 16]) {
+  fn run(self, mut encrypt: impl FnMut([u8; 16], [u8; 16]) -> [u8; 16]) {
     let Self {
-      halves,
+      block,
       layout,
       first,
       last,
     } = self;
-    let (mut left, mut right) = (halves.left, halves.right);
-    let (left_mask, right_mask) = (layout.left_mask, layout.right_mask);
+    let before = layout.split(block);
+    let [mut left, mut right] = before;
+    let (left_mask, right_mask) = (half(layout.left_mask), half(layout.right_mask));
     let len = layout.len;
     let mut pass = first;
     loop {
@@ -235,37 +247,46 @@ impl aes::Aes128Serial for Feistel<'_> {
         pass.strict_sub(1)
       };
     }
-    (halves.left, halves.right) = (left, right);
+    layout.apply([xor(left, before[0]), xor(right, before[1])], block);
   }
 }
 
 /// `target ^ (AES(expand(len, pass, source)) & mask)`: one pass of section 5.4.2.3.
 ///
 /// expand places the half, then zero padding, then the length and the pass number. A half is zero
-/// after its first `len / 2` octets, rounded up, and so after octet 10, so OR with a block that
-/// holds only the length and the pass number writes them in place. Whole-block OR keeps the data
-/// flow in one vector register.
+/// after its first `len / 2` octets, rounded up, and so after octet 10, so XOR with a block that
+/// holds only the length and the pass number writes them in place.
 #[inline(always)]
 fn feistel_pass(
-  target: [u8; 16],
-  source: [u8; 16],
-  mask: [u8; 16],
+  target: Half,
+  source: Half,
+  mask: Half,
   len: u8,
   pass: u8,
-  encrypt: &mut impl FnMut([u8; 16]) -> [u8; 16],
-) -> [u8; 16] {
+  encrypt: &mut impl FnMut([u8; 16], [u8; 16]) -> [u8; 16],
+) -> Half {
   let mut tweak = [0u8; 16];
   tweak[14] = len;
   tweak[15] = pass;
-  let output = encrypt(core::array::from_fn(|i| source[i] | tweak[i]));
-  core::array::from_fn(|i| target[i] ^ (output[i] & mask[i]))
+  let source = (u128::from(source[1]) << 64) | u128::from(source[0]);
+  let output = half(encrypt(source.to_le_bytes(), tweak));
+  xor(target, core::array::from_fn(|i| output[i] & mask[i]))
 }
 
-/// The two Feistel halves of a plaintext or ciphertext, each in the first `len / 2` octets
-/// (rounded up) of a 16-octet block, with zero padding.
-struct Halves {
-  left: [u8; 16],
-  right: [u8; 16],
+/// One Feistel half: the little-endian words of a 16-octet block, which holds the half in its
+/// first `len / 2` octets (rounded up) and then zeros. The compiler keeps two words in one vector
+/// register. It moves single octets through general registers and spills them.
+type Half = [u64; 2];
+
+#[inline(always)]
+fn xor(a: Half, b: Half) -> Half {
+  core::array::from_fn(|i| a[i] ^ b[i])
+}
+
+#[inline(always)]
+fn half(block: [u8; 16]) -> Half {
+  let (words, _) = block.as_chunks();
+  [u64::from_le_bytes(words[0]), u64::from_le_bytes(words[1])]
 }
 
 /// Where the halves sit in the 19-octet buffer, fixed by the plaintext length at construction.
@@ -288,21 +309,8 @@ struct Layout {
   /// Left and right shifts that move the right half from bit 0 to its place in the window at
   /// octet 3. One of the two is zero.
   tail_shifts: (u32, u32),
-  /// Ones over the octets of the window at octet 0 that are below `len`.
-  head_mask: u128,
-  /// Ones over the octets of the window at octet 3 that are below `len`.
-  tail_mask: u128,
   /// Plaintext length, the `length` argument of expand (section 5.4.2.2).
   len: u8,
-}
-
-/// The first `octets` octets of a little-endian `u128` window set to ones.
-const fn low_octets(octets: usize) -> u128 {
-  if octets >= 16 {
-    u128::MAX
-  } else {
-    (1u128 << octets.strict_mul(8)).strict_sub(1)
-  }
 }
 
 /// The 16-octet window at octet 0 of the buffer, as a little-endian integer.
@@ -354,45 +362,34 @@ impl Layout {
           u32::try_from(3usize.strict_sub(start).strict_mul(8)).expect("small shift"),
         )
       },
-      head_mask: low_octets(len),
-      tail_mask: low_octets(len.saturating_sub(3)),
       len: u8::try_from(len).expect("QUIC-LB length fits one octet"),
     }
   }
 
-  /// Split the plaintext or ciphertext at the start of `block` into its halves.
-  #[inline]
-  fn split(&self, block: &[u8; MAX_LEN]) -> Halves {
+  /// Split the plaintext or ciphertext at the start of `block` into its left and right halves.
+  #[inline(always)]
+  fn split(&self, block: &[u8; MAX_LEN]) -> [Half; 2] {
     let head = head(block);
     let window = if self.right_in_tail { tail(block) } else { head };
-    Halves {
-      left: (head & u128::from_le_bytes(self.left_mask)).to_le_bytes(),
-      right: ((window >> self.right_shift) & u128::from_le_bytes(self.right_mask)).to_le_bytes(),
-    }
+    [
+      half((head & u128::from_le_bytes(self.left_mask)).to_le_bytes()),
+      half(((window >> self.right_shift) & u128::from_le_bytes(self.right_mask)).to_le_bytes()),
+    ]
   }
 
-  /// Write `halves` over the first `len` octets of `block` (section 5.4.2.3, step 12). For odd
-  /// lengths, the shared middle octet is the left half's high bits and the right half's low bits.
-  /// The octets from `len` on keep their values.
-  #[inline]
-  fn join(&self, halves: &Halves, block: &mut [u8; MAX_LEN]) {
-    let left = u128::from_le_bytes(halves.left);
-    let right = u128::from_le_bytes(halves.right);
+  /// XOR the `change` of the left and of the right half into `block` (section 5.4.2.3, step 12).
+  /// For odd lengths, the left half holds the high bits of the shared middle octet and the right
+  /// half its low bits. A change is zero outside its half, so the octets from `len` on keep their
+  /// values.
+  #[inline(always)]
+  fn apply(&self, change: [Half; 2], block: &mut [u8; MAX_LEN]) {
+    let [left, right] = change.map(|half| (u128::from(half[1]) << 64) | u128::from(half[0]));
     // The right half shifted to its place in each window: octet `start` of the buffer is octet
     // `start` of the head window and octet `start - 3` of the tail window.
-    let head_value = left | (right << self.right_start);
-    let tail_value = (left >> 24) | ((right << self.tail_shifts.0) >> self.tail_shifts.1);
-    let head_new = (head(block) & !self.head_mask) | (head_value & self.head_mask);
-    let tail_new = (tail(block) & !self.tail_mask) | (tail_value & self.tail_mask);
+    let head_new = head(block) ^ left ^ (right << self.right_start);
+    let tail_new = tail(block) ^ (left >> 24) ^ ((right << self.tail_shifts.0) >> self.tail_shifts.1);
     // Octets 0..16, then octets 3..19. The windows agree on octets 3..16.
     *block.first_chunk_mut::<16>().expect("a 19-octet buffer") = head_new.to_le_bytes();
     *block.last_chunk_mut::<16>().expect("a 19-octet buffer") = tail_new.to_le_bytes();
-  }
-}
-
-impl Drop for Halves {
-  fn drop(&mut self) {
-    ct::zeroize(&mut self.left);
-    ct::zeroize(&mut self.right);
   }
 }

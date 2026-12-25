@@ -9,71 +9,95 @@ use core::{ffi::c_void, hint::black_box};
 pub(crate) const STACK_BYTES: usize = 1024 * 1024;
 pub(crate) const PAINT: u8 = 0xa5;
 
-// The wrapper preserves the platform's callee-saved registers on the original
-// stack, switches to the aligned private stack for one non-unwinding call,
-// then restores the original stack. The callback receives only its context.
-// Nothing writes the private stack after the callback returns.
-#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-core::arch::global_asm!(
-  ".text",
-  ".p2align 2",
-  ".global _rscrypto_residue_call_on_stack",
-  "_rscrypto_residue_call_on_stack:",
-  "stp x29, x30, [sp, #-32]!",
-  "stp x19, x20, [sp, #16]",
-  "mov x19, sp",
-  "mov x20, x0",
-  "mov sp, x1",
-  "mov x0, x2",
-  "blr x20",
-  "mov sp, x19",
-  "ldp x19, x20, [sp, #16]",
-  "ldp x29, x30, [sp], #32",
-  "ret",
-);
-
-#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
-core::arch::global_asm!(
-  ".text",
-  ".p2align 2",
-  ".global rscrypto_residue_call_on_stack",
-  ".type rscrypto_residue_call_on_stack, %function",
-  "rscrypto_residue_call_on_stack:",
-  "stp x29, x30, [sp, #-32]!",
-  "stp x19, x20, [sp, #16]",
-  "mov x19, sp",
-  "mov x20, x0",
-  "mov sp, x1",
-  "mov x0, x2",
-  "blr x20",
-  "mov sp, x19",
-  "ldp x19, x20, [sp, #16]",
-  "ldp x29, x30, [sp], #32",
-  "ret",
-  ".size rscrypto_residue_call_on_stack, .-rscrypto_residue_call_on_stack",
-);
-
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-core::arch::global_asm!(
-  ".text",
-  ".p2align 4",
-  ".global rscrypto_residue_call_on_stack",
-  ".type rscrypto_residue_call_on_stack, @function",
-  "rscrypto_residue_call_on_stack:",
-  "push r12",
-  "mov r12, rsp",
-  "mov rax, rdi",
-  "mov rsp, rsi",
-  "mov rdi, rdx",
-  "call rax",
-  "mov rsp, r12",
-  "pop r12",
-  "ret",
-  ".size rscrypto_residue_call_on_stack, .-rscrypto_residue_call_on_stack",
-);
+/// Call `callback` with `context` on the stack that ends at `top`, and then restore the original stack.
+///
+/// The callback can save its caller's registers on the private stack. So the wrapper saves every
+/// callee-saved register on the original stack and clears it, and no value of the harness reaches the
+/// private stack. Nothing writes that stack after the callback returns.
+///
+/// # Safety
+///
+/// `top` must be the 16-byte aligned end of a writable stack that nothing else uses, with enough space
+/// for the callback. `callback` must accept `context` and must not unwind.
+#[unsafe(naked)]
+unsafe extern "C" fn call_on_stack(callback: extern "C" fn(*mut c_void), top: *mut u8, context: *mut c_void) {
+  #[cfg(target_arch = "aarch64")]
+  core::arch::naked_asm!(
+    "stp x29, x30, [sp, #-160]!",
+    "stp x19, x20, [sp, #16]",
+    "stp x21, x22, [sp, #32]",
+    "stp x23, x24, [sp, #48]",
+    "stp x25, x26, [sp, #64]",
+    "stp x27, x28, [sp, #80]",
+    "stp d8, d9, [sp, #96]",
+    "stp d10, d11, [sp, #112]",
+    "stp d12, d13, [sp, #128]",
+    "stp d14, d15, [sp, #144]",
+    "mov x19, sp",
+    "mov x9, x0",
+    "mov sp, x1",
+    "mov x0, x2",
+    "mov x20, xzr",
+    "mov x21, xzr",
+    "mov x22, xzr",
+    "mov x23, xzr",
+    "mov x24, xzr",
+    "mov x25, xzr",
+    "mov x26, xzr",
+    "mov x27, xzr",
+    "mov x28, xzr",
+    "movi d8, #0",
+    "movi d9, #0",
+    "movi d10, #0",
+    "movi d11, #0",
+    "movi d12, #0",
+    "movi d13, #0",
+    "movi d14, #0",
+    "movi d15, #0",
+    "blr x9",
+    "mov sp, x19",
+    "ldp d14, d15, [sp, #144]",
+    "ldp d12, d13, [sp, #128]",
+    "ldp d10, d11, [sp, #112]",
+    "ldp d8, d9, [sp, #96]",
+    "ldp x27, x28, [sp, #80]",
+    "ldp x25, x26, [sp, #64]",
+    "ldp x23, x24, [sp, #48]",
+    "ldp x21, x22, [sp, #32]",
+    "ldp x19, x20, [sp, #16]",
+    "ldp x29, x30, [sp], #160",
+    "ret",
+  );
+  #[cfg(target_arch = "x86_64")]
+  core::arch::naked_asm!(
+    "push rbp",
+    "push rbx",
+    "push r12",
+    "push r13",
+    "push r14",
+    "push r15",
+    "mov r12, rsp",
+    "mov rax, rdi",
+    "mov rsp, rsi",
+    "mov rdi, rdx",
+    "xor ebp, ebp",
+    "xor ebx, ebx",
+    "xor r13d, r13d",
+    "xor r14d, r14d",
+    "xor r15d, r15d",
+    "call rax",
+    "mov rsp, r12",
+    "pop r15",
+    "pop r14",
+    "pop r13",
+    "pop r12",
+    "pop rbx",
+    "pop rbp",
+    "ret",
+  );
+}
 
 unsafe extern "C" {
-  fn rscrypto_residue_call_on_stack(callback: extern "C" fn(*mut c_void), top: *mut u8, context: *mut c_void);
   fn mmap(address: *mut c_void, length: usize, protection: i32, flags: i32, fd: i32, offset: i64) -> *mut c_void;
   fn mprotect(address: *mut c_void, length: usize, protection: i32) -> i32;
   fn munmap(address: *mut c_void, length: usize) -> i32;
@@ -151,15 +175,6 @@ pub(crate) fn input(tag: u64, index: u32) -> [u8; 32] {
   out
 }
 
-pub(crate) fn hex(bytes: &[u8]) -> String {
-  use core::fmt::Write;
-  let mut output = String::with_capacity(bytes.len().strict_mul(2));
-  for byte in bytes {
-    write!(output, "{byte:02x}").expect("String formatting");
-  }
-  output
-}
-
 extern "C" fn invoke<F: FnMut()>(context: *mut c_void) {
   // SAFETY: `measure` supplies a unique live F for the synchronous callback.
   let function = unsafe { &mut *context.cast::<F>() };
@@ -183,7 +198,7 @@ pub(crate) fn measure<F: FnMut()>(mut function: F) -> Vec<u8> {
   // into `stack` are live while the callback executes. The wrapper restores all
   // callee-saved registers and the original SP before returning to Rust.
   unsafe {
-    rscrypto_residue_call_on_stack(invoke::<F>, top, (&raw mut function).cast());
+    call_on_stack(invoke::<F>, top, (&raw mut function).cast());
   }
   // SAFETY: the callback returned before this shared view is created. The
   // allocation was painted before use and remains mapped until copying ends.

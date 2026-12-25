@@ -106,17 +106,13 @@ copy, formatting, or export API. Construction writes the table and the AES sched
 caller's storage; other compiler-created construction copies remain outside this inventory's
 proof.
 
-### rustls symmetric adapters
+### AES message state
 
-AES-GCM's big-endian CTR paths retain each materialized single-block or four-block
-keystream in the existing private `ZeroizingBytes` owner. They borrow its storage for
-AES output and XOR, then clear it on scope exit or unwind. Counters remain public;
-compiler-created copies and registers require separate artifact evidence.
-The generic CTR dispatch runs inside an outlined worker that borrows its key and
-data. A post-call guard overwrites a fixed 2 KiB dead-stack region to clear cached
-schedules and block-core spills. It owns no key, output, or allocation.
-`just stack-frames` checks that the linked worker depth fits in that region on each
-reviewed Linux target; actual overwrite placement on other targets requires separate review.
+- Each AES key schedule clears itself on drop.
+- An AES-GCM-SIV message owns an authentication key, an encryption key, and the schedule of that key.
+- `AesSivCmac256` owns two AES-128 schedules, two CMAC subkeys, and the CMAC of the zero block. Its drop clears them.
+- One `ZeroizingBytes` owner holds each keystream batch of the counter mode. Counters are public.
+- Copies that the compiler makes follow [AES message cleanup](secret-lifecycle.md#aes-message-cleanup).
 
 On RISC-V hosts without carryless-multiply extensions, the generic AES-GCM tag path and
 AES-GCM-SIV messages of at least 16 POLYVAL blocks absorb four blocks per reduction. The
@@ -124,6 +120,8 @@ operation-local `PortablePowers` owner holds bit-split copies of H to H^4 and cl
 drop. The transcript owner clears its accumulator, the blocks that wait for a four-block
 window, and the padded final block; AES-GCM-SIV hashes plaintext, so these copies are secret.
 AES-GCM-SIV also clears its per-message power array and digest copy.
+
+### rustls symmetric adapters
 
 On little-endian AArch64 macOS/Linux, each AES-GCM context retains the
 [power table](#aes-gcm-power-table) with its packed pair table. The four/eight-power windows and

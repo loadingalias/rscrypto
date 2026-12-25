@@ -1,7 +1,7 @@
 //! AES-128 inverse cipher (FIPS 197 section 5.3) for single-block decryption.
 //!
 //! The only caller is the single-pass QUIC-LB connection-ID decoder. The decryption schedule is
-//! selected at expansion time with the same capability rules as [`super::aes128_expand_key`]. The
+//! selected at expansion time with the same capability rules as [`super::AesEncKey::vacant`]. The
 //! bitsliced inverse cipher of the fixslice backend is the semantic authority, as the fixslice
 //! cipher is for encryption, and it serves each target without AES hardware.
 
@@ -14,11 +14,12 @@ use super::km;
 use super::ni;
 #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
 use super::ppc;
-use super::{BLOCK_SIZE, FixsliceSlot, KEY_SIZE_128, fixslice_slot};
+use super::{BLOCK_SIZE, BlockStackScrub, FixsliceSlot, KEY_SIZE_128, fixslice_slot};
 #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
 use super::{rv_aes, rv_scalar_aes};
 
-/// AES-128 decryption round keys in the form that the selected backend consumes. Cleared on drop.
+/// AES-128 decryption round keys in the form that the selected backend consumes. Each schedule clears
+/// itself on drop.
 pub(crate) struct Aes128DecKey {
   inner: Dec128Inner,
 }
@@ -49,37 +50,119 @@ enum Dec128Inner {
   Aarch64Aes(ce::Ce128RoundKeys),
   /// The raw key. KM decrypts with the decipher modifier.
   #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
-  S390xMsa(km::Km128Key),
+  S390xMsa(km::KmKey<11>),
   /// The encryption schedule, used in reverse order by `vncipher`.
   #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
-  Power8Crypto(ppc::Ppc128RoundKeys),
+  Power8Crypto(ppc::PpcRoundKeys<11>),
   /// The equivalent inverse cipher schedule for `aes64dsm`.
   #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-  ScalarCrypto(rv_scalar_aes::RvScalar128RoundKeys),
+  ScalarCrypto(rv_scalar_aes::RvScalarRoundKeys<11>),
   /// The encryption schedule, used in reverse order by `vaesdm`.
   #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-  VectorCrypto(rv_aes::Rv128RoundKeys),
+  VectorCrypto(rv_aes::RvRoundKeys<11>),
   /// The plain bitsliced schedule, stored as the encryption fallback is.
   Fixslice(FixsliceSlot<fixslice64::Fixslice128InvRoundKeys>),
 }
 
-impl Drop for Aes128DecKey {
-  fn drop(&mut self) {
-    match &mut self.inner {
-      // The hardware schedules clear themselves on drop.
+impl Aes128DecKey {
+  /// The best available backend, without a key.
+  #[inline]
+  fn vacant() -> Self {
+    cfg_select! {
+      all(target_arch = "x86_64", target_feature = "sse2") => {
+        if crate::platform::caps().has(super::X86_AES) {
+          return Self {
+            inner: Dec128Inner::X86AesNi(ni::NiRoundKeys::ZERO),
+          };
+        }
+      }
+      target_arch = "aarch64" => {
+        if crate::platform::caps().has(crate::platform::caps::aarch64::AES) {
+          return Self {
+            inner: Dec128Inner::Aarch64Aes(ce::CeRoundKeys::ZERO),
+          };
+        }
+      }
+      all(target_arch = "s390x", not(feature = "portable-only")) => {
+        if crate::platform::caps().has(crate::platform::caps::s390x::MSA) {
+          return Self {
+            inner: Dec128Inner::S390xMsa(km::KmKey::ZERO),
+          };
+        }
+      }
+      all(target_arch = "powerpc64", not(feature = "portable-only")) => {
+        if crate::platform::caps().has(crate::platform::caps::power::POWER8_CRYPTO) {
+          return Self {
+            inner: Dec128Inner::Power8Crypto(ppc::PpcRoundKeys::ZERO),
+          };
+        }
+      }
+      all(target_arch = "riscv64", not(feature = "portable-only")) => {
+        let caps = crate::platform::caps();
+        if caps.has(crate::platform::caps::riscv::ZVKNED) {
+          return Self {
+            inner: Dec128Inner::VectorCrypto(rv_aes::RvRoundKeys::ZERO),
+          };
+        }
+        if caps.has(crate::platform::caps::riscv::ZKND) {
+          return Self {
+            inner: Dec128Inner::ScalarCrypto(rv_scalar_aes::RvScalarRoundKeys::ZERO),
+          };
+        }
+      }
+      _ => {}
+    }
+    Self {
+      inner: Dec128Inner::Fixslice(fixslice_slot(fixslice64::Fixslice128InvRoundKeys::ZERO)),
+    }
+  }
+
+  /// See [`super::AesEncKey::scrub`].
+  #[inline]
+  pub(crate) fn scrub(&self) -> Option<BlockStackScrub> {
+    match &self.inner {
       #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-      Dec128Inner::X86AesNi(_) => {}
+      Dec128Inner::X86AesNi(_) => None,
       #[cfg(target_arch = "aarch64")]
-      Dec128Inner::Aarch64Aes(_) => {}
+      Dec128Inner::Aarch64Aes(_) => None,
+      _ => Some(BlockStackScrub),
+    }
+  }
+
+  /// Write the schedule of `key` over this one. The backend does not change.
+  ///
+  /// Out of line, as a worker of the caller's [`Self::scrub`].
+  #[inline(never)]
+  fn rekey(&mut self, key: &[u8; KEY_SIZE_128]) {
+    match &mut self.inner {
+      #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+      Dec128Inner::X86AesNi(keys) => {
+        // SAFETY: this variant is only constructed after runtime detection confirms AES-NI and SSSE3.
+        *keys = unsafe { ni::expand_decrypt_key_128(key) };
+      }
+      #[cfg(target_arch = "aarch64")]
+      Dec128Inner::Aarch64Aes(keys) => {
+        // SAFETY: this variant is only constructed after runtime detection confirms AES-CE.
+        *keys = unsafe { ce::expand_decrypt_key_128(key) };
+      }
       #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
-      Dec128Inner::S390xMsa(key) => key.zeroize(),
+      Dec128Inner::S390xMsa(owner) => *owner = km::KmKey::new(key),
       #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
-      Dec128Inner::Power8Crypto(rk) => rk.zeroize(),
+      Dec128Inner::Power8Crypto(keys) => {
+        // SAFETY: this variant is only constructed after runtime detection confirms POWER8 crypto.
+        *keys = unsafe { ppc::expand_key(key) };
+      }
       #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-      Dec128Inner::ScalarCrypto(rk) => rk.zeroize(),
+      Dec128Inner::ScalarCrypto(keys) => {
+        // SAFETY: this variant is only constructed after runtime detection confirms Zknd.
+        *keys = unsafe { rv_scalar_aes::expand_decrypt_key_128(key) };
+      }
       #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-      Dec128Inner::VectorCrypto(rk) => rk.zeroize(),
-      Dec128Inner::Fixslice(rk) => rk.zeroize(),
+      Dec128Inner::VectorCrypto(keys) => {
+        // SAFETY: this variant is only constructed after runtime detection confirms Zvkned.
+        *keys = unsafe { rv_aes::expand_key(key) };
+      }
+      Dec128Inner::Fixslice(keys) => keys.expand(key),
     }
   }
 }
@@ -87,66 +170,16 @@ impl Drop for Aes128DecKey {
 /// Expand an AES-128 key into the decryption schedule of the best available backend.
 #[inline]
 pub(crate) fn aes128_expand_decrypt_key(key: &[u8; KEY_SIZE_128]) -> Aes128DecKey {
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  {
-    if crate::platform::caps().has(super::X86_AES) {
-      return Aes128DecKey {
-        // SAFETY: the capability test establishes AES-NI and SSSE3.
-        inner: Dec128Inner::X86AesNi(unsafe { ni::expand_decrypt_key_128(key) }),
-      };
-    }
-  }
-  #[cfg(target_arch = "aarch64")]
-  {
-    if crate::platform::caps().has(crate::platform::caps::aarch64::AES) {
-      return Aes128DecKey {
-        // SAFETY: AES-CE availability verified via HWCAP above.
-        inner: Dec128Inner::Aarch64Aes(unsafe { ce::expand_decrypt_key_128(key) }),
-      };
-    }
-  }
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
-  {
-    if crate::platform::caps().has(crate::platform::caps::s390x::MSA) {
-      return Aes128DecKey {
-        inner: Dec128Inner::S390xMsa(km::Km128Key::new(key)),
-      };
-    }
-  }
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
-  {
-    if crate::platform::caps().has(crate::platform::caps::power::POWER8_CRYPTO) {
-      return Aes128DecKey {
-        // SAFETY: POWER8 crypto availability verified via HWCAP above.
-        inner: Dec128Inner::Power8Crypto(unsafe { ppc::expand_key_128(key) }),
-      };
-    }
-  }
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-  {
-    if crate::platform::caps().has(crate::platform::caps::riscv::ZVKNED) {
-      return Aes128DecKey {
-        // SAFETY: Zvkned availability verified via the capability check above.
-        inner: Dec128Inner::VectorCrypto(unsafe { rv_aes::expand_key_128(key) }),
-      };
-    }
-    if crate::platform::caps().has(crate::platform::caps::riscv::ZKND) {
-      return Aes128DecKey {
-        // SAFETY: Zknd availability verified via the capability check above.
-        inner: Dec128Inner::ScalarCrypto(unsafe { rv_scalar_aes::expand_decrypt_key_128(key) }),
-      };
-    }
-  }
-  // Expand into the final storage, as `aes128_expand_key` does.
-  let mut round_keys = fixslice_slot(fixslice64::Fixslice128InvRoundKeys::ZERO);
-  round_keys.expand(key);
-  Aes128DecKey {
-    inner: Dec128Inner::Fixslice(round_keys),
-  }
+  let mut dk = Aes128DecKey::vacant();
+  let _scrub = dk.scrub();
+  dk.rekey(key);
+  dk
 }
 
 /// Decrypt one 16-byte block with AES-128.
-#[inline]
+///
+/// Out of line, as a worker of the caller's [`Aes128DecKey::scrub`].
+#[inline(never)]
 pub(crate) fn aes128_decrypt_block(dk: &Aes128DecKey, block: &mut [u8; BLOCK_SIZE]) {
   match &dk.inner {
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
@@ -259,21 +292,21 @@ mod tests {
       name: "km",
       available: || crate::platform::caps().has(crate::platform::caps::s390x::MSA),
       // SAFETY: the test calls this only when `available` reports MSA.
-      decrypt: |key, block| unsafe { km::decrypt_block_128(&km::Km128Key::new(key), block) },
+      decrypt: |key, block| unsafe { km::decrypt_block_128(&km::KmKey::new(key), block) },
     });
     #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
     backends.push(Backend {
       name: "vncipher",
       available: || crate::platform::caps().has(crate::platform::caps::power::POWER8_CRYPTO),
       // SAFETY: the test calls this only when `available` reports POWER8 crypto.
-      decrypt: |key, block| unsafe { ppc::decrypt_block_128(&ppc::expand_key_128(key), block) },
+      decrypt: |key, block| unsafe { ppc::decrypt_block_128(&ppc::expand_key(key), block) },
     });
     #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
     backends.push(Backend {
       name: "zvkned",
       available: || crate::platform::caps().has(crate::platform::caps::riscv::ZVKNED),
       // SAFETY: the test calls this only when `available` reports Zvkned.
-      decrypt: |key, block| unsafe { rv_aes::decrypt_block_128(&rv_aes::expand_key_128(key), block) },
+      decrypt: |key, block| unsafe { rv_aes::decrypt_block_128(&rv_aes::expand_key(key), block) },
     });
     #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
     backends.push(Backend {

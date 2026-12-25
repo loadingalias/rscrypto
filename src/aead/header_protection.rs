@@ -102,7 +102,7 @@ impl Aes128HeaderProtection {
   #[must_use]
   pub fn new(key: &Aes128HeaderProtectionKey) -> Self {
     Self {
-      expanded_key: aes::aes128_expand_key(&key.0),
+      expanded_key: aes::Aes128EncKey::expand(&key.0),
     }
   }
 
@@ -146,7 +146,7 @@ impl Aes256HeaderProtection {
   #[must_use]
   pub fn new(key: &Aes256HeaderProtectionKey) -> Self {
     Self {
-      expanded_key: aes::aes256_expand_key(&key.0),
+      expanded_key: aes::Aes256EncKey::expand(&key.0),
     }
   }
 

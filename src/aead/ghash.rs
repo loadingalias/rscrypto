@@ -12,7 +12,7 @@
 //! multiplication and Montgomery reduction used by POLYVAL apply unchanged
 //! because the reflected GHASH polynomial equals POLYVAL's polynomial.
 
-use super::polyval;
+use super::{aes::padded_block, polyval::Clmul};
 use crate::traits::ct;
 
 /// GHASH key size in bytes.
@@ -54,10 +54,7 @@ pub(crate) fn h_to_polyval(h_bytes: &[u8; KEY_SIZE]) -> u128 {
 pub(super) fn h_to_polyval_x86(h_bytes: core::arch::x86_64::__m128i) -> core::arch::x86_64::__m128i {
   use core::arch::x86_64::*;
 
-  let h = _mm_shuffle_epi8(
-    h_bytes,
-    _mm_set_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15),
-  );
+  let h = super::polyval::x86_reverse_bytes(h_bytes);
   // Doubling each half loses two carries. The one from the low half goes into the high half, and the
   // one from the high half selects the feedback.
   let carries = _mm_shuffle_epi32::<0b11_01_00_11>(_mm_srai_epi32::<31>(h));
@@ -73,87 +70,55 @@ impl Drop for GhashAccumulator {
   }
 }
 
-/// The block of at most 16 `bytes` and zero padding, as a big-endian number.
-///
-/// The two loads of each case overlap, and equal bits do not change an OR. A call of `memcpy` could
-/// save secret registers of the caller.
-#[inline(always)]
-pub(super) fn padded_block(bytes: &[u8]) -> u128 {
-  let bits = bytes.len().strict_mul(8);
-  let (high, low) = if bytes.len() > 8
-    && let (Some(first), Some(last)) = (bytes.first_chunk(), bytes.last_chunk())
-  {
-    let low = u64::from_be_bytes(*last) << 128usize.strict_sub(bits);
-    (u64::from_be_bytes(*first), low)
-  } else if let (Some(first), Some(last)) = (bytes.first_chunk(), bytes.last_chunk()) {
-    let [first, last] = [first, last].map(|bytes| u64::from(u32::from_be_bytes(*bytes)));
-    ((first << 32) | (last << 64usize.strict_sub(bits)), 0)
-  } else {
-    let high = |word, byte: &u8| (word >> 8) | (u64::from(*byte) << 56);
-    (bytes.iter().rev().fold(0, high), 0)
-  };
-  (u128::from(high) << 64) | u128::from(low)
-}
-
+/// GHASH after `acc` over `aad` and `data`, each with its zero padding, then over the length block, with
+/// the powers `[H^4, H^3, H^2, H]`.
 #[inline]
-pub(super) fn ghash_update_padded(mut acc: u128, h_polyval: u128, data: &[u8]) -> u128 {
-  let (blocks, remainder) = data.as_chunks::<16>();
-  for block in blocks {
-    acc ^= u128::from_be_bytes(*block);
-    acc = polyval::clmul128_reduce(acc, h_polyval);
-  }
-
-  if !remainder.is_empty() {
-    acc ^= padded_block(remainder);
-    acc = polyval::clmul128_reduce(acc, h_polyval);
-  }
-
-  acc
-}
-
-#[inline]
-pub(super) fn ghash_update_padded_wide(mut acc: u128, h_polyval: u128, h_powers_rev: &[u128; 4], data: &[u8]) -> u128 {
-  let (full_blocks, remainder) = data.as_chunks::<16>();
-  let (chunks, trailing_blocks) = full_blocks.as_chunks::<4>();
-
-  for chunk in chunks {
-    let blocks = [
-      u128::from_be_bytes(chunk[0]),
-      u128::from_be_bytes(chunk[1]),
-      u128::from_be_bytes(chunk[2]),
-      u128::from_be_bytes(chunk[3]),
-    ];
-    acc = polyval::accumulate_4blocks(acc, h_polyval, h_powers_rev, &blocks);
-  }
-
-  for block in trailing_blocks {
-    acc ^= u128::from_be_bytes(*block);
-    acc = polyval::clmul128_reduce(acc, h_polyval);
-  }
-
-  if !remainder.is_empty() {
-    acc ^= padded_block(remainder);
-    acc = polyval::clmul128_reduce(acc, h_polyval);
-  }
-
-  acc
-}
-
-/// Portable GHASH of the padded `aad`, the padded `ciphertext`, and
-/// `length_block`, from a zero accumulator.
-///
-/// It returns the value of [`ghash_update_padded`] over `aad` and `ciphertext`
-/// followed by one `length_block` update, on a host whose `clmul128_reduce` is
-/// portable. Every four blocks of the transcript share one reduction.
-#[cfg(any(test, all(target_arch = "riscv64", feature = "aes-gcm")))]
-#[inline]
-pub(super) fn ghash_transcript_portable(
+pub(super) fn ghash(
+  clmul: Clmul,
+  acc: u128,
   h_powers_rev: &[u128; 4],
   aad: &[u8],
-  ciphertext: &[u8],
-  length_block: u128,
+  data: &[u8],
+  lengths: Option<&[u8; 16]>,
 ) -> u128 {
-  polyval::portable_transcript::<true>(h_powers_rev, aad, ciphertext, length_block)
+  let length_block = lengths.map(|block| u128::from_be_bytes(*block));
+  // Four blocks share one reduction. The other targets lose time with it below eight blocks.
+  #[cfg(target_arch = "riscv64")]
+  if clmul.is_portable() {
+    return super::polyval::portable_transcript::<true>(h_powers_rev, acc, aad, data, length_block);
+  }
+  let acc = ghash_update_padded(clmul, acc, h_powers_rev, aad);
+  let acc = ghash_update_padded(clmul, acc, h_powers_rev, data);
+  match length_block {
+    Some(block) => clmul.reduce(acc ^ block, h_powers_rev[3]),
+    None => acc,
+  }
+}
+
+/// GHASH after `acc` over `data` with its zero padding, with the powers `[H^4, H^3, H^2, H]`.
+#[inline]
+fn ghash_update_padded(clmul: Clmul, mut acc: u128, h_powers_rev: &[u128; 4], data: &[u8]) -> u128 {
+  let (blocks, remainder) = data.as_chunks::<16>();
+  // On IBM Z, each four blocks share one reduction.
+  #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+  let blocks = if clmul.is_vgfm() {
+    let (chunks, rest) = blocks.as_chunks::<4>();
+    for chunk in chunks {
+      // SAFETY: the kernel is selected only with the z/Vector facility.
+      acc =
+        unsafe { super::polyval::s390x_aggregate_4blocks_inline(acc, h_powers_rev, &chunk.map(u128::from_be_bytes)) };
+    }
+    rest
+  } else {
+    blocks
+  };
+  for block in blocks {
+    acc = clmul.reduce(acc ^ u128::from_be_bytes(*block), h_powers_rev[3]);
+  }
+  if !remainder.is_empty() {
+    acc = clmul.reduce(acc ^ padded_block(remainder), h_powers_rev[3]);
+  }
+  acc
 }
 
 /// Update GHASH using VPCLMUL without scalar block packing.
@@ -162,23 +127,18 @@ pub(super) fn ghash_transcript_portable(
 /// The CPU must support AVX-512F, AVX-512VL, AVX-512BW, AVX-512DQ, and VPCLMULQDQ.
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
-pub(super) fn ghash_update_padded_wide_x86(
-  mut acc: u128,
-  h_polyval: u128,
-  h_powers_rev: &[u128; 4],
-  data: &[u8],
-) -> u128 {
+pub(super) fn ghash_update_padded_wide_x86(mut acc: u128, h_powers_rev: &[u128; 4], data: &[u8]) -> u128 {
   let (chunks, tail) = data.as_chunks::<64>();
   for chunk in chunks {
-    acc = polyval::x86_aggregate_4blocks_be_bytes_inline(acc, h_powers_rev, chunk);
+    acc = super::polyval::x86_aggregate_4blocks_be_bytes_inline(acc, h_powers_rev, chunk);
   }
 
   let (full_blocks, remainder) = tail.as_chunks::<16>();
   for block in full_blocks {
-    acc = polyval::x86_clmul128_reduce_inline(acc ^ u128::from_be_bytes(*block), h_polyval);
+    acc = super::polyval::x86_clmul128_reduce_inline(acc ^ u128::from_be_bytes(*block), h_powers_rev[3]);
   }
   if !remainder.is_empty() {
-    acc = polyval::x86_clmul128_reduce_inline(acc ^ padded_block(remainder), h_polyval);
+    acc = super::polyval::x86_clmul128_reduce_inline(acc ^ padded_block(remainder), h_powers_rev[3]);
   }
   acc
 }
@@ -189,12 +149,7 @@ pub(super) fn ghash_update_padded_wide_x86(
 /// Caller must ensure POWER8 crypto is available.
 #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
 #[target_feature(enable = "altivec,vsx,power8-vector,power8-crypto")]
-pub(super) unsafe fn ghash_update_padded_wide_ppc(
-  mut acc: u128,
-  h_polyval: u128,
-  h_powers_rev: &[u128; 4],
-  data: &[u8],
-) -> u128 {
+pub(super) unsafe fn ghash_update_padded_wide_ppc(mut acc: u128, h_powers_rev: &[u128; 4], data: &[u8]) -> u128 {
   let (full_blocks, remainder) = data.as_chunks::<16>();
   let (chunks, trailing_blocks) = full_blocks.as_chunks::<4>();
 
@@ -208,25 +163,23 @@ pub(super) unsafe fn ghash_update_padded_wide_ppc(
     // SAFETY: POWER8 4-block GHASH aggregation because:
     // 1. This function's caller must guarantee POWER8 crypto availability.
     // 2. `h_powers_rev` and `blocks` are fixed 4-lane arrays with valid initialized values.
-    acc = unsafe { polyval::ppc_aggregate_4blocks_inline(acc, h_powers_rev, &blocks) };
+    acc = unsafe { super::polyval::ppc_aggregate_4blocks_inline(acc, h_powers_rev, &blocks) };
   }
 
   for block in trailing_blocks {
     acc ^= u128::from_be_bytes(*block);
     // SAFETY: POWER8 carryless multiply because:
     // 1. This function's caller must guarantee POWER8 crypto availability.
-    // 2. `acc` and `h_polyval` are initialized GHASH field elements.
-    acc = unsafe { polyval::ppc_clmul128_reduce_inline(acc, h_polyval) };
+    // 2. `acc` and `h_powers_rev[3]` are initialized GHASH field elements.
+    acc = unsafe { super::polyval::ppc_clmul128_reduce_inline(acc, h_powers_rev[3]) };
   }
 
   if !remainder.is_empty() {
-    let mut block = [0u8; 16];
-    block[..remainder.len()].copy_from_slice(remainder);
-    acc ^= u128::from_be_bytes(block);
+    acc ^= padded_block(remainder);
     // SAFETY: POWER8 carryless multiply because:
     // 1. This function's caller must guarantee POWER8 crypto availability.
-    // 2. `acc` and `h_polyval` are initialized GHASH field elements.
-    acc = unsafe { polyval::ppc_clmul128_reduce_inline(acc, h_polyval) };
+    // 2. `acc` and `h_powers_rev[3]` are initialized GHASH field elements.
+    acc = unsafe { super::polyval::ppc_clmul128_reduce_inline(acc, h_powers_rev[3]) };
   }
 
   acc
@@ -236,18 +189,19 @@ pub(super) unsafe fn ghash_update_padded_wide_ppc(
 
 #[cfg(test)]
 mod tests {
-  use super::*;
+  use super::{
+    super::polyval::{self, tests::portable_powers_rev},
+    *,
+  };
 
   const TEST_H: [u8; 16] = 0x66e9_4bd4_ef8a_2c3b_884c_fa59_ca34_2b2eu128.to_be_bytes();
 
   #[test]
   fn ghash_empty() {
     let h = h_to_polyval(&TEST_H);
-    let powers = polyval::precompute_powers(h);
-    let reversed = [powers[3], powers[2], powers[1], powers[0]];
+    let reversed = portable_powers_rev(h);
     for initial in [0, 0x1234] {
-      assert_eq!(ghash_update_padded(initial, h, &[]), initial);
-      assert_eq!(ghash_update_padded_wide(initial, h, &reversed, &[]), initial);
+      assert_eq!(ghash_update_padded(Clmul::select(), initial, &reversed, &[]), initial);
     }
   }
 
@@ -255,8 +209,7 @@ mod tests {
   fn ghash_zero_key() {
     for len in [1, 15, 16, 17, 63, 64, 65] {
       let data = [0xff; 65];
-      assert_eq!(ghash_update_padded(0, 0, &data[..len]), 0);
-      assert_eq!(ghash_update_padded_wide(0, 0, &[0; 4], &data[..len]), 0);
+      assert_eq!(ghash_update_padded(Clmul::select(), 0, &[0; 4], &data[..len]), 0);
     }
   }
 
@@ -264,8 +217,7 @@ mod tests {
   fn padded_helpers_match_portable_reduction() {
     let input: [u8; 288] = core::array::from_fn(|i| i.to_le_bytes()[0].wrapping_mul(17));
     let h = h_to_polyval(&TEST_H);
-    let powers = polyval::precompute_powers(h);
-    let reversed = [powers[3], powers[2], powers[1], powers[0]];
+    let reversed = portable_powers_rev(h);
     let _caps = crate::platform::caps();
     for len in [
       0usize, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257,
@@ -280,25 +232,20 @@ mod tests {
             expected = polyval::clmul128_reduce_portable(expected ^ u128::from_be_bytes(*block), h);
           }
           assert_eq!(
-            ghash_update_padded(initial, h, data),
+            ghash_update_padded(Clmul::select(), initial, &reversed, data),
             expected,
-            "scalar len={len} offset={offset}"
-          );
-          assert_eq!(
-            ghash_update_padded_wide(initial, h, &reversed, data),
-            expected,
-            "wide len={len} offset={offset}"
+            "len={len} offset={offset}"
           );
           #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
           if _caps.has(crate::platform::caps::x86::VPCLMUL_READY) {
             // SAFETY: VPCLMUL_READY establishes the helper's target features; inputs are initialized.
-            let actual = unsafe { ghash_update_padded_wide_x86(initial, h, &reversed, data) };
+            let actual = unsafe { ghash_update_padded_wide_x86(initial, &reversed, data) };
             assert_eq!(actual, expected, "x86 len={len} offset={offset}");
           }
           #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
           if _caps.has(crate::platform::caps::power::POWER8_CRYPTO) {
             // SAFETY: POWER8 crypto was checked above; slices and key powers are initialized.
-            let actual = unsafe { ghash_update_padded_wide_ppc(initial, h, &reversed, data) };
+            let actual = unsafe { ghash_update_padded_wide_ppc(initial, &reversed, data) };
             assert_eq!(actual, expected, "power len={len} offset={offset}");
           }
         }
@@ -314,8 +261,7 @@ mod tests {
     let input: [u8; 160] = core::array::from_fn(|i| i.to_le_bytes()[0].wrapping_mul(29).wrapping_add(3));
     for h_bytes in [TEST_H, [0xff; 16], [0x80; 16]] {
       let h = h_to_polyval(&h_bytes);
-      let powers = polyval::precompute_powers(h);
-      let reversed = [powers[3], powers[2], powers[1], powers[0]];
+      let reversed = portable_powers_rev(h);
       for aad_len in [0usize, 1, 14, 16, 17, 32, 47, 48, 49, 64, 80] {
         for ciphertext_len in [0usize, 1, 15, 16, 31, 32, 33, 48, 63, 64, 65, 79, 80] {
           let aad = &input[..aad_len];
@@ -323,11 +269,11 @@ mod tests {
           let length_block = 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210u128
             ^ u128::from(aad_len.to_le_bytes()[0]) << 64
             ^ u128::from(ciphertext_len.to_le_bytes()[0]);
-          let mut expected = ghash_update_padded(0, h, aad);
-          expected = ghash_update_padded(expected, h, ciphertext);
+          let mut expected = ghash_update_padded(Clmul::select(), 0, &reversed, aad);
+          expected = ghash_update_padded(Clmul::select(), expected, &reversed, ciphertext);
           expected = polyval::clmul128_reduce_portable(expected ^ length_block, h);
           assert_eq!(
-            ghash_transcript_portable(&reversed, aad, ciphertext, length_block),
+            polyval::portable_transcript::<true>(&reversed, 0, aad, ciphertext, Some(length_block)),
             expected,
             "aad={aad_len} ciphertext={ciphertext_len}"
           );

@@ -558,7 +558,7 @@ Release callers, and manual runs with no diagnostic input, keep the full require
 | Script             | Caller |
 | ------------------ | ------ |
 | `stack/frames.py`  | `just stack-frames [--target TARGET]... [--portable \| --all-configurations] [--rustflags FLAGS] [--json PATH] [--evidence DIR] [--whole-calls GROUPS \| --mldsa-preparation] [--allowances FILE] [--budgets FILE] [--write-budgets FILE]`, `just stack-budgets` |
-| `stack/residue.py` | `just stack-residue [--board BOARD]... [--backend native\|portable]... [--output DIR]`, or `--native-mldsa` or `--native-slhdsa` with `--output DIR` |
+| `stack/residue.py` | `just stack-residue [--board BOARD]... [--backend native\|portable]... [--output DIR]`, or `--native-aes`, or `--native-mldsa` or `--native-slhdsa` with `--output DIR` |
 | `stack/painted.py` | `just stack-allowances [--check [FILE]] [--output DIR]`, `just stack-worker [--all-configurations \| --portable] [--debug] [--check [FILE]] [--output DIR]`, `just stack-debug-frames [--target TARGET] [--portable \| --all-configurations]` (also the CI `debug frames` job), `scripts/test/cross.py`, `painted.py judge REPORT... --expect TARGET...` (the CI `stack` job) |
 
 ### Frame review
@@ -606,6 +606,8 @@ source hashes, compiler identity, and reports in a new directory.
   red zone leaves the frame unknown. Calls leave the region; jumps out of it are charged below
   its frame.
   Each derived frame appears in the report's assumptions.
+- On IBM Z, code without a record gets an empty frame when no instruction can use the stack pointer.
+  This covers the runtime's 128-bit shifts.
 - On x86-64, IBM Z, and RISC-V, a register jump through a compiler jump table is resolved when an
   unsigned bound check precedes it, every instruction in between is a table step or a store, no branch
   enters that span, and every relative entry for every checked index, read from the linked image,
@@ -635,7 +637,8 @@ The review fails when:
 
 - a worker's depth below its caller is larger than the scrub buffer;
 - a worker reaches capability detection;
-- a caller of a worker does not also call the scrub;
+- a caller of a worker does not also call the scrub. A worker of the same boundary can call another
+  one: its depth includes the other's, and its own callers must call the scrub;
 - a path cannot be bounded: a function without a frame record or derivable frame, an indirect transfer,
   an unresolved import, or recursion.
   These paths are reported, never dropped.
@@ -831,6 +834,22 @@ Pass and fail rules:
 QEMU runs show what the compiled code leaves in memory under emulation.
 They are not device timing evidence or device stack evidence.
 `stack/residue_test.py` (part of `just test-scripts`) checks the parsing and the judgement on synthetic logs.
+
+`just stack-residue --native-aes` checks the dead stack after each AES call on macOS and Linux,
+on AArch64 and x86-64. It covers AES-GCM, AES-GCM-SIV, AES-SIV, the AES header masks, and QUIC-LB.
+It runs both dispatch configurations. On x86-64 it also runs the native one without AVX-512.
+
+- Each call runs on the same private painted stack as the other native checks.
+- An independent oracle derives the secrets of the call from their definitions in FIPS 197, RFC 8452, and SP 800-38B:
+  round keys, message keys, hash-key powers, CMAC subkeys, the tag mask, plaintext, and keystream.
+  The oracle must also give the tag of each AES-GCM and AES-GCM-SIV message.
+- The search compares single 32-bit words, so it finds a spilled part of a round key.
+  A word counts only when two runs with different inputs leave the same secret after the same operation.
+- Without AES hardware, the search also covers the 64-bit words of the bitsliced schedule.
+- A find after a message, a mask, or a block fails the run. A constructor returns its context by value,
+  so the rows of the constructors are reports.
+
+It does not cover registers or the heap.
 
 `just stack-residue --native-mldsa --output DIR` checks signing scratch on macOS
 AArch64 and Linux AArch64/x86-64. It runs the production compact and prepared

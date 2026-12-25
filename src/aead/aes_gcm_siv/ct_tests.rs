@@ -79,12 +79,7 @@ pub(crate) fn diag_aes256gcmsiv_derive_keys(cipher: &Aes256GcmSiv, nonce: &Nonce
 /// Return the AES-GCM-SIV POLYVAL digest before nonce and AES tag finalization.
 #[must_use]
 pub(crate) fn diag_aes128gcmsiv_polyval_digest(auth_key: &[u8; 16], aad: &[u8], plaintext: &[u8]) -> [u8; 16] {
-  let mut pv = polyval::Polyval::new(auth_key);
-  pv.update_padded(aad);
-  pv.update_padded(plaintext);
-  let length_block = crate::aead::AeadByteLengths::from_usize(aad.len(), plaintext.len()).to_le_bits_block();
-  pv.update_block(&length_block);
-  pv.finalize()
+  polyval::digest(Clmul::select(), auth_key, aad, plaintext).to_le_bytes()
 }
 
 /// Encrypt one diagnostic tag block with a raw AES-128 key.

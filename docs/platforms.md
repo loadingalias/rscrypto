@@ -109,7 +109,7 @@ A restored virtual-machine snapshot or another copied memory image is not detect
 - **ChaCha20Rng** has no backend of its own. It runs the ChaCha20 keystream kernel that cached detection
   selects for ChaCha20-Poly1305 on the target.
 - **QUIC-LB** runs on the AES-128 backends. On AES-NI and AES-CE, all Feistel passes run in one target-feature
-  scope with the round keys in registers. Single-pass decryption uses the AES-128 inverse cipher of each backend:
+  scope. Single-pass decryption uses the AES-128 inverse cipher of each backend:
   AES-NI, AES-CE, CPACF KM, POWER8, RISC-V Zvkned and Zknd, or the bitsliced inverse cipher without AES hardware.
 - **AES** without AES hardware, and with `portable-only`, runs the table-free fixsliced cipher on every target.
   It encrypts four blocks in each call, with bitwise operations only, so CTR, GCM, GCM-SIV, SIV, CMAC, and

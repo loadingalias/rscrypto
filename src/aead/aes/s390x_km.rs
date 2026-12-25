@@ -9,45 +9,35 @@ pub(in crate::aead) struct KmKey<const N: usize> {
   raw: [u8; 32],
 }
 
-/// The AES-128 KM key.
-pub(in crate::aead) type Km128Key = KmKey<11>;
-/// The AES-256 KM key.
-pub(in crate::aead) type Km256Key = KmKey<15>;
-
-impl Km128Key {
-  /// Copy a raw AES-128 key into the KM parameter-block owner.
-  pub(super) fn new(raw: &[u8; 16]) -> Self {
-    let mut key = Self { raw: [0; 32] };
-    key.raw[..16].copy_from_slice(raw);
-    key
-  }
-}
-
-impl Km256Key {
-  /// Copy a raw AES-256 key into the KM parameter-block owner.
-  pub(super) fn new(raw: &[u8; 32]) -> Self {
-    Self { raw: *raw }
-  }
-}
-
 impl<const N: usize> KmKey<N> {
-  /// The KM function code of the key size.
-  const FUNCTION: u64 = {
+  /// The storage that a key expansion fills.
+  pub(super) const ZERO: Self = Self { raw: [0; 32] };
+
+  /// The KM function code that encrypts with a raw key of this size.
+  pub(super) const FUNCTION: u64 = {
     assert!(N == 11 || N == 15, "an AES-128 or AES-256 key");
     if N == 11 { AES_128 } else { AES_256 }
   };
 
-  /// Zeroize the raw KM parameter block.
-  pub(super) fn zeroize(&mut self) {
+  /// Copy a raw key into the KM parameter block.
+  pub(super) fn new(key: &[u8]) -> Self {
+    let mut owner = Self::ZERO;
+    owner.raw[..key.len()].copy_from_slice(key);
+    owner
+  }
+}
+
+impl<const N: usize> Drop for KmKey<N> {
+  fn drop(&mut self) {
     crate::traits::ct::zeroize(&mut self.raw);
   }
 }
 
 /// KM function code for AES-128 encryption with a raw 16-byte key.
-pub(super) const AES_128: u64 = 18;
+const AES_128: u64 = 18;
 
 /// KM function code for AES-256 encryption with a raw 32-byte key.
-pub(super) const AES_256: u64 = 20;
+const AES_256: u64 = 20;
 
 /// Encrypt a single 16-byte block with the KM instruction and a raw key.
 ///
@@ -195,7 +185,7 @@ pub(super) unsafe fn encrypt_blocks<const N: usize>(key: &KmKey<N>, blocks: &mut
 /// # Safety
 /// Caller must ensure the MSA (CPACF) facility is available.
 #[cfg(feature = "aes-gcm")]
-pub(super) unsafe fn decrypt_block_128(key: &Km128Key, block: &mut [u8; 16]) {
+pub(super) unsafe fn decrypt_block_128(key: &KmKey<11>, block: &mut [u8; 16]) {
   // SAFETY: The caller guarantees MSA. Function code 18 with the decipher modifier consumes the
   // raw 16-byte AES-128 parameter block, and `block` is one complete 16-byte block.
   unsafe { km_ecb_blocks(AES_128 | KM_DECIPHER, key.raw.as_ptr(), block) }

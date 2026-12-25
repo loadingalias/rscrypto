@@ -287,7 +287,7 @@ stack-worker *args:
 stack-debug-frames *args:
     @scripts/lib/python.sh scripts/stack/painted.py library "$@"
 
-# Measure secret residue on QEMU boards, or native ML-DSA signing and SLH-DSA-SHA2-128s stacks.
+# Measure secret residue on QEMU boards, or on native stacks after AES, ML-DSA, and SLH-DSA calls.
 [group('secret-lifecycle')]
 stack-residue *args:
     @scripts/lib/python.sh scripts/stack/residue.py "$@"

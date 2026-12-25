@@ -39,7 +39,7 @@ mod native {
   };
   use sha2::{Digest, Sha256};
 
-  use crate::native_stack::{PAINT, hex, input, measure, plant};
+  use crate::native_stack::{PAINT, input, measure, plant};
 
   /// Counts every allocation, including reallocation, of the process.
   struct Counting;
@@ -672,7 +672,8 @@ mod native {
       write!(json, ",{{\"scenario\":\"{name}\",\"passed\":{ok},\"found\":{found}}}").expect("String formatting");
       passed &= ok;
     }
-    write!(json, "],\"passed\":{passed},\"control_needle\":\"{}\"}}", hex(&control)).expect("String formatting");
+    let control = u128::from_be_bytes(control);
+    write!(json, "],\"passed\":{passed},\"control_needle\":\"{control:032x}\"}}").expect("String formatting");
     fs::write(directory.join("report.json"), json + "\n").expect("write report");
     passed
   }

@@ -12,14 +12,13 @@ pub(super) struct RvScalarRoundKeys<const N: usize> {
   rk: [(u64, u64); N],
 }
 
-/// The AES-128 schedule: 11 round keys, 10 rounds.
-pub(super) type RvScalar128RoundKeys = RvScalarRoundKeys<11>;
-/// The AES-256 schedule: 15 round keys, 14 rounds.
-pub(super) type RvScalar256RoundKeys = RvScalarRoundKeys<15>;
-
 impl<const N: usize> RvScalarRoundKeys<N> {
-  /// Clear all round keys with `ct::zeroize`.
-  pub(super) fn zeroize(&mut self) {
+  /// The storage that a key expansion fills.
+  pub(super) const ZERO: Self = Self { rk: [(0, 0); N] };
+}
+
+impl<const N: usize> Drop for RvScalarRoundKeys<N> {
+  fn drop(&mut self) {
     // SAFETY: [(u64, u64); N] is layout-compatible with [u8; N * 16].
     let bytes = unsafe { core::slice::from_raw_parts_mut(self.rk.as_mut_ptr().cast::<u8>(), N.strict_mul(16)) };
     crate::traits::ct::zeroize(bytes);
@@ -59,51 +58,31 @@ fn next_round_key(t: u64, (lo, hi): (u64, u64)) -> (u64, u64) {
   (lo, aes64ks2(lo, hi))
 }
 
-/// Expand an AES-256 key into the scalar schedule (FIPS 197 section 5.2).
+/// Expand an AES-128 (`N` = 11) or AES-256 (`N` = 15) key into its round keys (FIPS 197 section 5.2).
 ///
-/// Round key `i` follows round key `i - 2`. For even `i`, `t` takes RotWord and round constant
-/// `i / 2 - 1`; for odd `i`, it takes SubWord alone (`aes64ks1i` with 10).
-///
-/// # Safety
-/// Caller must ensure the CPU supports Zkne.
-#[target_feature(enable = "zkne")]
-pub(super) unsafe fn expand_key(key: &[u8; 32]) -> RvScalar256RoundKeys {
-  let (first, second) = key.split_at(16);
-  let mut rk = [(0, 0); 15];
-  rk[0] = load_halves(first.try_into().expect("16-byte half"));
-  rk[1] = load_halves(second.try_into().expect("16-byte half"));
-  rk[2] = next_round_key(aes64ks1i::<0>(rk[1].1), rk[0]);
-  rk[3] = next_round_key(aes64ks1i::<10>(rk[2].1), rk[1]);
-  rk[4] = next_round_key(aes64ks1i::<1>(rk[3].1), rk[2]);
-  rk[5] = next_round_key(aes64ks1i::<10>(rk[4].1), rk[3]);
-  rk[6] = next_round_key(aes64ks1i::<2>(rk[5].1), rk[4]);
-  rk[7] = next_round_key(aes64ks1i::<10>(rk[6].1), rk[5]);
-  rk[8] = next_round_key(aes64ks1i::<3>(rk[7].1), rk[6]);
-  rk[9] = next_round_key(aes64ks1i::<10>(rk[8].1), rk[7]);
-  rk[10] = next_round_key(aes64ks1i::<4>(rk[9].1), rk[8]);
-  rk[11] = next_round_key(aes64ks1i::<10>(rk[10].1), rk[9]);
-  rk[12] = next_round_key(aes64ks1i::<5>(rk[11].1), rk[10]);
-  rk[13] = next_round_key(aes64ks1i::<10>(rk[12].1), rk[11]);
-  rk[14] = next_round_key(aes64ks1i::<6>(rk[13].1), rk[12]);
-  RvScalarRoundKeys { rk }
-}
-
-/// Expand an AES-128 key into its 11 round keys: round key `i` takes RotWord and round constant
-/// `i - 1` (FIPS 197 section 5.2). Zkne and Zknd both define the instructions.
+/// With a key of `p` blocks, round key `j` follows round key `j - p`. When `p` divides `j`, `t` takes
+/// RotWord and a round constant; otherwise it takes SubWord alone (`aes64ks1i` with 10). Zkne and Zknd
+/// both define the instructions.
 #[inline(always)]
-fn expand_round_keys_128(key: &[u8; 16]) -> [(u64, u64); 11] {
-  let mut rk = [(0, 0); 11];
-  rk[0] = load_halves(key);
-  rk[1] = next_round_key(aes64ks1i::<0>(rk[0].1), rk[0]);
-  rk[2] = next_round_key(aes64ks1i::<1>(rk[1].1), rk[1]);
-  rk[3] = next_round_key(aes64ks1i::<2>(rk[2].1), rk[2]);
-  rk[4] = next_round_key(aes64ks1i::<3>(rk[3].1), rk[3]);
-  rk[5] = next_round_key(aes64ks1i::<4>(rk[4].1), rk[4]);
-  rk[6] = next_round_key(aes64ks1i::<5>(rk[5].1), rk[5]);
-  rk[7] = next_round_key(aes64ks1i::<6>(rk[6].1), rk[6]);
-  rk[8] = next_round_key(aes64ks1i::<7>(rk[7].1), rk[7]);
-  rk[9] = next_round_key(aes64ks1i::<8>(rk[8].1), rk[8]);
-  rk[10] = next_round_key(aes64ks1i::<9>(rk[9].1), rk[9]);
+fn expand_round_keys<const N: usize>(key: &[u8]) -> [(u64, u64); N] {
+  // A key of `p` blocks has `4p + 6` rounds.
+  let period = N.strict_sub(7).strict_div(4);
+  let mut rk = [(0, 0); N];
+  for (round_key, block) in rk.iter_mut().zip(key.as_chunks::<16>().0) {
+    *round_key = load_halves(block);
+  }
+  for j in period..N {
+    let last = rk[j.strict_sub(1)].1;
+    let t = if j.strict_rem(period) == 0 {
+      // `aes64ks1i` takes its round constant as an immediate. The first constant is 1, and the
+      // difference to constant `j / p - 1` goes to both words.
+      let constant = super::fixslice64::ROUND_CONSTANTS[j.strict_div(period).strict_sub(1)] ^ 1;
+      aes64ks1i::<0>(last) ^ u64::from(constant).strict_mul(0x1_0000_0001)
+    } else {
+      aes64ks1i::<10>(last)
+    };
+    rk[j] = next_round_key(t, rk[j.strict_sub(period)]);
+  }
   rk
 }
 
@@ -228,16 +207,14 @@ pub(super) unsafe fn encrypt_4blocks<const N: usize>(keys: &RvScalarRoundKeys<N>
   store4(blocks, round4(state, aes64es, rk[N.strict_sub(1)]));
 }
 
-// AES-128 (11 round keys, 10 rounds)
-
-/// Expand an AES-128 key into the scalar encryption schedule.
+/// Expand an AES-128 (`N` = 11) or AES-256 (`N` = 15) key into the scalar encryption schedule.
 ///
 /// # Safety
 /// Caller must ensure the CPU supports Zkne.
 #[target_feature(enable = "zkne")]
-pub(super) unsafe fn expand_key_128(key: &[u8; 16]) -> RvScalar128RoundKeys {
-  RvScalar128RoundKeys {
-    rk: expand_round_keys_128(key),
+pub(super) unsafe fn expand_key<const N: usize>(key: &[u8]) -> RvScalarRoundKeys<N> {
+  RvScalarRoundKeys {
+    rk: expand_round_keys(key),
   }
 }
 
@@ -251,14 +228,14 @@ pub(super) unsafe fn expand_key_128(key: &[u8; 16]) -> RvScalar128RoundKeys {
 /// Caller must ensure the CPU supports Zknd.
 #[cfg(feature = "aes-gcm")]
 #[target_feature(enable = "zknd")]
-pub(super) unsafe fn expand_decrypt_key_128(key: &[u8; 16]) -> RvScalar128RoundKeys {
-  let mut rk = expand_round_keys_128(key);
+pub(super) unsafe fn expand_decrypt_key_128(key: &[u8; 16]) -> RvScalarRoundKeys<11> {
+  let mut rk = expand_round_keys::<11>(key);
   rk.reverse();
   for (lo, hi) in &mut rk[1..10] {
     *lo = aes64im(*lo);
     *hi = aes64im(*hi);
   }
-  RvScalar128RoundKeys { rk }
+  RvScalarRoundKeys { rk }
 }
 
 /// Decrypt a single 16-byte block using AES-128 with scalar RV64 AES.
@@ -268,7 +245,7 @@ pub(super) unsafe fn expand_decrypt_key_128(key: &[u8; 16]) -> RvScalar128RoundK
 /// [`expand_decrypt_key_128`].
 #[cfg(feature = "aes-gcm")]
 #[target_feature(enable = "zknd")]
-pub(super) unsafe fn decrypt_block_128(keys: &RvScalar128RoundKeys, block: &mut [u8; 16]) {
+pub(super) unsafe fn decrypt_block_128(keys: &RvScalarRoundKeys<11>, block: &mut [u8; 16]) {
   let (mut lo, mut hi) = load_halves(block);
 
   let (rk0_lo, rk0_hi) = keys.rk[0];

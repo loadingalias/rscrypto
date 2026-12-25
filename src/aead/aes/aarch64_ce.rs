@@ -30,22 +30,23 @@ pub(in crate::aead) struct CeRoundKeys<const N: usize> {
 pub(in crate::aead) type Ce128RoundKeys = CeRoundKeys<11>;
 
 impl<const N: usize> CeRoundKeys<N> {
+  /// The storage that a key expansion fills.
+  pub(super) const ZERO: Self = Self {
+    // SAFETY: a vector of integers can hold zero.
+    rk: [unsafe { core::mem::zeroed() }; N],
+  };
+
   /// The blocks of a key of this size. A key of `4k` words starts its schedule with its `k` blocks
   /// and has `4k + 6` rounds.
   const KEY_BLOCKS: usize = N.strict_sub(7).strict_div(4);
-
-  /// Clear all round keys with `ct::zeroize`.
-  pub(super) fn zeroize(&mut self) {
-    // SAFETY: `self.rk` is a valid, aligned, fully-initialized [uint8x16_t; N].
-    // Reinterpreting as a byte slice for zeroization is sound.
-    let bytes = unsafe { core::slice::from_raw_parts_mut(self.rk.as_mut_ptr().cast::<u8>(), N.strict_mul(16)) };
-    crate::traits::ct::zeroize(bytes);
-  }
 }
 
 impl<const N: usize> Drop for CeRoundKeys<N> {
   fn drop(&mut self) {
-    self.zeroize();
+    // SAFETY: `self.rk` is a valid, aligned, fully-initialized [uint8x16_t; N].
+    // Reinterpreting as a byte slice for zeroization is sound.
+    let bytes = unsafe { core::slice::from_raw_parts_mut(self.rk.as_mut_ptr().cast::<u8>(), N.strict_mul(16)) };
+    crate::traits::ct::zeroize(bytes);
   }
 }
 
@@ -324,7 +325,7 @@ fn padded_rest(bytes: &[u8]) -> uint8x16_t {
   unsafe {
     match bytes.last_chunk::<16>() {
       Some(last) => vqtbl1q_u8(vld1q_u8(last.as_ptr()), window(16usize.strict_sub(bytes.len() % 16))),
-      None => vreinterpretq_u8_p128(super::super::ghash::padded_block(bytes).to_be()),
+      None => vreinterpretq_u8_p128(super::padded_block(bytes).to_be()),
     }
   }
 }
@@ -684,37 +685,19 @@ pub(super) unsafe fn encrypt_block_prefix_5<const N: usize>(keys: &CeRoundKeys<N
   }
 }
 
-/// XOR a serial block stream into `state` and AES-128-encrypt after every block.
-///
-/// # Safety
-/// Caller must ensure the CPU supports AES-CE and NEON.
-#[cfg(feature = "aes-siv")]
-#[target_feature(enable = "aes,neon")]
-pub(super) unsafe fn xor_encrypt_blocks_128(keys: &Ce128RoundKeys, state: &mut [u8; 16], blocks: &[[u8; 16]]) {
-  // SAFETY: AES-CE + NEON are enabled. Every load covers one complete initialized block, the
-  // final store covers the complete state, and the loop count depends only on public length.
-  unsafe {
-    let mut chain = vld1q_u8(state.as_ptr());
-    for block in blocks {
-      chain = veorq_u8(chain, vld1q_u8(block.as_ptr()));
-      chain = encrypt_state_core(keys, chain);
-    }
-    vst1q_u8(state.as_mut_ptr(), chain);
-  }
-}
-
-/// Run a sequence of dependent AES-128 blocks inside the AES-CE target-feature scope.
+/// Run a sequence of AES-128 blocks inside the AES-CE target-feature scope.
 ///
 /// # Safety
 /// Caller must ensure the CPU supports AES-CE (`target_feature = "aes"`).
-#[cfg(feature = "aes-gcm")]
+#[cfg(any(feature = "aes-gcm", feature = "aes-siv"))]
 #[target_feature(enable = "aes,neon")]
 pub(super) unsafe fn serial_128<W: super::Aes128Serial>(keys: &Ce128RoundKeys, work: W) -> W::Output {
   // SAFETY: the closure inherits this function's AES-CE + NEON scope. Each load and store covers
   // one complete 16-byte block value.
-  work.run(|block| unsafe {
+  work.run(|left, right| unsafe {
     let mut output = [0u8; 16];
-    vst1q_u8(output.as_mut_ptr(), encrypt_state_core(keys, vld1q_u8(block.as_ptr())));
+    let block = veorq_u8(vld1q_u8(left.as_ptr()), vld1q_u8(right.as_ptr()));
+    vst1q_u8(output.as_mut_ptr(), encrypt_state_core(keys, block));
     output
   })
 }

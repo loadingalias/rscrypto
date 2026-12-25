@@ -10,23 +10,14 @@ impl AesSivCmac256 {
       .first_chunk::<16>()
       .expect("AES-SIV-CMAC-256 key has two fixed 16-byte halves");
 
-    let cmac_key = aes::ct_tests::aes128_expand_key_forced_portable(cmac_key_bytes);
-    let ctr_key = aes::ct_tests::aes128_expand_key_forced_portable(ctr_key_bytes);
-
-    let mut l = [0u8; BLOCK_SIZE];
-    cmac_key.encrypt_block(&mut l);
-    let mut cmac_subkey1 = l;
-    double_block(&mut cmac_subkey1);
-    let mut cmac_subkey2 = cmac_subkey1;
-    double_block(&mut cmac_subkey2);
-    ct::zeroize(&mut l);
-
-    Self {
-      cmac_key,
-      ctr_key,
-      cmac_subkey1,
-      cmac_subkey2,
-    }
+    let mut cipher = Self {
+      cmac_key: aes::ct_tests::aes128_expand_key_forced_portable(cmac_key_bytes),
+      ctr_key: aes::ct_tests::aes128_expand_key_forced_portable(ctr_key_bytes),
+      subkeys: [[0; BLOCK_SIZE]; 2],
+      zero_mac: [0; BLOCK_SIZE],
+    };
+    cipher.init();
+    cipher
   }
 }
 
@@ -95,7 +86,11 @@ fn forced_portable_cmac_s2v_and_ctr_match_selected_backend() {
 
     for &len in LENGTHS {
       let input = &storage[offset..offset.strict_add(len)];
-      assert_eq!(selected.cmac(input), portable.cmac(input), "CMAC case={case} len={len}");
+      assert_eq!(
+        selected.s2v(&[input, nonce], aad),
+        portable.s2v(&[input, nonce], aad),
+        "CMAC case={case} len={len}"
+      );
       assert_eq!(
         selected.s2v(&[aad, nonce], input),
         portable.s2v(&[aad, nonce], input),

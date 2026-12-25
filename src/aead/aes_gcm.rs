@@ -5,15 +5,11 @@
 
 use core::fmt;
 
-#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
-use super::ghash::ghash_update_padded_wide_ppc;
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-use super::ghash::ghash_update_padded_wide_x86;
-use super::ghash::{GhashAccumulator, ghash_update_padded, ghash_update_padded_wide};
 use super::{
-  AeadBufferError, LengthOverflow, Nonce96, OpenError, SealError,
-  aes::{AesEncKey, AesKey},
-  polyval,
+  AeadBufferError, Nonce96, OpenError, SealError,
+  aes::{AesEncKey, AesKey, BlockStackScrub},
+  ghash::{GhashAccumulator, ghash},
+  polyval::{self, Clmul},
   targets::{AeadBackend, AeadPrimitive, select_backend},
 };
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
@@ -21,15 +17,29 @@ use crate::backend::m128;
 use crate::backend::nonce_block;
 use crate::traits::{Aead, AeadGather, ct};
 
+cfg_select! {
+  all(target_arch = "x86_64", target_feature = "sse2") => {
+    use super::aes::{X86Schedule as PassSchedule, x86_gcm_pass as gcm_pass};
+    use super::ghash::ghash_update_padded_wide_x86;
+
+    /// The GHASH powers of the one-pass kernel.
+    type PassPowers = [u128; 4];
+  }
+  all(target_arch = "powerpc64", not(feature = "portable-only")) => {
+    use super::aes::{PpcSchedule as PassSchedule, ppc_gcm_pass as gcm_pass};
+
+    /// The GHASH powers of the one-pass kernel.
+    type PassPowers = [u128; 8];
+  }
+  _ => {}
+}
+
 const TAG_SIZE: usize = 16;
 const NONCE_SIZE: usize = Nonce96::LENGTH;
 
 /// Maximum plaintext length per NIST SP 800-38D: 2^39 - 256 bits = 2^36 - 32 bytes.
 /// In practice the portable CTR uses a 32-bit counter, limiting to (2^32 - 2) blocks.
 const MAX_PLAINTEXT_LEN: u64 = ((1u64 << 32).strict_sub(2)).strict_mul(16); // ~64 GiB
-
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-const X86_AESNI_GCM_MIN_LEN: usize = 64;
 
 /// The shortest message for the Arm64 batch kernels. Below it, one pass over the blocks is faster than
 /// their additional calls.
@@ -76,6 +86,7 @@ where
   #[inline(never)]
   fn init(slot: &mut core::mem::MaybeUninit<Self>, key: &<AesEncKey<N> as AesKey>::Bytes, primitive: AeadPrimitive) {
     let this = slot.as_mut_ptr();
+    let clmul = Clmul::select();
     // SAFETY: in-place initialization because:
     // 1. `this` is the exclusively borrowed slot, and each field is written once below.
     // 2. Each reference to an unwritten field has a `MaybeUninit` type.
@@ -92,10 +103,10 @@ where
             all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
             all(target_arch = "x86_64", target_feature = "sse2")
           ) => {
-            polyval::GcmPowers::init(&mut *(&raw mut (*this).powers).cast(), h_polyval);
+            polyval::GcmPowers::init(&mut *(&raw mut (*this).powers).cast(), clmul, h_polyval);
           }
           _ => {
-            polyval::precompute_powers_rev::<8>(h_polyval, &mut *(&raw mut (*this).h_powers_rev_8).cast());
+            polyval::precompute_powers_rev::<8>(clmul, h_polyval, &mut *(&raw mut (*this).h_powers_rev_8).cast());
           }
         }
       });
@@ -118,7 +129,6 @@ where
   #[inline]
   fn x86_gcm_tables(&self) -> super::aes::X86GcmTables<'_> {
     super::aes::X86GcmTables {
-      h_polyval: self.h_powers_4()[3],
       h_powers_rev: self.h_powers_4(),
       h_powers_rev_16: self.powers.window::<16>(),
       #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -126,17 +136,42 @@ where
     }
   }
 
+  /// The AES-NI schedule and the GHASH powers of the one-pass kernel, or `None` when no hardware
+  /// backend serves the key.
+  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+  #[inline]
+  fn pass_keys(&self) -> Option<PassKeys<'_, N>> {
+    matches!(self.backend, AeadBackend::X86VaesVpclmul | AeadBackend::X86AesniPclmul).then_some(())?;
+    Some(PassKeys {
+      schedule: self.ek.x86_schedule()?,
+      h_powers_rev: self.h_powers_4(),
+    })
+  }
+
+  /// The POWER8 schedule and the GHASH powers of the one-pass kernel, or `None` when another backend
+  /// serves the key.
+  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+  #[inline]
+  fn pass_keys(&self) -> Option<PassKeys<'_, N>> {
+    matches!(self.backend, AeadBackend::Power8Crypto).then_some(())?;
+    Some(PassKeys {
+      schedule: self.ek.ppc_schedule()?,
+      h_powers_rev: &self.h_powers_rev_8,
+      _scrub: BlockStackScrub,
+    })
+  }
+
   /// The AES-CE schedule and the GHASH tables of the Arm64 kernels, or `None` when another backend
   /// serves the key.
   #[cfg(target_arch = "aarch64")]
   #[inline]
-  fn aarch64_keys(&self) -> Option<Aarch64Keys<'_, N>> {
+  fn pass_keys(&self) -> Option<PassKeys<'_, N>> {
     matches!(
       self.backend,
       AeadBackend::Aarch64AesPmull | AeadBackend::Aarch64Sve2AesPmull
     )
     .then_some(())?;
-    Some(Aarch64Keys {
+    Some(PassKeys {
       schedule: self.ek.aarch64_schedule()?,
       tables: super::aes::Aarch64GcmTables {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -149,79 +184,34 @@ where
     })
   }
 
-  /// Compute the GCM authentication tag.
+  /// Hash `aad` and the ciphertext `data` after `acc`, each with its zero padding. With the length
+  /// block, `acc` becomes the tag.
   ///
-  /// tag = AES(K, J0) XOR GHASH(H, AAD, ciphertext)
-  ///
-  /// GHASH processes: padded AAD || padded ciphertext || length block,
-  /// where the length block is [len(A) in bits as u64 BE || len(C) in bits as u64 BE].
-  #[inline]
-  fn compute_tag(&self, j0: &[u8; 16], aad: &[u8], ciphertext: &[u8]) -> Result<[u8; TAG_SIZE], LengthOverflow> {
-    let h_powers_rev = self.h_powers_4();
-    let h_polyval = h_powers_rev[3];
-    let length_block = super::AeadByteLengths::try_new_bit_lengths(aad.len(), ciphertext.len())?.to_be_bits_block();
-    let mut acc = GhashAccumulator(0);
-
-    #[cfg(target_arch = "riscv64")]
-    if polyval::clmul128_reduce_is_portable() {
-      acc.0 = super::ghash::ghash_transcript_portable(h_powers_rev, aad, ciphertext, u128::from_be_bytes(length_block));
-      return Ok(self.encrypt_j0_tag(j0, acc.0));
+  /// Out of line, as a worker of the caller's [`BlockStackScrub`].
+  #[inline(never)]
+  fn hash(
+    &self,
+    clmul: Clmul,
+    nonce: &Nonce96,
+    acc: &mut GhashAccumulator,
+    aad: &[u8],
+    data: &[u8],
+    lengths: Option<&[u8; 16]>,
+  ) {
+    acc.0 = ghash(clmul, acc.0, self.h_powers_4(), aad, data, lengths);
+    if lengths.is_some() {
+      acc.0 ^= self.tag_mask(nonce);
     }
-
-    acc.0 = ghash_update_padded(acc.0, h_polyval, aad);
-    acc.0 = ghash_update_padded(acc.0, h_polyval, ciphertext);
-    acc.0 ^= u128::from_be_bytes(length_block);
-    acc.0 = polyval::clmul128_reduce(acc.0, h_polyval);
-
-    Ok(self.encrypt_j0_tag(j0, acc.0))
   }
 
-  /// Compute the GCM authentication tag using 4-block wide GHASH.
-  ///
-  /// Same semantics as `compute_tag` but processes AAD and ciphertext in
-  /// 4-block (64-byte) chunks via `accumulate_4blocks`.
-  #[inline]
-  fn compute_tag_wide(&self, j0: &[u8; 16], aad: &[u8], ciphertext: &[u8]) -> Result<[u8; TAG_SIZE], LengthOverflow> {
-    let h_powers_rev = self.h_powers_4();
-    let h_polyval = h_powers_rev[3];
-    let mut acc = GhashAccumulator(0);
-    acc.0 = ghash_update_padded_wide(acc.0, h_polyval, h_powers_rev, aad);
-    acc.0 = ghash_update_padded_wide(acc.0, h_polyval, h_powers_rev, ciphertext);
-
-    // Length block.
-    let length_block = super::AeadByteLengths::try_new_bit_lengths(aad.len(), ciphertext.len())?.to_be_bits_block();
-    acc.0 ^= u128::from_be_bytes(length_block);
-    acc.0 = polyval::clmul128_reduce(acc.0, h_polyval);
-
-    Ok(self.encrypt_j0_tag(j0, acc.0))
-  }
-
+  /// The encryption of J0, which masks the hash in the tag (NIST SP 800-38D section 7.1).
   #[inline(always)]
-  fn encrypt_j0_tag(&self, j0: &[u8; 16], acc: u128) -> [u8; TAG_SIZE] {
-    let mut encrypted_j0 = *j0;
-    self.ek.encrypt_block(&mut encrypted_j0);
-    let tag = (acc ^ u128::from_be_bytes(encrypted_j0)).to_be_bytes();
-    ct::zeroize(&mut encrypted_j0);
-    tag
-  }
-
-  #[inline]
-  fn should_use_wide_ghash(&self, aad_len: usize, ciphertext_len: usize) -> bool {
-    const MIN_WIDE_INPUT: usize = 64;
-
-    if aad_len < MIN_WIDE_INPUT && ciphertext_len < MIN_WIDE_INPUT {
-      return false;
-    }
-
-    match self.backend {
-      AeadBackend::X86VaesVpclmul
-      | AeadBackend::X86AesniPclmul
-      | AeadBackend::Aarch64AesPmull
-      | AeadBackend::Aarch64Sve2AesPmull
-      | AeadBackend::Power8Crypto => true,
-      AeadBackend::S390xMsa => crate::platform::caps().has(crate::platform::caps::s390x::VECTOR),
-      _ => false,
-    }
+  fn tag_mask(&self, nonce: &Nonce96) -> u128 {
+    let mut block = counter_block(nonce, 1);
+    self.ek.encrypt_block(&mut block);
+    let mask = u128::from_be_bytes(block);
+    ct::zeroize(&mut block);
+    mask
   }
 
   /// Check an expected tag against the received one; on a mismatch, clear `buffer`.
@@ -239,12 +229,6 @@ where
   fn seal(&self, nonce: &Nonce96, aad: &[u8], buffer: &mut [u8]) -> Result<[u8; TAG_SIZE], SealError> {
     super::seal_bounded_length_as_u64(buffer.len(), MAX_PLAINTEXT_LEN)?;
     let length_block = super::seal_bit_lengths(aad.len(), buffer.len())?.to_be_bits_block();
-    #[cfg(not(any(
-      all(target_arch = "x86_64", target_feature = "sse2"),
-      target_arch = "aarch64",
-      all(target_arch = "powerpc64", not(feature = "portable-only"))
-    )))]
-    let _ = length_block;
 
     // VAES path: the widest batch kernels, then one pass over the final
     // blocks that also computes the tag.
@@ -252,8 +236,7 @@ where
     if self.backend == AeadBackend::X86VaesVpclmul {
       let tables = self.x86_gcm_tables();
       // SAFETY: the selected backend establishes VPCLMULQDQ and its AVX-512 prerequisites.
-      let acc =
-        GhashAccumulator(unsafe { ghash_update_padded_wide_x86(0, tables.h_polyval, tables.h_powers_rev, aad) });
+      let acc = GhashAccumulator(unsafe { ghash_update_padded_wide_x86(0, tables.h_powers_rev, aad) });
       let data = buffer.as_mut_ptr();
       // SAFETY: X86VaesVpclmul establishes AES, SSE2, SSSE3, AVX-512F/VL/BW/DQ,
       // VAES, VPCLMULQDQ, and PCLMULQDQ. `buffer` is readable and writable for
@@ -275,81 +258,23 @@ where
       }
     }
 
-    #[cfg(target_arch = "aarch64")]
-    if let Some(keys) = self.aarch64_keys() {
+    #[cfg(any(
+      target_arch = "aarch64",
+      all(target_arch = "powerpc64", not(feature = "portable-only")),
+      all(target_arch = "x86_64", target_feature = "sse2")
+    ))]
+    if let Some(keys) = self.pass_keys() {
       let mut state = MessageState::new(0);
       keys.crypt::<false>(nonce, &mut state, aad, buffer, Some(&length_block));
       return Ok(state.acc.0.to_be_bytes());
     }
 
-    let j0 = counter_block(nonce, 1);
-    let ctr_block = counter_block(nonce, 2);
-
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    if self.backend == AeadBackend::X86AesniPclmul && buffer.len() >= X86_AESNI_GCM_MIN_LEN {
-      let h_polyval = self.h_powers_4()[3];
-      let mut acc = GhashAccumulator(ghash_update_padded_wide(0, h_polyval, self.h_powers_4(), aad));
-      // SAFETY: fused x86 AES-NI/PCLMUL sealing because:
-      // 1. Backend resolution selected X86AesniPclmul only after CPUID confirmed AES-NI, PCLMULQDQ, and
-      //    SSSE3.
-      // 2. The helper encrypts `buffer` in place and folds ciphertext into GHASH.
-      acc.0 = unsafe {
-        self
-          .ek
-          .ctr32_encrypt_be_aesni_pclmul_ghash(&ctr_block, buffer, acc.0, h_polyval, self.h_powers_4())
-      };
-      acc.0 ^= u128::from_be_bytes(length_block);
-      // SAFETY: x86 GHASH final multiply because the selected backend establishes PCLMULQDQ.
-      acc.0 = unsafe { polyval::x86_clmul128_reduce_inline(acc.0, h_polyval) };
-      return Ok(self.encrypt_j0_tag(&j0, acc.0));
-    }
-
-    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
-    if self.backend == AeadBackend::Power8Crypto {
-      // SAFETY: backend resolution selected `Power8Crypto` only after runtime detection confirmed
-      // POWER8 crypto; the helper leaves `buffer` unchanged when it declines the message shape.
-      let short = unsafe {
-        self
-          .ek
-          .gcm_short_ppc::<false>(&j0, aad, buffer, &length_block, self.h_powers_4())
-      };
-      if let Some(tag) = short {
-        return Ok(tag);
-      }
-      let h_polyval = self.h_powers_4()[3];
-      // SAFETY: POWER8 GHASH AAD path because:
-      // 1. Backend resolution selected `Power8Crypto` only after runtime detection confirmed POWER8
-      //    crypto.
-      // 2. `aad` is a valid byte slice; padding is handled inside the helper.
-      let mut acc = GhashAccumulator(unsafe { ghash_update_padded_wide_ppc(0, h_polyval, self.h_powers_4(), aad) });
-      // SAFETY: fused POWER AES-GCM sealing because:
-      // 1. Backend resolution selected `Power8Crypto` only after runtime detection confirmed POWER8
-      //    crypto.
-      // 2. The helper encrypts `buffer` in place and folds ciphertext into GHASH.
-      acc.0 = unsafe {
-        self.ek.ctr32_encrypt_be_ppc_ghash(
-          &ctr_block,
-          buffer,
-          acc.0,
-          h_polyval,
-          self.h_powers_4(),
-          &self.h_powers_rev_8,
-        )
-      };
-      acc.0 ^= u128::from_be_bytes(length_block);
-      // SAFETY: POWER8 carryless multiply because backend resolution confirmed POWER8 crypto.
-      acc.0 = unsafe { polyval::ppc_clmul128_reduce_inline(acc.0, h_polyval) };
-      return Ok(self.encrypt_j0_tag(&j0, acc.0));
-    }
-
-    // Scalar path: single-block AES-NI/CE/portable + single-block GHASH.
-    self.ek.ctr32_encrypt_be(&ctr_block, buffer);
-    let tag = if self.should_use_wide_ghash(aad.len(), buffer.len()) {
-      self.compute_tag_wide(&j0, aad, buffer)
-    } else {
-      self.compute_tag(&j0, aad, buffer)
-    };
-    tag.map_err(|_| SealError::too_large())
+    let clmul = Clmul::select();
+    let _scrub = BlockStackScrub;
+    let mut acc = GhashAccumulator(0);
+    self.ek.ctr32_encrypt_be(&counter_block(nonce, 2), buffer);
+    self.hash(clmul, nonce, &mut acc, aad, buffer, Some(&length_block));
+    Ok(acc.0.to_be_bytes())
   }
 
   // Inline, so that the wrapper's `Aead` method holds this body.
@@ -357,12 +282,6 @@ where
   fn open(&self, nonce: &Nonce96, aad: &[u8], buffer: &mut [u8], tag: &[u8; TAG_SIZE]) -> Result<(), OpenError> {
     super::open_bounded_length_as_u64(buffer.len(), MAX_PLAINTEXT_LEN)?;
     let length_block = super::open_bit_lengths(aad.len(), buffer.len())?.to_be_bits_block();
-    #[cfg(not(any(
-      all(target_arch = "x86_64", target_feature = "sse2"),
-      target_arch = "aarch64",
-      all(target_arch = "powerpc64", not(feature = "portable-only"))
-    )))]
-    let _ = length_block;
 
     // VAES path: the widest batch kernels, then one pass over the final
     // blocks whose plaintext is written only after the tag check.
@@ -370,8 +289,7 @@ where
     if self.backend == AeadBackend::X86VaesVpclmul {
       let tables = self.x86_gcm_tables();
       // SAFETY: the selected backend establishes VPCLMULQDQ and its AVX-512 prerequisites.
-      let acc =
-        GhashAccumulator(unsafe { ghash_update_padded_wide_x86(0, tables.h_polyval, tables.h_powers_rev, aad) });
+      let acc = GhashAccumulator(unsafe { ghash_update_padded_wide_x86(0, tables.h_powers_rev, aad) });
       // SAFETY: X86VaesVpclmul establishes every kernel feature. `buffer` is
       // readable and writable for its validated length.
       if let Some(matched) = unsafe {
@@ -395,81 +313,24 @@ where
       }
     }
 
-    #[cfg(target_arch = "aarch64")]
-    if let Some(keys) = self.aarch64_keys() {
+    #[cfg(any(
+      target_arch = "aarch64",
+      all(target_arch = "powerpc64", not(feature = "portable-only")),
+      all(target_arch = "x86_64", target_feature = "sse2")
+    ))]
+    if let Some(keys) = self.pass_keys() {
       let mut state = MessageState::new(0);
       keys.crypt::<true>(nonce, &mut state, aad, buffer, Some(&length_block));
       return Self::verify(&state.acc.0.to_be_bytes(), tag, buffer);
     }
 
-    let j0 = counter_block(nonce, 1);
-    let ctr_block = counter_block(nonce, 2);
-
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    if self.backend == AeadBackend::X86AesniPclmul && buffer.len() >= X86_AESNI_GCM_MIN_LEN {
-      let h_polyval = self.h_powers_4()[3];
-      let mut acc = GhashAccumulator(ghash_update_padded_wide(0, h_polyval, self.h_powers_4(), aad));
-      // SAFETY: fused x86 AES-NI/PCLMUL open because:
-      // 1. Backend resolution selected X86AesniPclmul only after CPUID confirmed AES-NI, PCLMULQDQ, and
-      //    SSSE3.
-      // 2. The helper GHASHes ciphertext before decrypting each chunk in place.
-      acc.0 = unsafe {
-        self
-          .ek
-          .ctr32_decrypt_be_aesni_pclmul_ghash(&ctr_block, buffer, acc.0, h_polyval, self.h_powers_4())
-      };
-      acc.0 ^= u128::from_be_bytes(length_block);
-      // SAFETY: x86 GHASH final multiply because the selected backend establishes PCLMULQDQ.
-      acc.0 = unsafe { polyval::x86_clmul128_reduce_inline(acc.0, h_polyval) };
-      return Self::verify(&self.encrypt_j0_tag(&j0, acc.0), tag, buffer);
-    }
-
-    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
-    if self.backend == AeadBackend::Power8Crypto {
-      // SAFETY: backend resolution selected `Power8Crypto` only after runtime detection confirmed
-      // POWER8 crypto; the helper leaves `buffer` unchanged when it declines the message shape.
-      let short = unsafe {
-        self
-          .ek
-          .gcm_short_ppc::<true>(&j0, aad, buffer, &length_block, self.h_powers_4())
-      };
-      if let Some(expected) = short {
-        return Self::verify(&expected, tag, buffer);
-      }
-      let h_polyval = self.h_powers_4()[3];
-      // SAFETY: POWER8 GHASH AAD path because:
-      // 1. Backend resolution selected `Power8Crypto` only after runtime detection confirmed POWER8
-      //    crypto.
-      // 2. `aad` is a valid byte slice; padding is handled inside the helper.
-      let mut acc = GhashAccumulator(unsafe { ghash_update_padded_wide_ppc(0, h_polyval, self.h_powers_4(), aad) });
-      // SAFETY: fused POWER AES-GCM open because:
-      // 1. Backend resolution selected `Power8Crypto` only after runtime detection confirmed POWER8
-      //    crypto.
-      // 2. The helper GHASHes ciphertext before decrypting the valid buffer in place.
-      acc.0 = unsafe {
-        self.ek.ctr32_decrypt_be_ppc_ghash(
-          &ctr_block,
-          buffer,
-          acc.0,
-          h_polyval,
-          self.h_powers_4(),
-          &self.h_powers_rev_8,
-        )
-      };
-      acc.0 ^= u128::from_be_bytes(length_block);
-      // SAFETY: POWER8 carryless multiply because backend resolution confirmed POWER8 crypto.
-      acc.0 = unsafe { polyval::ppc_clmul128_reduce_inline(acc.0, h_polyval) };
-      return Self::verify(&self.encrypt_j0_tag(&j0, acc.0), tag, buffer);
-    }
-
-    // Scalar path: authenticate then decrypt.
-    let expected = if self.should_use_wide_ghash(aad.len(), buffer.len()) {
-      self.compute_tag_wide(&j0, aad, buffer)
-    } else {
-      self.compute_tag(&j0, aad, buffer)
-    };
-    Self::verify(&expected.map_err(|_| OpenError::too_large())?, tag, buffer)?;
-    self.ek.ctr32_encrypt_be(&ctr_block, buffer);
+    // Authenticate, then decrypt.
+    let clmul = Clmul::select();
+    let _scrub = BlockStackScrub;
+    let mut acc = GhashAccumulator(0);
+    self.hash(clmul, nonce, &mut acc, aad, buffer, Some(&length_block));
+    Self::verify(&acc.0.to_be_bytes(), tag, buffer)?;
+    self.ek.ctr32_encrypt_be(&counter_block(nonce, 2), buffer);
     Ok(())
   }
 
@@ -492,12 +353,13 @@ where
     // VAES: the batch kernels open each segment's whole batches and AES-NI its
     // other whole blocks; the short kernel opens the rest and checks the tag.
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    if self.backend == AeadBackend::X86VaesVpclmul {
+    if self.backend == AeadBackend::X86VaesVpclmul
+      && let Some(keys) = self.pass_keys()
+    {
       let j0 = m128(nonce_block(nonce.as_bytes(), 1u32.swap_bytes()));
       let tables = self.x86_gcm_tables();
       // SAFETY: the selected backend establishes VPCLMULQDQ and its AVX-512 prerequisites.
-      let state =
-        MessageState::new(unsafe { ghash_update_padded_wide_x86(0, tables.h_polyval, tables.h_powers_rev, aad) });
+      let state = MessageState::new(unsafe { ghash_update_padded_wide_x86(0, tables.h_powers_rev, aad) });
       let matched = super::segments::open::<16, _>(
         segments,
         len,
@@ -524,18 +386,7 @@ where
             }
           }
           state.advance(done);
-          let rest = &mut data[done..];
-          // SAFETY: X86VaesVpclmul establishes AES-NI, PCLMULQDQ, SSE2, and SSSE3.
-          state.acc.0 = unsafe {
-            self.ek.ctr32_decrypt_be_aesni_pclmul_ghash(
-              &counter_block(nonce, state.counter),
-              rest,
-              state.acc.0,
-              tables.h_polyval,
-              tables.h_powers_rev,
-            )
-          };
-          state.advance(rest.len());
+          keys.crypt::<true>(nonce, state, &[], &mut data[done..], None);
         },
         |state, rest| {
           // SAFETY: X86VaesVpclmul establishes every kernel feature. `rest` is the
@@ -560,8 +411,12 @@ where
       return super::segments::verdict(segments, matched);
     }
 
-    #[cfg(target_arch = "aarch64")]
-    if let Some(keys) = self.aarch64_keys() {
+    #[cfg(any(
+      target_arch = "aarch64",
+      all(target_arch = "powerpc64", not(feature = "portable-only")),
+      all(target_arch = "x86_64", target_feature = "sse2")
+    ))]
+    if let Some(keys) = self.pass_keys() {
       let mut state = MessageState::new(0);
       keys.crypt::<true>(nonce, &mut state, aad, &mut [], None);
       let matched = super::segments::open::<16, _>(
@@ -577,127 +432,27 @@ where
       return super::segments::verdict(segments, matched);
     }
 
-    let j0 = counter_block(nonce, 1);
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    if self.backend == AeadBackend::X86AesniPclmul && len >= X86_AESNI_GCM_MIN_LEN {
-      let h_polyval = self.h_powers_4()[3];
-      let acc = ghash_update_padded_wide(0, h_polyval, self.h_powers_4(), aad);
-      let matched = self.open_segments_fused(
-        nonce,
-        &j0,
-        segments,
-        len,
-        &length_block,
-        acc,
-        tag,
-        // SAFETY: backend resolution selected X86AesniPclmul after CPUID confirmed
-        // AES-NI, PCLMULQDQ, and SSSE3.
-        |acc, counter_block, data| unsafe {
-          self
-            .ek
-            .ctr32_decrypt_be_aesni_pclmul_ghash(counter_block, data, acc, h_polyval, self.h_powers_4())
-        },
-        // SAFETY: the selected backend establishes PCLMULQDQ.
-        |acc| unsafe { polyval::x86_clmul128_reduce_inline(acc, h_polyval) },
-      );
-      return super::segments::verdict(segments, matched);
-    }
-
-    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
-    if self.backend == AeadBackend::Power8Crypto {
-      let h_polyval = self.h_powers_4()[3];
-      // SAFETY: backend resolution selected `Power8Crypto` after runtime detection confirmed POWER8 crypto.
-      let acc = unsafe { ghash_update_padded_wide_ppc(0, h_polyval, self.h_powers_4(), aad) };
-      let matched = self.open_segments_fused(
-        nonce,
-        &j0,
-        segments,
-        len,
-        &length_block,
-        acc,
-        tag,
-        // SAFETY: backend resolution confirmed POWER8 crypto; the helper GHASHes
-        // ciphertext before it decrypts the range in place.
-        |acc, counter_block, data| unsafe {
-          self.ek.ctr32_decrypt_be_ppc_ghash(
-            counter_block,
-            data,
-            acc,
-            h_polyval,
-            self.h_powers_4(),
-            &self.h_powers_rev_8,
-          )
-        },
-        // SAFETY: backend resolution confirmed POWER8 crypto.
-        |acc| unsafe { polyval::ppc_clmul128_reduce_inline(acc, h_polyval) },
-      );
-      return super::segments::verdict(segments, matched);
-    }
-
     // GHASH, then CTR, over each range.
-    let h_powers_rev = self.h_powers_4();
-    let h_polyval = h_powers_rev[3];
-    let wide = self.should_use_wide_ghash(aad.len(), len);
-    let ghash = |acc, data: &[u8]| {
-      if wide {
-        ghash_update_padded_wide(acc, h_polyval, h_powers_rev, data)
-      } else {
-        ghash_update_padded(acc, h_polyval, data)
-      }
-    };
-    let matched = self.open_segments_fused(
-      nonce,
-      &j0,
+    let clmul = Clmul::select();
+    let _scrub = BlockStackScrub;
+    let mut state = MessageState::new(0);
+    self.hash(clmul, nonce, &mut state.acc, aad, &[], None);
+    let matched = super::segments::open::<16, _>(
       segments,
       len,
-      &length_block,
-      ghash(0, aad),
-      tag,
-      |acc, counter_block, data| {
-        let acc = ghash(acc, data);
-        self.ek.ctr32_encrypt_be(counter_block, data);
-        acc
-      },
-      |acc| polyval::clmul128_reduce(acc, h_polyval),
-    );
-    super::segments::verdict(segments, matched)
-  }
-
-  /// Open `segments` with `fold`, which GHASHes a contiguous ciphertext range
-  /// and decrypts it in place from a counter block, and `reduce`, the final
-  /// GHASH multiply. Returns whether the tag matched.
-  #[expect(
-    clippy::too_many_arguments,
-    reason = "a message boundary: nonce, segments, lengths, GHASH state, tag, and kernels"
-  )]
-  #[inline(always)]
-  fn open_segments_fused(
-    &self,
-    nonce: &Nonce96,
-    j0: &[u8; 16],
-    segments: &mut [&mut [u8]],
-    len: usize,
-    length_block: &[u8; 16],
-    acc: u128,
-    tag: &[u8; TAG_SIZE],
-    fold: impl Fn(u128, &[u8; 16], &mut [u8]) -> u128,
-    reduce: impl FnOnce(u128) -> u128,
-  ) -> bool {
-    super::segments::open::<16, _>(
-      segments,
-      len,
-      MessageState::new(acc),
+      state,
       |state, data| {
-        state.acc.0 = fold(state.acc.0, &counter_block(nonce, state.counter), data);
+        self.hash(clmul, nonce, &mut state.acc, &[], data, None);
+        self.ek.ctr32_encrypt_be(&counter_block(nonce, state.counter), data);
         state.advance(data.len());
       },
       |mut state, rest| {
-        state.acc.0 =
-          fold(state.acc.0, &counter_block(nonce, state.counter), rest) ^ u128::from_be_bytes(*length_block);
-        state.acc.0 = reduce(state.acc.0);
-        ct::fixed_eq(&self.encrypt_j0_tag(j0, state.acc.0), tag).declassify()
+        self.hash(clmul, nonce, &mut state.acc, &[], rest, Some(&length_block));
+        self.ek.ctr32_encrypt_be(&counter_block(nonce, state.counter), rest);
+        ct::fixed_eq(&state.acc.0.to_be_bytes(), tag).declassify()
       },
-    )
+    );
+    super::segments::verdict(segments, matched)
   }
 
   /// Seal the `plaintext` slices into `out`. `seal` is the wrapper's in-place seal, which serves
@@ -714,7 +469,7 @@ where
   ) -> Option<([u8; TAG_SIZE], &'output mut [u8])> {
     let seal = |buffer: &mut [u8]| seal(nonce, aad, buffer);
     #[cfg(target_arch = "aarch64")]
-    if let Some(keys) = self.aarch64_keys() {
+    if let Some(keys) = self.pass_keys() {
       let length_block = super::seal_bit_lengths(aad.len(), out.len()).ok()?.to_be_bits_block();
       let mut state = MessageState::new(0);
       #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -745,8 +500,7 @@ where
       let j0 = m128(nonce_block(nonce.as_bytes(), 1u32.swap_bytes()));
       let tables = self.x86_gcm_tables();
       // SAFETY: the selected backend establishes VPCLMULQDQ and its AVX-512 prerequisites.
-      let start =
-        || MessageState::new(unsafe { ghash_update_padded_wide_x86(0, tables.h_polyval, tables.h_powers_rev, aad) });
+      let start = || MessageState::new(unsafe { ghash_update_padded_wide_x86(0, tables.h_powers_rev, aad) });
       // A TLS record's payload and content type seal like one contiguous
       // message; other shapes take the general driver.
       return super::gather::short_tail(
@@ -863,15 +617,65 @@ impl MessageState {
   }
 }
 
+/// What the one-pass kernel needs of one key, on a CPU with AES-NI, PCLMULQDQ, and SSSE3, or with
+/// POWER8 crypto.
+#[cfg(any(
+  all(target_arch = "powerpc64", not(feature = "portable-only")),
+  all(target_arch = "x86_64", target_feature = "sse2")
+))]
+struct PassKeys<'a, const N: usize> {
+  schedule: &'a PassSchedule<N>,
+  h_powers_rev: &'a PassPowers,
+  /// The POWER8 kernel is a worker of this scrub, which runs at the end of the message.
+  #[cfg(target_arch = "powerpc64")]
+  _scrub: BlockStackScrub,
+}
+
+#[cfg(any(
+  all(target_arch = "powerpc64", not(feature = "portable-only")),
+  all(target_arch = "x86_64", target_feature = "sse2")
+))]
+impl<const N: usize> PassKeys<'_, N> {
+  /// Seal or open the next `data` of a message in place, after its AAD. With the length block, `data`
+  /// is the rest of the message, and the accumulator of `state` becomes the tag. Without it, `data` holds
+  /// whole blocks.
+  #[inline(always)]
+  fn crypt<const OPEN: bool>(
+    &self,
+    nonce: &Nonce96,
+    state: &mut MessageState,
+    aad: &[u8],
+    data: &mut [u8],
+    lengths: Option<&[u8; 16]>,
+  ) {
+    let counter_block = counter_block(nonce, state.counter);
+    // SAFETY: `Gcm::pass_keys` makes this value only for a backend with the CPU features of the kernel.
+    unsafe {
+      gcm_pass::<N, OPEN>(
+        self.schedule,
+        self.h_powers_rev,
+        &counter_block,
+        &mut state.acc.0,
+        aad,
+        data,
+        lengths,
+      );
+    }
+    if lengths.is_none() {
+      state.advance(data.len());
+    }
+  }
+}
+
 /// What the Arm64 kernels need of one key, on a CPU with AES-CE and PMULL.
 #[cfg(target_arch = "aarch64")]
-struct Aarch64Keys<'a, const N: usize> {
+struct PassKeys<'a, const N: usize> {
   schedule: &'a super::aes::Aarch64Schedule<N>,
   tables: super::aes::Aarch64GcmTables<'a>,
 }
 
 #[cfg(target_arch = "aarch64")]
-impl<const N: usize> Aarch64Keys<'_, N> {
+impl<const N: usize> PassKeys<'_, N> {
   /// Seal or open the next `data` of a message in place, after its AAD. With the length block, `data`
   /// is the rest of the message, and the accumulator of `state` becomes the tag. Without it, `data` holds
   /// whole blocks.
@@ -893,7 +697,7 @@ impl<const N: usize> Aarch64Keys<'_, N> {
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let done = 0;
     let counter_block = counter_block(nonce, state.counter);
-    // SAFETY: `Gcm::aarch64_keys` makes this value only for a backend with AES-CE and PMULL.
+    // SAFETY: `Gcm::pass_keys` makes this value only for a backend with AES-CE and PMULL.
     unsafe {
       super::aes::aarch64_gcm_pass::<N, OPEN>(
         self.schedule,
@@ -940,7 +744,7 @@ impl<const N: usize> Aarch64Keys<'_, N> {
     len: usize,
   ) -> usize {
     let counter_block = counter_block(nonce, state.counter);
-    // SAFETY: `Gcm::aarch64_keys` makes this value only for a backend with AES-CE and PMULL, and the
+    // SAFETY: `Gcm::pass_keys` makes this value only for a backend with AES-CE and PMULL, and the
     // caller establishes both ranges.
     let done = unsafe {
       super::aes::aarch64_gcm_batches::<N, OPEN>(

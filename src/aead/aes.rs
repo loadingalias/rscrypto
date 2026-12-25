@@ -19,22 +19,6 @@ pub(crate) const KEY_SIZE: usize = 32;
 /// AES-128 key size in bytes.
 pub(crate) const KEY_SIZE_128: usize = 16;
 
-/// Number of rounds for AES-256.
-#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
-const ROUNDS: usize = 14;
-
-/// Number of rounds for AES-128.
-#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
-const ROUNDS_128: usize = 10;
-
-/// Number of 32-bit words in the AES-256 expanded key schedule.
-#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
-const EXPANDED_KEY_WORDS: usize = 4 * (ROUNDS + 1); // 60
-
-/// Number of 32-bit words in the AES-128 expanded key schedule.
-#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
-const EXPANDED_KEY_WORDS_128: usize = 4 * (ROUNDS_128 + 1); // 44
-
 // x86_64 AES-NI backend
 
 #[cfg(target_arch = "aarch64")]
@@ -67,13 +51,22 @@ mod km;
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[path = "aes/x86_64_ni.rs"]
 mod ni;
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm"))]
+pub(super) use ni::{NiRoundKeys as X86Schedule, gcm_pass as x86_gcm_pass};
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm-siv"))]
 pub(super) use ni::{
-  encrypt_state as x86_encrypt_state, expand_key as x86_expand_key, gcmsiv_derive_keys as x86_gcmsiv_derive_keys,
+  ctr32_le_xor as x86_ctr32_le_xor_aesni, encrypt_state as x86_encrypt_state, expand_key as x86_expand_key,
+  gcmsiv_derive_keys as x86_gcmsiv_derive_keys, gcmsiv_derive_keys_aesni as x86_gcmsiv_derive_keys_aesni,
 };
 #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
 #[path = "aes/powerpc64_ppc.rs"]
 mod ppc;
+#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), feature = "aes-gcm"))]
+pub(super) use ppc::PpcRoundKeys as PpcSchedule;
+#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
+pub(super) use ppc::{
+  encrypt_4blocks_core as ppc_encrypt_4blocks, encrypt_block_core as ppc_encrypt_block, expand_key as ppc_expand_key,
+};
 #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
 #[path = "aes/riscv64_aes.rs"]
 mod rv_aes;
@@ -501,12 +494,34 @@ fn aarch64_mid_powers(pair: &[u128; 24]) -> *const u64 {
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm"))]
 #[derive(Clone, Copy)]
 pub(crate) struct X86GcmTables<'a> {
-  pub(crate) h_polyval: u128,
   pub(crate) h_powers_rev: &'a [u128; 4],
   pub(crate) h_powers_rev_16: &'a [u128; 16],
   /// The key's table, which computes each batch kernel's window on first use.
   #[cfg(any(target_os = "linux", target_os = "windows"))]
   pub(crate) powers: &'a super::polyval::GcmPowers,
+}
+
+/// The block of at most 16 `bytes` and zero padding, as a big-endian number.
+///
+/// The two loads of each case overlap, and equal bits do not change an OR. A call of `memcpy` could
+/// save secret registers of the caller.
+#[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv", feature = "aes-siv"))]
+#[inline(always)]
+pub(super) fn padded_block(bytes: &[u8]) -> u128 {
+  let bits = bytes.len().strict_mul(8);
+  let (high, low) = if bytes.len() > 8
+    && let (Some(first), Some(last)) = (bytes.first_chunk(), bytes.last_chunk())
+  {
+    let low = u64::from_be_bytes(*last) << 128usize.strict_sub(bits);
+    (u64::from_be_bytes(*first), low)
+  } else if let (Some(first), Some(last)) = (bytes.first_chunk(), bytes.last_chunk()) {
+    let [first, last] = [first, last].map(|bytes| u64::from(u32::from_be_bytes(*bytes)));
+    ((first << 32) | (last << 64usize.strict_sub(bits)), 0)
+  } else {
+    let high = |word, byte: &u8| (word >> 8) | (u64::from(*byte) << 56);
+    (bytes.iter().rev().fold(0, high), 0)
+  };
+  (u128::from(high) << 64) | u128::from(low)
 }
 
 // AesEncKey: enum-dispatched key storage
@@ -552,7 +567,7 @@ cfg_select! {
 /// AES-CE, stores round keys as `uint8x16_t`; on s390x with MSA, stores the
 /// raw key for the KM instruction; on powerpc64 with POWER8 crypto,
 /// stores round keys as 128-bit vectors. Otherwise stores the bitsliced
-/// fixslice schedule. Zeroized on drop.
+/// fixslice schedule. Each schedule clears itself on drop.
 pub(crate) struct AesEncKey<const N: usize> {
   inner: KeyInner<N>,
 }
@@ -599,7 +614,7 @@ impl<const N: usize> AesEncKey<N> {
   }
 
   /// The AES-NI schedule, or `None` for the software schedule.
-  #[cfg(feature = "aes-gcm-siv")]
+  #[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv"))]
   #[inline]
   pub(super) fn x86_schedule(&self) -> Option<&ni::NiRoundKeys<N>> {
     match &self.inner {
@@ -635,243 +650,181 @@ impl<const N: usize> AesEncKey<N> {
   }
 }
 
-impl<const N: usize> Drop for AesEncKey<N> {
-  fn drop(&mut self) {
-    match &mut self.inner {
-      #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-      KeyInner::X86AesNi(_) => {}
-      #[cfg(target_arch = "aarch64")]
-      KeyInner::Aarch64Aes(_) => {}
-      #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
-      KeyInner::S390xMsa(km_key) => {
-        km_key.zeroize();
-      }
-      #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
-      KeyInner::Power8Crypto(ppc_rk) => {
-        ppc_rk.zeroize();
-      }
-      #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-      KeyInner::ScalarCrypto(rv_rk) => {
-        rv_rk.zeroize();
-      }
-      #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-      KeyInner::VectorCrypto(rv_rk) => {
-        rv_rk.zeroize();
-      }
-      KeyInner::Fixslice(rk) => {
-        rk.zeroize();
-      }
+#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), feature = "aes-gcm"))]
+impl<const N: usize> AesEncKey<N> {
+  /// The POWER8 schedule, or `None` for the software schedule.
+  #[inline]
+  pub(super) fn ppc_schedule(&self) -> Option<&ppc::PpcRoundKeys<N>> {
+    match &self.inner {
+      KeyInner::Power8Crypto(keys) => Some(keys),
+      KeyInner::Fixslice(_) => None,
     }
   }
 }
 
-/// The parts of one AES key size that differ by more than the round count: its raw key, its key
-/// expansions, and the GCM-SIV per-message schedules of each backend. The AES kernels are methods
-/// of [`AesEncKey`], generic over the round count. The `unsafe` methods require the CPU features
-/// of the kernel that they name; backend selection establishes them.
-#[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv"))]
-pub(super) trait AesKey: Sized {
-  /// The raw key, `[u8; 16]` or `[u8; 32]`.
+/// The raw key of one AES key size.
+pub(super) trait AesKey {
+  /// `[u8; 16]` or `[u8; 32]`.
   type Bytes: Copy + Default + AsRef<[u8]> + AsMut<[u8]>;
+}
 
-  /// The IBM Z KM function code that encrypts with a raw key of this size.
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
-  const KM_FUNCTION: u64;
+impl AesKey for Aes128EncKey {
+  type Bytes = [u8; KEY_SIZE_128];
+}
 
+impl AesKey for Aes256EncKey {
+  type Bytes = [u8; KEY_SIZE];
+}
+
+impl<const N: usize> AesEncKey<N> {
+  /// The software backend, without a key.
+  #[inline]
+  fn vacant_software() -> Self {
+    Self {
+      inner: KeyInner::Fixslice(fixslice_slot(fixslice64::RoundKeys::ZERO)),
+    }
+  }
+
+  /// The best available backend, without a key.
+  #[inline]
+  pub(super) fn vacant() -> Self {
+    cfg_select! {
+      all(target_arch = "x86_64", target_feature = "sse2") => {
+        if crate::platform::caps().has(X86_AES) {
+          return Self {
+            inner: KeyInner::X86AesNi(ni::NiRoundKeys::ZERO),
+          };
+        }
+      }
+      target_arch = "aarch64" => {
+        if crate::platform::caps().has(crate::platform::caps::aarch64::AES) {
+          return Self {
+            inner: KeyInner::Aarch64Aes(ce::CeRoundKeys::ZERO),
+          };
+        }
+      }
+      all(target_arch = "s390x", not(feature = "portable-only")) => {
+        if crate::platform::caps().has(crate::platform::caps::s390x::MSA) {
+          return Self {
+            inner: KeyInner::S390xMsa(km::KmKey::ZERO),
+          };
+        }
+      }
+      all(target_arch = "powerpc64", not(feature = "portable-only")) => {
+        if crate::platform::caps().has(crate::platform::caps::power::POWER8_CRYPTO) {
+          return Self {
+            inner: KeyInner::Power8Crypto(ppc::PpcRoundKeys::ZERO),
+          };
+        }
+      }
+      all(target_arch = "riscv64", not(feature = "portable-only")) => {
+        let caps = crate::platform::caps();
+        if caps.has(crate::platform::caps::riscv::ZVKNED) {
+          return Self {
+            inner: KeyInner::VectorCrypto(rv_aes::RvRoundKeys::ZERO),
+          };
+        }
+        if caps.has(crate::platform::caps::riscv::ZKNE) {
+          return Self {
+            inner: KeyInner::ScalarCrypto(rv_scalar_aes::RvScalarRoundKeys::ZERO),
+          };
+        }
+      }
+      _ => {}
+    }
+    Self::vacant_software()
+  }
+}
+
+impl<const N: usize> AesEncKey<N>
+where
+  Self: AesKey,
+{
   /// Expand `key` into the schedule of the best available backend.
-  fn expand(key: &Self::Bytes) -> Self;
-
-  /// Expand `key` into the RISC-V vector-crypto schedule.
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
-  fn expand_riscv_vector(key: &Self::Bytes) -> Self;
-
-  /// Expand `key` into the RISC-V scalar-crypto schedule.
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
-  fn expand_riscv_scalar(key: &Self::Bytes) -> Self;
-
-  /// Expand `key` into the table-free fixslice schedule.
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
-  fn expand_riscv_fixslice(key: &Self::Bytes) -> Self;
-
-  /// The POWER schedule of one per-message GCM-SIV key.
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
-  type PpcKeys;
-
-  /// Expand one per-message key into the POWER schedule.
   ///
-  /// # Safety
-  /// The CPU must support POWER8 crypto.
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
-  unsafe fn ppc_expand(key: &Self::Bytes) -> Self::PpcKeys;
+  /// Out of line, so a hardware schedule goes from registers to the caller's storage, and a caller
+  /// needs no stack frame for the software path.
+  #[inline(never)]
+  pub(super) fn expand(key: &<Self as AesKey>::Bytes) -> Self {
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    if crate::platform::caps().has(X86_AES) {
+      // SAFETY: the capability test establishes AES-NI and SSSE3.
+      return unsafe { Self::expand_x86(key.as_ref()) };
+    }
+    #[cfg(target_arch = "aarch64")]
+    if crate::platform::caps().has(crate::platform::caps::aarch64::AES) {
+      // SAFETY: the capability test establishes AES-CE. NEON is the AArch64 baseline.
+      return unsafe { Self::expand_aarch64(key.as_ref()) };
+    }
+    let mut ek = Self::vacant();
+    let _scrub = BlockStackScrub;
+    ek.rekey(key);
+    ek
+  }
 
-  /// Encrypt one block with a POWER schedule.
+  /// Write the schedule of `key` over this one. The backend does not change.
   ///
-  /// # Safety
-  /// The CPU must support POWER8 crypto.
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
-  unsafe fn ppc_encrypt_block(keys: &Self::PpcKeys, block: &mut [u8; BLOCK_SIZE]);
+  /// Out of line, as a worker of the caller's [`BlockStackScrub`].
+  #[inline(never)]
+  pub(super) fn rekey(&mut self, key: &<Self as AesKey>::Bytes) {
+    let key = key.as_ref();
+    match &mut self.inner {
+      #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+      KeyInner::X86AesNi(keys) => {
+        // SAFETY: this variant is only constructed after runtime detection confirms AES-NI and SSSE3.
+        *keys = unsafe { ni::expand_key(ni::load_key::<N>(key)) };
+      }
+      #[cfg(target_arch = "aarch64")]
+      KeyInner::Aarch64Aes(keys) => {
+        // SAFETY: this variant is only constructed after runtime detection confirms AES-CE.
+        *keys = unsafe { ce::expand_key(ce::load_key::<N>(key)) };
+      }
+      #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+      KeyInner::S390xMsa(owner) => *owner = km::KmKey::new(key),
+      #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+      KeyInner::Power8Crypto(keys) => {
+        // SAFETY: this variant is only constructed after runtime detection confirms POWER8 crypto.
+        *keys = unsafe { ppc::expand_key(key) };
+      }
+      #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+      KeyInner::ScalarCrypto(keys) => {
+        // SAFETY: this variant is only constructed after runtime detection confirms Zkne.
+        *keys = unsafe { rv_scalar_aes::expand_key(key) };
+      }
+      #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+      KeyInner::VectorCrypto(keys) => {
+        // SAFETY: this variant is only constructed after runtime detection confirms Zvkned.
+        *keys = unsafe { rv_aes::expand_key(key) };
+      }
+      KeyInner::Fixslice(keys) => keys.expand(key),
+    }
+  }
+}
 
-  /// GCM-SIV CTR over a POWER schedule, four blocks per batch; see
-  /// [`ctr32_le_xor_four_block_batches`].
-  ///
-  /// # Safety
-  /// The CPU must support POWER8 crypto.
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
-  unsafe fn ppc_ctr32_le_xor(keys: &Self::PpcKeys, initial_counter: &[u8; BLOCK_SIZE], data: &mut [u8]);
-
+#[cfg(all(target_arch = "s390x", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
+impl<const N: usize> AesEncKey<N>
+where
+  Self: AesKey,
+{
   /// Encrypt one block with KM and a raw key, without a key schedule.
   ///
   /// # Safety
   /// The CPU must support MSA.
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
   #[inline(always)]
-  unsafe fn s390x_encrypt_block_raw(key: &Self::Bytes, block: &mut [u8; BLOCK_SIZE]) {
-    // SAFETY: the caller establishes MSA, and `KM_FUNCTION` takes a raw key of this size.
-    unsafe { km::encrypt_block_raw(Self::KM_FUNCTION, key.as_ref().as_ptr(), block) }
+  pub(super) unsafe fn s390x_encrypt_block_raw(key: &<Self as AesKey>::Bytes, block: &mut [u8; BLOCK_SIZE]) {
+    // SAFETY: the caller establishes MSA, and `FUNCTION` takes a raw key of this size.
+    unsafe { km::encrypt_block_raw(km::KmKey::<N>::FUNCTION, key.as_ref().as_ptr(), block) }
   }
 
   /// Encrypt the first `count` blocks of `blocks` with KM and a raw key.
   ///
   /// # Safety
   /// The CPU must support MSA, and `blocks` must hold exactly `count` blocks.
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
   #[inline(always)]
-  unsafe fn s390x_encrypt_blocks_raw(key: &Self::Bytes, blocks: &mut [u8], count: usize) {
-    // SAFETY: the caller establishes MSA and the block count, and `KM_FUNCTION` takes a raw key of
-    // this size.
-    unsafe { km::encrypt_blocks_raw(Self::KM_FUNCTION, key.as_ref().as_ptr(), blocks, count) }
-  }
-}
-
-#[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv"))]
-impl AesKey for Aes128EncKey {
-  type Bytes = [u8; KEY_SIZE_128];
-
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
-  const KM_FUNCTION: u64 = km::AES_128;
-
-  #[inline(always)]
-  fn expand(key: &Self::Bytes) -> Self {
-    aes128_expand_key(key)
-  }
-
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
-  #[inline]
-  fn expand_riscv_vector(key: &Self::Bytes) -> Self {
-    Self {
-      // SAFETY: GCM-SIV dispatch selects this expansion only after it confirms Zvkned.
-      inner: KeyInner::VectorCrypto(unsafe { rv_aes::expand_key_128(key) }),
-    }
-  }
-
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
-  #[inline]
-  fn expand_riscv_scalar(key: &Self::Bytes) -> Self {
-    Self {
-      // SAFETY: GCM-SIV dispatch selects this expansion only after it confirms Zkne.
-      inner: KeyInner::ScalarCrypto(unsafe { rv_scalar_aes::expand_key_128(key) }),
-    }
-  }
-
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
-  #[inline]
-  fn expand_riscv_fixslice(key: &Self::Bytes) -> Self {
-    Self {
-      inner: fixslice64_key_inner_128(key),
-    }
-  }
-
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
-  type PpcKeys = ppc::Ppc128RoundKeys;
-
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
-  #[inline(always)]
-  unsafe fn ppc_expand(key: &Self::Bytes) -> Self::PpcKeys {
-    // SAFETY: the caller establishes POWER8 crypto.
-    unsafe { ppc::expand_key_128_hw(key) }
-  }
-
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
-  #[inline(always)]
-  unsafe fn ppc_encrypt_block(keys: &Self::PpcKeys, block: &mut [u8; BLOCK_SIZE]) {
-    // SAFETY: the caller establishes POWER8 crypto.
-    unsafe { ppc::encrypt_block_core(keys, block) }
-  }
-
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
-  #[target_feature(enable = "altivec,vsx,power8-vector,power8-crypto")]
-  #[inline]
-  unsafe fn ppc_ctr32_le_xor(keys: &Self::PpcKeys, initial_counter: &[u8; BLOCK_SIZE], data: &mut [u8]) {
-    ctr32_le_xor_four_block_batches(initial_counter, data, |blocks| {
-      // SAFETY: the caller establishes POWER8 crypto, and `blocks` holds four initialized blocks.
-      unsafe { ppc::encrypt_4blocks_core(keys, blocks) }
-    });
-  }
-}
-
-#[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv"))]
-impl AesKey for Aes256EncKey {
-  type Bytes = [u8; KEY_SIZE];
-
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
-  const KM_FUNCTION: u64 = km::AES_256;
-
-  #[inline(always)]
-  fn expand(key: &Self::Bytes) -> Self {
-    aes256_expand_key(key)
-  }
-
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
-  #[inline]
-  fn expand_riscv_vector(key: &Self::Bytes) -> Self {
-    Self {
-      // SAFETY: GCM-SIV dispatch selects this expansion only after it confirms Zvkned.
-      inner: KeyInner::VectorCrypto(unsafe { rv_aes::expand_key(key) }),
-    }
-  }
-
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
-  #[inline]
-  fn expand_riscv_scalar(key: &Self::Bytes) -> Self {
-    Self {
-      // SAFETY: GCM-SIV dispatch selects this expansion only after it confirms Zkne.
-      inner: KeyInner::ScalarCrypto(unsafe { rv_scalar_aes::expand_key(key) }),
-    }
-  }
-
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
-  #[inline]
-  fn expand_riscv_fixslice(key: &Self::Bytes) -> Self {
-    Self {
-      inner: fixslice64_key_inner(key),
-    }
-  }
-
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
-  type PpcKeys = ppc::Ppc256RoundKeys;
-
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
-  #[inline(always)]
-  unsafe fn ppc_expand(key: &Self::Bytes) -> Self::PpcKeys {
-    // SAFETY: the caller establishes POWER8 crypto.
-    unsafe { ppc::expand_key_hw(key) }
-  }
-
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
-  #[inline(always)]
-  unsafe fn ppc_encrypt_block(keys: &Self::PpcKeys, block: &mut [u8; BLOCK_SIZE]) {
-    // SAFETY: the caller establishes POWER8 crypto.
-    unsafe { ppc::encrypt_block_core(keys, block) }
-  }
-
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
-  #[target_feature(enable = "altivec,vsx,power8-vector,power8-crypto")]
-  #[inline]
-  unsafe fn ppc_ctr32_le_xor(keys: &Self::PpcKeys, initial_counter: &[u8; BLOCK_SIZE], data: &mut [u8]) {
-    ctr32_le_xor_four_block_batches(initial_counter, data, |blocks| {
-      // SAFETY: the caller establishes POWER8 crypto, and `blocks` holds four initialized blocks.
-      unsafe { ppc::encrypt_4blocks_core(keys, blocks) }
-    });
+  pub(super) unsafe fn s390x_encrypt_blocks_raw(key: &<Self as AesKey>::Bytes, blocks: &mut [u8], count: usize) {
+    // SAFETY: the caller establishes MSA and the block count, and `FUNCTION` takes a raw key of this
+    // size.
+    unsafe { km::encrypt_blocks_raw(km::KmKey::<N>::FUNCTION, key.as_ref().as_ptr(), blocks, count) }
   }
 }
 
@@ -900,12 +853,21 @@ where
       // SAFETY: the capability test establishes AES-CE. NEON is the AArch64 baseline.
       return unsafe { Self::expand_gcm_aarch64(slot, key, init_powers) };
     }
+    let ek = slot.write(Self::vacant());
+    let _scrub = BlockStackScrub;
+    ek.rekey_gcm(key, init_powers);
+  }
+
+  /// [`Self::expand_gcm`] over this schedule, without a fused key setup.
+  ///
+  /// Out of line, as a worker of the caller's [`BlockStackScrub`].
+  #[inline(never)]
+  fn rekey_gcm(&mut self, key: &<Self as AesKey>::Bytes, init_powers: impl FnOnce(u128)) {
+    self.rekey(key);
     let mut h = [0u8; BLOCK_SIZE];
-    slot.write(Self::expand(key)).encrypt_block(&mut h);
-    let mut h_polyval = super::ghash::h_to_polyval(&h);
+    self.encrypt_block(&mut h);
+    init_powers(super::ghash::h_to_polyval(&h));
     crate::traits::ct::zeroize(&mut h);
-    init_powers(h_polyval);
-    crate::traits::ct::zeroize_words(core::slice::from_mut(&mut h_polyval));
   }
 
   /// Expand `key` into `slot` with AES-NI, and return the GHASH key in the POLYVAL domain. Both stay
@@ -991,165 +953,11 @@ where
   }
 }
 
-/// Rotate a 32-bit word left by 8 bits.
-#[inline(always)]
-#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
-const fn rot_word(w: u32) -> u32 {
-  w.rotate_left(8)
-}
-
-/// AES key schedule round constants (rcon).
-/// Only the high byte is nonzero: rcon[i] = (rc[i], 0, 0, 0).
-#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
-const RCON: [u32; 10] = [
-  0x0100_0000,
-  0x0200_0000,
-  0x0400_0000,
-  0x0800_0000,
-  0x1000_0000,
-  0x2000_0000,
-  0x4000_0000,
-  0x8000_0000,
-  0x1b00_0000,
-  0x3600_0000,
-];
-
-#[inline]
-fn fixslice64_key_inner(key: &[u8; KEY_SIZE]) -> KeyInner<15> {
-  // Expand into the final storage: a schedule built on the stack and then moved leaves its copies there.
-  let mut round_keys = fixslice_slot(fixslice64::FixsliceRoundKeys::ZERO);
-  round_keys.expand(key);
-  KeyInner::Fixslice(round_keys)
-}
-
-/// Expand a 256-bit AES key into round keys.
-///
-/// On x86_64 with AES-NI or aarch64 with AES-CE, converts to hardware-native
-/// round key format at expansion time. Otherwise uses the fixslice schedule.
-///
-/// Out of line, so that a caller needs no stack frame for the software schedule.
-#[inline(never)]
-pub(crate) fn aes256_expand_key(key: &[u8; KEY_SIZE]) -> Aes256EncKey {
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  {
-    if crate::platform::caps().has(X86_AES) {
-      // SAFETY: the capability test establishes AES-NI and SSSE3.
-      return unsafe { AesEncKey::expand_x86(key) };
-    }
-  }
-  #[cfg(target_arch = "aarch64")]
-  {
-    if crate::platform::caps().has(crate::platform::caps::aarch64::AES) {
-      // SAFETY: the capability test establishes AES-CE. NEON is the AArch64 baseline.
-      return unsafe { AesEncKey::expand_aarch64(key) };
-    }
-  }
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
-  {
-    if crate::platform::caps().has(crate::platform::caps::s390x::MSA) {
-      return Aes256EncKey {
-        inner: KeyInner::S390xMsa(km::Km256Key::new(key)),
-      };
-    }
-  }
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
-  {
-    if crate::platform::caps().has(crate::platform::caps::power::POWER8_CRYPTO) {
-      return Aes256EncKey {
-        // SAFETY: POWER8 crypto availability verified via HWCAP above.
-        inner: KeyInner::Power8Crypto(unsafe { ppc::expand_key(key) }),
-      };
-    }
-  }
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-  {
-    if crate::platform::caps().has(crate::platform::caps::riscv::ZVKNED) {
-      return Aes256EncKey {
-        // SAFETY: Zvkned availability verified via the capability check above.
-        inner: KeyInner::VectorCrypto(unsafe { rv_aes::expand_key(key) }),
-      };
-    }
-    if crate::platform::caps().has(crate::platform::caps::riscv::ZKNE) {
-      return Aes256EncKey {
-        // SAFETY: Zkne availability verified via the capability check above.
-        inner: KeyInner::ScalarCrypto(unsafe { rv_scalar_aes::expand_key(key) }),
-      };
-    }
-  }
-  Aes256EncKey {
-    inner: fixslice64_key_inner(key),
-  }
-}
-
-#[inline]
-fn fixslice64_key_inner_128(key: &[u8; KEY_SIZE_128]) -> KeyInner<11> {
-  // Expand into the final storage: a schedule built on the stack and then moved leaves its copies there.
-  let mut round_keys = fixslice_slot(fixslice64::Fixslice128RoundKeys::ZERO);
-  round_keys.expand(key);
-  KeyInner::Fixslice(round_keys)
-}
-
-/// Expand a 128-bit AES key into round keys.
-///
-/// Mirrors [`aes256_expand_key`]: each backend converts to its native
-/// hardware round-key format at expansion time when its capability is
-/// detected; otherwise the table-free fixslice schedule is used.
-#[inline(never)]
-pub(crate) fn aes128_expand_key(key: &[u8; KEY_SIZE_128]) -> Aes128EncKey {
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  {
-    if crate::platform::caps().has(X86_AES) {
-      // SAFETY: the capability test establishes AES-NI and SSSE3.
-      return unsafe { AesEncKey::expand_x86(key) };
-    }
-  }
-  #[cfg(target_arch = "aarch64")]
-  {
-    if crate::platform::caps().has(crate::platform::caps::aarch64::AES) {
-      // SAFETY: the capability test establishes AES-CE. NEON is the AArch64 baseline.
-      return unsafe { AesEncKey::expand_aarch64(key) };
-    }
-  }
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
-  {
-    if crate::platform::caps().has(crate::platform::caps::s390x::MSA) {
-      return Aes128EncKey {
-        inner: KeyInner::S390xMsa(km::Km128Key::new(key)),
-      };
-    }
-  }
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
-  {
-    if crate::platform::caps().has(crate::platform::caps::power::POWER8_CRYPTO) {
-      return Aes128EncKey {
-        // SAFETY: POWER8 crypto availability verified via HWCAP above.
-        inner: KeyInner::Power8Crypto(unsafe { ppc::expand_key_128(key) }),
-      };
-    }
-  }
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-  {
-    if crate::platform::caps().has(crate::platform::caps::riscv::ZVKNED) {
-      return Aes128EncKey {
-        // SAFETY: Zvkned availability verified via the capability check above.
-        inner: KeyInner::VectorCrypto(unsafe { rv_aes::expand_key_128(key) }),
-      };
-    }
-    if crate::platform::caps().has(crate::platform::caps::riscv::ZKNE) {
-      return Aes128EncKey {
-        // SAFETY: Zkne availability verified via the capability check above.
-        inner: KeyInner::ScalarCrypto(unsafe { rv_scalar_aes::expand_key_128(key) }),
-      };
-    }
-  }
-  Aes128EncKey {
-    inner: fixslice64_key_inner_128(key),
-  }
-}
-
 // aarch64: block-batch helpers inside one AES-CE target scope
 
 /// Encrypt multiple AES blocks inside one AES-CE target scope.
+///
+/// Out of line, so that no caller has to save the round keys, which this function holds in registers.
 ///
 /// # Safety
 /// Caller must ensure AES-CE is available.
@@ -1164,8 +972,8 @@ pub(crate) fn aes128_expand_key(key: &[u8; KEY_SIZE_128]) -> Aes128EncKey {
   )
 ))]
 #[target_feature(enable = "aes,neon")]
-#[inline]
-unsafe fn aarch64_encrypt_blocks_inline<const N: usize>(keys: &ce::CeRoundKeys<N>, blocks: &mut [[u8; BLOCK_SIZE]]) {
+#[inline(never)]
+unsafe fn aarch64_encrypt_blocks<const N: usize>(keys: &ce::CeRoundKeys<N>, blocks: &mut [[u8; BLOCK_SIZE]]) {
   let mut offset = 0usize;
   while offset.strict_add(4) <= blocks.len() {
     let batch_slice = &mut blocks[offset..offset.strict_add(4)];
@@ -1234,433 +1042,103 @@ unsafe fn ppc_encrypt_blocks_inline<const N: usize>(keys: &ppc::PpcRoundKeys<N>,
   }
 }
 
-/// XOR an AES-GCM-SIV keystream into `data`, four counter blocks per batch.
+/// Seal (`OPEN = false`) or open (`OPEN = true`) the next `data` of a message in place on POWER, and
+/// hash `aad` and the ciphertext after `acc`, each with its zero padding.
 ///
-/// The counter is the little-endian word in bytes 0..4 of `initial_counter`
-/// and wraps modulo 2^32 (RFC 8452 section 4). `encrypt4` encrypts four
-/// blocks in place. One keystream owner serves the whole call and is cleared
-/// on return.
-#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
-#[inline(always)]
-fn ctr32_le_xor_four_block_batches(
-  initial_counter: &[u8; BLOCK_SIZE],
-  data: &mut [u8],
-  mut encrypt4: impl FnMut(&mut [[u8; BLOCK_SIZE]; 4]),
-) {
-  let mut ctr = u32::from_le_bytes([
-    initial_counter[0],
-    initial_counter[1],
-    initial_counter[2],
-    initial_counter[3],
-  ]);
-  let mut keystream_storage = crate::secret::ZeroizingBytes::<{ 4 * BLOCK_SIZE }>::zeroed();
-  let keystream = keystream_storage
-    .as_mut_array()
-    .as_chunks_mut::<BLOCK_SIZE>()
-    .0
-    .first_chunk_mut::<4>()
-    .expect("four AES counter blocks");
-  let (chunks, tail) = data.as_chunks_mut::<{ 4 * BLOCK_SIZE }>();
-  for chunk in chunks {
-    fill_ctr32_le_blocks(keystream, initial_counter, ctr);
-    encrypt4(keystream);
-    for (block, stream) in chunk.as_chunks_mut::<BLOCK_SIZE>().0.iter_mut().zip(keystream.iter()) {
-      *block = (u128::from_ne_bytes(*block) ^ u128::from_ne_bytes(*stream)).to_ne_bytes();
-    }
-    ctr = ctr.wrapping_add(4);
-  }
-  if !tail.is_empty() {
-    fill_ctr32_le_blocks(keystream, initial_counter, ctr);
-    encrypt4(keystream);
-    for (byte, stream) in tail.iter_mut().zip(keystream.as_flattened()) {
-      *byte ^= *stream;
-    }
-  }
-}
-
-#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
-#[inline(always)]
-fn fill_ctr32_le_blocks(blocks: &mut [[u8; BLOCK_SIZE]; 4], initial_counter: &[u8; BLOCK_SIZE], ctr: u32) {
-  let mut lane = 0u32;
-  for block in blocks {
-    *block = *initial_counter;
-    block[..4].copy_from_slice(&ctr.wrapping_add(lane).to_le_bytes());
-    lane = lane.strict_add(1);
-  }
-}
-
-impl<const N: usize> AesEncKey<N> {
-  /// AES CTR encryption fused with POWER VPMSUMD GHASH accumulation for GCM sealing.
-  ///
-  /// # Safety
-  /// Caller must ensure POWER8 crypto is available.
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), feature = "aes-gcm"))]
-  #[target_feature(enable = "altivec,vsx,power8-vector,power8-crypto")]
-  pub(crate) unsafe fn ctr32_encrypt_be_ppc_ghash(
-    &self,
-    initial_counter: &[u8; BLOCK_SIZE],
-    data: &mut [u8],
-    mut acc: u128,
-    h_polyval: u128,
-    h_powers_rev: &[u128; 4],
-    h_powers_rev_8: &[u128; 8],
-  ) -> u128 {
-    // SAFETY: fused POWER AES-GCM sealing because:
-    // 1. This function's caller guarantees POWER8 crypto and VPMSUMD availability.
-    // 2. `data` is a valid mutable byte slice; all chunk processing uses checked slice bounds.
-    // 3. Ciphertext is folded into GHASH immediately after each CTR chunk is written.
-    unsafe {
-      let ppc_rk = match &self.inner {
-        KeyInner::Power8Crypto(rk) => rk,
-        _ => {
-          self.ctr32_encrypt_be(initial_counter, data);
-          return ghash_ciphertext_fallback(acc, h_polyval, data);
-        }
-      };
-
-      let iv_prefix: [u8; 12] = {
-        let mut buf = [0u8; 12];
-        buf.copy_from_slice(&initial_counter[..12]);
-        buf
-      };
-      let mut ctr = u32::from_be_bytes([
-        initial_counter[12],
-        initial_counter[13],
-        initial_counter[14],
-        initial_counter[15],
-      ]);
-      let mut offset = 0usize;
-
-      // Whole 128-byte chunks run the eight-block kernel; the loops below finish the tail.
-      let bulk = data.len().strict_sub(data.len().strict_rem(128));
-      if bulk != 0 {
-        acc = ppc::gcm_seal_8x(ppc_rk, initial_counter, &mut data[..bulk], acc, h_powers_rev_8);
-        offset = bulk;
-        // `inc32` is modular: advance the counter word by the block count modulo 2^32.
-        let blocks = (bulk / BLOCK_SIZE).to_le_bytes();
-        ctr = ctr.wrapping_add(u32::from_le_bytes([blocks[0], blocks[1], blocks[2], blocks[3]]));
-      }
-
-      while offset.strict_add(64) <= data.len() {
-        let mut keystream_storage = crate::secret::ZeroizingBytes::<{ 4 * BLOCK_SIZE }>::zeroed();
-        let keystream = keystream_storage
-          .as_mut_array()
-          .as_chunks_mut::<BLOCK_SIZE>()
-          .0
-          .first_chunk_mut::<4>()
-          .expect("four AES counter blocks");
-        let mut i = 0u32;
-        while i < 4 {
-          keystream[i as usize][..12].copy_from_slice(&iv_prefix);
-          keystream[i as usize][12..16].copy_from_slice(&ctr.wrapping_add(i).to_be_bytes());
-          i = i.strict_add(1);
-        }
-
-        ppc::encrypt_4blocks_core(ppc_rk, keystream);
-
-        let mut ciphertext_blocks = [0u128; 4];
-        let mut lane = 0usize;
-        while lane < 4 {
-          let block_offset = offset.strict_add(lane.strict_mul(BLOCK_SIZE));
-          let ks = u128::from_ne_bytes(keystream[lane]);
-          let mut plaintext = [0u8; BLOCK_SIZE];
-          plaintext.copy_from_slice(&data[block_offset..block_offset.strict_add(BLOCK_SIZE)]);
-          let ciphertext = (u128::from_ne_bytes(plaintext) ^ ks).to_ne_bytes();
-          data[block_offset..block_offset.strict_add(BLOCK_SIZE)].copy_from_slice(&ciphertext);
-          ciphertext_blocks[lane] = u128::from_be_bytes(ciphertext);
-          lane = lane.strict_add(1);
-        }
-
-        acc = super::polyval::ppc_aggregate_4blocks_inline(acc, h_powers_rev, &ciphertext_blocks);
-        ctr = ctr.wrapping_add(4);
-        offset = offset.strict_add(64);
-      }
-
-      while offset < data.len() {
-        let mut counter_block = [0u8; BLOCK_SIZE];
-        counter_block[..12].copy_from_slice(&iv_prefix);
-        counter_block[12..16].copy_from_slice(&ctr.to_be_bytes());
-
-        let mut keystream_storage = crate::secret::ZeroizingBytes::<BLOCK_SIZE>::zeroed();
-
-        let keystream = keystream_storage.as_mut_array();
-
-        *keystream = counter_block;
-        ppc::encrypt_block_core(ppc_rk, keystream);
-
-        let remaining = data.len().strict_sub(offset);
-        if remaining >= BLOCK_SIZE {
-          let ks = u128::from_ne_bytes(*keystream);
-          let mut plaintext = [0u8; BLOCK_SIZE];
-          plaintext.copy_from_slice(&data[offset..offset.strict_add(BLOCK_SIZE)]);
-          let ciphertext = (u128::from_ne_bytes(plaintext) ^ ks).to_ne_bytes();
-          data[offset..offset.strict_add(BLOCK_SIZE)].copy_from_slice(&ciphertext);
-          acc ^= u128::from_be_bytes(ciphertext);
-          acc = super::polyval::ppc_clmul128_reduce_inline(acc, h_polyval);
-          offset = offset.strict_add(BLOCK_SIZE);
-        } else {
-          let mut block = [0u8; BLOCK_SIZE];
-          let mut i = 0usize;
-          while i < remaining {
-            data[offset.strict_add(i)] ^= keystream[i];
-            block[i] = data[offset.strict_add(i)];
-            i = i.strict_add(1);
-          }
-          acc ^= u128::from_be_bytes(block);
-          acc = super::polyval::ppc_clmul128_reduce_inline(acc, h_polyval);
-          offset = offset.strict_add(remaining);
-        }
-        ctr = ctr.wrapping_add(1);
-      }
-
-      acc
-    }
-  }
-}
-
-impl<const N: usize> AesEncKey<N> {
-  /// AES CTR decryption fused with POWER VPMSUMD GHASH accumulation for GCM opening.
-  ///
-  /// # Safety
-  /// Caller must ensure POWER8 crypto is available.
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), feature = "aes-gcm"))]
-  #[target_feature(enable = "altivec,vsx,power8-vector,power8-crypto")]
-  pub(crate) unsafe fn ctr32_decrypt_be_ppc_ghash(
-    &self,
-    initial_counter: &[u8; BLOCK_SIZE],
-    data: &mut [u8],
-    mut acc: u128,
-    h_polyval: u128,
-    h_powers_rev: &[u128; 4],
-    h_powers_rev_8: &[u128; 8],
-  ) -> u128 {
-    // SAFETY: fused POWER AES-GCM opening because:
-    // 1. This function's caller guarantees POWER8 crypto and VPMSUMD availability.
-    // 2. Ciphertext is copied into GHASH input before in-place decryption.
-    // 3. All chunk processing uses checked slice bounds and handles partial tails.
-    unsafe {
-      let ppc_rk = match &self.inner {
-        KeyInner::Power8Crypto(rk) => rk,
-        _ => {
-          acc = ghash_ciphertext_fallback(acc, h_polyval, data);
-          self.ctr32_encrypt_be(initial_counter, data);
-          return acc;
-        }
-      };
-
-      let iv_prefix: [u8; 12] = {
-        let mut buf = [0u8; 12];
-        buf.copy_from_slice(&initial_counter[..12]);
-        buf
-      };
-      let mut ctr = u32::from_be_bytes([
-        initial_counter[12],
-        initial_counter[13],
-        initial_counter[14],
-        initial_counter[15],
-      ]);
-      let mut offset = 0usize;
-
-      // Whole 128-byte chunks run the eight-block kernel; the loops below finish the tail.
-      let bulk = data.len().strict_sub(data.len().strict_rem(128));
-      if bulk != 0 {
-        acc = ppc::gcm_open_8x(ppc_rk, initial_counter, &mut data[..bulk], acc, h_powers_rev_8);
-        offset = bulk;
-        // `inc32` is modular: advance the counter word by the block count modulo 2^32.
-        let blocks = (bulk / BLOCK_SIZE).to_le_bytes();
-        ctr = ctr.wrapping_add(u32::from_le_bytes([blocks[0], blocks[1], blocks[2], blocks[3]]));
-      }
-
-      while offset.strict_add(64) <= data.len() {
-        let mut ciphertext_blocks = [0u128; 4];
-        let mut lane = 0usize;
-        while lane < 4 {
-          let block_offset = offset.strict_add(lane.strict_mul(BLOCK_SIZE));
-          let mut ciphertext = [0u8; BLOCK_SIZE];
-          ciphertext.copy_from_slice(&data[block_offset..block_offset.strict_add(BLOCK_SIZE)]);
-          ciphertext_blocks[lane] = u128::from_be_bytes(ciphertext);
-          lane = lane.strict_add(1);
-        }
-        acc = super::polyval::ppc_aggregate_4blocks_inline(acc, h_powers_rev, &ciphertext_blocks);
-
-        let mut keystream_storage = crate::secret::ZeroizingBytes::<{ 4 * BLOCK_SIZE }>::zeroed();
-
-        let keystream = keystream_storage
-          .as_mut_array()
-          .as_chunks_mut::<BLOCK_SIZE>()
-          .0
-          .first_chunk_mut::<4>()
-          .expect("four AES counter blocks");
-        let mut i = 0u32;
-        while i < 4 {
-          keystream[i as usize][..12].copy_from_slice(&iv_prefix);
-          keystream[i as usize][12..16].copy_from_slice(&ctr.wrapping_add(i).to_be_bytes());
-          i = i.strict_add(1);
-        }
-
-        ppc::encrypt_4blocks_core(ppc_rk, keystream);
-
-        lane = 0;
-        while lane < 4 {
-          let block_offset = offset.strict_add(lane.strict_mul(BLOCK_SIZE));
-          let ks = u128::from_ne_bytes(keystream[lane]);
-          let mut ciphertext = [0u8; BLOCK_SIZE];
-          ciphertext.copy_from_slice(&data[block_offset..block_offset.strict_add(BLOCK_SIZE)]);
-          let plaintext = (u128::from_ne_bytes(ciphertext) ^ ks).to_ne_bytes();
-          data[block_offset..block_offset.strict_add(BLOCK_SIZE)].copy_from_slice(&plaintext);
-          lane = lane.strict_add(1);
-        }
-
-        ctr = ctr.wrapping_add(4);
-        offset = offset.strict_add(64);
-      }
-
-      while offset < data.len() {
-        let mut counter_block = [0u8; BLOCK_SIZE];
-        counter_block[..12].copy_from_slice(&iv_prefix);
-        counter_block[12..16].copy_from_slice(&ctr.to_be_bytes());
-
-        let mut keystream_storage = crate::secret::ZeroizingBytes::<BLOCK_SIZE>::zeroed();
-
-        let keystream = keystream_storage.as_mut_array();
-
-        *keystream = counter_block;
-        ppc::encrypt_block_core(ppc_rk, keystream);
-
-        let remaining = data.len().strict_sub(offset);
-        if remaining >= BLOCK_SIZE {
-          let mut ciphertext = [0u8; BLOCK_SIZE];
-          ciphertext.copy_from_slice(&data[offset..offset.strict_add(BLOCK_SIZE)]);
-          acc ^= u128::from_be_bytes(ciphertext);
-          acc = super::polyval::ppc_clmul128_reduce_inline(acc, h_polyval);
-
-          let plaintext = (u128::from_ne_bytes(ciphertext) ^ u128::from_ne_bytes(*keystream)).to_ne_bytes();
-          data[offset..offset.strict_add(BLOCK_SIZE)].copy_from_slice(&plaintext);
-          offset = offset.strict_add(BLOCK_SIZE);
-        } else {
-          let mut block = [0u8; BLOCK_SIZE];
-          block[..remaining].copy_from_slice(&data[offset..offset.strict_add(remaining)]);
-          acc ^= u128::from_be_bytes(block);
-          acc = super::polyval::ppc_clmul128_reduce_inline(acc, h_polyval);
-
-          let mut i = 0usize;
-          while i < remaining {
-            data[offset.strict_add(i)] ^= keystream[i];
-            i = i.strict_add(1);
-          }
-          offset = offset.strict_add(remaining);
-        }
-        ctr = ctr.wrapping_add(1);
-      }
-
-      acc
-    }
-  }
-}
-
-/// Seal (`OPEN = false`) or decrypt (`OPEN = true`) a short POWER AES-GCM message in place and
-/// return the tag over its ciphertext.
+/// `counter_block` belongs to the first block of `data`. With the length block, `data` is the rest of
+/// the message, and `acc` becomes the tag. Without it, `data` holds whole blocks.
 ///
-/// It applies when the ciphertext has at most three blocks and the GHASH transcript (padded AAD,
-/// padded ciphertext, and length block) at most four. One four-lane AES call then computes the
-/// counter blocks and E(J0), and one aggregate absorbs the transcript, right-aligned behind zero
-/// blocks from a zero accumulator. Returns `None` with `data` unchanged for other shapes. The
-/// keystream owner is cleared on return.
+/// Out of line, as a worker of the caller's [`BlockStackScrub`].
+///
+/// # Safety
+/// The CPU must support POWER8 crypto.
 #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), feature = "aes-gcm"))]
-#[inline(always)]
-fn gcm_short_ppc<const OPEN: bool>(
-  j0: &[u8; BLOCK_SIZE],
+#[target_feature(enable = "altivec,vsx,power8-vector,power8-crypto")]
+#[inline(never)]
+pub(super) unsafe fn ppc_gcm_pass<const N: usize, const OPEN: bool>(
+  keys: &ppc::PpcRoundKeys<N>,
+  h_powers_rev: &[u128; 8],
+  counter_block: &[u8; BLOCK_SIZE],
+  acc: &mut u128,
   aad: &[u8],
   data: &mut [u8],
-  length_block: &[u8; BLOCK_SIZE],
-  mut encrypt4: impl FnMut(&mut [[u8; BLOCK_SIZE]; 4]),
-  aggregate: impl FnOnce(&[u128; 4]) -> u128,
-) -> Option<[u8; BLOCK_SIZE]> {
-  let data_blocks = data.len().div_ceil(BLOCK_SIZE);
-  let aad_blocks = aad.len().div_ceil(BLOCK_SIZE);
-  if data_blocks > 3 || aad_blocks.strict_add(data_blocks) > 3 {
-    return None;
-  }
+  lengths: Option<&[u8; BLOCK_SIZE]>,
+) {
+  use super::{ghash::ghash_update_padded_wide_ppc as ghash, polyval};
 
-  let mut keystream_storage = crate::secret::ZeroizingBytes::<{ 4 * BLOCK_SIZE }>::zeroed();
-  let keystream = keystream_storage
-    .as_mut_array()
-    .as_chunks_mut::<BLOCK_SIZE>()
-    .0
-    .first_chunk_mut::<4>()
-    .expect("four AES counter blocks");
-  let j0_counter = u32::from_be_bytes([j0[12], j0[13], j0[14], j0[15]]);
-  let mut counter = 1u32;
-  for block in &mut keystream[..data_blocks] {
-    *block = *j0;
-    block[12..].copy_from_slice(&j0_counter.wrapping_add(counter).to_be_bytes());
-    counter = counter.strict_add(1);
-  }
-  keystream[3] = *j0;
-  encrypt4(keystream);
+  let powers = &h_powers_rev.as_chunks::<4>().0[1];
+  let mut j0 = *counter_block;
+  j0[12..].copy_from_slice(&1u32.to_be_bytes());
 
-  let mut transcript = [0u128; 4];
-  let mut index = 3usize.strict_sub(aad_blocks.strict_add(data_blocks));
-  let mut absorb = |part: &[u8], index: &mut usize| {
-    for chunk in part.chunks(BLOCK_SIZE) {
-      let mut block = [0u8; BLOCK_SIZE];
-      block[..chunk.len()].copy_from_slice(chunk);
-      transcript[*index] = u128::from_be_bytes(block);
-      *index = index.strict_add(1);
+  // The end of a message with at most three more blocks. One four-block AES call gives the keystream
+  // and E(J0), and the hash takes one reduction.
+  let (aad_blocks, data_blocks) = (aad.len().div_ceil(BLOCK_SIZE), data.len().div_ceil(BLOCK_SIZE));
+  if let Some(lengths) = lengths
+    && let Some(unused) = 3usize.checked_sub(aad_blocks.strict_add(data_blocks))
+  {
+    let mut keystream_storage = crate::secret::ZeroizingBytes::<{ 4 * BLOCK_SIZE }>::zeroed();
+    let keystream = keystream_storage
+      .as_mut_array()
+      .as_chunks_mut::<BLOCK_SIZE>()
+      .0
+      .first_chunk_mut::<4>()
+      .expect("four AES counter blocks");
+    for (index, block) in (0u32..).zip(&mut keystream[..3]) {
+      *block = gcm_counter(counter_block, index);
     }
-  };
-  absorb(aad, &mut index);
-  if OPEN {
-    absorb(data, &mut index);
-  }
-  for (byte, stream) in data.iter_mut().zip(keystream.as_flattened()) {
-    *byte ^= *stream;
-  }
-  if !OPEN {
-    absorb(data, &mut index);
-  }
-  transcript[3] = u128::from_be_bytes(*length_block);
+    keystream[3] = j0;
+    // SAFETY: this function enables POWER8 crypto, and `keystream` holds four initialized blocks.
+    unsafe { ppc::encrypt_4blocks_core(keys, keystream) };
 
-  let mut acc = [aggregate(&transcript)];
-  let tag = (acc[0] ^ u128::from_be_bytes(keystream[3])).to_be_bytes();
-  crate::traits::ct::zeroize_words(&mut acc);
-  Some(tag)
-}
-
-impl<const N: usize> AesEncKey<N> {
-  /// [`gcm_short_ppc`] with POWER AES and VPMSUMD.
-  ///
-  /// # Safety
-  /// Caller must ensure POWER8 crypto is available.
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), feature = "aes-gcm"))]
-  #[target_feature(enable = "altivec,vsx,power8-vector,power8-crypto")]
-  pub(crate) unsafe fn gcm_short_ppc<const OPEN: bool>(
-    &self,
-    j0: &[u8; BLOCK_SIZE],
-    aad: &[u8],
-    data: &mut [u8],
-    length_block: &[u8; BLOCK_SIZE],
-    h_powers_rev: &[u128; 4],
-  ) -> Option<[u8; BLOCK_SIZE]> {
-    let KeyInner::Power8Crypto(ppc_rk) = &self.inner else {
-      return None;
+    // The hash of zero blocks is zero, so the transcript ends the window.
+    let mut transcript = [0u128; 4];
+    let mut absorb = |part: &[u8], at: usize| {
+      for (slot, block) in transcript[at..].iter_mut().zip(part.chunks(BLOCK_SIZE)) {
+        *slot = padded_block(block);
+      }
     };
-    gcm_short_ppc::<OPEN>(
-      j0,
-      aad,
-      data,
-      length_block,
-      |blocks| {
-        // SAFETY: this function's caller guarantees POWER8 crypto, and `blocks`
-        // is a live mutable reference to four initialized AES blocks.
-        unsafe { ppc::encrypt_4blocks_core(ppc_rk, blocks) }
-      },
-      |transcript| {
-        // SAFETY: this function's caller guarantees POWER8 crypto (VPMSUMD), and both arrays hold
-        // four initialized field elements.
-        unsafe { super::polyval::ppc_aggregate_4blocks_inline(0, h_powers_rev, transcript) }
-      },
-    )
+    absorb(aad, unused);
+    let data_at = unused.strict_add(aad_blocks);
+    if OPEN {
+      absorb(data, data_at);
+    }
+    for (byte, stream) in data.iter_mut().zip(keystream.as_flattened()) {
+      *byte ^= *stream;
+    }
+    if !OPEN {
+      absorb(data, data_at);
+    }
+    transcript[3] = u128::from_be_bytes(*lengths);
+    transcript[unused] ^= *acc;
+    // SAFETY: this function enables POWER8 crypto.
+    *acc = unsafe { polyval::ppc_aggregate_4blocks_inline(0, powers, &transcript) } ^ u128::from_be_bytes(keystream[3]);
+    return;
+  }
+
+  // SAFETY: this function enables POWER8 crypto, which each kernel below needs.
+  unsafe {
+    *acc = ghash(*acc, powers, aad);
+    let (chunks, rest) = data.as_chunks_mut::<128>();
+    *acc = ppc::gcm_ctr32_ghash_8x::<N, OPEN>(keys, counter_block, chunks, *acc, h_powers_rev);
+    let done = u32::try_from(chunks.len().strict_mul(8)).expect("validated GCM length fits the 32-bit counter");
+    if OPEN {
+      *acc = ghash(*acc, powers, rest);
+    }
+    // Four blocks take as long as one, so a tail takes a whole batch.
+    ctr32_xor(
+      |index| gcm_counter(counter_block, done.wrapping_add(index)),
+      rest,
+      |blocks, _| ppc::encrypt_4blocks_core(keys, blocks),
+    );
+    if !OPEN {
+      *acc = ghash(*acc, powers, rest);
+    }
+    if let Some(lengths) = lengths {
+      *acc = polyval::ppc_clmul128_reduce_inline(*acc ^ u128::from_be_bytes(*lengths), powers[3]);
+      ppc::encrypt_block_core(keys, &mut j0);
+      *acc ^= u128::from_be_bytes(j0);
+      crate::traits::ct::zeroize(&mut j0);
+    }
   }
 }
 
@@ -1732,8 +1210,10 @@ impl<const N: usize> AesEncKey<N> {
   /// Hardware AES backends keep the unused output bytes in registers. Portable
   /// and other target backends retain the authoritative block implementation and
   /// clear its operation-local output before returning.
+  ///
+  /// Out of line: an inlined copy rebuilds the five bytes one by one where its paths join.
   #[cfg(feature = "aes-gcm")]
-  #[inline]
+  #[inline(never)]
   pub(crate) fn encrypt_block_prefix_5(&self, block: &[u8; BLOCK_SIZE]) -> [u8; 5] {
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     if let KeyInner::X86AesNi(ni_rk) = &self.inner {
@@ -1747,12 +1227,13 @@ impl<const N: usize> AesEncKey<N> {
       return unsafe { ce::encrypt_block_prefix_5(ce_rk, block) };
     }
 
+    let _scrub = BlockStackScrub;
     self.encrypt_block_prefix_5_in_memory(block)
   }
 
   /// The prefix of [`Self::encrypt_block`], whose complete output is cleared.
   ///
-  /// Out of line, so that the hardware paths above need no stack frame.
+  /// Out of line, as a worker of the caller's [`BlockStackScrub`].
   #[cfg(feature = "aes-gcm")]
   #[inline(never)]
   fn encrypt_block_prefix_5_in_memory(&self, block: &[u8; BLOCK_SIZE]) -> [u8; 5] {
@@ -1764,26 +1245,26 @@ impl<const N: usize> AesEncKey<N> {
   }
 }
 
-/// A sequence of dependent AES-128 block encryptions that runs in one backend scope.
-#[cfg(feature = "aes-gcm")]
+/// A sequence of AES-128 block encryptions that runs in one backend scope.
+#[cfg(any(feature = "aes-gcm", feature = "aes-siv"))]
 pub(crate) trait Aes128Serial {
   /// The sequence's result.
   type Output;
 
-  /// Run the sequence with `encrypt`, which returns the encryption of one block under the
-  /// caller's key.
+  /// Run the sequence with `encrypt`, which returns the encryption of the XOR of two blocks under
+  /// the caller's key.
   ///
   /// Blocks pass by value so that the fused backends keep them in vector registers.
-  fn run(self, encrypt: impl FnMut([u8; BLOCK_SIZE]) -> [u8; BLOCK_SIZE]) -> Self::Output;
+  fn run(self, encrypt: impl FnMut([u8; BLOCK_SIZE], [u8; BLOCK_SIZE]) -> [u8; BLOCK_SIZE]) -> Self::Output;
 }
 
 /// Run `work` with single-block AES-128 encryption under `ek`.
 ///
 /// On AES-NI and AES-CE the whole sequence runs inside one target-feature function, so the block
 /// encryption inlines into `work` and the round keys and blocks stay in registers between blocks.
-/// Other backends run `work` in an out-of-line worker, one [`AesEncKey::encrypt_block`] call per block,
-/// and then scrub the worker's dead stack: the compiler spills the blocks of `work` there.
-#[cfg(feature = "aes-gcm")]
+/// Other backends run `work` in a worker of the caller's [`AesEncKey::scrub`], with one
+/// [`AesEncKey::encrypt_block`] call per block.
+#[cfg(any(feature = "aes-gcm", feature = "aes-siv"))]
 #[inline]
 pub(crate) fn aes128_serial<W: Aes128Serial>(ek: &Aes128EncKey, work: W) -> W::Output {
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
@@ -1798,27 +1279,38 @@ pub(crate) fn aes128_serial<W: Aes128Serial>(ek: &Aes128EncKey, work: W) -> W::O
     return unsafe { ce::serial_128(ce_rk, work) };
   }
 
-  let _scrub = BlockStackScrub;
   aes128_serial_worker(ek, work)
 }
 
-// A block dispatch can cache expanded round keys and spill blocks and intermediate state outside
-// their named owners. The CTR and serial workers keep that work below a borrowed-only boundary,
-// and the caller then overwrites their dead frames, with the portable or fixslice block core below
-// them. `just stack-frames` checks on each reviewed target that each linked worker depth fits in
-// this scrub. On 2026-12-23 the deepest were the CTR worker (1696 B) and the serial worker (1440 B),
-// both on POWER. The scrub is the deepest plus 12.5%, rounded up to 1 KiB: 2 KiB.
-#[cfg(feature = "aes-gcm")]
-const BLOCK_STACK_SCRUB_WORDS: usize = 256;
+// Without a fused kernel, the compiler can store round keys, hash keys, and blocks outside their named
+// owners. Out-of-line workers keep that work in frames that are dead when they return, and the caller
+// then overwrites those frames. The caller selects the backends and allocates the schedule before, so
+// a worker only computes, and its depth has a bound. `just stack-frames` checks on each reviewed target
+// that each linked worker fits in this scrub.
+const BLOCK_STACK_SCRUB_WORDS: usize = 384;
 
-/// Overwrites the dead frame of a block worker when the caller's scope ends.
-#[cfg(feature = "aes-gcm")]
-struct BlockStackScrub;
+/// Overwrites the dead frames of the caller's workers when the caller's scope ends.
+pub(super) struct BlockStackScrub;
 
-#[cfg(feature = "aes-gcm")]
 impl Drop for BlockStackScrub {
   fn drop(&mut self) {
     crate::backend::stack::scrub_dead_stack::<BLOCK_STACK_SCRUB_WORDS>();
+  }
+}
+
+impl<const N: usize> AesEncKey<N> {
+  /// The scrub that the caller of a worker holds, or `None` for a backend with fused kernels, which
+  /// keep the key and the blocks in registers.
+  #[cfg(any(feature = "aes-gcm", feature = "aes-siv"))]
+  #[inline]
+  pub(super) fn scrub(&self) -> Option<BlockStackScrub> {
+    match &self.inner {
+      #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+      KeyInner::X86AesNi(_) => None,
+      #[cfg(target_arch = "aarch64")]
+      KeyInner::Aarch64Aes(_) => None,
+      _ => Some(BlockStackScrub),
+    }
   }
 }
 
@@ -1827,10 +1319,11 @@ impl Drop for BlockStackScrub {
 /// It runs out of line, so the compiler's copies of the blocks of `work` stay in this frame and the
 /// frames below it, which the caller's [`BlockStackScrub`] overwrites. The block copy that the
 /// cipher writes is cleared before its result returns.
-#[cfg(feature = "aes-gcm")]
+#[cfg(any(feature = "aes-gcm", feature = "aes-siv"))]
 #[inline(never)]
 fn aes128_serial_worker<W: Aes128Serial>(ek: &Aes128EncKey, work: W) -> W::Output {
-  work.run(|mut block| {
+  work.run(|left, right| {
+    let mut block = (u128::from_ne_bytes(left) ^ u128::from_ne_bytes(right)).to_ne_bytes();
     ek.encrypt_block(&mut block);
     let output = block;
     crate::traits::ct::zeroize(&mut block);
@@ -1838,79 +1331,13 @@ fn aes128_serial_worker<W: Aes128Serial>(ek: &Aes128EncKey, work: W) -> W::Outpu
   })
 }
 
-/// XOR a serial block stream into `state` and AES-128-encrypt after each block.
-///
-/// This is the common chained-block kernel used by AES-CMAC. Backend selection occurs once per
-/// stream; the portable implementation remains the semantic authority.
-#[cfg(feature = "aes-siv")]
-#[inline]
-pub(crate) fn aes128_xor_encrypt_blocks(ek: &Aes128EncKey, state: &mut [u8; BLOCK_SIZE], blocks: &[[u8; BLOCK_SIZE]]) {
-  #[inline(always)]
-  fn xor_block(state: &mut [u8; BLOCK_SIZE], block: &[u8; BLOCK_SIZE]) {
-    for (state_byte, input_byte) in state.iter_mut().zip(block) {
-      *state_byte ^= *input_byte;
-    }
-  }
-
-  match &ek.inner {
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    KeyInner::X86AesNi(rk) => {
-      // SAFETY: this key variant is constructed only after AES-NI runtime detection.
-      unsafe { ni::xor_encrypt_blocks_128(rk, state, blocks) }
-    }
-    #[cfg(target_arch = "aarch64")]
-    KeyInner::Aarch64Aes(rk) => {
-      // SAFETY: this key variant is constructed only after AES-CE runtime detection.
-      unsafe { ce::xor_encrypt_blocks_128(rk, state, blocks) }
-    }
-    #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
-    KeyInner::S390xMsa(rk) => {
-      for block in blocks {
-        xor_block(state, block);
-        // SAFETY: this key variant is constructed only after MSA/CPACF runtime detection.
-        unsafe { km::encrypt_block(rk, state) }
-      }
-    }
-    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
-    KeyInner::Power8Crypto(rk) => {
-      for block in blocks {
-        xor_block(state, block);
-        // SAFETY: this key variant is constructed only after POWER8 crypto runtime detection.
-        unsafe { ppc::encrypt_block(rk, state) }
-      }
-    }
-    #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-    KeyInner::ScalarCrypto(rk) => {
-      for block in blocks {
-        xor_block(state, block);
-        // SAFETY: this key variant is constructed only after Zkne runtime detection.
-        unsafe { rv_scalar_aes::encrypt_block(rk, state) }
-      }
-    }
-    #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-    KeyInner::VectorCrypto(rk) => {
-      for block in blocks {
-        xor_block(state, block);
-        // SAFETY: this key variant is constructed only after Zvkned runtime detection.
-        unsafe { rv_aes::encrypt_block(rk, state) }
-      }
-    }
-    KeyInner::Fixslice(rk) => {
-      for block in blocks {
-        xor_block(state, block);
-        fixslice64::encrypt_block(rk, state);
-      }
-    }
-  }
-}
-
 impl<const N: usize> AesEncKey<N> {
   /// Encrypt multiple independent 16-byte blocks with AES ECB.
   ///
   /// Each backend takes its batch kernel: one KM instruction for all `blocks` on s390x, four or
   /// sixteen blocks in each call on AES-NI, and the AArch64, POWER, RV64, or fixslice batch kernel
-  /// elsewhere. Live callers are AES-SIV CTR, AES-GCM-SIV key derivation, target batch CTR paths,
-  /// and the differential tests below.
+  /// elsewhere. Live callers are the CTR modes of AES-GCM, AES-GCM-SIV, and AES-SIV, AES-GCM-SIV key
+  /// derivation, and the differential tests below.
   #[cfg(any(test, feature = "aes-gcm", feature = "aes-gcm-siv", feature = "aes-siv"))]
   #[inline]
   pub(crate) fn encrypt_blocks_ecb(&self, blocks: &mut [[u8; BLOCK_SIZE]]) {
@@ -1935,7 +1362,7 @@ impl<const N: usize> AesEncKey<N> {
           // SAFETY: AES-CE AES batch encryption because:
           // 1. The `Aarch64Aes` key variant is only constructed after runtime detection confirms AES-CE.
           // 2. `blocks` is a mutable slice of initialized 16-byte AES blocks.
-          unsafe { aarch64_encrypt_blocks_inline(ce_rk, blocks) };
+          unsafe { aarch64_encrypt_blocks(ce_rk, blocks) };
         }
       }
       #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
@@ -2009,631 +1436,91 @@ impl<const N: usize> AesEncKey<N> {
   }
 }
 
-#[cfg(any(
-  feature = "aes-gcm",
-  all(target_arch = "s390x", not(feature = "portable-only"), feature = "aes-gcm-siv")
-))]
-#[inline]
-pub(super) fn ctr_tail_block_count(remaining: usize) -> usize {
-  let full_blocks = remaining.strict_div(BLOCK_SIZE);
-  let tail_block = usize::from(!remaining.is_multiple_of(BLOCK_SIZE));
-  full_blocks.strict_add(tail_block).min(4)
-}
+// AES-CTR with a 32-bit counter
 
-#[cfg(any(
-  feature = "aes-gcm",
-  all(target_arch = "s390x", not(feature = "portable-only"), feature = "aes-gcm-siv")
-))]
-#[inline]
-pub(super) fn xor_keystream_tail(
+/// XOR an AES counter stream into `data`, four blocks at a time.
+///
+/// `counter` returns the counter block of a block index; both wrap modulo 2^32. `encrypt` encrypts the
+/// leading blocks of a batch in place, as many as its second argument says, and can change the others.
+/// One owner holds the keystream and clears it on return.
+#[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv"))]
+#[inline(always)]
+pub(super) fn ctr32_xor(
+  counter: impl Fn(u32) -> [u8; BLOCK_SIZE],
   data: &mut [u8],
-  offset: usize,
-  keystream: &[[u8; BLOCK_SIZE]; 4],
-  block_count: usize,
-) -> usize {
-  let remaining_total = data.len().strict_sub(offset);
-  let mut processed = 0usize;
-  let mut lane = 0usize;
-
-  while lane < block_count && processed < remaining_total {
-    let block_offset = offset.strict_add(processed);
-    let remaining = remaining_total.strict_sub(processed);
-    if remaining >= BLOCK_SIZE {
-      let ks = u128::from_ne_bytes(keystream[lane]);
-      let mut d = [0u8; BLOCK_SIZE];
-      d.copy_from_slice(&data[block_offset..block_offset.strict_add(BLOCK_SIZE)]);
-      let xored = u128::from_ne_bytes(d) ^ ks;
-      data[block_offset..block_offset.strict_add(BLOCK_SIZE)].copy_from_slice(&xored.to_ne_bytes());
-      processed = processed.strict_add(BLOCK_SIZE);
-    } else {
-      let mut i = 0usize;
-      while i < remaining {
-        data[block_offset.strict_add(i)] ^= keystream[lane][i];
-        i = i.strict_add(1);
-      }
-      processed = processed.strict_add(remaining);
+  mut encrypt: impl FnMut(&mut [[u8; BLOCK_SIZE]; 4], usize),
+) {
+  let mut keystream_storage = crate::secret::ZeroizingBytes::<{ 4 * BLOCK_SIZE }>::zeroed();
+  let keystream = keystream_storage
+    .as_mut_array()
+    .as_chunks_mut::<BLOCK_SIZE>()
+    .0
+    .first_chunk_mut::<4>()
+    .expect("four AES counter blocks");
+  let mut index = 0u32;
+  for chunk in data.chunks_mut(4 * BLOCK_SIZE) {
+    for (lane, block) in (0u32..).zip(keystream.iter_mut()) {
+      *block = counter(index.wrapping_add(lane));
     }
-    lane = lane.strict_add(1);
-  }
+    encrypt(keystream, chunk.len().div_ceil(BLOCK_SIZE));
 
-  processed
+    let (blocks, tail) = chunk.as_chunks_mut::<BLOCK_SIZE>();
+    let (streams, rest) = keystream.split_at(blocks.len());
+    for (block, stream) in blocks.iter_mut().zip(streams) {
+      *block = (u128::from_ne_bytes(*block) ^ u128::from_ne_bytes(*stream)).to_ne_bytes();
+    }
+    for (byte, stream) in tail.iter_mut().zip(rest.as_flattened()) {
+      *byte ^= *stream;
+    }
+    index = index.wrapping_add(4);
+  }
 }
 
-// AES-CTR for GCM-SIV
+/// The AES-GCM-SIV counter block `index` blocks after `first`: the counter is the little-endian word in
+/// its first 4 bytes (RFC 8452 section 4).
+#[cfg(feature = "aes-gcm-siv")]
+#[inline(always)]
+pub(super) fn gcm_siv_counter(first: &[u8; BLOCK_SIZE], index: u32) -> [u8; BLOCK_SIZE] {
+  let mut block = *first;
+  let counter = u32::from_le_bytes([first[0], first[1], first[2], first[3]]).wrapping_add(index);
+  block[..4].copy_from_slice(&counter.to_le_bytes());
+  block
+}
+
+/// The AES-GCM counter block `index` blocks after `first`: the counter is the big-endian word in its
+/// last 4 bytes (NIST SP 800-38D section 6.2).
+#[cfg(feature = "aes-gcm")]
+#[inline(always)]
+fn gcm_counter(first: &[u8; BLOCK_SIZE], index: u32) -> [u8; BLOCK_SIZE] {
+  let mut block = *first;
+  let counter = u32::from_be_bytes([first[12], first[13], first[14], first[15]]).wrapping_add(index);
+  block[12..].copy_from_slice(&counter.to_be_bytes());
+  block
+}
 
 impl<const N: usize> AesEncKey<N> {
-  /// AES CTR encryption/decryption for GCM-SIV.
-  ///
-  /// The initial counter block is the tag with bit 31 set (MSB of byte 15).
-  /// The counter increments the first 32 bits (little-endian) of the block.
+  /// AES-CTR for GCM-SIV, from the counter block `initial_counter`; see [`gcm_siv_counter`].
   #[cfg(feature = "aes-gcm-siv")]
   #[inline]
   pub(crate) fn ctr32_encrypt(&self, initial_counter: &[u8; BLOCK_SIZE], data: &mut [u8]) {
-    let mut counter_block = *initial_counter;
-    // Maintain counter as u32 to avoid per-block LE decode/encode.
-    let mut ctr = u32::from_le_bytes([counter_block[0], counter_block[1], counter_block[2], counter_block[3]]);
-    let mut offset = 0usize;
-
-    let use_four_block_backend = cfg_select! {
-      all(target_arch = "riscv64", not(feature = "portable-only")) => {
-        matches!(
-          &self.inner,
-          KeyInner::VectorCrypto(_) | KeyInner::ScalarCrypto(_) | KeyInner::Fixslice(_)
-        )
-      }
-      _ => {
-        matches!(&self.inner, KeyInner::Fixslice(_))
-      }
-    };
-    if use_four_block_backend {
-      let iv_suffix: [u8; 12] = {
-        let mut buf = [0u8; 12];
-        buf.copy_from_slice(&initial_counter[4..16]);
-        buf
-      };
-
-      while offset.strict_add(64) <= data.len() {
-        let mut keystream = [[0u8; BLOCK_SIZE]; 4];
-        let mut i = 0u32;
-        while i < 4 {
-          keystream[i as usize][0..4].copy_from_slice(&ctr.wrapping_add(i).to_le_bytes());
-          keystream[i as usize][4..16].copy_from_slice(&iv_suffix);
-          i = i.strict_add(1);
-        }
-
-        self.encrypt_blocks_ecb(&mut keystream);
-
-        let mut lane = 0usize;
-        while lane < 4 {
-          let block_offset = offset.strict_add(lane.strict_mul(BLOCK_SIZE));
-          let ks = u128::from_ne_bytes(keystream[lane]);
-          let mut d = [0u8; BLOCK_SIZE];
-          d.copy_from_slice(&data[block_offset..block_offset.strict_add(BLOCK_SIZE)]);
-          let xored = u128::from_ne_bytes(d) ^ ks;
-          data[block_offset..block_offset.strict_add(BLOCK_SIZE)].copy_from_slice(&xored.to_ne_bytes());
-          lane = lane.strict_add(1);
-        }
-
-        ctr = ctr.wrapping_add(4);
-        offset = offset.strict_add(64);
-      }
-
-      counter_block[4..16].copy_from_slice(&iv_suffix);
-    }
-
-    #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
-    if matches!(&self.inner, KeyInner::S390xMsa(_)) {
-      while offset < data.len() {
-        let remaining = data.len().strict_sub(offset);
-        let block_count = ctr_tail_block_count(remaining);
-        if block_count <= 1 {
-          break;
-        }
-
-        let mut keystream = [[0u8; BLOCK_SIZE]; 4];
-        let mut i = 0u32;
-        while (i as usize) < block_count {
-          keystream[i as usize][0..4].copy_from_slice(&ctr.wrapping_add(i).to_le_bytes());
-          keystream[i as usize][4..16].copy_from_slice(&counter_block[4..16]);
-          i = i.strict_add(1);
-        }
-
-        self.encrypt_blocks_ecb(&mut keystream[..block_count]);
-        let processed = xor_keystream_tail(data, offset, &keystream, block_count);
-        offset = offset.strict_add(processed);
-        ctr = ctr.wrapping_add(u32::from(block_count.to_le_bytes()[0]));
-      }
-    }
-
-    while offset < data.len() {
-      // Encode current counter into the block.
-      counter_block[0..4].copy_from_slice(&ctr.to_le_bytes());
-
-      let mut keystream = counter_block;
-      self.encrypt_block(&mut keystream);
-
-      let remaining = data.len().strict_sub(offset);
-      if remaining >= BLOCK_SIZE {
-        // Full block: XOR as u128 for vectorization.
-        let ks = u128::from_ne_bytes(keystream);
-        let mut d = [0u8; BLOCK_SIZE];
-        d.copy_from_slice(&data[offset..offset.strict_add(BLOCK_SIZE)]);
-        let xored = u128::from_ne_bytes(d) ^ ks;
-        data[offset..offset.strict_add(BLOCK_SIZE)].copy_from_slice(&xored.to_ne_bytes());
-        offset = offset.strict_add(BLOCK_SIZE);
-      } else {
-        // Partial tail: byte-wise XOR.
-        let mut i = 0usize;
-        while i < remaining {
-          data[offset.strict_add(i)] ^= keystream[i];
-          i = i.strict_add(1);
-        }
-        offset = offset.strict_add(remaining);
-      }
-
-      ctr = ctr.wrapping_add(1);
-    }
+    ctr32_xor(
+      |index| gcm_siv_counter(initial_counter, index),
+      data,
+      |blocks, count| self.encrypt_blocks_ecb(&mut blocks[..count]),
+    );
   }
-}
 
-// AES-CTR for GCM (big-endian 32-bit counter in bytes 12..15)
-
-/// Whether CTR runs four blocks in each call to the key's ECB kernel. Here an AES-NI key takes one
-/// block in each call; AES-GCM runs its own AES-NI CTR kernels.
-#[cfg(feature = "aes-gcm")]
-#[inline]
-fn ctr32_be_uses_block_batch<const N: usize>(ek: &AesEncKey<N>) -> bool {
-  match &ek.inner {
-    #[cfg(target_arch = "aarch64")]
-    KeyInner::Aarch64Aes(_) => true,
-    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
-    KeyInner::Power8Crypto(_) => true,
-    #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
-    KeyInner::S390xMsa(_) => true,
-    #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-    KeyInner::VectorCrypto(_) | KeyInner::ScalarCrypto(_) => true,
-    KeyInner::Fixslice(_) => true,
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    KeyInner::X86AesNi(_) => false,
-  }
-}
-
-impl<const N: usize> AesEncKey<N> {
-  /// AES CTR encryption/decryption for GCM.
+  /// AES-CTR for GCM, from the counter block `initial_counter`; see [`gcm_counter`].
   ///
-  /// The counter occupies the last 4 bytes (12..15) of the 16-byte counter
-  /// block and increments as a big-endian 32-bit integer. This matches the
-  /// `inc_32` function from NIST SP 800-38D § 6.2.
-  #[inline]
+  /// Out of line, as a worker of the caller's [`BlockStackScrub`].
   #[cfg(feature = "aes-gcm")]
+  #[inline(never)]
   pub(crate) fn ctr32_encrypt_be(&self, initial_counter: &[u8; BLOCK_SIZE], data: &mut [u8]) {
-    let _scrub = BlockStackScrub;
-    ctr32_encrypt_be_worker(self, initial_counter, data);
-  }
-}
-
-#[inline(never)]
-#[cfg(feature = "aes-gcm")]
-fn ctr32_encrypt_be_worker<const N: usize>(ek: &AesEncKey<N>, initial_counter: &[u8; BLOCK_SIZE], data: &mut [u8]) {
-  let mut counter_block = *initial_counter;
-  // Maintain the 32-bit counter separately to avoid per-block BE decode/encode.
-  let mut ctr = u32::from_be_bytes([
-    counter_block[12],
-    counter_block[13],
-    counter_block[14],
-    counter_block[15],
-  ]);
-  let mut offset = 0usize;
-
-  if ctr32_be_uses_block_batch(ek) {
-    let iv_prefix: [u8; 12] = {
-      let mut buf = [0u8; 12];
-      buf.copy_from_slice(&initial_counter[..12]);
-      buf
-    };
-
-    while offset.strict_add(64) <= data.len() {
-      let mut keystream_storage = crate::secret::ZeroizingBytes::<{ 4 * BLOCK_SIZE }>::zeroed();
-      let keystream = keystream_storage
-        .as_mut_array()
-        .as_chunks_mut::<BLOCK_SIZE>()
-        .0
-        .first_chunk_mut::<4>()
-        .expect("four AES counter blocks");
-      let mut i = 0u32;
-      while i < 4 {
-        keystream[i as usize][..12].copy_from_slice(&iv_prefix);
-        keystream[i as usize][12..16].copy_from_slice(&ctr.wrapping_add(i).to_be_bytes());
-        i = i.strict_add(1);
-      }
-
-      ek.encrypt_blocks_ecb(keystream);
-
-      let mut lane = 0usize;
-      while lane < 4 {
-        let block_offset = offset.strict_add(lane.strict_mul(BLOCK_SIZE));
-        let ks = u128::from_ne_bytes(keystream[lane]);
-        let mut d = [0u8; BLOCK_SIZE];
-        d.copy_from_slice(&data[block_offset..block_offset.strict_add(BLOCK_SIZE)]);
-        let xored = u128::from_ne_bytes(d) ^ ks;
-        data[block_offset..block_offset.strict_add(BLOCK_SIZE)].copy_from_slice(&xored.to_ne_bytes());
-        lane = lane.strict_add(1);
-      }
-
-      ctr = ctr.wrapping_add(4);
-      offset = offset.strict_add(64);
-    }
-
-    counter_block[..12].copy_from_slice(&iv_prefix);
-  }
-
-  // A fixslice call always computes four blocks, so the last one to three
-  // blocks share one call instead of taking one call each.
-  if matches!(&ek.inner, KeyInner::Fixslice(_)) && offset < data.len() {
-    let block_count = ctr_tail_block_count(data.len().strict_sub(offset));
-    let mut keystream_storage = crate::secret::ZeroizingBytes::<{ 4 * BLOCK_SIZE }>::zeroed();
-    let keystream = keystream_storage
-      .as_mut_array()
-      .as_chunks_mut::<BLOCK_SIZE>()
-      .0
-      .first_chunk_mut::<4>()
-      .expect("four AES counter blocks");
-    let mut i = 0u32;
-    while (i as usize) < block_count {
-      keystream[i as usize][..12].copy_from_slice(&counter_block[..12]);
-      keystream[i as usize][12..16].copy_from_slice(&ctr.wrapping_add(i).to_be_bytes());
-      i = i.strict_add(1);
-    }
-
-    ek.encrypt_blocks_ecb(&mut keystream[..block_count]);
-    let processed = xor_keystream_tail(data, offset, keystream, block_count);
-    offset = offset.strict_add(processed);
-    ctr = ctr.wrapping_add(u32::from(block_count.to_le_bytes()[0]));
-  }
-
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
-  if matches!(&ek.inner, KeyInner::S390xMsa(_)) {
-    while offset < data.len() {
-      let remaining = data.len().strict_sub(offset);
-      let block_count = ctr_tail_block_count(remaining);
-      if block_count <= 1 {
-        break;
-      }
-
-      let mut keystream_storage = crate::secret::ZeroizingBytes::<{ 4 * BLOCK_SIZE }>::zeroed();
-
-      let keystream = keystream_storage
-        .as_mut_array()
-        .as_chunks_mut::<BLOCK_SIZE>()
-        .0
-        .first_chunk_mut::<4>()
-        .expect("four AES counter blocks");
-      let mut i = 0u32;
-      while (i as usize) < block_count {
-        keystream[i as usize][..12].copy_from_slice(&counter_block[..12]);
-        keystream[i as usize][12..16].copy_from_slice(&ctr.wrapping_add(i).to_be_bytes());
-        i = i.strict_add(1);
-      }
-
-      ek.encrypt_blocks_ecb(&mut keystream[..block_count]);
-      let processed = xor_keystream_tail(data, offset, keystream, block_count);
-      offset = offset.strict_add(processed);
-      ctr = ctr.wrapping_add(u32::from(block_count.to_le_bytes()[0]));
-    }
-  }
-
-  while offset < data.len() {
-    // Encode current counter into bytes 12..15 (big-endian).
-    counter_block[12..16].copy_from_slice(&ctr.to_be_bytes());
-
-    let mut keystream_storage = crate::secret::ZeroizingBytes::<BLOCK_SIZE>::zeroed();
-
-    let keystream = keystream_storage.as_mut_array();
-
-    *keystream = counter_block;
-    ek.encrypt_block(keystream);
-
-    let remaining = data.len().strict_sub(offset);
-    if remaining >= BLOCK_SIZE {
-      // Full block: XOR as u128 for vectorization.
-      let ks = u128::from_ne_bytes(*keystream);
-      let mut d = [0u8; BLOCK_SIZE];
-      d.copy_from_slice(&data[offset..offset.strict_add(BLOCK_SIZE)]);
-      let xored = u128::from_ne_bytes(d) ^ ks;
-      data[offset..offset.strict_add(BLOCK_SIZE)].copy_from_slice(&xored.to_ne_bytes());
-      offset = offset.strict_add(BLOCK_SIZE);
-    } else {
-      // Partial tail: byte-wise XOR.
-      let mut i = 0usize;
-      while i < remaining {
-        data[offset.strict_add(i)] ^= keystream[i];
-        i = i.strict_add(1);
-      }
-      offset = offset.strict_add(remaining);
-    }
-
-    ctr = ctr.wrapping_add(1);
-  }
-}
-
-// Wide AES-CTR for GCM (big-endian 32-bit counter, VAES-512)
-
-/// Build one big-endian GCM counter block directly in an XMM register.
-///
-/// # Safety
-/// Caller must ensure SSE2 is available.
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm"))]
-#[target_feature(enable = "sse2")]
-#[inline]
-unsafe fn x86_gcm_ctr_block_be(iv_words: [u32; 3], ctr: u32) -> core::arch::x86_64::__m128i {
-  use core::arch::x86_64::*;
-
-  _mm_set_epi32(
-    ctr.swap_bytes().cast_signed(),
-    iv_words[2].cast_signed(),
-    iv_words[1].cast_signed(),
-    iv_words[0].cast_signed(),
-  )
-}
-
-#[cfg(all(
-  any(
-    all(target_arch = "x86_64", target_feature = "sse2"),
-    all(target_arch = "powerpc64", not(feature = "portable-only"))
-  ),
-  feature = "aes-gcm"
-))]
-#[inline]
-fn ghash_ciphertext_fallback(mut acc: u128, h_polyval: u128, data: &[u8]) -> u128 {
-  let (blocks, remainder) = data.as_chunks::<16>();
-  for block in blocks {
-    acc ^= u128::from_be_bytes(*block);
-    acc = super::polyval::clmul128_reduce(acc, h_polyval);
-  }
-
-  if !remainder.is_empty() {
-    let mut block = [0u8; 16];
-    block[..remainder.len()].copy_from_slice(remainder);
-    acc ^= u128::from_be_bytes(block);
-    acc = super::polyval::clmul128_reduce(acc, h_polyval);
-  }
-
-  acc
-}
-
-impl<const N: usize> AesEncKey<N> {
-  /// AES CTR encryption fused with PCLMUL GHASH accumulation for GCM sealing.
-  ///
-  /// Classic AES-NI/PCLMUL path for x86_64 hosts without VAES/VPCLMUL. This stays
-  /// separate from the VAES path so older x86 cores still get a fused CTR/GHASH
-  /// kernel instead of scalar CTR plus a second GHASH pass.
-  ///
-  /// # Safety
-  /// Caller must ensure AES-NI, PCLMULQDQ, SSE2, and SSSE3 are available.
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm"))]
-  #[target_feature(enable = "aes,pclmulqdq,sse2,ssse3")]
-  pub(crate) unsafe fn ctr32_encrypt_be_aesni_pclmul_ghash(
-    &self,
-    initial_counter: &[u8; BLOCK_SIZE],
-    data: &mut [u8],
-    mut acc: u128,
-    h_polyval: u128,
-    h_powers_rev: &[u128; 4],
-  ) -> u128 {
-    use core::arch::x86_64::*;
-
-    // SAFETY: fused x86 AES-NI/PCLMUL sealing because:
-    // 1. This function's caller guarantees AES-NI, PCLMULQDQ, SSE2, and SSSE3.
-    // 2. `data` is a valid mutable byte slice; pointer arithmetic is bounded by checked loop
-    //    conditions.
-    // 3. GHASH folds ciphertext registers after encryption, matching GCM authentication semantics.
-    unsafe {
-      let ni_rk = match &self.inner {
-        KeyInner::X86AesNi(rk) => rk,
-        _ => {
-          self.ctr32_encrypt_be(initial_counter, data);
-          return ghash_ciphertext_fallback(acc, h_polyval, data);
-        }
-      };
-
-      let iv_prefix: [u8; 12] = {
-        let mut buf = [0u8; 12];
-        buf.copy_from_slice(&initial_counter[..12]);
-        buf
-      };
-      let iv_words = [
-        u32::from_le_bytes([iv_prefix[0], iv_prefix[1], iv_prefix[2], iv_prefix[3]]),
-        u32::from_le_bytes([iv_prefix[4], iv_prefix[5], iv_prefix[6], iv_prefix[7]]),
-        u32::from_le_bytes([iv_prefix[8], iv_prefix[9], iv_prefix[10], iv_prefix[11]]),
-      ];
-      let mut ctr = u32::from_be_bytes([
-        initial_counter[12],
-        initial_counter[13],
-        initial_counter[14],
-        initial_counter[15],
-      ]);
-      let mut offset = 0usize;
-
-      while offset.strict_add(64) <= data.len() {
-        let ctr0 = x86_gcm_ctr_block_be(iv_words, ctr);
-        let ctr1 = x86_gcm_ctr_block_be(iv_words, ctr.wrapping_add(1));
-        let ctr2 = x86_gcm_ctr_block_be(iv_words, ctr.wrapping_add(2));
-        let ctr3 = x86_gcm_ctr_block_be(iv_words, ctr.wrapping_add(3));
-        let (ks0, ks1, ks2, ks3) = ni::encrypt_4blocks_aesni(ni_rk, ctr0, ctr1, ctr2, ctr3);
-
-        let ptr = data.as_mut_ptr().add(offset);
-        let p0 = _mm_loadu_si128(ptr.cast());
-        let p1 = _mm_loadu_si128(ptr.add(16).cast());
-        let p2 = _mm_loadu_si128(ptr.add(32).cast());
-        let p3 = _mm_loadu_si128(ptr.add(48).cast());
-        let c0 = _mm_xor_si128(p0, ks0);
-        let c1 = _mm_xor_si128(p1, ks1);
-        let c2 = _mm_xor_si128(p2, ks2);
-        let c3 = _mm_xor_si128(p3, ks3);
-        _mm_storeu_si128(ptr.cast(), c0);
-        _mm_storeu_si128(ptr.add(16).cast(), c1);
-        _mm_storeu_si128(ptr.add(32).cast(), c2);
-        _mm_storeu_si128(ptr.add(48).cast(), c3);
-        acc = super::polyval::x86_pclmul_aggregate_4blocks_be_inline(acc, h_powers_rev, [c0, c1, c2, c3]);
-
-        ctr = ctr.wrapping_add(4);
-        offset = offset.strict_add(64);
-      }
-
-      while offset < data.len() {
-        let mut counter_block = [0u8; BLOCK_SIZE];
-        counter_block[..12].copy_from_slice(&iv_prefix);
-        counter_block[12..16].copy_from_slice(&ctr.to_be_bytes());
-
-        let mut keystream_storage = crate::secret::ZeroizingBytes::<BLOCK_SIZE>::zeroed();
-
-        let keystream = keystream_storage.as_mut_array();
-
-        *keystream = counter_block;
-        ni::encrypt_block(ni_rk, keystream);
-
-        let remaining = data.len().strict_sub(offset);
-        if remaining >= BLOCK_SIZE {
-          let ks = u128::from_ne_bytes(*keystream);
-          let mut d = [0u8; BLOCK_SIZE];
-          d.copy_from_slice(&data[offset..offset.strict_add(BLOCK_SIZE)]);
-          let xored = u128::from_ne_bytes(d) ^ ks;
-          let ciphertext = xored.to_ne_bytes();
-          data[offset..offset.strict_add(BLOCK_SIZE)].copy_from_slice(&ciphertext);
-          acc ^= u128::from_be_bytes(ciphertext);
-          acc = super::polyval::x86_clmul128_reduce_inline(acc, h_polyval);
-          offset = offset.strict_add(BLOCK_SIZE);
-        } else {
-          let mut block = [0u8; BLOCK_SIZE];
-          let mut i = 0usize;
-          while i < remaining {
-            data[offset.strict_add(i)] ^= keystream[i];
-            block[i] = data[offset.strict_add(i)];
-            i = i.strict_add(1);
-          }
-          acc ^= u128::from_be_bytes(block);
-          acc = super::polyval::x86_clmul128_reduce_inline(acc, h_polyval);
-          offset = offset.strict_add(remaining);
-        }
-        ctr = ctr.wrapping_add(1);
-      }
-
-      acc
-    }
-  }
-}
-
-impl<const N: usize> AesEncKey<N> {
-  /// AES CTR decryption fused with PCLMUL GHASH accumulation for GCM open.
-  ///
-  /// # Safety
-  /// Caller must ensure AES-NI, PCLMULQDQ, SSE2, and SSSE3 are available.
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm"))]
-  #[target_feature(enable = "aes,pclmulqdq,sse2,ssse3")]
-  pub(crate) unsafe fn ctr32_decrypt_be_aesni_pclmul_ghash(
-    &self,
-    initial_counter: &[u8; BLOCK_SIZE],
-    data: &mut [u8],
-    mut acc: u128,
-    h_polyval: u128,
-    h_powers_rev: &[u128; 4],
-  ) -> u128 {
-    use core::arch::x86_64::*;
-
-    // SAFETY: fused x86 AES-NI/PCLMUL opening because:
-    // 1. This function's caller guarantees AES-NI, PCLMULQDQ, SSE2, and SSSE3.
-    // 2. Ciphertext registers are folded into GHASH before plaintext is stored back.
-    // 3. All pointer arithmetic stays inside checked chunk bounds.
-    unsafe {
-      let ni_rk = match &self.inner {
-        KeyInner::X86AesNi(rk) => rk,
-        _ => {
-          acc = ghash_ciphertext_fallback(acc, h_polyval, data);
-          self.ctr32_encrypt_be(initial_counter, data);
-          return acc;
-        }
-      };
-
-      let iv_prefix: [u8; 12] = {
-        let mut buf = [0u8; 12];
-        buf.copy_from_slice(&initial_counter[..12]);
-        buf
-      };
-      let iv_words = [
-        u32::from_le_bytes([iv_prefix[0], iv_prefix[1], iv_prefix[2], iv_prefix[3]]),
-        u32::from_le_bytes([iv_prefix[4], iv_prefix[5], iv_prefix[6], iv_prefix[7]]),
-        u32::from_le_bytes([iv_prefix[8], iv_prefix[9], iv_prefix[10], iv_prefix[11]]),
-      ];
-      let mut ctr = u32::from_be_bytes([
-        initial_counter[12],
-        initial_counter[13],
-        initial_counter[14],
-        initial_counter[15],
-      ]);
-      let mut offset = 0usize;
-
-      while offset.strict_add(64) <= data.len() {
-        let ctr0 = x86_gcm_ctr_block_be(iv_words, ctr);
-        let ctr1 = x86_gcm_ctr_block_be(iv_words, ctr.wrapping_add(1));
-        let ctr2 = x86_gcm_ctr_block_be(iv_words, ctr.wrapping_add(2));
-        let ctr3 = x86_gcm_ctr_block_be(iv_words, ctr.wrapping_add(3));
-        let (ks0, ks1, ks2, ks3) = ni::encrypt_4blocks_aesni(ni_rk, ctr0, ctr1, ctr2, ctr3);
-
-        let ptr = data.as_mut_ptr().add(offset);
-        let c0 = _mm_loadu_si128(ptr.cast());
-        let c1 = _mm_loadu_si128(ptr.add(16).cast());
-        let c2 = _mm_loadu_si128(ptr.add(32).cast());
-        let c3 = _mm_loadu_si128(ptr.add(48).cast());
-        acc = super::polyval::x86_pclmul_aggregate_4blocks_be_inline(acc, h_powers_rev, [c0, c1, c2, c3]);
-        _mm_storeu_si128(ptr.cast(), _mm_xor_si128(c0, ks0));
-        _mm_storeu_si128(ptr.add(16).cast(), _mm_xor_si128(c1, ks1));
-        _mm_storeu_si128(ptr.add(32).cast(), _mm_xor_si128(c2, ks2));
-        _mm_storeu_si128(ptr.add(48).cast(), _mm_xor_si128(c3, ks3));
-
-        ctr = ctr.wrapping_add(4);
-        offset = offset.strict_add(64);
-      }
-
-      while offset < data.len() {
-        let mut counter_block = [0u8; BLOCK_SIZE];
-        counter_block[..12].copy_from_slice(&iv_prefix);
-        counter_block[12..16].copy_from_slice(&ctr.to_be_bytes());
-
-        let mut keystream_storage = crate::secret::ZeroizingBytes::<BLOCK_SIZE>::zeroed();
-
-        let keystream = keystream_storage.as_mut_array();
-
-        *keystream = counter_block;
-        ni::encrypt_block(ni_rk, keystream);
-
-        let remaining = data.len().strict_sub(offset);
-        if remaining >= BLOCK_SIZE {
-          let mut ciphertext = [0u8; BLOCK_SIZE];
-          ciphertext.copy_from_slice(&data[offset..offset.strict_add(BLOCK_SIZE)]);
-          acc ^= u128::from_be_bytes(ciphertext);
-          acc = super::polyval::x86_clmul128_reduce_inline(acc, h_polyval);
-
-          let plaintext = u128::from_ne_bytes(ciphertext) ^ u128::from_ne_bytes(*keystream);
-          data[offset..offset.strict_add(BLOCK_SIZE)].copy_from_slice(&plaintext.to_ne_bytes());
-          offset = offset.strict_add(BLOCK_SIZE);
-        } else {
-          let mut block = [0u8; BLOCK_SIZE];
-          block[..remaining].copy_from_slice(&data[offset..offset.strict_add(remaining)]);
-          acc ^= u128::from_be_bytes(block);
-          acc = super::polyval::x86_clmul128_reduce_inline(acc, h_polyval);
-
-          let mut i = 0usize;
-          while i < remaining {
-            data[offset.strict_add(i)] ^= keystream[i];
-            i = i.strict_add(1);
-          }
-          offset = offset.strict_add(remaining);
-        }
-        ctr = ctr.wrapping_add(1);
-      }
-
-      acc
-    }
+    ctr32_xor(
+      |index| gcm_counter(initial_counter, index),
+      data,
+      |blocks, count| self.encrypt_blocks_ecb(&mut blocks[..count]),
+    );
   }
 }
 
@@ -2731,7 +1618,7 @@ mod tests {
       0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30, 0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4, 0xc5, 0x5a,
     ];
 
-    let ek = aes128_expand_key(&key);
+    let ek = Aes128EncKey::expand(&key);
     let mut block = plaintext;
     ek.encrypt_block(&mut block);
     assert_eq!(block, expected);
@@ -2747,7 +1634,7 @@ mod tests {
       0x66, 0xe9, 0x4b, 0xd4, 0xef, 0x8a, 0x2c, 0x3b, 0x88, 0x4c, 0xfa, 0x59, 0xca, 0x34, 0x2b, 0x2e,
     ];
 
-    let ek = aes128_expand_key(&key);
+    let ek = Aes128EncKey::expand(&key);
     let mut block = plaintext;
     ek.encrypt_block(&mut block);
     assert_eq!(block, expected);
@@ -2767,7 +1654,7 @@ mod tests {
       0x8e, 0xa2, 0xb7, 0xca, 0x51, 0x67, 0x45, 0xbf, 0xea, 0xfc, 0x49, 0x90, 0x4b, 0x49, 0x60, 0x89,
     ];
 
-    let ek = aes256_expand_key(&key);
+    let ek = Aes256EncKey::expand(&key);
     let mut block = plaintext;
     ek.encrypt_block(&mut block);
     assert_eq!(block, expected);
@@ -2783,7 +1670,7 @@ mod tests {
       0xdc, 0x95, 0xc0, 0x78, 0xa2, 0x40, 0x89, 0x89, 0xad, 0x48, 0xa2, 0x14, 0x92, 0x84, 0x20, 0x87,
     ];
 
-    let ek = aes256_expand_key(&key);
+    let ek = Aes256EncKey::expand(&key);
     let mut block = plaintext;
     ek.encrypt_block(&mut block);
     assert_eq!(block, expected);
@@ -2794,7 +1681,7 @@ mod tests {
   #[test]
   fn aes256_ctr32_round_trip() {
     let key = [0x42u8; 32];
-    let ek = aes256_expand_key(&key);
+    let ek = Aes256EncKey::expand(&key);
     let iv = [0x01u8; 16];
 
     let plaintext = b"Hello, AES-CTR mode test with multiple blocks of data!!";
@@ -2815,7 +1702,7 @@ mod tests {
   #[test]
   fn aes256_ctr32_matches_block_encryption() {
     let key = [0x42u8; 32];
-    let ek = aes256_expand_key(&key);
+    let ek = Aes256EncKey::expand(&key);
     let iv = [0u8; 16];
 
     // Encrypt 32 zero bytes (2 full blocks).
@@ -2839,7 +1726,7 @@ mod tests {
   #[test]
   fn aes128_ctr32_be_known_answer() {
     let key = [0x12u8; 16];
-    let ek = aes128_expand_key(&key);
+    let ek = Aes128EncKey::expand(&key);
     let mut iv = [0u8; 16];
     iv[..12].copy_from_slice(b"GCM nonce IV");
     iv[12..16].copy_from_slice(&3u32.to_be_bytes());
@@ -2860,7 +1747,7 @@ mod tests {
   #[test]
   fn aes128_ctr32_be_counter_wraps() {
     let key = [0x4du8; KEY_SIZE_128];
-    let ek = aes128_expand_key(&key);
+    let ek = Aes128EncKey::expand(&key);
     let mut iv = [0u8; 16];
     iv[..12].copy_from_slice(b"wrap nonce12");
     let start_ctr = u32::MAX - 2;
@@ -2885,7 +1772,7 @@ mod tests {
   #[test]
   fn aes256_ctr32_be_known_answer() {
     let key = [0x24u8; 32];
-    let ek = aes256_expand_key(&key);
+    let ek = Aes256EncKey::expand(&key);
     let mut iv = [0u8; 16];
     iv[..12].copy_from_slice(b"GCM nonce IV");
     iv[12..16].copy_from_slice(&7u32.to_be_bytes());
@@ -2906,7 +1793,7 @@ mod tests {
   #[test]
   fn aes256_ctr32_be_counter_wraps() {
     let key = [0x7eu8; 32];
-    let ek = aes256_expand_key(&key);
+    let ek = Aes256EncKey::expand(&key);
     let mut iv = [0u8; 16];
     iv[..12].copy_from_slice(b"wrap nonce12");
     let start_ctr = u32::MAX - 2;
@@ -2927,107 +1814,12 @@ mod tests {
     }
   }
 
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm"))]
-  fn x86_gcm_iv_words(iv_prefix: &[u8; 12]) -> [u32; 3] {
-    [
-      u32::from_le_bytes([iv_prefix[0], iv_prefix[1], iv_prefix[2], iv_prefix[3]]),
-      u32::from_le_bytes([iv_prefix[4], iv_prefix[5], iv_prefix[6], iv_prefix[7]]),
-      u32::from_le_bytes([iv_prefix[8], iv_prefix[9], iv_prefix[10], iv_prefix[11]]),
-    ]
-  }
-
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm"))]
-  fn fill_expected_gcm_counter_blocks<const N: usize>(iv_prefix: &[u8; 12], ctr: u32, expected: &mut [u8; N]) {
-    debug_assert_eq!(N.strict_rem(BLOCK_SIZE), 0);
-    let (blocks, tail) = expected.as_chunks_mut::<BLOCK_SIZE>();
-    debug_assert!(tail.is_empty());
-    for (block_idx, block) in (0u32..).zip(blocks) {
-      block[..12].copy_from_slice(iv_prefix);
-      block[12..].copy_from_slice(&ctr.wrapping_add(block_idx).to_be_bytes());
-    }
-  }
-
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm"))]
-  #[target_feature(enable = "sse2")]
-  /// # Safety
-  ///
-  /// Caller must ensure SSE2 is available before calling this target-feature helper.
-  unsafe fn x86_gcm_ctr_block_be_test_bytes(iv_words: [u32; 3], ctr: u32) -> [u8; 16] {
-    use core::arch::x86_64::*;
-
-    let mut out = [0u8; 16];
-    // SAFETY: test-only XMM counter block store because:
-    // 1. The caller verified SSE2 before invoking this target-feature helper.
-    // 2. `out` is exactly 16 writable bytes, matching one `__m128i` store.
-    // 3. The vector under test is produced directly from the counter constructor.
-    unsafe { _mm_storeu_si128(out.as_mut_ptr().cast(), x86_gcm_ctr_block_be(iv_words, ctr)) };
-    out
-  }
-
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm"))]
-  #[test]
-  fn x86_gcm_ctr_block_be_preserves_prefix_and_encodes_counter() {
-    if !crate::platform::caps().has(crate::platform::caps::x86::SSE2) {
-      return;
-    }
-
-    let iv_prefix = *b"ctr wrap iv!";
-    let iv_words = x86_gcm_iv_words(&iv_prefix);
-
-    for ctr in [0x0102_0304, u32::MAX] {
-      let mut expected = [0u8; 16];
-      fill_expected_gcm_counter_blocks(&iv_prefix, ctr, &mut expected);
-      // SAFETY: runtime caps above confirmed SSE2 before calling the target-feature helper.
-      let actual = unsafe { x86_gcm_ctr_block_be_test_bytes(iv_words, ctr) };
-      assert_eq!(
-        actual.as_slice(),
-        expected.as_slice(),
-        "x86 XMM GCM counter block mismatch"
-      );
-    }
-  }
-
   #[cfg(all(all(target_arch = "x86_64", target_feature = "sse2"), feature = "aes-gcm"))]
   fn x86_z512_gcm_caps_available() -> bool {
     let required = crate::platform::caps::x86::VAES_READY
       | crate::platform::caps::x86::VPCLMUL_READY
       | crate::platform::caps::x86::AESNI;
     crate::platform::caps().has(required)
-  }
-
-  #[cfg(all(all(target_arch = "x86_64", target_feature = "sse2"), feature = "aes-gcm"))]
-  struct X86GcmTestPowers16 {
-    h_polyval: u128,
-    powers: core::mem::MaybeUninit<crate::aead::polyval::GcmPowers>,
-  }
-
-  #[cfg(all(all(target_arch = "x86_64", target_feature = "sse2"), feature = "aes-gcm"))]
-  impl X86GcmTestPowers16 {
-    fn powers(&self) -> &crate::aead::polyval::GcmPowers {
-      // SAFETY: `x86_gcm_test_powers_16` initialized the table in place.
-      unsafe { self.powers.assume_init_ref() }
-    }
-
-    fn tables<'a>(&'a self) -> X86GcmTables<'a> {
-      X86GcmTables {
-        h_polyval: self.h_polyval,
-        h_powers_rev: self.powers().window::<4>(),
-        h_powers_rev_16: self.powers().window::<16>(),
-        #[cfg(any(target_os = "linux", target_os = "windows"))]
-        powers: self.powers(),
-      }
-    }
-  }
-
-  #[cfg(all(all(target_arch = "x86_64", target_feature = "sse2"), feature = "aes-gcm"))]
-  fn x86_gcm_test_powers_16() -> alloc::boxed::Box<X86GcmTestPowers16> {
-    let h_polyval = 0x1287_3d5b_fedc_ba09_7654_3210_f0e1_d2c3u128;
-    let mut fixture = alloc::boxed::Box::new(X86GcmTestPowers16 {
-      h_polyval,
-      powers: core::mem::MaybeUninit::uninit(),
-    });
-    crate::aead::polyval::GcmPowers::init(&mut fixture.powers, h_polyval);
-    fixture
   }
 
   #[cfg(all(all(target_arch = "x86_64", target_feature = "sse2"), feature = "aes-gcm"))]
@@ -3048,13 +1840,13 @@ mod tests {
   /// tail; each open runs with the correct tag and with a corrupted one.
   #[cfg(all(all(target_arch = "x86_64", target_feature = "sse2"), feature = "aes-gcm"))]
   macro_rules! x86_gcm_message_test {
-    ($name:ident, $key:expr, $expand:ident) => {
+    ($name:ident, $key:expr, $schedule:ident) => {
       #[test]
       fn $name() {
         if !x86_z512_gcm_caps_available() {
           return;
         }
-        let ek = $expand(&$key);
+        let ek = $schedule::expand(&$key);
         let mut j0 = [0u8; 16];
         j0[..12].copy_from_slice(b"chained ctr!");
         j0[15] = 1;
@@ -3063,7 +1855,16 @@ mod tests {
         let mut tag_mask = j0;
         ek.encrypt_block(&mut tag_mask);
         let j0 = crate::backend::m128(u128::from_le_bytes(j0));
-        let powers = x86_gcm_test_powers_16();
+        let mut slot = alloc::boxed::Box::new(core::mem::MaybeUninit::uninit());
+        let clmul = crate::aead::polyval::Clmul::select();
+        let powers =
+          &*crate::aead::polyval::GcmPowers::init(&mut slot, clmul, 0x1287_3d5b_fedc_ba09_7654_3210_f0e1_d2c3);
+        let tables = || X86GcmTables {
+          h_powers_rev: powers.window::<4>(),
+          h_powers_rev_16: powers.window::<16>(),
+          #[cfg(any(target_os = "linux", target_os = "windows"))]
+          powers,
+        };
         let seed_acc = 0x1123_5813_2134_5589_1442_3337_6109_8715u128;
         let lengths = [
           0usize, 1, 15, 16, 17, 63, 64, 65, 239, 240, 241, 255, 256, 257, 271, 272, 495, 496, 497, 1023, 1024, 1025,
@@ -3077,8 +1878,8 @@ mod tests {
           let mut length_block = [0u8; 16];
           length_block[..8].copy_from_slice(&104u64.to_be_bytes());
           length_block[8..].copy_from_slice(&u64::try_from(len).unwrap().strict_mul(8).to_be_bytes());
-          let acc = ghash_ciphertext_fallback(seed_acc, powers.h_polyval, &expected) ^ u128::from_be_bytes(length_block);
-          let acc = super::super::polyval::clmul128_reduce(acc, powers.h_polyval);
+          let acc =
+            super::super::ghash::ghash(clmul, seed_acc, powers.window::<4>(), &[], &expected, Some(&length_block));
           let expected_tag = (acc ^ u128::from_be_bytes(tag_mask)).to_be_bytes();
           let length_block = crate::backend::m128(u128::from_le_bytes(length_block));
 
@@ -3086,7 +1887,7 @@ mod tests {
             // SAFETY: runtime caps confirmed every kernel feature; `src`, the
             // tail, and `dst` cover the whole message and are disjoint or equal.
             unsafe {
-              ek.gcm_seal_x86(j0, 2, seed_acc, src.as_ptr(), src.len(), tail, dst, length_block, powers.tables(),
+              ek.gcm_seal_x86(j0, 2, seed_acc, src.as_ptr(), src.len(), tail, dst, length_block, tables(),
               )
             }
             .expect("AES-NI schedule")
@@ -3095,7 +1896,7 @@ mod tests {
           let pointer = in_place.as_mut_ptr();
           // SAFETY: `in_place` is readable and writable for `len` bytes and sealed in place.
           let tag = unsafe {
-            ek.gcm_seal_x86(j0, 2, seed_acc, pointer, len, &[], pointer, length_block, powers.tables(),
+            ek.gcm_seal_x86(j0, 2, seed_acc, pointer, len, &[], pointer, length_block, tables(),
             )
           }
           .expect("AES-NI schedule");
@@ -3118,7 +1919,7 @@ mod tests {
             }
             // SAFETY: `opened` is readable and writable for `len` bytes.
             let matched = unsafe {
-              ek.gcm_open_x86(j0, 2, seed_acc, opened.as_mut_ptr(), len, length_block, powers.tables(), &tag,
+              ek.gcm_open_x86(j0, 2, seed_acc, opened.as_mut_ptr(), len, length_block, tables(), &tag,
               )
             }
             .expect("AES-NI schedule");
@@ -3138,84 +1939,19 @@ mod tests {
   x86_gcm_message_test!(
     x86_aes128_gcm_message_kernels_match_scalar,
     [0x17u8; KEY_SIZE_128],
-    aes128_expand_key
+    Aes128EncKey
   );
   #[cfg(all(all(target_arch = "x86_64", target_feature = "sse2"), feature = "aes-gcm"))]
   x86_gcm_message_test!(
     x86_aes256_gcm_message_kernels_match_scalar,
     [0x29u8; KEY_SIZE],
-    aes256_expand_key
-  );
-
-  /// The AES-NI/PCLMUL CTR and GHASH functions, which seal and open GCM
-  /// messages of 64 bytes or more on x86-64 hosts without VAES, against the
-  /// block CTR keystream and the serial GHASH. The lengths reach the four-block
-  /// loop, the one-block loop, and the partial tail. From the second start
-  /// counter, a four-block batch crosses the 32-bit counter wrap.
-  #[cfg(all(all(target_arch = "x86_64", target_feature = "sse2"), feature = "aes-gcm"))]
-  macro_rules! x86_aesni_gcm_kernel_test {
-    ($name:ident, $key:expr, $expand:ident) => {
-      #[test]
-      fn $name() {
-        if !crate::platform::caps().has(crate::platform::caps::x86::AESNI | crate::platform::caps::x86::PCLMUL_READY) {
-          return;
-        }
-        let ek = $expand(&$key);
-        let powers = x86_gcm_test_powers_16();
-        let seed_acc = 0x0f1e_2d3c_4b5a_6978_8796_a5b4_c3d2_e1f0u128;
-        for start in [2u32, u32::MAX.strict_sub(1)] {
-          let mut counter = [0u8; BLOCK_SIZE];
-          counter[..12].copy_from_slice(b"aes-ni ctr!!");
-          counter[12..].copy_from_slice(&start.to_be_bytes());
-          for len in [
-            0usize, 1, 15, 16, 17, 47, 48, 63, 64, 65, 79, 80, 127, 128, 129, 255, 256, 257, 1023, 1024, 1025, 4097,
-          ] {
-            let mut plaintext = std::vec![0u8; len];
-            fill_x86_gcm_test_plaintext(&mut plaintext);
-            let mut expected = plaintext.clone();
-            ek.ctr32_encrypt_be(&counter, &mut expected);
-            let expected_acc = ghash_ciphertext_fallback(seed_acc, powers.h_polyval, &expected);
-
-            let mut sealed = plaintext.clone();
-            // SAFETY: runtime caps above confirmed AES-NI, PCLMULQDQ, and SSSE3; SSE2 is the target baseline.
-            let acc = unsafe { ek.ctr32_encrypt_be_aesni_pclmul_ghash(&counter, &mut sealed, seed_acc, powers.h_polyval, powers.powers().window::<4>()) };
-            assert_eq!(
-              (sealed.as_slice(), acc),
-              (expected.as_slice(), expected_acc),
-              "seal, start={start:#x}, len={len}"
-            );
-
-            let mut opened = expected.clone();
-            // SAFETY: as above.
-            let acc = unsafe { ek.ctr32_decrypt_be_aesni_pclmul_ghash(&counter, &mut opened, seed_acc, powers.h_polyval, powers.powers().window::<4>()) };
-            assert_eq!(
-              (opened.as_slice(), acc),
-              (plaintext.as_slice(), expected_acc),
-              "open, start={start:#x}, len={len}"
-            );
-          }
-        }
-      }
-    };
-  }
-
-  #[cfg(all(all(target_arch = "x86_64", target_feature = "sse2"), feature = "aes-gcm"))]
-  x86_aesni_gcm_kernel_test!(
-    x86_aes128_aesni_gcm_kernels_match_scalar,
-    [0x17u8; KEY_SIZE_128],
-    aes128_expand_key
-  );
-  #[cfg(all(all(target_arch = "x86_64", target_feature = "sse2"), feature = "aes-gcm"))]
-  x86_aesni_gcm_kernel_test!(
-    x86_aes256_aesni_gcm_kernels_match_scalar,
-    [0x29u8; KEY_SIZE],
-    aes256_expand_key
+    Aes256EncKey
   );
 
   #[test]
   fn aes128_encrypt_blocks_ecb_matches_scalar_dispatch() {
     let key = [0xC3u8; KEY_SIZE_128];
-    let ek = aes128_expand_key(&key);
+    let ek = Aes128EncKey::expand(&key);
     let mut blocks = [[0u8; BLOCK_SIZE]; 6];
 
     for (i, block) in (0u8..).zip(&mut blocks) {
@@ -3236,7 +1972,7 @@ mod tests {
   #[test]
   fn aes256_encrypt_blocks_ecb_matches_scalar_dispatch() {
     let key = [0xA5u8; 32];
-    let ek = aes256_expand_key(&key);
+    let ek = Aes256EncKey::expand(&key);
     let mut blocks = [[0u8; BLOCK_SIZE]; 6];
 
     for (i, block) in (0u8..).zip(&mut blocks) {
@@ -3264,11 +2000,11 @@ mod tests {
     for key_seed in [0u8, 0x5a, 0xff] {
       let key_128 = core::array::from_fn(|i| key_seed.wrapping_add(i.to_le_bytes()[0].wrapping_mul(0x3d)));
       let key_256 = core::array::from_fn(|i| key_seed.wrapping_add(i.to_le_bytes()[0].wrapping_mul(0x67)));
-      let mut km_128 = km::Km128Key::new(&key_128);
-      let mut km_256 = km::Km256Key::new(&key_256);
-      let mut fix_128 = fixslice64::Fixslice128RoundKeys::ZERO;
+      let km_128 = km::KmKey::<11>::new(&key_128);
+      let km_256 = km::KmKey::<15>::new(&key_256);
+      let mut fix_128 = fixslice64::RoundKeys::<11>::ZERO;
       fix_128.expand(&key_128);
-      let mut fix_256 = fixslice64::FixsliceRoundKeys::ZERO;
+      let mut fix_256 = fixslice64::RoundKeys::<15>::ZERO;
       fix_256.expand(&key_256);
 
       for offset in 0usize..8 {
@@ -3310,7 +2046,7 @@ mod tests {
 
           let mut raw_128 = input.clone();
           // SAFETY: same MSA and block proof as above; the raw key is the 16-byte KM parameter block.
-          unsafe { <Aes128EncKey as AesKey>::s390x_encrypt_blocks_raw(&key_128, &mut raw_128[offset..], count) };
+          unsafe { Aes128EncKey::s390x_encrypt_blocks_raw(&key_128, &mut raw_128[offset..], count) };
           assert_eq!(
             &raw_128[offset..],
             expected_128,
@@ -3318,7 +2054,7 @@ mod tests {
           );
           let mut raw_256 = input;
           // SAFETY: same MSA and block proof as above; the raw key is the 32-byte KM parameter block.
-          unsafe { <Aes256EncKey as AesKey>::s390x_encrypt_blocks_raw(&key_256, &mut raw_256[offset..], count) };
+          unsafe { Aes256EncKey::s390x_encrypt_blocks_raw(&key_256, &mut raw_256[offset..], count) };
           assert_eq!(
             &raw_256[offset..],
             expected_256,
@@ -3326,11 +2062,6 @@ mod tests {
           );
         }
       }
-
-      km_128.zeroize();
-      km_256.zeroize();
-      fix_128.zeroize();
-      fix_256.zeroize();
     }
   }
 
@@ -3351,11 +2082,10 @@ mod tests {
       for len in [0usize, 1, 15, 16, 17, 47, 48, 63, 64, 65, 127, 128, 129] {
         let input = std::vec![0x6du8; offset.strict_add(len)];
 
-        let fix_128 = Aes128EncKey {
-          inner: fixslice64_key_inner_128(&key_128),
-        };
+        let mut fix_128 = Aes128EncKey::vacant_software();
+        fix_128.rekey(&key_128);
         let km_128 = Aes128EncKey {
-          inner: KeyInner::S390xMsa(km::Km128Key::new(&key_128)),
+          inner: KeyInner::S390xMsa(km::KmKey::new(&key_128)),
         };
         let mut expected_128 = input.clone();
         let mut actual_128 = input.clone();
@@ -3363,11 +2093,10 @@ mod tests {
         km_128.ctr32_encrypt(&counter, &mut actual_128[offset..]);
         assert_eq!(actual_128, expected_128, "AES-128 CTR offset={offset} len={len}");
 
-        let fix_256 = Aes256EncKey {
-          inner: fixslice64_key_inner(&key_256),
-        };
+        let mut fix_256 = Aes256EncKey::vacant_software();
+        fix_256.rekey(&key_256);
         let km_256 = Aes256EncKey {
-          inner: KeyInner::S390xMsa(km::Km256Key::new(&key_256)),
+          inner: KeyInner::S390xMsa(km::KmKey::new(&key_256)),
         };
         let mut expected_256 = input.clone();
         let mut actual_256 = input;
@@ -3398,7 +2127,7 @@ mod tests {
     ];
 
     // SAFETY: Zkne availability checked above.
-    let keys128 = unsafe { rv_scalar_aes::expand_key_128(&key128) };
+    let keys128 = unsafe { rv_scalar_aes::expand_key::<11>(&key128) };
     let mut block = plaintext;
     // SAFETY: Zkne availability checked above.
     unsafe { rv_scalar_aes::encrypt_block(&keys128, &mut block) };
@@ -3409,7 +2138,7 @@ mod tests {
     assert_eq!(blocks, [expected128; 4], "AES-128 four blocks");
 
     // SAFETY: Zkne availability checked above.
-    let keys256 = unsafe { rv_scalar_aes::expand_key(&key256) };
+    let keys256 = unsafe { rv_scalar_aes::expand_key::<15>(&key256) };
     let mut block = plaintext;
     // SAFETY: Zkne availability checked above.
     unsafe { rv_scalar_aes::encrypt_block(&keys256, &mut block) };
@@ -3433,7 +2162,7 @@ mod tests {
       0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30, 0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4, 0xc5, 0x5a,
     ];
 
-    let mut rk = fixslice64::Fixslice128RoundKeys::ZERO;
+    let mut rk = fixslice64::RoundKeys::<11>::ZERO;
     rk.expand(&key);
     let mut block = plaintext;
     fixslice64::encrypt_block(&rk, &mut block);
@@ -3462,9 +2191,9 @@ mod tests {
       let key_256: [u8; KEY_SIZE] = generated(&mut state);
       let oracle_128 = aes::Aes128::new(&Array::from(key_128));
       let oracle_256 = aes::Aes256::new(&Array::from(key_256));
-      let mut fixslice_128 = fixslice64::Fixslice128RoundKeys::ZERO;
+      let mut fixslice_128 = fixslice64::RoundKeys::<11>::ZERO;
       fixslice_128.expand(&key_128);
-      let mut fixslice_256 = fixslice64::FixsliceRoundKeys::ZERO;
+      let mut fixslice_256 = fixslice64::RoundKeys::<15>::ZERO;
       fixslice_256.expand(&key_256);
       for count in 0..10 {
         let input: alloc::vec::Vec<[u8; BLOCK_SIZE]> = (0..count).map(|_| generated(&mut state)).collect();
@@ -3505,7 +2234,7 @@ mod tests {
       0x8e, 0xa2, 0xb7, 0xca, 0x51, 0x67, 0x45, 0xbf, 0xea, 0xfc, 0x49, 0x90, 0x4b, 0x49, 0x60, 0x89,
     ];
 
-    let mut rk = fixslice64::FixsliceRoundKeys::ZERO;
+    let mut rk = fixslice64::RoundKeys::<15>::ZERO;
     rk.expand(&key);
     let mut block = plaintext;
     fixslice64::encrypt_block(&rk, &mut block);
@@ -3525,8 +2254,8 @@ pub(super) mod ct_tests {
   use super::*;
   #[inline]
   pub(in crate::aead) fn aes128_expand_key_forced_portable(key: &[u8; KEY_SIZE_128]) -> Aes128EncKey {
-    Aes128EncKey {
-      inner: fixslice64_key_inner_128(key),
-    }
+    let mut ek = Aes128EncKey::vacant_software();
+    ek.rekey(key);
+    ek
   }
 }

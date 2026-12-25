@@ -274,6 +274,25 @@ def test_aarch64_leaf_assembly_frames(directory: Path) -> None:
     assert any(item["reason"] in {"no frame record", "recursion"} for item in unknown["unbounded"]), unknown
 
 
+def test_s390x_runtime_leaf_without_a_record(directory: Path) -> None:
+  def shift(*body: str) -> dict:
+    functions = [
+      (0x1000, CALLER, 160, ["    1000:      \tbrasl\t%r14, 0x2000", "    1006:      \tbrasl\t%r14, 0x3000", "    100c:      \tbr\t%r14"]),
+      (0x2000, WORKER, 816, ["    2000:      \tbrasl\t%r14, 0x4000", "    2006:      \tbr\t%r14"]),
+      (0x3000, SCRUB, 2208, ["    3000:      \tbr\t%r14"]),
+      (0x4000, "__lshrti3", None, ["    4000:      \tlg\t%r0, 0(%r3)", *body, "    4016:      \tbr\t%r14", "    4018:      \tnopr\t%r7"]),
+    ]
+    return worker_report(review(program("s390x-unknown-linux-gnu", functions), [boundary(directory)]))
+
+  leaf = shift("    4006:      \tsrlg\t%r1, %r0, 0(%r4)", "    400c:      \tstg\t%r1, 8(%r2)")
+  assert leaf["depth"] == 816 and not leaf["problems"], leaf
+  assert leaf["assumptions"] == ["__lshrti3: leaf without a stack frame"], leaf
+  # Each of these can move the stack pointer; the last two do not name it.
+  for instruction in ("aghi\t%r15, -160", "lmg\t%r13, %r1, 0(%r2)", "mlgr\t%r14, %r3"):
+    unknown = shift(f"    4006:      \t{instruction}")
+    assert [item["reason"] for item in unknown["unbounded"]] == ["no frame record"], unknown
+
+
 def test_aarch64_tail_scrub_counts_the_caller_frame(directory: Path) -> None:
   def tail(caller_frame: int) -> dict:
     functions = [
@@ -289,6 +308,25 @@ def test_aarch64_tail_scrub_counts_the_caller_frame(directory: Path) -> None:
   oversized = tail(512)
   assert any("frame 512 + depth 1648 exceeds" in problem for problem in oversized["problems"]), oversized
   assert oversized["tail_scrubbed_callers"] == [], oversized
+
+
+def test_worker_that_calls_a_worker_needs_the_outer_scrub(directory: Path) -> None:
+  outer = "rscrypto::fixture::outer_worker"
+  nested = dataclasses.replace(boundary(directory), workers=re.compile(rf"^(?:{re.escape(WORKER)}|{re.escape(outer)})$"))
+
+  def problems(scrubbed: bool) -> list[str]:
+    scrub = ["    1004:      \tbl\t0x3000 <scrub>"] if scrubbed else []
+    functions = [
+      (0x1000, CALLER, 32, ["    1000:      \tbl\t0x2000 <outer>", *scrub]),
+      (0x2000, outer, 128, ["    2000:      \tbl\t0x4000 <worker>"]),
+      (0x3000, SCRUB, 2064, ["    3000:      \tret"]),
+      (0x4000, WORKER, 128, ["    4000:      \tret"]),
+    ]
+    report = review(program("aarch64-unknown-linux-gnu", functions), [nested])
+    return [problem for worker in report["boundaries"][0]["workers"] for problem in worker["problems"]]
+
+  assert problems(scrubbed=True) == []
+  assert problems(scrubbed=False) == [f"callers without the scrub: {CALLER}"]
 
 
 def test_panic_exits_are_listed_and_not_counted(directory: Path) -> None:
@@ -998,7 +1036,9 @@ def main() -> None:
     test_x86_got_imports_call_slots_and_red_zone(directory)
     test_x86_register_held_imports(directory)
     test_aarch64_leaf_assembly_frames(directory)
+    test_s390x_runtime_leaf_without_a_record(directory)
     test_aarch64_tail_scrub_counts_the_caller_frame(directory)
+    test_worker_that_calls_a_worker_needs_the_outer_scrub(directory)
     test_panic_exits_are_listed_and_not_counted(directory)
     test_target_and_portable_scoped_boundaries_are_skipped(directory)
   test_record_parsers()

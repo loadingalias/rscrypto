@@ -23,7 +23,16 @@ mod native {
 
   use rscrypto::{MlDsa44, MlDsa65, MlDsa87};
 
-  use crate::native_stack::{hex, input, measure, plant};
+  use crate::native_stack::{input, measure, plant};
+
+  fn hex(bytes: &[u8]) -> String {
+    use core::fmt::Write;
+    let mut output = String::with_capacity(bytes.len().strict_mul(2));
+    for byte in bytes {
+      write!(output, "{byte:02x}").expect("String formatting");
+    }
+    output
+  }
 
   #[cfg(feature = "capture-mldsa")]
   #[unsafe(no_mangle)]

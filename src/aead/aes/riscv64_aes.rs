@@ -9,22 +9,21 @@ pub(super) struct RvRoundKeys<const N: usize> {
   rk: [[u8; 16]; N],
 }
 
-/// The AES-128 schedule: 11 round keys, 10 rounds.
-pub(super) type Rv128RoundKeys = RvRoundKeys<11>;
-/// The AES-256 schedule: 15 round keys, 14 rounds.
-pub(super) type Rv256RoundKeys = RvRoundKeys<15>;
-
 impl<const N: usize> RvRoundKeys<N> {
-  /// Clear all round keys with `ct::zeroize`.
-  pub(super) fn zeroize(&mut self) {
-    // SAFETY: [[u8; 16]; N] is layout-compatible with [u8; N * 16].
-    let bytes = unsafe { core::slice::from_raw_parts_mut(self.rk.as_mut_ptr().cast::<u8>(), N.strict_mul(16)) };
-    crate::traits::ct::zeroize(bytes);
+  /// The storage that a key expansion fills.
+  pub(super) const ZERO: Self = Self { rk: [[0; 16]; N] };
+}
+
+impl<const N: usize> Drop for RvRoundKeys<N> {
+  fn drop(&mut self) {
+    crate::traits::ct::zeroize(self.rk.as_flattened_mut());
   }
 }
 
-/// Expand an AES-256 key into the Zvkned schedule (FIPS 197 section 5.2).
+/// Expand an AES-128 (`N` = 11) or AES-256 (`N` = 15) key into the Zvkned schedule (FIPS 197
+/// section 5.2).
 ///
+/// `vaeskf1.vi vd, vs2, i` reads round key `i - 1` from `vs2` and writes round key `i` to `vd`.
 /// `vaeskf2.vi vd, vs2, i` reads round key `i - 2` from `vd` and round key `i - 1` from `vs2`, and
 /// writes round key `i` to `vd` (RISC-V vector crypto 1.0, Zvkned). Each element group holds a
 /// round key in AES byte order, as the round instructions read it.
@@ -32,65 +31,113 @@ impl<const N: usize> RvRoundKeys<N> {
 /// # Safety
 /// Caller must ensure Zvkned vector crypto extension is available.
 #[target_feature(enable = "v", enable = "zvkned")]
-pub(super) unsafe fn expand_key(key: &[u8; 32]) -> Rv256RoundKeys {
-  let mut keys = Rv256RoundKeys { rk: [[0; 16]; 15] };
-  // SAFETY: target_feature gate guarantees Zvkned availability. The byte loads read the 32 key
-  // bytes, which need no alignment, and the 15 stores fill the 240-byte schedule in order.
+pub(super) unsafe fn expand_key<const N: usize>(key: &[u8]) -> RvRoundKeys<N> {
+  const { assert!(N == 11 || N == 15, "an AES-128 or AES-256 schedule") };
+  // A key of `4k` words has `4k + 6` rounds.
+  assert_eq!(key.len(), N.strict_sub(7).strict_mul(4), "the key of the schedule");
+  let mut keys = RvRoundKeys::ZERO;
+  let rk = keys.rk.as_mut_ptr();
+  // SAFETY: target_feature gate guarantees Zvkned availability. The byte loads read exactly the bytes
+  // of `key`, which need no alignment, and the `N` stores fill the schedule in order.
   unsafe {
-    asm!(
-      "vsetivli zero, 16, e8, m1, ta, ma",
-      "vle8.v v1, ({key})",
-      "vle8.v v2, ({key_hi})",
-      "vsetivli zero, 4, e32, m1, ta, ma",
-      "vse32.v v1, ({rk})",
-      "addi {rk}, {rk}, 16",
-      "vse32.v v2, ({rk})",
-      "addi {rk}, {rk}, 16",
-      "vaeskf2.vi v1, v2, 2",
-      "vse32.v v1, ({rk})",
-      "addi {rk}, {rk}, 16",
-      "vaeskf2.vi v2, v1, 3",
-      "vse32.v v2, ({rk})",
-      "addi {rk}, {rk}, 16",
-      "vaeskf2.vi v1, v2, 4",
-      "vse32.v v1, ({rk})",
-      "addi {rk}, {rk}, 16",
-      "vaeskf2.vi v2, v1, 5",
-      "vse32.v v2, ({rk})",
-      "addi {rk}, {rk}, 16",
-      "vaeskf2.vi v1, v2, 6",
-      "vse32.v v1, ({rk})",
-      "addi {rk}, {rk}, 16",
-      "vaeskf2.vi v2, v1, 7",
-      "vse32.v v2, ({rk})",
-      "addi {rk}, {rk}, 16",
-      "vaeskf2.vi v1, v2, 8",
-      "vse32.v v1, ({rk})",
-      "addi {rk}, {rk}, 16",
-      "vaeskf2.vi v2, v1, 9",
-      "vse32.v v2, ({rk})",
-      "addi {rk}, {rk}, 16",
-      "vaeskf2.vi v1, v2, 10",
-      "vse32.v v1, ({rk})",
-      "addi {rk}, {rk}, 16",
-      "vaeskf2.vi v2, v1, 11",
-      "vse32.v v2, ({rk})",
-      "addi {rk}, {rk}, 16",
-      "vaeskf2.vi v1, v2, 12",
-      "vse32.v v1, ({rk})",
-      "addi {rk}, {rk}, 16",
-      "vaeskf2.vi v2, v1, 13",
-      "vse32.v v2, ({rk})",
-      "addi {rk}, {rk}, 16",
-      "vaeskf2.vi v1, v2, 14",
-      "vse32.v v1, ({rk})",
-      key = in(reg) key.as_ptr(),
-      key_hi = in(reg) key[16..].as_ptr(),
-      rk = inout(reg) keys.rk.as_mut_ptr() => _,
-      out("v1") _,
-      out("v2") _,
-      options(nostack),
-    );
+    if N == 11 {
+      asm!(
+        "vsetivli zero, 16, e8, m1, ta, ma",
+        "vle8.v v1, ({key})",
+        "vsetivli zero, 4, e32, m1, ta, ma",
+        "vse32.v v1, ({rk})",
+        "addi {rk}, {rk}, 16",
+        "vaeskf1.vi v2, v1, 1",
+        "vse32.v v2, ({rk})",
+        "addi {rk}, {rk}, 16",
+        "vaeskf1.vi v1, v2, 2",
+        "vse32.v v1, ({rk})",
+        "addi {rk}, {rk}, 16",
+        "vaeskf1.vi v2, v1, 3",
+        "vse32.v v2, ({rk})",
+        "addi {rk}, {rk}, 16",
+        "vaeskf1.vi v1, v2, 4",
+        "vse32.v v1, ({rk})",
+        "addi {rk}, {rk}, 16",
+        "vaeskf1.vi v2, v1, 5",
+        "vse32.v v2, ({rk})",
+        "addi {rk}, {rk}, 16",
+        "vaeskf1.vi v1, v2, 6",
+        "vse32.v v1, ({rk})",
+        "addi {rk}, {rk}, 16",
+        "vaeskf1.vi v2, v1, 7",
+        "vse32.v v2, ({rk})",
+        "addi {rk}, {rk}, 16",
+        "vaeskf1.vi v1, v2, 8",
+        "vse32.v v1, ({rk})",
+        "addi {rk}, {rk}, 16",
+        "vaeskf1.vi v2, v1, 9",
+        "vse32.v v2, ({rk})",
+        "addi {rk}, {rk}, 16",
+        "vaeskf1.vi v1, v2, 10",
+        "vse32.v v1, ({rk})",
+        key = in(reg) key.as_ptr(),
+        rk = inout(reg) rk => _,
+        out("v1") _,
+        out("v2") _,
+        options(nostack),
+      );
+    } else {
+      asm!(
+        "vsetivli zero, 16, e8, m1, ta, ma",
+        "vle8.v v1, ({key})",
+        "vle8.v v2, ({key_hi})",
+        "vsetivli zero, 4, e32, m1, ta, ma",
+        "vse32.v v1, ({rk})",
+        "addi {rk}, {rk}, 16",
+        "vse32.v v2, ({rk})",
+        "addi {rk}, {rk}, 16",
+        "vaeskf2.vi v1, v2, 2",
+        "vse32.v v1, ({rk})",
+        "addi {rk}, {rk}, 16",
+        "vaeskf2.vi v2, v1, 3",
+        "vse32.v v2, ({rk})",
+        "addi {rk}, {rk}, 16",
+        "vaeskf2.vi v1, v2, 4",
+        "vse32.v v1, ({rk})",
+        "addi {rk}, {rk}, 16",
+        "vaeskf2.vi v2, v1, 5",
+        "vse32.v v2, ({rk})",
+        "addi {rk}, {rk}, 16",
+        "vaeskf2.vi v1, v2, 6",
+        "vse32.v v1, ({rk})",
+        "addi {rk}, {rk}, 16",
+        "vaeskf2.vi v2, v1, 7",
+        "vse32.v v2, ({rk})",
+        "addi {rk}, {rk}, 16",
+        "vaeskf2.vi v1, v2, 8",
+        "vse32.v v1, ({rk})",
+        "addi {rk}, {rk}, 16",
+        "vaeskf2.vi v2, v1, 9",
+        "vse32.v v2, ({rk})",
+        "addi {rk}, {rk}, 16",
+        "vaeskf2.vi v1, v2, 10",
+        "vse32.v v1, ({rk})",
+        "addi {rk}, {rk}, 16",
+        "vaeskf2.vi v2, v1, 11",
+        "vse32.v v2, ({rk})",
+        "addi {rk}, {rk}, 16",
+        "vaeskf2.vi v1, v2, 12",
+        "vse32.v v1, ({rk})",
+        "addi {rk}, {rk}, 16",
+        "vaeskf2.vi v2, v1, 13",
+        "vse32.v v2, ({rk})",
+        "addi {rk}, {rk}, 16",
+        "vaeskf2.vi v1, v2, 14",
+        "vse32.v v1, ({rk})",
+        key = in(reg) key.as_ptr(),
+        key_hi = in(reg) key[16..].as_ptr(),
+        rk = inout(reg) rk => _,
+        out("v1") _,
+        out("v2") _,
+        options(nostack),
+      );
+    }
   }
   keys
 }
@@ -225,66 +272,6 @@ pub(super) unsafe fn encrypt_4blocks<const N: usize>(keys: &RvRoundKeys<N>, bloc
   }
 }
 
-// AES-128 (11 round keys, 10 rounds)
-
-/// Expand an AES-128 key into the Zvkned schedule (FIPS 197 section 5.2).
-///
-/// `vaeskf1.vi vd, vs2, i` reads round key `i - 1` from `vs2` and writes round key `i` to `vd`
-/// (RISC-V vector crypto 1.0, Zvkned).
-///
-/// # Safety
-/// Caller must ensure Zvkned vector crypto extension is available.
-#[target_feature(enable = "v", enable = "zvkned")]
-pub(super) unsafe fn expand_key_128(key: &[u8; 16]) -> Rv128RoundKeys {
-  let mut keys = Rv128RoundKeys { rk: [[0; 16]; 11] };
-  // SAFETY: target_feature gate guarantees Zvkned availability. The byte load reads the 16 key
-  // bytes, which need no alignment, and the 11 stores fill the 176-byte schedule in order.
-  unsafe {
-    asm!(
-      "vsetivli zero, 16, e8, m1, ta, ma",
-      "vle8.v v1, ({key})",
-      "vsetivli zero, 4, e32, m1, ta, ma",
-      "vse32.v v1, ({rk})",
-      "addi {rk}, {rk}, 16",
-      "vaeskf1.vi v2, v1, 1",
-      "vse32.v v2, ({rk})",
-      "addi {rk}, {rk}, 16",
-      "vaeskf1.vi v1, v2, 2",
-      "vse32.v v1, ({rk})",
-      "addi {rk}, {rk}, 16",
-      "vaeskf1.vi v2, v1, 3",
-      "vse32.v v2, ({rk})",
-      "addi {rk}, {rk}, 16",
-      "vaeskf1.vi v1, v2, 4",
-      "vse32.v v1, ({rk})",
-      "addi {rk}, {rk}, 16",
-      "vaeskf1.vi v2, v1, 5",
-      "vse32.v v2, ({rk})",
-      "addi {rk}, {rk}, 16",
-      "vaeskf1.vi v1, v2, 6",
-      "vse32.v v1, ({rk})",
-      "addi {rk}, {rk}, 16",
-      "vaeskf1.vi v2, v1, 7",
-      "vse32.v v2, ({rk})",
-      "addi {rk}, {rk}, 16",
-      "vaeskf1.vi v1, v2, 8",
-      "vse32.v v1, ({rk})",
-      "addi {rk}, {rk}, 16",
-      "vaeskf1.vi v2, v1, 9",
-      "vse32.v v2, ({rk})",
-      "addi {rk}, {rk}, 16",
-      "vaeskf1.vi v1, v2, 10",
-      "vse32.v v1, ({rk})",
-      key = in(reg) key.as_ptr(),
-      rk = inout(reg) keys.rk.as_mut_ptr() => _,
-      out("v1") _,
-      out("v2") _,
-      options(nostack),
-    );
-  }
-  keys
-}
-
 /// Decrypt a single 16-byte block using AES-128 with Zvkned.
 ///
 /// `vaesdm` applies InvShiftRows, InvSubBytes, the round key, then InvMixColumns, so the inverse
@@ -294,7 +281,7 @@ pub(super) unsafe fn expand_key_128(key: &[u8; 16]) -> Rv128RoundKeys {
 /// Caller must ensure Zvkned vector crypto extension is available.
 #[cfg(feature = "aes-gcm")]
 #[target_feature(enable = "v", enable = "zvkned")]
-pub(super) unsafe fn decrypt_block_128(keys: &Rv128RoundKeys, block: &mut [u8; 16]) {
+pub(super) unsafe fn decrypt_block_128(keys: &RvRoundKeys<11>, block: &mut [u8; 16]) {
   // SAFETY: target_feature gate guarantees Zvkned availability. Every vector load and store
   // covers one complete 16-byte block or round key, and `vl` is set to four 32-bit elements.
   unsafe {

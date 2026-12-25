@@ -113,7 +113,7 @@ fn patterned(len: usize, seed: u8) -> Vec<u8> {
 }
 
 /// Plaintext lengths through every loop and tail of the tier, and AAD lengths
-/// on both sides of the 64-byte wide-GHASH threshold.
+/// on both sides of its 64-byte groups.
 fn shapes() -> impl Iterator<Item = (usize, usize)> {
   let lengths = (0..=129).chain([255, 256, 257, 1023, 1024, 1025, 4095, 4096, 4097, 16_385]);
   lengths.flat_map(|len| [0, 13, 64, 65, 300].map(|aad_len| (len, aad_len)))

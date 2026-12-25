@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import platform
 import re
 import selectors
 import subprocess
@@ -256,6 +257,22 @@ def markdown(report: ResidueReport) -> str:
   return "\n".join(lines) + "\n"
 
 
+def native_aes() -> int:
+  """Run the AES probe on this host with each backend, and on x86-64 also without AVX-512."""
+  from mldsa_residue import build as build_native
+
+  passed = True
+  for backend in BACKENDS:
+    target = ROOT / "target/aes-residue-native" / backend
+    target.mkdir(parents=True, exist_ok=True)
+    binary = build_native(ROOT, target, backend, "native-aes", target / "build.log", "rscrypto-aes-residue-native")
+    runs = [[], ["--without-avx512"]] if backend == "native" and platform.machine() == "x86_64" else [[]]
+    for flags in runs:
+      print("##", backend, *flags, flush=True)
+      passed &= subprocess.run([binary, *flags], check=False).returncode == 0
+  return 0 if passed else 1
+
+
 def main(argv: list[str] | None = None) -> int:
   arguments = list(sys.argv[1:] if argv is None else argv)
   if "--native-mldsa" in arguments:
@@ -271,11 +288,14 @@ def main(argv: list[str] | None = None) -> int:
   parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
   parser.add_argument("--native-mldsa", action="store_true", help="check native ML-DSA signing scratch; combine with --help for its options")
   parser.add_argument("--native-slhdsa", action="store_true", help="check native SLH-DSA-SHA2-128s residue and resources; combine with --help for its options")
+  parser.add_argument("--native-aes", action="store_true", help="check the AES modes, header masks, and QUIC-LB on this host")
   parser.add_argument("--board", action="append", choices=sorted(BOARDS), help="repeatable (default: all)")
   parser.add_argument("--backend", action="append", choices=BACKENDS, help="repeatable (default: both)")
   parser.add_argument("--timeout", type=float, default=900.0, help="seconds per boot")
   parser.add_argument("--output", type=Path, help="directory for raw UART logs and report.json")
   args = parser.parse_args(arguments)
+  if args.native_aes:
+    return native_aes()
 
   reports = []
   for board_name in args.board or sorted(BOARDS):

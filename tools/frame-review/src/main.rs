@@ -18,7 +18,8 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use rscrypto::aead::{Nonce96, OpenError, SealError, expert::AeadWithNonce};
 use rscrypto::{
-  Aead, Aes128Gcm, Aes128GcmKey, Aes256Gcm, Aes256GcmKey, ChaCha20Poly1305, ChaCha20Poly1305Key, CompositeMlDsaError,
+  Aead, Aes128Gcm, Aes128GcmKey, Aes128GcmSiv, Aes128GcmSivKey, Aes256Gcm, Aes256GcmKey, Aes256GcmSiv, Aes256GcmSivKey,
+  ChaCha20Poly1305, ChaCha20Poly1305Key, CompositeMlDsaError,
   HpkeError, HpkeReceiver, HpkeSender, HpkeSuite, HpkeX25519HkdfSha256Aes128Gcm, HpkeXWingHkdfSha256ChaCha20Poly1305,
   Kem, MlDsa44, MlDsa44PreparedSecretKey, MlDsa44PreparedSecretKeyStorage, MlDsa44PublicKey, MlDsa44SecretKey,
   MlDsa44Signature, MlDsa65, MlDsa65EcdsaP256, MlDsa65EcdsaP256PreparedSecretKey, MlDsa65EcdsaP256PreparedSecretKeyStorage, MlDsa65EcdsaP256PublicKey,
@@ -471,6 +472,8 @@ macro_rules! record_boundaries {
 
 record_boundaries!(Aes128Gcm, seal_aes128gcm, open_aes128gcm);
 record_boundaries!(Aes256Gcm, seal_aes256gcm, open_aes256gcm);
+record_boundaries!(Aes128GcmSiv, seal_aes128gcmsiv, open_aes128gcmsiv);
+record_boundaries!(Aes256GcmSiv, seal_aes256gcmsiv, open_aes256gcmsiv);
 record_boundaries!(ChaCha20Poly1305, seal_chacha20poly1305, open_chacha20poly1305);
 
 // Composite ML-DSA signing and verification, each behind an inspectable call
@@ -616,15 +619,33 @@ fn main() {
     slhdsa_sha2_128s_sign(&secret, black_box(b"frame review"), &mut signature).expect("SLH-DSA signing");
     slhdsa_sha2_128s_verify(&public, black_box(b"frame review"), &signature).expect("SLH-DSA verification");
   }
-  // QUIC-LB: a four-pass length links the scrubbed fallback worker on every target.
-  {
+  // QUIC-LB: a total of 7 octets takes the Feistel network, and a total of 16 takes one AES block.
+  for nonce_len in black_box([4, 13]) {
     use rscrypto::aead::expert::quic_lb::{QuicLbCipher, QuicLbKey};
     let key = QuicLbKey::from_bytes(black_box([10; 16]));
-    let cipher = QuicLbCipher::new(&key, black_box(3), black_box(4)).expect("QUIC-LB lengths");
+    let cipher = QuicLbCipher::new(&key, black_box(3), nonce_len).expect("QUIC-LB lengths");
     let mut block = black_box([11u8; 19]);
     cipher.encrypt(&mut block);
     cipher.decrypt_server_id(&mut block);
     black_box(block);
+  }
+  {
+    use rscrypto::aead::expert::header_protection::{
+      Aes128HeaderProtection, Aes128HeaderProtectionKey, Aes256HeaderProtection, Aes256HeaderProtectionKey,
+    };
+    let sample = black_box([14u8; 16]);
+    black_box(Aes128HeaderProtection::new(&Aes128HeaderProtectionKey::from_bytes(black_box([15; 16]))).mask(&sample));
+    black_box(Aes256HeaderProtection::new(&Aes256HeaderProtectionKey::from_bytes(black_box([16; 32]))).mask(&sample));
+  }
+  {
+    use rscrypto::{AesSivCmac256, AesSivCmac256Key, AesSivCmac256Nonce};
+    let cipher = AesSivCmac256::new(&AesSivCmac256Key::from_bytes(black_box([17; 32])));
+    let nonce = AesSivCmac256Nonce::try_from(black_box(&[18u8; 12][..])).expect("AES-SIV nonce");
+    let mut data = vec![37u8; black_box(1029)];
+    let tag = cipher.seal_in_place(nonce, black_box(b"frame review"), &mut data);
+    black_box(&data);
+    cipher.open_in_place(nonce, black_box(b"frame review"), &mut data, &tag).expect("AES-SIV open");
+    black_box(data);
   }
   records!(
     Aes128Gcm,
@@ -639,6 +660,20 @@ fn main() {
     seal_aes256gcm,
     open_aes256gcm,
     8
+  );
+  records!(
+    Aes128GcmSiv,
+    Aes128GcmSivKey::generate(|out| out.fill(black_box(12))),
+    seal_aes128gcmsiv,
+    open_aes128gcmsiv,
+    12
+  );
+  records!(
+    Aes256GcmSiv,
+    Aes256GcmSivKey::generate(|out| out.fill(black_box(13))),
+    seal_aes256gcmsiv,
+    open_aes256gcmsiv,
+    13
   );
   records!(
     ChaCha20Poly1305,

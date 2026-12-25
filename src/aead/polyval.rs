@@ -116,7 +116,7 @@ mod pclmul {
   ///
   /// # Safety
   /// The four powers before `end` must be writable.
-  #[cfg(feature = "aes-gcm")]
+  #[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv"))]
   #[target_feature(enable = "pclmulqdq,sse2")]
   pub(super) unsafe fn powers_rev_4(h: __m128i, end: *mut u128) {
     let h2 = mul(h, h);
@@ -129,37 +129,165 @@ mod pclmul {
     };
   }
 
-  /// Process four field elements with one reduction:
-  /// `(acc ^ b0) * H^4 ^ b1 * H^3 ^ b2 * H^2 ^ b3 * H`.
+  /// The block with its bytes in reverse order.
+  ///
+  /// # Safety
+  /// The CPU must support SSSE3.
+  #[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv"))]
+  #[target_feature(enable = "ssse3")]
+  #[inline]
+  pub(in crate::aead) fn reverse_bytes(block: __m128i) -> __m128i {
+    _mm_shuffle_epi8(
+      block,
+      _mm_set_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15),
+    )
+  }
+
+  /// The field element of a block in memory byte order.
+  ///
+  /// # Safety
+  /// The CPU must support SSSE3.
+  #[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv"))]
+  #[target_feature(enable = "ssse3")]
+  #[inline]
+  fn element<const BIG_ENDIAN: bool>(block: __m128i) -> __m128i {
+    if BIG_ENDIAN { reverse_bytes(block) } else { block }
+  }
+
+  /// The product of the halves of `a` and `power` that `HALVES` selects, as in
+  /// `_mm_clmulepi64_si128`.
+  ///
+  /// Assembly leaves the power in its table. The compiler would hold it in a register, and could copy
+  /// it from there to its stack frame, where nothing clears it.
   ///
   /// # Safety
   /// The CPU must support PCLMULQDQ.
-  #[cfg(any(feature = "aes-gcm", test))]
+  #[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv"))]
   #[target_feature(enable = "pclmulqdq,sse2")]
   #[inline]
-  pub(super) fn aggregate_4blocks(acc: u128, h_powers_rev: &[u128; 4], blocks: [__m128i; 4]) -> u128 {
-    let mut acc = m128(acc);
-    let mut sum = [_mm_setzero_si128(); 3];
-    for (block, power) in blocks.into_iter().zip(h_powers_rev) {
-      sum = add_product(sum, _mm_xor_si128(block, acc), m128(*power));
-      acc = _mm_setzero_si128();
+  fn mul_power<const HALVES: i32>(mut a: __m128i, power: &u128) -> __m128i {
+    // SAFETY: this function enables the instruction. It reads only `power`, which has the alignment
+    // of 16 bytes that a `u128` has on x86-64.
+    unsafe {
+      core::arch::asm!(
+        "pclmulqdq {a}, xmmword ptr [{power}], {halves}",
+        a = inout(xmm_reg) a,
+        power = in(reg) core::ptr::from_ref(power),
+        halves = const HALVES,
+        options(pure, readonly, nostack, preserves_flags),
+      );
     }
-    from_m128(reduce(sum))
+    a
   }
 
-  /// [`aggregate_4blocks`] over GHASH blocks in memory byte order.
+  /// POLYVAL over a number of blocks that is known at the start. Counted from the last block, each
+  /// four blocks share one reduction.
+  #[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv"))]
+  pub(in crate::aead) struct Polyval<'a> {
+    /// `[H^4, H^3, H^2, H]`.
+    powers: &'a [u128; 4],
+    /// The position of the next block in its group of four.
+    at: usize,
+    /// The value after the last reduction, until the next block takes it.
+    acc: __m128i,
+    /// The products since the last reduction.
+    sum: [__m128i; 3],
+  }
+
+  #[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv"))]
+  impl<'a> Polyval<'a> {
+    /// The state before the first of `blocks` blocks, after the value `acc`.
+    ///
+    /// # Safety
+    /// SSE2 is the x86-64 baseline.
+    #[target_feature(enable = "sse2")]
+    #[inline]
+    pub(in crate::aead) fn new(powers: &'a [u128; 4], acc: __m128i, blocks: usize) -> Self {
+      Self {
+        powers,
+        at: blocks.wrapping_neg() % 4,
+        acc,
+        sum: [_mm_setzero_si128(); 3],
+      }
+    }
+
+    /// Absorb the next block, a field element.
+    ///
+    /// # Safety
+    /// The CPU must support PCLMULQDQ.
+    #[target_feature(enable = "pclmulqdq,sse2")]
+    #[inline]
+    pub(in crate::aead) fn absorb(&mut self, block: __m128i) {
+      let (block, power) = (_mm_xor_si128(block, self.acc), &self.powers[self.at]);
+      let cross = _mm_xor_si128(mul_power::<0x10>(block, power), mul_power::<0x01>(block, power));
+      let [low, middle, high] = self.sum;
+      self.sum = [
+        _mm_xor_si128(low, mul_power::<0x00>(block, power)),
+        _mm_xor_si128(middle, cross),
+        _mm_xor_si128(high, mul_power::<0x11>(block, power)),
+      ];
+      self.acc = _mm_setzero_si128();
+      self.at = self.at.strict_add(1) % 4;
+      if self.at == 0 {
+        self.acc = reduce(self.sum);
+        self.sum = [_mm_setzero_si128(); 3];
+      }
+    }
+
+    /// Absorb the four blocks of `group`. For GHASH, they are big-endian field elements.
+    ///
+    /// # Safety
+    /// The CPU must support PCLMULQDQ and SSSE3.
+    #[target_feature(enable = "pclmulqdq,sse2,ssse3")]
+    #[inline]
+    pub(in crate::aead) fn absorb_group<const BIG_ENDIAN: bool>(&mut self, group: &[u8; 64]) {
+      for block in group.as_chunks::<16>().0 {
+        self.absorb(element::<BIG_ENDIAN>(m128(u128::from_ne_bytes(*block))));
+      }
+    }
+
+    /// The value after the last block.
+    #[inline]
+    pub(in crate::aead) fn finish(self) -> __m128i {
+      assert!(self.at == 0, "POLYVAL absorbs every counted block");
+      self.acc
+    }
+  }
+
+  /// POLYVAL after `acc` over `data` with its zero padding, and then over the block `last`. For GHASH,
+  /// `data` holds big-endian field elements. `powers` is `[H^4, H^3, H^2, H]`.
   ///
   /// # Safety
   /// The CPU must support PCLMULQDQ and SSSE3.
-  #[cfg(feature = "aes-gcm")]
+  #[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv"))]
   #[target_feature(enable = "pclmulqdq,sse2,ssse3")]
   #[inline]
-  pub(in crate::aead) fn aggregate_4blocks_be(acc: u128, h_powers_rev: &[u128; 4], mut blocks: [__m128i; 4]) -> u128 {
-    let reverse_bytes = _mm_set_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
-    for block in &mut blocks {
-      *block = _mm_shuffle_epi8(*block, reverse_bytes);
+  pub(in crate::aead) fn absorb<const BIG_ENDIAN: bool>(
+    acc: __m128i,
+    powers: &[u128; 4],
+    data: &[u8],
+    last: Option<__m128i>,
+  ) -> __m128i {
+    let (groups, rest) = data.as_chunks::<64>();
+    let mut polyval = Polyval::new(powers, acc, 0);
+    for group in groups {
+      polyval.absorb_group::<BIG_ENDIAN>(group);
     }
-    aggregate_4blocks(acc, h_powers_rev, blocks)
+    let blocks = rest.len().div_ceil(16).strict_add(usize::from(last.is_some()));
+    let mut polyval = Polyval::new(powers, polyval.finish(), blocks);
+    let (blocks, tail) = rest.as_chunks::<16>();
+    for block in blocks {
+      polyval.absorb(element::<BIG_ENDIAN>(m128(u128::from_ne_bytes(*block))));
+    }
+    if !tail.is_empty() {
+      polyval.absorb(element::<BIG_ENDIAN>(m128(
+        super::super::aes::padded_block(tail).swap_bytes(),
+      )));
+    }
+    if let Some(last) = last {
+      polyval.absorb(last);
+    }
+    polyval.finish()
   }
 }
 
@@ -294,31 +422,36 @@ mod pmull {
     }
   }
 
-  /// POLYVAL after `acc` over `blocks`, with one reduction:
-  /// `(acc ^ b0) * H^K ^ b1 * H^(K - 1) ^ ... ^ b(K - 1) * H`.
+  /// Write `[H^16, ..., H^9]` to `table` from `[H^8, ..., H]`: `H^(8 + e) = H^e * H^8`.
   ///
   /// # Safety
   /// The CPU must support AES and PMULL.
+  #[cfg(all(feature = "aes-gcm", any(target_os = "macos", target_os = "linux")))]
   #[target_feature(enable = "aes,neon")]
-  #[inline]
-  fn aggregate<const K: usize>(acc: u128, h_powers_rev: &[u128; K], blocks: [uint64x2_t; K]) -> u128 {
-    let mut acc = vreinterpretq_u64_p128(acc);
-    let mut sum = [vdupq_n_u64(0); 3];
-    for (block, power) in blocks.into_iter().zip(h_powers_rev) {
-      sum = add_product(sum, veorq_u64(block, acc), vreinterpretq_u64_p128(*power));
-      acc = vdupq_n_u64(0);
+  pub(super) fn extend_powers_rev_8(h_powers_rev: &[u128; 8], table: &mut [core::mem::MaybeUninit<u128>; 8]) {
+    let h8 = vreinterpretq_u64_p128(h_powers_rev[0]);
+    for (slot, power) in table.iter_mut().zip(h_powers_rev) {
+      slot.write(vreinterpretq_p128_u64(mul(vreinterpretq_u64_p128(*power), h8)));
     }
-    vreinterpretq_p128_u64(reduce(sum))
   }
 
-  /// [`aggregate`] over four field elements.
+  /// POLYVAL after `acc` over `blocks`, with one reduction:
+  /// `(acc ^ b0) * H^4 ^ b1 * H^3 ^ b2 * H^2 ^ b3 * H`.
   ///
   /// # Safety
   /// The CPU must support AES and PMULL.
+  #[cfg(feature = "aes-gcm-siv")]
   #[target_feature(enable = "aes,neon")]
   #[inline]
   pub(in crate::aead) fn aggregate_4blocks(acc: u128, h_powers_rev: &[u128; 4], blocks: &[u128; 4]) -> u128 {
-    aggregate(acc, h_powers_rev, blocks.map(|block| vreinterpretq_u64_p128(block)))
+    let mut acc = vreinterpretq_u64_p128(acc);
+    let mut sum = [vdupq_n_u64(0); 3];
+    for (block, power) in blocks.iter().zip(h_powers_rev) {
+      let block = veorq_u64(vreinterpretq_u64_p128(*block), acc);
+      sum = add_product(sum, block, vreinterpretq_u64_p128(*power));
+      acc = vdupq_n_u64(0);
+    }
+    vreinterpretq_p128_u64(reduce(sum))
   }
 
   /// GHASH of a number of blocks that is known at the start. Counted from the last block, each eight
@@ -1169,7 +1302,8 @@ mod vpclmul {
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm"))]
 pub(super) use self::{
   pclmul::{
-    aggregate_4blocks_be as x86_pclmul_aggregate_4blocks_be_inline, clmul128_reduce as x86_clmul128_reduce_inline,
+    Polyval as X86Polyval, absorb as x86_absorb, clmul128_reduce as x86_clmul128_reduce_inline,
+    reverse_bytes as x86_reverse_bytes,
   },
   vpclmul::{
     aggregate_4blocks_be_bytes as x86_aggregate_4blocks_be_bytes_inline,
@@ -1254,45 +1388,6 @@ pub(super) unsafe fn s390x_aggregate_4blocks_inline(acc: u128, h_powers_rev: &[u
   unsafe { s390x_vgfm::aggregate_4blocks(acc, h_powers_rev, blocks) }
 }
 
-#[cfg(all(target_arch = "riscv64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
-/// Explicit portable carryless multiply + reduce.
-///
-/// Unlike `clmul128_reduce`, this never climbs into a hardware backend.
-#[inline(always)]
-pub(super) fn portable_clmul128_reduce_inline(a: u128, b: u128) -> u128 {
-  mont_reduce(clmul128(a, b))
-}
-
-/// RISC-V Zvbc carryless multiply + reduce helper.
-///
-/// # Safety
-/// Caller must ensure Zvbc is available.
-#[cfg(all(target_arch = "riscv64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
-#[target_feature(enable = "v", enable = "zvbc")]
-#[inline]
-pub(super) unsafe fn riscv_vector_clmul128_reduce_inline(a: u128, b: u128) -> u128 {
-  // SAFETY: RISC-V vector carryless reduction because:
-  // 1. This helper is only callable from a `v,zvbc` target-feature scope.
-  // 2. The caller guarantees Zvbc availability on the current CPU.
-  // 3. `a` and `b` are plain 128-bit field elements with no pointer aliasing contract.
-  unsafe { rv_clmul::clmul128_reduce(a, b) }
-}
-
-/// RISC-V Zbc/Zbkc carryless multiply + reduce helper.
-///
-/// # Safety
-/// Caller must ensure Zbc or Zbkc is available.
-#[cfg(all(target_arch = "riscv64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
-#[target_feature(enable = "zbc")]
-#[inline]
-pub(super) unsafe fn riscv_scalar_clmul128_reduce_inline(a: u128, b: u128) -> u128 {
-  // SAFETY: RISC-V scalar carryless reduction because:
-  // 1. This helper is only callable from a `zbc` target-feature scope.
-  // 2. The caller guarantees Zbc/Zbkc availability on the current CPU.
-  // 3. `a` and `b` are plain 128-bit field elements with no pointer aliasing contract.
-  unsafe { rv_scalar_clmul::clmul128_reduce(a, b) }
-}
-
 // Combined multiply + reduce with hardware dispatch
 
 #[inline]
@@ -1308,96 +1403,123 @@ pub(super) fn clmul128_reduce_portable(a: u128, b: u128) -> u128 {
   mont_reduce(clmul128(a, b))
 }
 
-/// Combined 128×128 carryless multiply + Montgomery reduce.
+/// The carryless multiply that this CPU selects.
 ///
-/// Calls the first carryless-multiply backend that the capabilities prove:
-/// PCLMULQDQ (x86-64), PMULL (AArch64), z/Vector VGFM (IBM Z), POWER8 crypto
-/// VPMSUM (POWER), then Zvbc or Zbc/Zbkc (RISC-V). Otherwise it uses the
-/// portable Pornin bmul64 + Karatsuba path. Each call tests the cached
-/// capabilities and calls its kernel directly; there is no stored function
-/// pointer.
-#[inline]
-pub(super) fn clmul128_reduce(a: u128, b: u128) -> u128 {
-  let _caps = current_caps();
+/// A message selects it once, before the workers that hold a key run, so no worker reads the
+/// capabilities. Only [`Self::select`] makes a value, so a value proves the features of its kernel.
+#[derive(Clone, Copy)]
+pub(super) struct Clmul(ClmulKernel);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClmulKernel {
+  /// The portable Pornin bmul64 + Karatsuba path.
+  Portable,
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  if _caps.has(crate::platform::caps::x86::PCLMULQDQ) {
-    // SAFETY: the capability test above establishes PCLMULQDQ; SSE2 is this target's baseline.
-    return unsafe { pclmul::clmul128_reduce(a, b) };
-  }
-
+  Pclmulqdq,
+  /// PCLMULQDQ for one product, and the AVX-512 kernels for a table of 16 powers.
+  #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm"))]
+  Vpclmulqdq,
   #[cfg(target_arch = "aarch64")]
-  if _caps.has(crate::platform::caps::aarch64::PMULL) {
-    // SAFETY: the capability test above establishes PMULL.
-    return unsafe { pmull::clmul128_reduce(a, b) };
-  }
-
+  Pmull,
   #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
-  if _caps.has(crate::platform::caps::s390x::VECTOR) {
-    // SAFETY: the capability test above establishes the z/Vector facility.
-    return unsafe { s390x_vgfm::clmul128_reduce(a, b) };
-  }
-
+  Vgfm,
   #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
-  if _caps.has(crate::platform::caps::power::POWER8_CRYPTO) {
-    // SAFETY: the capability test above establishes POWER8 crypto.
-    return unsafe { ppc_vpmsum::clmul128_reduce(a, b) };
-  }
-
+  Vpmsum,
   #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-  {
-    use crate::platform::caps::riscv;
-
-    if _caps.has(riscv::ZVBC) {
-      // SAFETY: the capability test above establishes Zvbc.
-      return unsafe { rv_clmul::clmul128_reduce(a, b) };
-    }
-    if _caps.has(riscv::ZBC) || _caps.has(riscv::ZBKC) {
-      // SAFETY: the capability test above establishes Zbc or Zbkc.
-      return unsafe { rv_scalar_clmul::clmul128_reduce(a, b) };
-    }
-  }
-
-  clmul128_reduce_portable(a, b)
+  Zvbc,
+  /// Zbc or Zbkc.
+  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+  Zbc,
 }
 
-/// Whether [`clmul128_reduce`] reaches its portable multiply on this RISC-V
-/// host. It mirrors the RISC-V capability tests of that dispatch.
-#[cfg(all(target_arch = "riscv64", feature = "aes-gcm"))]
-#[inline]
-pub(super) fn clmul128_reduce_is_portable() -> bool {
-  #[cfg(not(feature = "portable-only"))]
-  {
-    use crate::platform::caps::riscv;
+impl Clmul {
+  /// Select the first kernel that the capabilities prove.
+  #[inline]
+  pub(super) fn select() -> Self {
+    let _caps = current_caps();
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm"))]
+    if _caps.has(crate::platform::caps::x86::VPCLMUL_READY) {
+      return Self(ClmulKernel::Vpclmulqdq);
+    }
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    if _caps.has(crate::platform::caps::x86::PCLMULQDQ) {
+      return Self(ClmulKernel::Pclmulqdq);
+    }
+    #[cfg(target_arch = "aarch64")]
+    if _caps.has(crate::platform::caps::aarch64::PMULL) {
+      return Self(ClmulKernel::Pmull);
+    }
+    #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+    if _caps.has(crate::platform::caps::s390x::VECTOR) {
+      return Self(ClmulKernel::Vgfm);
+    }
+    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+    if _caps.has(crate::platform::caps::power::POWER8_CRYPTO) {
+      return Self(ClmulKernel::Vpmsum);
+    }
+    #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+    {
+      use crate::platform::caps::riscv;
 
-    let caps = current_caps();
-    if caps.has(riscv::ZVBC) || caps.has(riscv::ZBC) || caps.has(riscv::ZBKC) {
-      return false;
+      if _caps.has(riscv::ZVBC) {
+        return Self(ClmulKernel::Zvbc);
+      }
+      if _caps.has(riscv::ZBC) || _caps.has(riscv::ZBKC) {
+        return Self(ClmulKernel::Zbc);
+      }
+    }
+    Self(ClmulKernel::Portable)
+  }
+
+  /// Whether [`Self::reduce`] is the portable multiply.
+  #[cfg(target_arch = "riscv64")]
+  #[inline]
+  pub(super) fn is_portable(self) -> bool {
+    self.0 == ClmulKernel::Portable
+  }
+
+  /// Whether the z/Vector facility serves [`Self::reduce`].
+  #[cfg(all(target_arch = "s390x", not(feature = "portable-only"), feature = "aes-gcm"))]
+  #[inline]
+  pub(super) fn is_vgfm(self) -> bool {
+    self.0 == ClmulKernel::Vgfm
+  }
+
+  /// Combined 128×128 carryless multiply + Montgomery reduce.
+  #[inline]
+  pub(super) fn reduce(self, a: u128, b: u128) -> u128 {
+    /// Out of line. Inline, it would make each call store registers of the caller, which can hold the
+    /// key, before the kernel is known.
+    #[inline(never)]
+    fn portable(a: u128, b: u128) -> u128 {
+      clmul128_reduce_portable(a, b)
+    }
+
+    match self.0 {
+      ClmulKernel::Portable => portable(a, b),
+      // SAFETY: the kernel is selected only with PCLMULQDQ; SSE2 is this target's baseline.
+      #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+      ClmulKernel::Pclmulqdq => unsafe { pclmul::clmul128_reduce(a, b) },
+      // SAFETY: `VPCLMUL_READY` includes PCLMULQDQ; SSE2 is this target's baseline.
+      #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm"))]
+      ClmulKernel::Vpclmulqdq => unsafe { pclmul::clmul128_reduce(a, b) },
+      // SAFETY: the kernel is selected only with PMULL.
+      #[cfg(target_arch = "aarch64")]
+      ClmulKernel::Pmull => unsafe { pmull::clmul128_reduce(a, b) },
+      // SAFETY: the kernel is selected only with the z/Vector facility.
+      #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+      ClmulKernel::Vgfm => unsafe { s390x_vgfm::clmul128_reduce(a, b) },
+      // SAFETY: the kernel is selected only with POWER8 crypto.
+      #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+      ClmulKernel::Vpmsum => unsafe { ppc_vpmsum::clmul128_reduce(a, b) },
+      // SAFETY: the kernel is selected only with Zvbc.
+      #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+      ClmulKernel::Zvbc => unsafe { rv_clmul::clmul128_reduce(a, b) },
+      // SAFETY: the kernel is selected only with Zbc or Zbkc.
+      #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+      ClmulKernel::Zbc => unsafe { rv_scalar_clmul::clmul128_reduce(a, b) },
     }
   }
-  true
-}
-
-/// Precompute hash key powers [H, H^2, H^3, H^4] for 4-block wide processing.
-///
-/// Used by both GHASH and POLYVAL to enable the schoolbook-then-reduce
-/// pattern: 4 parallel multiplies, 1 shared reduction.
-#[cfg(any(
-  test,
-  all(
-    feature = "aes-gcm-siv",
-    any(
-      target_arch = "aarch64",
-      all(target_arch = "powerpc64", not(feature = "portable-only")),
-      all(target_arch = "s390x", not(feature = "portable-only"))
-    )
-  )
-))]
-pub(super) fn precompute_powers(h: u128) -> [u128; 4] {
-  let h2 = clmul128_reduce(h, h);
-  let h3 = clmul128_reduce(h2, h);
-  let h4 = clmul128_reduce(h3, h);
-  [h, h2, h3, h4]
 }
 
 /// Number of reversed GHASH powers in the table of an x86-64 or AArch64 AES-GCM key. Linux and
@@ -1489,36 +1611,37 @@ impl GcmPowers {
   /// Initialize `slot` for the POLYVAL-domain hash key `h`, with the window that short messages
   /// use. The table is filled in place, so no stack copy of the powers is left behind.
   #[inline]
-  pub(super) fn init(slot: &mut core::mem::MaybeUninit<Self>, h: u128) -> &mut Self {
+  pub(super) fn init(slot: &mut core::mem::MaybeUninit<Self>, clmul: Clmul, h: u128) -> &mut Self {
     let this = slot.as_mut_ptr();
     // SAFETY: in-place initialization because:
     // 1. `this` is the exclusively borrowed slot. `ready` is written whole, and every power that
     //    it counts is written before the slot is read as initialized. The other powers and the
     //    pair table are `MaybeUninit`.
     // 2. `end` is one past the table of at least 16 powers, so each branch writes inside it.
-    // 3. The capability tests establish the features of the vector kernels.
+    // 3. `clmul` proves the features of its kernel.
     unsafe {
       let end = (&raw mut (*this).table).cast::<u128>().add(GCM_POWERS);
       let ready = cfg_select! {
-        target_arch = "x86_64" => {{
-          let caps = current_caps();
-          if caps.has(crate::platform::caps::x86::VPCLMUL_READY) {
+        target_arch = "x86_64" => match clmul.0 {
+          ClmulKernel::Vpclmulqdq => {
             vpclmul::powers_rev_16(crate::backend::m128(h), end);
             16
-          } else if caps.has(crate::platform::caps::x86::PCLMULQDQ) {
+          }
+          ClmulKernel::Pclmulqdq => {
             pclmul::powers_rev_4(crate::backend::m128(h), end);
             4
-          } else {
-            let h2 = clmul128_reduce(h, h);
+          }
+          ClmulKernel::Portable => {
+            let h2 = clmul.reduce(h, h);
             end
               .sub(4)
               .cast::<[u128; 4]>()
-              .write([clmul128_reduce(h2, h2), clmul128_reduce(h2, h), h2, h]);
+              .write([clmul.reduce(h2, h2), clmul.reduce(h2, h), h2, h]);
             4
           }
-        }}
+        },
         _ => {{
-          precompute_powers_rev::<8>(h, &mut *end.sub(8).cast());
+          precompute_powers_rev::<8>(clmul, h, &mut *end.sub(8).cast());
           8
         }}
       };
@@ -1548,8 +1671,8 @@ impl GcmPowers {
   }
 
   /// `[H^K, ..., H]` for a batch kernel's window. The first call that needs more powers computes
-  /// them. Returns `None` while another thread computes powers, and on an x86-64 CPU without
-  /// VPCLMULQDQ; the caller then takes a narrower window.
+  /// them. Returns `None` while another thread computes powers, and on a CPU without VPCLMULQDQ
+  /// (x86-64) or PMULL (AArch64); the caller then takes a narrower window.
   #[cfg(not(all(target_arch = "x86_64", not(any(target_os = "linux", target_os = "windows")))))]
   #[inline]
   pub(super) fn batch_window<const K: usize>(&self) -> Option<&[u128; K]> {
@@ -1586,8 +1709,12 @@ impl GcmPowers {
     if ready >= want {
       return true;
     }
-    // On x86-64, a table that the scalar multiply built has no vector kernel to grow it.
-    if cfg!(target_arch = "x86_64") && ready < 16
+    // Only a vector kernel grows the table. On x86-64, a smaller count shows that the CPU has none.
+    let kernel = cfg_select! {
+      target_arch = "x86_64" => ready >= 16,
+      _ => current_caps().has(crate::platform::caps::aarch64::PMULL),
+    };
+    if !kernel
       || ready & Self::EXTENDING != 0
       || self
         .ready
@@ -1602,8 +1729,8 @@ impl GcmPowers {
     // 2. The Acquire exchange observed the last `ready` powers as initialized, and `ready` is
     //    below `want`. The writes cover only the `want - ready` powers before them and the pair
     //    table, which no reader takes before the store below. The reads cover initialized powers.
-    // 3. On x86-64, a count of 16 or more shows that construction established the kernel's
-    //    features.
+    // 3. The test above establishes the kernel's features. On x86-64, a count of 16 or more shows
+    //    that construction established them.
     unsafe {
       let end = self.end();
       cfg_select! {
@@ -1611,13 +1738,7 @@ impl GcmPowers {
           vpclmul::extend_powers_rev(end, ready, want);
         }
         _ => {
-          // `H^e = H^(e-8)·H^8`: eight independent products.
-          let h8 = end.sub(8).read();
-          for exponent in ready.strict_add(1)..=want {
-            end
-              .sub(exponent)
-              .write(clmul128_reduce(end.sub(exponent.strict_sub(8)).read(), h8));
-          }
+          pmull::extend_powers_rev_8(&*end.sub(8).cast(), &mut *end.sub(16).cast());
           precompute_powers_16_pair(&*end.sub(16).cast(), &mut *self.pair.get());
         }
       }
@@ -1662,13 +1783,14 @@ impl GcmPowers {
 #[cfg(all(feature = "aes-gcm", not(all(target_arch = "x86_64", target_feature = "sse2"))))]
 #[inline]
 pub(super) fn precompute_powers_rev<const N: usize>(
+  clmul: Clmul,
   h: u128,
   table: &mut [core::mem::MaybeUninit<u128>; N],
 ) -> &mut [u128; N] {
   #[cfg(target_arch = "aarch64")]
-  if N == 8 && current_caps().has(crate::platform::caps::aarch64::PMULL) {
+  if N == 8 && clmul.0 == ClmulKernel::Pmull {
     let table = core::ptr::from_mut(table);
-    // SAFETY: the capability test establishes PMULL, and NEON is the AArch64 baseline. The table has
+    // SAFETY: the kernel is selected only with PMULL, and NEON is the AArch64 baseline. The table has
     // eight powers, and the function writes all of them.
     return unsafe {
       pmull::powers_rev_8(h, &mut *table.cast());
@@ -1681,8 +1803,8 @@ pub(super) fn precompute_powers_rev<const N: usize>(
     let power = unsafe {
       match exponent {
         1 => h,
-        2..=8 => clmul128_reduce(table[N.strict_sub(exponent).strict_add(1)].assume_init(), h),
-        _ => clmul128_reduce(
+        2..=8 => clmul.reduce(table[N.strict_sub(exponent).strict_add(1)].assume_init(), h),
+        _ => clmul.reduce(
           table[N.strict_sub(exponent).strict_add(8)].assume_init(),
           table[N.strict_sub(8)].assume_init(),
         ),
@@ -1724,86 +1846,15 @@ pub(super) fn precompute_powers_16_pair<'table>(
   unsafe { &mut *core::ptr::from_mut(table).cast() }
 }
 
-/// Process 4 blocks through the hash accumulator in one shot.
-///
-/// Computes: (acc ^ b0) * H^4 ^ b1 * H^3 ^ b2 * H^2 ^ b3 * H
-///
-/// Dispatches to a target carryless-multiply aggregate when available,
-/// otherwise falls back to 4 sequential `clmul128_reduce` calls.
-#[cfg(any(feature = "aes-gcm", test))]
-pub(super) fn accumulate_4blocks(
-  acc: u128,
-  h: u128,
-  h_powers_rev: &[u128; 4], // [H^4, H^3, H^2, H]
-  blocks: &[u128; 4],
-) -> u128 {
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  {
-    if crate::platform::caps().has(crate::platform::caps::x86::PCLMULQDQ) {
-      // SAFETY: PCLMULQDQ availability verified via CPUID; x86_64 guarantees SSE2.
-      return unsafe { pclmul::aggregate_4blocks(acc, h_powers_rev, blocks.map(crate::backend::m128)) };
-    }
-  }
-
-  #[cfg(target_arch = "aarch64")]
-  {
-    if crate::platform::caps().has(crate::platform::caps::aarch64::PMULL) {
-      // SAFETY: PMULL aggregate call because:
-      // 1. Runtime caps confirmed PMULL support before entering the target-feature helper.
-      // 2. `h_powers_rev` and `blocks` are fixed 4-lane arrays, matching the helper contract.
-      return unsafe { pmull::aggregate_4blocks(acc, h_powers_rev, blocks) };
-    }
-  }
-
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
-  {
-    if crate::platform::caps().has(crate::platform::caps::power::POWER8_CRYPTO) {
-      // SAFETY: POWER8 crypto aggregate call because:
-      // 1. Runtime caps confirmed POWER8_CRYPTO support before entering the target-feature helper.
-      // 2. `h_powers_rev` and `blocks` are fixed 4-lane arrays, matching the helper contract.
-      return unsafe { ppc_aggregate_4blocks_inline(acc, h_powers_rev, blocks) };
-    }
-  }
-
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
-  {
-    if crate::platform::caps().has(crate::platform::caps::s390x::VECTOR) {
-      // SAFETY: z/Vector aggregate call because:
-      // 1. Runtime caps confirmed vector-facility support before entering the target-feature helper.
-      // 2. `h_powers_rev` and `blocks` are fixed 4-lane arrays, matching the helper contract.
-      return unsafe { s390x_aggregate_4blocks_inline(acc, h_powers_rev, blocks) };
-    }
-  }
-
-  #[cfg(not(any(
-    all(target_arch = "x86_64", target_feature = "sse2"),
-    target_arch = "aarch64",
-    all(target_arch = "powerpc64", not(feature = "portable-only")),
-    all(target_arch = "s390x", not(feature = "portable-only"))
-  )))]
-  let _ = h_powers_rev;
-
-  // Sequential fallback: equivalent to 4 individual block updates.
-  let mut a = acc ^ blocks[0];
-  a = clmul128_reduce(a, h);
-  a ^= blocks[1];
-  a = clmul128_reduce(a, h);
-  a ^= blocks[2];
-  a = clmul128_reduce(a, h);
-  a ^= blocks[3];
-  clmul128_reduce(a, h)
-}
-
 /// Messages whose AAD or plaintext reaches this many bytes use 16-block POLYVAL windows. Shorter
 /// ones use only 4-block windows, which need no table of powers.
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm-siv"))]
 const X86_GCMSIV_WIDE_POLYVAL_BYTES: usize = 1024;
 
-/// The RFC 8452 section 5 tag input before its encryption: POLYVAL of the padded AAD, the padded
-/// message, and the length block, XORed with the nonce, with the top bit cleared.
+/// POLYVAL with the message authentication key `h` over the padded AAD, the padded message, and the
+/// length block `lengths` (RFC 8452 section 4).
 ///
-/// `h` is the message authentication key, and `nonce` holds the nonce and four zero bytes. Both and
-/// the powers of `h` stay in registers. Only the table of the 16-block windows is in memory, and it
+/// `h` and its powers stay in registers. Only the table of the 16-block windows is in memory, and it
 /// is cleared.
 ///
 /// # Safety
@@ -1811,14 +1862,12 @@ const X86_GCMSIV_WIDE_POLYVAL_BYTES: usize = 1024;
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm-siv"))]
 #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
 #[inline]
-pub(super) fn x86_gcmsiv_tag_input(
+pub(super) fn x86_gcmsiv_digest(
   h: core::arch::x86_64::__m128i,
-  nonce: core::arch::x86_64::__m128i,
   aad: &[u8],
   message: &[u8],
+  lengths: core::arch::x86_64::__m128i,
 ) -> core::arch::x86_64::__m128i {
-  use core::arch::x86_64::*;
-
   let powers = vpclmul::powers_rev_4(h);
   let mut wide = None;
   // The window width depends only on the public lengths.
@@ -1826,17 +1875,61 @@ pub(super) fn x86_gcmsiv_tag_input(
     // SAFETY: the table holds the 16 powers before its end.
     unsafe { vpclmul::powers_rev_16(h, wide.insert([0u128; 16]).as_mut_ptr_range().end) };
   }
-  let lengths = super::AeadByteLengths::from_usize(aad.len(), message.len()).to_le_bits_block();
-  let lengths = crate::backend::m128(u128::from_le_bytes(lengths));
   // SAFETY: this function enables every target feature that `absorb` requires.
   let acc = unsafe {
-    let acc = vpclmul::absorb(_mm_setzero_si128(), powers, wide.as_ref(), aad, None);
+    let acc = vpclmul::absorb(
+      core::arch::x86_64::_mm_setzero_si128(),
+      powers,
+      wide.as_ref(),
+      aad,
+      None,
+    );
     vpclmul::absorb(acc, powers, wide.as_ref(), message, Some(lengths))
   };
   if let Some(table) = &mut wide {
     crate::traits::ct::zeroize_words(table);
   }
-  _mm_and_si128(_mm_xor_si128(acc, nonce), _mm_set_epi32(i32::MAX, -1, -1, -1))
+  acc
+}
+
+/// [`x86_gcmsiv_digest`] with PCLMULQDQ alone. The powers of `h` are in memory, and are cleared.
+///
+/// # Safety
+/// The CPU must support PCLMULQDQ and SSSE3.
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm-siv"))]
+#[target_feature(enable = "pclmulqdq,sse2,ssse3")]
+#[inline]
+pub(super) fn x86_gcmsiv_digest_pclmul(
+  h: core::arch::x86_64::__m128i,
+  aad: &[u8],
+  message: &[u8],
+  lengths: core::arch::x86_64::__m128i,
+) -> core::arch::x86_64::__m128i {
+  let mut table = [0u128; 4];
+  // SAFETY: the table holds the four powers before its end.
+  unsafe { pclmul::powers_rev_4(h, table.as_mut_ptr_range().end) };
+  let acc = pclmul::absorb::<false>(core::arch::x86_64::_mm_setzero_si128(), &table, aad, None);
+  let acc = pclmul::absorb::<false>(acc, &table, message, Some(lengths));
+  crate::traits::ct::zeroize_words(&mut table);
+  acc
+}
+
+/// POLYVAL under `key` of the padded `aad`, the padded `message`, and their length block (RFC 8452
+/// section 4, step 4).
+#[cfg(feature = "aes-gcm-siv")]
+#[inline]
+pub(super) fn digest(clmul: Clmul, key: &[u8; KEY_SIZE], aad: &[u8], message: &[u8]) -> u128 {
+  #[cfg(target_arch = "riscv64")]
+  if clmul.is_portable()
+    && let Some(digest) = polyval_portable_wide(u128::from_le_bytes(*key), aad, message)
+  {
+    return digest;
+  }
+  let mut state = Polyval::new(clmul, key);
+  state.update_padded(aad);
+  state.update_padded(message);
+  state.update_block(&super::AeadByteLengths::from_usize(aad.len(), message.len()).to_le_bits_block());
+  u128::from_le_bytes(state.finalize())
 }
 
 /// POLYVAL accumulator state.
@@ -1847,6 +1940,7 @@ pub(super) fn x86_gcmsiv_tag_input(
 /// representation this directly produces the correct field product.
 #[cfg(feature = "aes-gcm-siv")]
 pub(crate) struct Polyval {
+  clmul: Clmul,
   /// Hash key H (raw field element, no conversion).
   h: u128,
   /// Running accumulator.
@@ -1857,8 +1951,9 @@ pub(crate) struct Polyval {
 impl Polyval {
   /// Create a new POLYVAL instance with the given 128-bit key.
   #[inline]
-  pub(crate) fn new(key: &[u8; KEY_SIZE]) -> Self {
+  pub(super) fn new(clmul: Clmul, key: &[u8; KEY_SIZE]) -> Self {
     Self {
+      clmul,
       h: u128::from_le_bytes(*key),
       acc: 0,
     }
@@ -1875,7 +1970,7 @@ impl Polyval {
   #[inline]
   pub(crate) fn update_block(&mut self, block: &[u8; BLOCK_SIZE]) {
     self.acc ^= u128::from_le_bytes(*block);
-    self.acc = clmul128_reduce(self.acc, self.h);
+    self.acc = self.clmul.reduce(self.acc, self.h);
   }
 
   /// Feed arbitrary-length data, padding the last block with zeros.
@@ -1886,15 +1981,17 @@ impl Polyval {
     }
 
     if !remainder.is_empty() {
-      let mut block = [0u8; BLOCK_SIZE];
-      block[..remainder.len()].copy_from_slice(remainder);
-      self.update_block(&block);
+      self.acc = self
+        .clmul
+        .reduce(self.acc ^ super::aes::padded_block(remainder).swap_bytes(), self.h);
     }
   }
 
-  /// Finalize and return the 16-byte POLYVAL digest.
+  /// Return the 16-byte POLYVAL digest.
+  ///
+  /// It borrows, because a move would leave a copy of the key that no drop clears.
   #[inline]
-  pub(crate) fn finalize(self) -> [u8; BLOCK_SIZE] {
+  pub(crate) fn finalize(&self) -> [u8; BLOCK_SIZE] {
     self.acc.to_le_bytes()
   }
 }
@@ -2054,13 +2151,7 @@ pub(super) fn mont_reduce(v: [u64; 4]) -> u128 {
 /// `bmul64` operands of one hash-key power: the strides of its low half, its
 /// high half, and their XOR (the Karatsuba middle operand), then of the bit
 /// reversals of those three.
-#[cfg(any(
-  all(test, feature = "aes-gcm"),
-  all(
-    target_arch = "riscv64",
-    any(feature = "aes-gcm", all(feature = "aes-gcm-siv", not(feature = "portable-only")))
-  )
-))]
+#[cfg(any(test, target_arch = "riscv64"))]
 type PortablePowerOperands = [[u64; 4]; 6];
 
 /// Hash-key powers `[H^4, H^3, H^2, H]` split for the portable multiply.
@@ -2070,22 +2161,10 @@ type PortablePowerOperands = [[u64; 4]; 6];
 /// bit-reversed high-half products before it reverses them. Each block then
 /// costs two operand reversals instead of the nine of
 /// [`clmul128_reduce_portable`]. The owner clears its operands on drop.
-#[cfg(any(
-  all(test, feature = "aes-gcm"),
-  all(
-    target_arch = "riscv64",
-    any(feature = "aes-gcm", all(feature = "aes-gcm-siv", not(feature = "portable-only")))
-  )
-))]
+#[cfg(any(test, target_arch = "riscv64"))]
 pub(super) struct PortablePowers([PortablePowerOperands; 4]);
 
-#[cfg(any(
-  all(test, feature = "aes-gcm"),
-  all(
-    target_arch = "riscv64",
-    any(feature = "aes-gcm", all(feature = "aes-gcm-siv", not(feature = "portable-only")))
-  )
-))]
+#[cfg(any(test, target_arch = "riscv64"))]
 impl PortablePowers {
   /// Splits the last `count` powers of `h_powers_rev` (`[H^4, H^3, H^2, H]`).
   /// [`Self::absorb`] accepts at most `count` blocks per call.
@@ -2131,76 +2210,54 @@ impl PortablePowers {
   }
 }
 
-#[cfg(any(
-  all(test, feature = "aes-gcm"),
-  all(
-    target_arch = "riscv64",
-    any(feature = "aes-gcm", all(feature = "aes-gcm-siv", not(feature = "portable-only")))
-  )
-))]
+#[cfg(any(test, target_arch = "riscv64"))]
 impl Drop for PortablePowers {
   fn drop(&mut self) {
     crate::traits::ct::zeroize_words(self.0.as_flattened_mut().as_flattened_mut());
   }
 }
 
-/// The portable hash of the padded `first`, the padded `second`, and
-/// `length_block` from a zero accumulator, with `h_powers_rev` holding
-/// `[H^4, H^3, H^2, H]`. `BIG_ENDIAN` selects the block load: big-endian for
-/// GHASH, little-endian for POLYVAL.
+/// The portable hash after `acc` of the padded `first`, the padded `second`, and
+/// `length_block`, with `h_powers_rev` holding `[H^4, H^3, H^2, H]`. `BIG_ENDIAN`
+/// selects the block load: big-endian for GHASH, little-endian for POLYVAL.
 ///
 /// It equals one [`clmul128_reduce_portable`] update per block. Every four
 /// blocks of the transcript share one reduction.
-#[cfg(any(
-  all(test, feature = "aes-gcm"),
-  all(
-    target_arch = "riscv64",
-    any(feature = "aes-gcm", all(feature = "aes-gcm-siv", not(feature = "portable-only")))
-  )
-))]
+#[cfg(any(test, target_arch = "riscv64"))]
 pub(super) fn portable_transcript<const BIG_ENDIAN: bool>(
   h_powers_rev: &[u128; 4],
+  acc: u128,
   first: &[u8],
   second: &[u8],
-  length_block: u128,
+  length_block: Option<u128>,
 ) -> u128 {
   let blocks = first
     .len()
     .div_ceil(BLOCK)
     .strict_add(second.len().div_ceil(BLOCK))
-    .strict_add(1);
+    .strict_add(usize::from(length_block.is_some()));
   let powers = PortablePowers::new(h_powers_rev, blocks);
   let mut transcript = PortableTranscript::<BIG_ENDIAN> {
     powers: &powers,
-    acc: 0,
+    acc,
     pending: [0; 4],
     count: 0,
   };
   transcript.absorb_padded(first);
   transcript.absorb_padded(second);
-  transcript.push(length_block);
+  if let Some(block) = length_block {
+    transcript.push(block);
+  }
   transcript.finish()
 }
 
-#[cfg(any(
-  all(test, feature = "aes-gcm"),
-  all(
-    target_arch = "riscv64",
-    any(feature = "aes-gcm", all(feature = "aes-gcm-siv", not(feature = "portable-only")))
-  )
-))]
+#[cfg(any(test, target_arch = "riscv64"))]
 const BLOCK: usize = 16;
 
 /// Up to three transcript blocks wait in `pending` until four can share one
 /// reduction. AES-GCM-SIV hashes its plaintext, so the pending blocks and the
 /// accumulator are cleared on drop.
-#[cfg(any(
-  all(test, feature = "aes-gcm"),
-  all(
-    target_arch = "riscv64",
-    any(feature = "aes-gcm", all(feature = "aes-gcm-siv", not(feature = "portable-only")))
-  )
-))]
+#[cfg(any(test, target_arch = "riscv64"))]
 struct PortableTranscript<'a, const BIG_ENDIAN: bool> {
   powers: &'a PortablePowers,
   acc: u128,
@@ -2208,13 +2265,7 @@ struct PortableTranscript<'a, const BIG_ENDIAN: bool> {
   count: usize,
 }
 
-#[cfg(any(
-  all(test, feature = "aes-gcm"),
-  all(
-    target_arch = "riscv64",
-    any(feature = "aes-gcm", all(feature = "aes-gcm-siv", not(feature = "portable-only")))
-  )
-))]
+#[cfg(any(test, target_arch = "riscv64"))]
 impl<const BIG_ENDIAN: bool> PortableTranscript<'_, BIG_ENDIAN> {
   #[inline(always)]
   fn load(block: [u8; BLOCK]) -> u128 {
@@ -2254,10 +2305,8 @@ impl<const BIG_ENDIAN: bool> PortableTranscript<'_, BIG_ENDIAN> {
     }
 
     if !remainder.is_empty() {
-      let mut block = [0u8; BLOCK];
-      block[..remainder.len()].copy_from_slice(remainder);
-      self.push(Self::load(block));
-      crate::traits::ct::zeroize(&mut block);
+      let block = super::aes::padded_block(remainder);
+      self.push(if BIG_ENDIAN { block } else { block.swap_bytes() });
     }
   }
 
@@ -2274,13 +2323,7 @@ impl<const BIG_ENDIAN: bool> PortableTranscript<'_, BIG_ENDIAN> {
   }
 }
 
-#[cfg(any(
-  all(test, feature = "aes-gcm"),
-  all(
-    target_arch = "riscv64",
-    any(feature = "aes-gcm", all(feature = "aes-gcm-siv", not(feature = "portable-only")))
-  )
-))]
+#[cfg(any(test, target_arch = "riscv64"))]
 impl<const BIG_ENDIAN: bool> Drop for PortableTranscript<'_, BIG_ENDIAN> {
   fn drop(&mut self) {
     crate::traits::ct::zeroize_words_no_fence(core::slice::from_mut(&mut self.acc));
@@ -2293,14 +2336,8 @@ impl<const BIG_ENDIAN: bool> Drop for PortableTranscript<'_, BIG_ENDIAN> {
 ///
 /// Returns `None` below 16 transcript blocks, where computing H^2 to H^4 for
 /// this per-message key costs more than the shared reductions save.
-#[cfg(all(
-  feature = "aes-gcm-siv",
-  any(
-    all(test, feature = "aes-gcm"),
-    all(target_arch = "riscv64", not(feature = "portable-only"))
-  )
-))]
-pub(super) fn polyval_portable_wide(h: u128, aad: &[u8], message: &[u8]) -> Option<u128> {
+#[cfg(all(feature = "aes-gcm-siv", any(test, target_arch = "riscv64")))]
+fn polyval_portable_wide(h: u128, aad: &[u8], message: &[u8]) -> Option<u128> {
   const MIN_BLOCKS: usize = 16;
 
   let blocks = aad
@@ -2315,7 +2352,7 @@ pub(super) fn polyval_portable_wide(h: u128, aad: &[u8], message: &[u8]) -> Opti
   let h3 = clmul128_reduce_portable(h2, h);
   let mut powers = [clmul128_reduce_portable(h3, h), h3, h2, h];
   let length_block = super::AeadByteLengths::from_usize(aad.len(), message.len()).to_le_bits_block();
-  let acc = portable_transcript::<false>(&powers, aad, message, u128::from_le_bytes(length_block));
+  let acc = portable_transcript::<false>(&powers, 0, aad, message, Some(u128::from_le_bytes(length_block)));
   crate::traits::ct::zeroize_words(&mut powers);
   Some(acc)
 }
@@ -2323,7 +2360,7 @@ pub(super) fn polyval_portable_wide(h: u128, aad: &[u8], message: &[u8]) -> Opti
 // Tests
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
   use super::*;
 
   const RFC_H: [u8; 16] = 0x2562_9347_5892_4276_1d31_f826_ba4b_757bu128.to_be_bytes();
@@ -2338,7 +2375,7 @@ mod tests {
   #[cfg(feature = "aes-gcm-siv")]
   #[test]
   fn polyval_rfc8452_appendix_a() {
-    let mut pv = Polyval::new(&RFC_H);
+    let mut pv = Polyval::new(Clmul::select(), &RFC_H);
     pv.update_block(&RFC_X1);
     pv.update_block(&RFC_X2);
     let result = pv.finalize();
@@ -2351,7 +2388,7 @@ mod tests {
   #[test]
   fn polyval_empty() {
     let h = [0x42u8; 16];
-    let pv = Polyval::new(&h);
+    let pv = Polyval::new(Clmul::select(), &h);
     assert_eq!(pv.finalize(), [0u8; 16]);
   }
 
@@ -2361,7 +2398,7 @@ mod tests {
   fn polyval_zero_key() {
     let h = [0u8; 16];
     let x = [0xffu8; 16];
-    let mut pv = Polyval::new(&h);
+    let mut pv = Polyval::new(Clmul::select(), &h);
     pv.update_block(&x);
     assert_eq!(pv.finalize(), [0u8; 16]);
   }
@@ -2373,7 +2410,7 @@ mod tests {
     let data = b"Hello, World! This is test data for POLYVAL padding.";
 
     // Manual: split into 16-byte blocks, pad last one.
-    let mut manual = Polyval::new(&RFC_H);
+    let mut manual = Polyval::new(Clmul::select(), &RFC_H);
     let (chunks, remainder) = data.as_chunks::<BLOCK_SIZE>();
     for block in chunks {
       manual.update_block(block);
@@ -2386,7 +2423,7 @@ mod tests {
     let manual_result = manual.finalize();
 
     // Padded API.
-    let mut padded = Polyval::new(&RFC_H);
+    let mut padded = Polyval::new(Clmul::select(), &RFC_H);
     padded.update_padded(data);
     let padded_result = padded.finalize();
 
@@ -2396,7 +2433,6 @@ mod tests {
   /// Each `PortablePowers` window must equal that many sequential portable
   /// updates, also when only the last powers are prepared. A swapped power
   /// order, a dropped accumulator, or a skipped high-half reversal fails.
-  #[cfg(feature = "aes-gcm")]
   #[test]
   fn portable_powers_absorb_matches_sequential_updates() {
     let values = [
@@ -2443,7 +2479,7 @@ mod tests {
   /// `polyval_portable_wide` must equal streaming POLYVAL of the padded AAD,
   /// the padded message, and the length block, and must decline transcripts
   /// below its 16-block threshold.
-  #[cfg(all(feature = "aes-gcm", feature = "aes-gcm-siv"))]
+  #[cfg(feature = "aes-gcm-siv")]
   #[test]
   fn polyval_portable_wide_matches_streaming() {
     let input: [u8; 400] = core::array::from_fn(|i| i.to_le_bytes()[0].wrapping_mul(13).wrapping_add(7));
@@ -2452,7 +2488,7 @@ mod tests {
       for message_len in [0usize, 1, 200, 223, 224, 225, 240, 255, 256, 257, 300] {
         let aad = &input[..aad_len];
         let message = &input[aad_len..aad_len.strict_add(message_len)];
-        let mut streaming = Polyval::new(&RFC_H);
+        let mut streaming = Polyval::new(Clmul::select(), &RFC_H);
         streaming.update_padded(aad);
         streaming.update_padded(message);
         streaming.update_block(&super::super::AeadByteLengths::from_usize(aad_len, message_len).to_le_bits_block());
@@ -2523,17 +2559,6 @@ mod tests {
     assert_eq!(result, 1, "mont_reduce(POLY) should be 1");
   }
 
-  /// Verify precompute_powers produces correct powers of H.
-  #[test]
-  fn precompute_powers_correct() {
-    let h = u128::from_le_bytes(RFC_H);
-    let powers = precompute_powers(h);
-    assert_eq!(powers[0], h, "powers[0] should be H");
-    assert_eq!(powers[1], clmul128_reduce(h, h), "powers[1] should be H^2");
-    assert_eq!(powers[2], clmul128_reduce(powers[1], h), "powers[2] should be H^3");
-    assert_eq!(powers[3], clmul128_reduce(powers[2], h), "powers[3] should be H^4");
-  }
-
   /// Each reversed power table equals a serial power chain built with the portable multiply:
   /// the eight-chain recurrence at each table length, and the AArch64 balanced chain at eight.
   #[cfg(all(feature = "aes-gcm", not(all(target_arch = "x86_64", target_feature = "sse2"))))]
@@ -2549,40 +2574,29 @@ mod tests {
       0x8000_0000_0000_0000_0000_0000_0000_0001,
       0x1287_3d5b_fedc_ba09_7654_3210_f0e1_d2c3,
     ] {
-      let mut expected = [0u128; 128];
-      let mut power = h;
-      for slot in expected.iter_mut().rev() {
-        *slot = power;
-        power = clmul128_reduce_portable(power, h);
-      }
+      let expected = portable_powers_rev::<128>(h);
       assert_eq!(
-        precompute_powers_rev(h, &mut [MaybeUninit::uninit(); 128])[..],
+        precompute_powers_rev(Clmul::select(), h, &mut [MaybeUninit::uninit(); 128])[..],
         expected[..],
         "H = {h:#x}"
       );
       assert_eq!(
-        precompute_powers_rev(h, &mut [MaybeUninit::uninit(); 16])[..],
+        precompute_powers_rev(Clmul::select(), h, &mut [MaybeUninit::uninit(); 16])[..],
         expected[112..],
         "H = {h:#x}"
       );
       assert_eq!(
-        precompute_powers_rev(h, &mut [MaybeUninit::uninit(); 8])[..],
+        precompute_powers_rev(Clmul::select(), h, &mut [MaybeUninit::uninit(); 8])[..],
         expected[120..],
         "H = {h:#x}"
       );
     }
   }
 
-  /// `[H^128, ..., H]` from a serial power chain built with the portable multiply.
-  #[cfg(all(
-    feature = "aes-gcm",
-    any(
-      all(target_arch = "x86_64", target_feature = "sse2"),
-      all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))
-    )
-  ))]
-  fn portable_powers_rev(h: u128) -> [u128; 128] {
-    let mut powers = [0u128; 128];
+  /// `[H^N, ..., H]` from a serial power chain built with the portable multiply.
+  #[cfg(feature = "aes-gcm")]
+  pub(in crate::aead) fn portable_powers_rev<const N: usize>(h: u128) -> [u128; N] {
+    let mut powers = [0u128; N];
     let mut power = h;
     for slot in powers.iter_mut().rev() {
       *slot = power;
@@ -2591,7 +2605,7 @@ mod tests {
     powers
   }
 
-  /// Whether a new key's table can compute batch windows: always on AArch64, and on x86-64
+  /// Whether a new key's table can compute batch windows: on AArch64 with PMULL, and on x86-64
   /// with VPCLMULQDQ.
   #[cfg(all(
     feature = "aes-gcm",
@@ -2603,7 +2617,7 @@ mod tests {
   fn power_table_extends() -> bool {
     cfg_select! {
       target_arch = "x86_64" => current_caps().has(crate::platform::caps::x86::VPCLMUL_READY),
-      _ => true,
+      _ => current_caps().has(crate::platform::caps::aarch64::PMULL),
     }
   }
 
@@ -2619,7 +2633,6 @@ mod tests {
   ))]
   #[test]
   fn power_table_windows_match_portable_serial_chain() {
-    #[cfg(target_arch = "x86_64")]
     let extends = power_table_extends();
     for h in [
       0,
@@ -2628,9 +2641,9 @@ mod tests {
       u128::from_le_bytes(RFC_H),
       0x1287_3d5b_fedc_ba09_7654_3210_f0e1_d2c3,
     ] {
-      let expected = portable_powers_rev(h);
+      let expected = portable_powers_rev::<128>(h);
       let mut slot = core::mem::MaybeUninit::uninit();
-      let table = &*GcmPowers::init(&mut slot, h);
+      let table = &*GcmPowers::init(&mut slot, Clmul::select(), h);
       let short = table.window::<4>();
       assert_eq!(short[..], expected[124..], "H = {h:#x}");
       #[cfg(target_arch = "x86_64")]
@@ -2642,7 +2655,7 @@ mod tests {
         assert_eq!(table.window::<8>()[..], expected[120..], "H = {h:#x}");
         assert_eq!(
           table.batch_window::<16>().map(|window| &window[..]),
-          Some(&expected[112..])
+          extends.then_some(&expected[112..])
         );
       }
       #[cfg(all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows")))]
@@ -2664,7 +2677,7 @@ mod tests {
         assert_eq!(first.map(|window| &window[..]), extends.then_some(&expected[96..]));
         let mut slot = core::mem::MaybeUninit::uninit();
         assert_eq!(
-          GcmPowers::init(&mut slot, h)
+          GcmPowers::init(&mut slot, Clmul::select(), h)
             .batch_window::<128>()
             .map(|window| &window[..]),
           extends.then_some(&expected[..])
@@ -2696,10 +2709,10 @@ mod tests {
       return;
     }
     let h = u128::from_le_bytes(RFC_H);
-    let expected = portable_powers_rev(h);
+    let expected = portable_powers_rev::<128>(h);
     for _ in 0..if cfg!(miri) { 4 } else { 512 } {
       let mut slot = core::mem::MaybeUninit::uninit();
-      let table = &*GcmPowers::init(&mut slot, h);
+      let table = &*GcmPowers::init(&mut slot, Clmul::select(), h);
       let start = AtomicBool::new(false);
       std::thread::scope(|scope| {
         for thread in 0..4usize {
@@ -2746,7 +2759,7 @@ mod tests {
   fn power_table_clear_zeroes_every_written_power() {
     for extend in [false, true] {
       let mut slot = core::mem::MaybeUninit::uninit();
-      let table = GcmPowers::init(&mut slot, u128::from_le_bytes(RFC_H));
+      let table = GcmPowers::init(&mut slot, Clmul::select(), u128::from_le_bytes(RFC_H));
       #[cfg(not(all(target_arch = "x86_64", not(any(target_os = "linux", target_os = "windows")))))]
       let extended = extend && table.batch_window::<{ GCM_POWERS }>().is_some();
       #[cfg(all(target_arch = "x86_64", not(any(target_os = "linux", target_os = "windows"))))]
@@ -2775,48 +2788,30 @@ mod tests {
     }
   }
 
-  /// Verify accumulate_4blocks matches sequential block-by-block processing.
-  #[test]
-  fn accumulate_4blocks_matches_sequential() {
-    let h = u128::from_le_bytes(RFC_H);
-    let powers = precompute_powers(h);
-    let h_powers_rev = [powers[3], powers[2], powers[1], powers[0]];
-
-    let blocks = [
-      u128::from_le_bytes(RFC_X1),
-      u128::from_le_bytes(RFC_X2),
-      u128::from_le_bytes(AGGREGATE_X3),
-      u128::from_le_bytes(AGGREGATE_X4),
-    ];
-    let acc = 0x42u128;
-
-    // Sequential: 4 individual updates.
-    let mut seq = acc ^ blocks[0];
-    seq = clmul128_reduce(seq, h);
-    seq ^= blocks[1];
-    seq = clmul128_reduce(seq, h);
-    seq ^= blocks[2];
-    seq = clmul128_reduce(seq, h);
-    seq ^= blocks[3];
-    seq = clmul128_reduce(seq, h);
-
-    // Wide: one accumulate_4blocks call.
-    let wide = accumulate_4blocks(acc, h, &h_powers_rev, &blocks);
-
-    assert_eq!(wide, seq, "4-block aggregate must match sequential processing");
-  }
-
-  /// The x86 GCM-SIV absorption equals the portable serial POLYVAL at each window and tail
-  /// boundary, with and without 16-block windows, and with and without a final block.
+  /// The x86 absorptions equal the portable serial POLYVAL at each window and tail boundary, with and
+  /// without a final block: PCLMULQDQ, and VPCLMULQDQ with and without 16-block windows.
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm-siv"))]
   #[test]
   fn x86_absorb_matches_portable_serial_updates() {
-    use crate::backend::{from_m128, m128};
+    use crate::{
+      backend::{from_m128, m128},
+      platform::caps::x86,
+    };
+
+    /// # Safety
+    /// The CPU must support PCLMULQDQ and SSSE3.
+    #[target_feature(enable = "pclmulqdq,sse2,ssse3")]
+    fn narrow(acc: u128, h: u128, data: &[u8], last: Option<u128>) -> u128 {
+      let mut table = [0u128; 4];
+      // SAFETY: the table holds the four powers before its end.
+      unsafe { pclmul::powers_rev_4(m128(h), table.as_mut_ptr_range().end) };
+      from_m128(pclmul::absorb::<false>(m128(acc), &table, data, last.map(m128)))
+    }
 
     /// # Safety
     /// The CPU must support AVX-512 F, VL, BW, and DQ, and VPCLMULQDQ.
     #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
-    fn absorb(acc: u128, h: u128, wide: bool, data: &[u8], last: Option<u128>) -> u128 {
+    fn wide(acc: u128, h: u128, windows: bool, data: &[u8], last: Option<u128>) -> u128 {
       let mut table = [0u128; 16];
       // SAFETY: the table holds the 16 powers before its end, and this function enables every
       // target feature of the kernels.
@@ -2825,7 +2820,7 @@ mod tests {
         vpclmul::absorb(
           m128(acc),
           vpclmul::powers_rev_4(m128(h)),
-          wide.then_some(&table),
+          windows.then_some(&table),
           data,
           last.map(m128),
         )
@@ -2833,9 +2828,7 @@ mod tests {
       from_m128(acc)
     }
 
-    if !current_caps().has(crate::platform::caps::x86::VPCLMUL_READY) {
-      return;
-    }
+    let caps = current_caps();
     let h = u128::from_le_bytes(RFC_H);
     let acc = 0x1122_3344_5566_7788_99aa_bbcc_ddee_ff00u128;
     let data: [u8; 577] = core::array::from_fn(|i| i.to_le_bytes()[0].wrapping_mul(37).wrapping_add(19));
@@ -2848,26 +2841,22 @@ mod tests {
         block[..chunk.len()].copy_from_slice(chunk);
         expected = clmul128_reduce_portable(expected ^ u128::from_le_bytes(block), h);
       }
-      for wide in [false, true] {
-        for last in [None, Some(0x0123_4567_89ab_cdef_0f1e_2d3c_4b5a_6978u128)] {
-          let expected = last.map_or(expected, |last| clmul128_reduce_portable(expected ^ last, h));
+      for last in [None, Some(0x0123_4567_89ab_cdef_0f1e_2d3c_4b5a_6978u128)] {
+        let expected = last.map_or(expected, |last| clmul128_reduce_portable(expected ^ last, h));
+        if caps.has(x86::PCLMUL_READY) {
           // SAFETY: the capability check establishes every feature of the function.
-          let actual = unsafe { absorb(acc, h, wide, &data[..len], last) };
-          assert_eq!(actual, expected, "len {len}, wide {wide}, last {last:?}");
+          let actual = unsafe { narrow(acc, h, &data[..len], last) };
+          assert_eq!(actual, expected, "PCLMULQDQ, len {len}, last {last:?}");
+        }
+        if caps.has(x86::VPCLMUL_READY) {
+          for windows in [false, true] {
+            // SAFETY: the capability check establishes every feature of the function.
+            let actual = unsafe { wide(acc, h, windows, &data[..len], last) };
+            assert_eq!(actual, expected, "windows {windows}, len {len}, last {last:?}");
+          }
         }
       }
     }
-  }
-
-  /// accumulate_4blocks with zero accumulator and zero blocks must produce zero.
-  #[test]
-  fn accumulate_4blocks_zeros() {
-    let h = 0x42u128;
-    let powers = precompute_powers(h);
-    let h_powers_rev = [powers[3], powers[2], powers[1], powers[0]];
-    let blocks = [0u128; 4];
-    let result = accumulate_4blocks(0, h, &h_powers_rev, &blocks);
-    assert_eq!(result, 0);
   }
 }
 

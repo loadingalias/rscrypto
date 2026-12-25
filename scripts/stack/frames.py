@@ -8,7 +8,8 @@ Frames come from the compiler's `.stack_sizes` records (`-Z emit-stack-sizes`).
 On x86-64 and AArch64, code without a record, such as hand-written assembly,
 gets a frame derived from its instructions when every stack-pointer change is
 provably bounded (see `assembly_region`); each derived frame is listed as an
-assumption. Calls come from the linked disassembly and are resolved by address;
+assumption. On IBM Z, such code gets an empty frame when it never uses the stack
+(see `s390x_leaf`). Calls come from the linked disassembly and are resolved by address;
 a jump table whose entries stay inside its function is resolved too, when a
 bound check or the compiler's table record (`-emit-jump-table-sizes-section`)
 bounds its index (see `jump_table_targets`).
@@ -107,16 +108,17 @@ BOUNDARIES = [
     constant="QUAD_STACK_SCRUB_WORDS",
   ),
   Boundary(
-    name="AES-GCM generic CTR compiler spills",
-    workers=re.compile(r"^rscrypto::aead::aes::ctr32_encrypt_be_worker::<(?:11|15)>$"),
-    scrub=re.compile(r"^rscrypto::backend::stack::scrub_dead_stack::<256>$"),
-    source=ROOT / "src" / "aead" / "aes.rs",
-    constant="BLOCK_STACK_SCRUB_WORDS",
-  ),
-  Boundary(
-    name="QUIC-LB four-pass Feistel without fused AES",
-    workers=re.compile(r"^rscrypto::aead::aes::aes128_serial_worker::<rscrypto::aead::quic_lb::Feistel>$"),
-    scrub=re.compile(r"^rscrypto::backend::stack::scrub_dead_stack::<256>$"),
+    name="AES outside the x86-64 and Arm64 kernels",
+    workers=re.compile(
+      r"^<rscrypto::aead::aes::AesEncKey<(?:11|15)>>::(?:rekey|rekey_gcm::<.*>|ctr32_encrypt_be|encrypt_block_prefix_5_in_memory)$"
+      r"|^<rscrypto::aead::aes::inverse::Aes128DecKey>::rekey$"
+      r"|^rscrypto::aead::aes::inverse::aes128_decrypt_block$"
+      r"|^rscrypto::aead::aes::(?:aes128_serial_worker::<.*>|ppc_gcm_pass::<(?:11|15), (?:true|false)>)$"
+      r"|^<rscrypto::aead::aes_gcm::Gcm<(?:11|15)>>::hash$"
+      r"|^rscrypto::aead::aes_gcm_siv::(?:crypt_generic_worker|crypt_ppc|crypt_s390x)::<(?:11|15), (?:true|false)>$"
+      r"|^<rscrypto::aead::aes_siv_cmac256::AesSivCmac256>::ctr_xor_batches::<8>$"
+    ),
+    scrub=re.compile(r"^rscrypto::backend::stack::scrub_dead_stack::<384>$"),
     source=ROOT / "src" / "aead" / "aes.rs",
     constant="BLOCK_STACK_SCRUB_WORDS",
   ),
@@ -673,6 +675,22 @@ def x86_restore_is_verified(program: Program, rows: list[tuple[int, str, str]], 
   return save
 
 
+def s390x_leaf(program: Program, function: Function) -> AssemblyRegion | None:
+  """Prove that a function without a record, such as the runtime's `__lshrti3`, never uses the stack.
+
+  No instruction names `%r15`, so the function neither moves the stack pointer nor forms a stack
+  address. A register pair from `%r14` and a load multiple can write `%r15` without naming it, so the
+  frame stays unknown after a load multiple and after each use of `%r14` other than the return.
+  """
+  uses_stack = any(
+    mnemonic.startswith("lm") or (re.search(r"%r1[45]\b", operands) is not None and (mnemonic, operands.strip()) != ("br", "%r14"))
+    for mnemonic, operands in function.instructions
+  )
+  if uses_stack or falls_through(program, function):
+    return None
+  return AssemblyRegion(0, frozenset({function.address}), f"{function.demangled}: leaf without a stack frame")
+
+
 def assembly_region(program: Program, function: Function) -> AssemblyRegion | None:
   """Bound the frame of hand-written assembly that has no compiler record.
 
@@ -685,11 +703,13 @@ def assembly_region(program: Program, function: Function) -> AssemblyRegion | No
   when no decrement can repeat: a backward branch that spans a decrement, an
   unresolved jump, an unmodeled stack-pointer write, an access below the
   stack pointer beyond the red zone, or an unverified `rsp` reload makes the
-  frame unknown. Supported on x86-64 and AArch64.
+  frame unknown. Supported on x86-64 and AArch64; IBM Z accepts only `s390x_leaf`.
   """
   arch = program.target.split("-", 1)[0]
-  if arch not in {"x86_64", "aarch64"} or not frameless_assembly(program, function):
+  if arch not in {"x86_64", "aarch64", "s390x"} or not frameless_assembly(program, function):
     return None
+  if arch == "s390x":
+    return s390x_leaf(program, function)
   members = {function.address}
   pending = [function]
   while pending:
@@ -1437,6 +1457,7 @@ def review(program: Program, boundaries: list[Boundary] = BOUNDARIES, portable: 
     problems: list[str] = []
     scrubs = program.named(boundary.scrub)
     workers = program.named(boundary.workers)
+    worker_addresses = {worker.address for worker in workers}
     if len(scrubs) != 1:
       problems.append(f"expected one linked scrub, found {len(scrubs)}")
     if not workers:
@@ -1458,6 +1479,10 @@ def review(program: Program, boundaries: list[Boundary] = BOUNDARIES, portable: 
       worker_problems = []
       for function in caller_functions:
         if scrub is not None and any(edge.kind == "call" and edge.target == scrub.address for edge in function.edges):
+          continue
+        # The depth of a worker includes each worker that it calls, and the scrub of its own caller
+        # overwrites both.
+        if function.address in worker_addresses:
           continue
         if scrub is not None and any(edge.kind == "tail" and edge.target == scrub.address for edge in function.edges):
           # A tail branch runs the scrub after this caller releases its frame, so the scrub's

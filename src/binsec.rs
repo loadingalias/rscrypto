@@ -6,6 +6,7 @@ use core::ptr;
   feature = "aegis256",
   feature = "aes-gcm",
   feature = "aes-gcm-siv",
+  feature = "aes-siv",
   feature = "argon2",
   feature = "ascon-aead",
   feature = "chacha20poly1305",
