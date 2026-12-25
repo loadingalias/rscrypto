@@ -210,28 +210,51 @@ const fn rapidhash_core_large(data: &[u8], seed: u64, secrets: &[u64; 7]) -> u64
 /// Mix `data` into the lanes until 1 to 112 bytes remain. Return the lanes and the rest.
 #[inline(always)]
 const fn mix_chunks<'a>(mut lanes: [u64; 7], mut data: &'a [u8], secrets: &[u64; 7]) -> ([u64; 7], &'a [u8]) {
-  while data.len() > 112 {
+  while data.len() > 224 {
+    let (chunks, rest) = data.split_at(224);
+    // Two chunks of one lane at a time need fewer registers, which x86-64 lacks. On Graviton4,
+    // this order takes 7% more time.
+    lanes = if cfg!(target_arch = "x86_64") {
+      mix_lanes::<2>(lanes, chunks, secrets)
+    } else {
+      let (first, second) = chunks.split_at(112);
+      mix_lanes::<1>(mix_lanes::<1>(lanes, first, secrets), second, secrets)
+    };
+    data = rest;
+  }
+  if data.len() > 112 {
     let (chunk, rest) = data.split_at(112);
-    lanes = mix_chunk(lanes, chunk, secrets);
+    lanes = mix_lanes::<1>(lanes, chunk, secrets);
     data = rest;
   }
   (lanes, data)
 }
 
-/// Mix one 112-byte chunk. The lanes pass by value: lanes that stay in memory make the compiler
-/// pack them into vectors around each scalar multiplication.
+/// Mix `CHUNKS` chunks of 112 bytes. The lanes pass by value: lanes that stay in memory make the
+/// compiler pack them into vectors around each scalar multiplication.
 #[inline(always)]
-const fn mix_chunk(lanes: [u64; 7], chunk: &[u8], secrets: &[u64; 7]) -> [u64; 7] {
+const fn mix_lanes<const CHUNKS: usize>(lanes: [u64; 7], data: &[u8], secrets: &[u64; 7]) -> [u64; 7] {
   let [lane0, lane1, lane2, lane3, lane4, lane5, lane6] = lanes;
   [
-    mix_block(lane0, chunk, 0, secrets[0]),
-    mix_block(lane1, chunk, 16, secrets[1]),
-    mix_block(lane2, chunk, 32, secrets[2]),
-    mix_block(lane3, chunk, 48, secrets[3]),
-    mix_block(lane4, chunk, 64, secrets[4]),
-    mix_block(lane5, chunk, 80, secrets[5]),
-    mix_block(lane6, chunk, 96, secrets[6]),
+    mix_lane::<CHUNKS>(lane0, data, 0, secrets[0]),
+    mix_lane::<CHUNKS>(lane1, data, 16, secrets[1]),
+    mix_lane::<CHUNKS>(lane2, data, 32, secrets[2]),
+    mix_lane::<CHUNKS>(lane3, data, 48, secrets[3]),
+    mix_lane::<CHUNKS>(lane4, data, 64, secrets[4]),
+    mix_lane::<CHUNKS>(lane5, data, 80, secrets[5]),
+    mix_lane::<CHUNKS>(lane6, data, 96, secrets[6]),
   ]
+}
+
+/// Mix one lane through all chunks.
+#[inline(always)]
+const fn mix_lane<const CHUNKS: usize>(mut lane: u64, data: &[u8], offset: usize, secret: u64) -> u64 {
+  let mut chunk = 0;
+  while chunk < CHUNKS {
+    lane = mix_block(lane, data, chunk.strict_mul(112).strict_add(offset), secret);
+    chunk = chunk.strict_add(1);
+  }
+  lane
 }
 
 /// Mix the 16 bytes at `offset` into `lane`. The second word loads first: the compiler orders the

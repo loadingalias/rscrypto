@@ -1,7 +1,7 @@
 use core::hash::{BuildHasher, Hash, Hasher};
 
 use super::{
-  DEFAULT_SECRETS, RapidSecrets, merge_lanes, mix_chunk, mix_chunks, premix_seed, rapid_mix, rapidhash_core,
+  DEFAULT_SECRETS, RapidSecrets, merge_lanes, mix_chunks, mix_lanes, premix_seed, rapid_mix, rapidhash_core,
   rapidhash_seed_cpp, rapidhash_short, rapidhash_tail, u128_words,
 };
 
@@ -15,7 +15,9 @@ const BUFFER_SIZE: usize = PREVIOUS_TAIL_SIZE + CHUNK_SIZE;
 #[derive(Clone)]
 pub struct RapidStreamHasher {
   initial_seed: u64,
-  lanes: Option<[u64; 7]>,
+  /// The lanes after the first chunk, and their merged value. The digest reads that one word: a
+  /// vector load of lanes that were just stored one by one stalls on x86-64.
+  lanes: Option<([u64; 7], u64)>,
   buffer: [u8; BUFFER_SIZE],
   buffered: usize,
 }
@@ -51,35 +53,52 @@ impl RapidStreamHasher {
     self.buffered = 0;
   }
 
+  #[inline(always)]
+  fn lanes(&self) -> [u64; 7] {
+    self.lanes.map_or([self.initial_seed; 7], |(lanes, _)| lanes)
+  }
+
   /// Absorb a write that completes at least one chunk. The buffer keeps the last 1 to 112 bytes.
   #[inline(never)]
   fn write_chunks(&mut self, data: &[u8]) {
-    let mut lanes = self.lanes.unwrap_or([self.initial_seed; 7]);
-    let mut remaining = data;
-    if self.buffered != 0 {
-      let (head, rest) = data.split_at(CHUNK_SIZE.strict_sub(self.buffered));
-      self.buffer[PREVIOUS_TAIL_SIZE.strict_add(self.buffered)..].copy_from_slice(head);
-      lanes = mix_chunk(lanes, &self.buffer[PREVIOUS_TAIL_SIZE..], &DEFAULT_SECRETS);
-      remaining = rest;
+    let mut tail = data;
+    let buffered = self.buffered;
+    if buffered != 0 {
+      let (head, rest) = data.split_at(CHUNK_SIZE.strict_sub(buffered));
+      // The next write waits for this length, so the store comes before the work on the chunk.
+      self.buffered = rest.len();
+      self.buffer[PREVIOUS_TAIL_SIZE.strict_add(buffered)..].copy_from_slice(head);
+      let lanes = mix_lanes::<1>(self.lanes(), &self.buffer[PREVIOUS_TAIL_SIZE..], &DEFAULT_SECRETS);
+      self.lanes = Some((lanes, merge_lanes(lanes)));
+      tail = rest;
     }
-
-    let (lanes, tail) = mix_chunks(lanes, remaining, &DEFAULT_SECRETS);
-    self.lanes = Some(lanes);
 
     // The digest of a short tail reads back into the chunk before it.
-    match remaining[..remaining.len().strict_sub(tail.len())].last_chunk::<PREVIOUS_TAIL_SIZE>() {
-      Some(previous) => self.buffer[..PREVIOUS_TAIL_SIZE].copy_from_slice(previous),
-      None => self.buffer.copy_within(CHUNK_SIZE.., 0),
+    if tail.len() > CHUNK_SIZE {
+      tail = self.mix_long(tail);
+      self.buffered = tail.len();
+    } else {
+      self.buffer.copy_within(CHUNK_SIZE.., 0);
     }
     self.buffer[PREVIOUS_TAIL_SIZE..PREVIOUS_TAIL_SIZE.strict_add(tail.len())].copy_from_slice(tail);
-    self.buffered = tail.len();
+  }
+
+  /// Mix `data` until 1 to 112 bytes remain, and return them. A separate function leaves the
+  /// registers to the short writes.
+  #[inline(never)]
+  fn mix_long<'a>(&mut self, data: &'a [u8]) -> &'a [u8] {
+    let (lanes, tail) = mix_chunks(self.lanes(), data, &DEFAULT_SECRETS);
+    self.lanes = Some((lanes, merge_lanes(lanes)));
+    let end = data.len().strict_sub(tail.len());
+    self.buffer[..PREVIOUS_TAIL_SIZE].copy_from_slice(&data[end.strict_sub(PREVIOUS_TAIL_SIZE)..end]);
+    tail
   }
 
   #[inline(always)]
   fn digest(&self) -> u64 {
     let data = &self.buffer[..PREVIOUS_TAIL_SIZE.strict_add(self.buffered)];
     let seed = match self.lanes {
-      Some(lanes) => merge_lanes(lanes),
+      Some((_, merged)) => merged,
       None if self.buffered <= 16 => {
         return rapidhash_short(&data[PREVIOUS_TAIL_SIZE..], self.initial_seed, &DEFAULT_SECRETS);
       }
