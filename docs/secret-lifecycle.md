@@ -78,13 +78,12 @@ through the same `ct::zeroize` and has no separate machine-code review.
 The return copy and the plain arrays of the recursion remain outside that scope.
 Keyed and derive-key readers do not use this path.
 
-The BLAKE3 SIMD128 backend clears its named vector, tail, and output scratch in keyed
-and derive-key modes. It wipes a block's padding only when the block received input.
+The BLAKE3 SIMD128 backend clears its named vector scratch in keyed and derive-key modes.
 
-The BLAKE3 partial-chunk forest clears its populated leaf, parent and frontier
-scratch on normal return and unwinding in keyed and derive-key modes. Its NEON lane
-worker clears named vector working storage in every mode. Abort exits and the AVX-512
-lane workers' register and spill copies remain outside this claim.
+The BLAKE3 partial-chunk forest clears its populated leaf and parent scratch on normal
+return and unwinding in keyed and derive-key modes. Its NEON lane worker clears named
+vector working storage in these modes. Abort exits and the AVX-512 lane workers' register
+and spill copies remain outside this claim.
 
 | Owner or operation | When cleanup happens |
 | --- | --- |

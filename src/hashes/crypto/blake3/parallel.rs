@@ -1,9 +1,11 @@
 use super::{
-  BLOCK_LEN, BLOCK_LEN_U8, Blake3, CHUNK_LEN, CvBytes, OUT_LEN, OutputState, aligned_subtree_chunks, control,
-  hash_full_chunks_cvs_scoped, hash_full_chunks_cvs_serial, hash_power_of_two_subtree_roots_parallel_rayon, join,
-  kernels, kernels::secret, reduce_power_of_two_chunk_cvs_any, single_chunk_output, words8_to_le_bytes,
+  BLOCK_LEN, BLOCK_LEN_U8, Blake3, Blake3XofReader, CHUNK_LEN, CvBytes, OUT_LEN, aligned_subtree_chunks, control,
+  hash_full_chunks_cvs_parallel_rayon, hash_full_chunks_cvs_serial, hash_power_of_two_subtree_roots_parallel_rayon,
+  join,
+  kernels::{self, Kernel, secret},
+  reduce_power_of_two_chunk_cvs_any, single_chunk_output, words8_to_le_bytes,
 };
-use crate::{hashes::crypto::blake3::kernels::Kernel, traits::ct};
+use crate::traits::ct;
 
 struct ParallelBatchSpec<'a> {
   input: &'a [u8],
@@ -107,10 +109,9 @@ impl Blake3 {
 
     let counter = self.chunk_state.chunk_counter;
     let full_counter = counter.strict_add(CHUNKS as u64);
-    let kernel = kernels::kernel(self.dispatch.bulk_kernel_id_for_update(input.len()));
     let budget = usize::try_from(threads.ilog2()).expect("parallel recursion depth fits in usize");
     let parent = ParentBlock(compress_subtree_to_parent_node_bytes::<join::RayonJoin>(
-      kernel,
+      self.chunk_state.kernel,
       &self.key_words,
       counter,
       0,
@@ -120,13 +121,12 @@ impl Blake3 {
 
     // The aligned buffer is one canonical subtree. Keep its right half pending
     // so EOF can apply ROOT; the next nonempty update commits it at its own level.
-    self.bulk_kernel_id = kernel.id;
     self.commit_pending_chunk_cv();
     let (halves, remainder) = parent.0.as_chunks::<OUT_LEN>();
     debug_assert!(remainder.is_empty());
     self.chunk_state.chunk_counter = full_counter;
     let mut left = super::words8_from_le_bytes_32(&halves[0]);
-    self.push_subtree(kernel.id, &mut left, HALF, counter.strict_add(HALF));
+    self.push_subtree(&mut left, HALF, counter.strict_add(HALF));
     self.pending_chunk_cv = Some(super::words8_from_le_bytes_32(&halves[1]));
     self.pending_cv_chunks = HALF;
     true
@@ -150,6 +150,7 @@ impl Blake3 {
   #[cold]
   #[inline(never)]
   fn commit_parallel_batch(&mut self, batch: ParallelBatchSpec<'_>, scratch: &mut ParallelBatchScratch) {
+    let kernel = self.chunk_state.kernel;
     let batch_input = batch.input;
     let base_counter = batch.base_counter;
     let commit = batch.commit_chunks;
@@ -171,7 +172,6 @@ impl Blake3 {
       let subtree_bytes = size.strict_mul(CHUNK_LEN);
       let subtree_end = bytes_base.strict_add(subtree_bytes);
       let subtree_input = &batch_input[bytes_base..subtree_end];
-      let bulk_kernel = kernels::kernel(self.bulk_kernel_id);
 
       let size_u64 = u64::try_from(size).expect("a BLAKE3 subtree size fits in u64");
       let mut cv = if size >= threads && (counter == 0 || (counter & size_u64.strict_sub(1)) == 0) {
@@ -192,7 +192,7 @@ impl Blake3 {
 
         scratch.roots.resize(roots_len, [0u32; 8]);
         hash_power_of_two_subtree_roots_parallel_rayon(super::SubtreeRootsRequest {
-          kernel: bulk_kernel,
+          kernel,
           key_words: &self.key_words,
           flags: self.chunk_state.flags,
           base_counter: counter,
@@ -202,17 +202,11 @@ impl Blake3 {
           threads_total: threads,
         });
 
-        reduce_power_of_two_chunk_cvs_any(
-          bulk_kernel,
-          &self.key_words,
-          self.chunk_state.flags,
-          &scratch.roots,
-          threads,
-        )
+        reduce_power_of_two_chunk_cvs_any(kernel, &self.key_words, self.chunk_state.flags, &scratch.roots, threads)
       } else {
         scratch.leaf_cvs.resize(size, [0u32; 8]);
-        hash_full_chunks_cvs_scoped(
-          bulk_kernel,
+        hash_full_chunks_cvs_parallel_rayon(
+          kernel,
           &self.key_words,
           self.chunk_state.flags,
           counter,
@@ -221,7 +215,7 @@ impl Blake3 {
           threads,
         );
         reduce_power_of_two_chunk_cvs_any(
-          bulk_kernel,
+          kernel,
           &self.key_words,
           self.chunk_state.flags,
           &scratch.leaf_cvs,
@@ -230,7 +224,7 @@ impl Blake3 {
       };
 
       counter = counter.strict_add(size_u64);
-      self.push_subtree(self.bulk_kernel_id, &mut cv, size_u64, counter);
+      self.push_subtree(&mut cv, size_u64, counter);
 
       offset_chunks = offset_chunks.strict_add(size);
       remaining_commit = remaining_commit.strict_sub(size);
@@ -245,7 +239,7 @@ impl Blake3 {
       let last_end = batch.batch_chunks.strict_mul(CHUNK_LEN);
       let last = &batch_input[last_start..last_end];
       hash_full_chunks_cvs_serial(
-        kernels::kernel(self.bulk_kernel_id),
+        kernel,
         &self.key_words,
         self.chunk_state.flags,
         new_counter.strict_sub(1),
@@ -261,9 +255,6 @@ impl Blake3 {
   pub(super) fn try_parallel_update_batch(&mut self, input: &[u8]) -> Option<usize> {
     const MAX_PASS_CHUNKS: usize = 1 << 16;
 
-    if self.chunk_state.len() != 0 || input.len() <= CHUNK_LEN {
-      return None;
-    }
     let full_chunks = input.len() / CHUNK_LEN;
     if full_chunks <= 1 {
       return None;
@@ -334,8 +325,8 @@ fn compress_parents_parallel_bytes(
   debug_assert!(out.len() >= child_cvs.len().div_ceil(2));
 
   let pairs = child_cvs.len() / 2;
-  kernels::parent_cvs_many_from_bytes_inline(
-    kernel.id,
+  kernels::parent_cvs_from_bytes(
+    kernel,
     &child_cvs[..pairs.strict_mul(2)],
     key_words,
     flags,
@@ -361,7 +352,7 @@ fn compress_subtree_wide_bytes<J: join::Join>(
 ) -> usize {
   debug_assert!(!input.is_empty());
 
-  let simd_degree = kernel.id.simd_degree();
+  let simd_degree = kernel.simd_degree();
   let max_leaf_bytes = simd_degree.strict_mul(CHUNK_LEN);
   if input.len() <= max_leaf_bytes {
     let (chunks, remainder) = input.as_chunks::<CHUNK_LEN>();
@@ -370,18 +361,10 @@ fn compress_subtree_wide_bytes<J: join::Join>(
     debug_assert!(out.len() >= full_chunks.strict_add(usize::from(!remainder.is_empty())));
 
     if full_chunks != 0 {
-      // SAFETY: `input` has at least `full_chunks * CHUNK_LEN` bytes and
-      // `out` has at least `full_chunks * OUT_LEN` bytes.
-      unsafe {
-        (kernel.hash_many_contiguous)(
-          input.as_ptr(),
-          full_chunks,
-          key_words,
-          chunk_counter,
-          flags,
-          out.as_mut_ptr().cast::<u8>(),
-        );
-      }
+      let out = &mut out[..full_chunks];
+      // SAFETY: `out` is a separate borrow with one chaining value for each chunk. Dispatch checked the CPU
+      // features of the kernel.
+      unsafe { kernels::hash_many(kernel, chunks, key_words, chunk_counter, flags, out.as_mut_ptr().cast()) };
     }
 
     let mut out_len = full_chunks;
@@ -516,7 +499,7 @@ pub(super) fn root_output_oneshot_join_parallel(
   flags: u32,
   input: &[u8],
   threads: usize,
-) -> OutputState {
+) -> Blake3XofReader {
   debug_assert!(input.len() > CHUNK_LEN);
   debug_assert!(threads > 1);
 
@@ -526,22 +509,21 @@ pub(super) fn root_output_oneshot_join_parallel(
   // Eight leaves still take about 30 µs at 256 KiB on Intel Windows (Bench 49445035138).
   // Leave a second group per worker available to steal. Recursion stops at one SIMD group.
   #[cfg(all(target_os = "windows", target_arch = "x86_64", target_feature = "sse2"))]
-  let budget = if threads > 4
-    && kernel.id == kernels::Blake3KernelId::X86Avx512
-    && !crate::platform::caps().has(crate::platform::caps::x86::AMD)
-  {
-    budget.strict_add(1)
-  } else {
-    budget
-  };
+  let budget =
+    if threads > 4 && kernel == Kernel::X86Avx512 && !crate::platform::caps().has(crate::platform::caps::x86::AMD) {
+      budget.strict_add(1)
+    } else {
+      budget
+    };
 
-  OutputState {
+  Blake3XofReader {
     input_chaining_value: *key_words,
     block: compress_subtree_to_parent_node_bytes::<join::RayonJoin>(kernel, key_words, 0, flags, input, budget),
     counter: 0,
     block_len: BLOCK_LEN_U8,
     flags: u8::try_from(super::PARENT | flags).expect("BLAKE3 flags fit in u8"),
-    kernel_id: kernel.id,
+    kernel,
+    position_within_block: 0,
   }
 }
 
@@ -585,10 +567,10 @@ mod reader_tests {
         reference.set_input_offset(counter * CHUNK_LEN as u64).update(input);
         assert_eq!(actual, reference.finalize_non_root(), "upstream counter={counter}");
 
-        let id = kernels::Blake3KernelId::Portable;
         let mut portable = Blake3::new();
+        portable.chunk_state.kernel = Kernel::Portable;
         portable.chunk_state.restart(&portable.key_words, counter);
-        portable.update_with(input, id, id);
+        portable.update(input);
         assert_eq!(
           actual,
           words8_to_le_bytes(portable.root_output().chaining_value()),

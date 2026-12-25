@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use std::thread;
 
 #[cfg(feature = "parallel")]
-use super::dispatch_tables;
+use super::parallel_policy::ParallelPolicy;
 use super::{DERIVE_KEY_CONTEXT, DERIVE_KEY_MATERIAL, IV, KEYED_HASH, digest_oneshot_words, dispatch};
 
 #[cfg(feature = "std")]
@@ -18,9 +18,7 @@ thread_local! {
 
 #[inline]
 pub(super) fn derive_context_key_words(context: &str) -> [u32; 8] {
-  let context_bytes = context.as_bytes();
-  let kernel_ctx = dispatch::size_class_kernel(context_bytes.len());
-  digest_oneshot_words(kernel_ctx, &IV, DERIVE_KEY_CONTEXT, context_bytes)
+  digest_oneshot_words(dispatch::kernel(), &IV, DERIVE_KEY_CONTEXT, context.as_bytes())
 }
 
 #[cfg(feature = "std")]
@@ -86,11 +84,7 @@ static AVAILABLE_PARALLELISM: OnceLock<Option<usize>> = OnceLock::new();
 fn available_parallelism_cached() -> Option<usize> {
   *AVAILABLE_PARALLELISM.get_or_init(|| {
     let std_threads = thread::available_parallelism().ok().map(|v| v.get()).unwrap_or(0);
-    let rayon_threads = cfg_select! {
-      feature = "parallel" => rayon::current_num_threads(),
-      _ => 0usize,
-    };
-    let threads = core::cmp::max(std_threads, rayon_threads);
+    let threads = core::cmp::max(std_threads, rayon::current_num_threads());
     (threads != 0).then_some(threads)
   })
 }
@@ -108,13 +102,13 @@ pub(super) fn streaming_policy_kind_from_flags(flags: u32) -> ParallelPolicyKind
 
 #[cfg(feature = "parallel")]
 #[inline]
-pub(super) fn resolved_parallel_policy(mode: ParallelPolicyKind) -> dispatch_tables::ParallelTable {
-  let dispatch_policy = dispatch::parallel_dispatch();
+pub(super) fn resolved_parallel_policy(mode: ParallelPolicyKind) -> ParallelPolicy {
+  let policies = dispatch::parallel_policies();
   match mode {
     ParallelPolicyKind::Update | ParallelPolicyKind::KeyedUpdate | ParallelPolicyKind::DeriveUpdate => {
-      *dispatch_policy.streaming
+      policies.streaming
     }
-    _ => *dispatch_policy.oneshot,
+    _ => policies.oneshot,
   }
 }
 
@@ -136,7 +130,7 @@ pub(super) fn parallel_policy_threads_with_admission(
   decision.would_parallelize.then_some(decision.threads)
 }
 
-/// Whether `mode`'s table can admit threads for this work.
+/// Whether the policy of `mode` can admit threads for this work.
 ///
 /// Unlike [`parallel_admission_decision`], this omits the thread count and cost
 /// model, so it never queries or starts a thread pool.
@@ -191,7 +185,7 @@ fn ceil_div_usize(value: usize, divisor: usize) -> usize {
 #[inline]
 pub(super) fn parallel_admission_decision(
   mode: ParallelPolicyKind,
-  policy: dispatch_tables::ParallelTable,
+  policy: ParallelPolicy,
   input_bytes: usize,
   admission_full_chunks: usize,
   commit_full_chunks: usize,

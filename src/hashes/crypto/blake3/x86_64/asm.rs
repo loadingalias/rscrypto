@@ -13,7 +13,7 @@
 
 use core::arch::naked_asm;
 
-use super::HashManyRequest;
+use super::{super::BLOCK_LEN, HashManyRequest};
 
 // On Windows, we intentionally call the upstream-derived assembly using the
 // SysV64 calling convention, to avoid the (very expensive) Windows x64 ABI
@@ -205,34 +205,35 @@ pub(crate) unsafe fn hash_many_avx512<const DEGREE: usize>(request: HashManyRequ
   }
 }
 
-/// AVX-512 root-output/XOF assembly entrypoint.
+/// AVX-512 root-output assembly entrypoint. It writes consecutive output blocks, the first with `counter`.
 ///
 /// # Safety
 ///
 /// The caller must ensure:
 /// 1. AVX-512F and AVX-512VL are available on the current CPU.
-/// 2. `cv` points to 8 readable little-endian BLAKE3 chaining-value words.
-/// 3. `block` points to one readable 64-byte BLAKE3 block.
-/// 4. `block_len` and `flags` already fit the assembly ABI.
-/// 5. `out` is writable for `outblocks * 64` bytes.
-/// 6. The output range does not alias `cv` or `block`.
-/// 7. `counter`, `block_len`, `flags`, and `outblocks` are public values.
+/// 2. `out` holds at least one block. The assembly writes the first block without a check.
+/// 3. `counter`, `block_len`, `flags`, and the length of `out` are public values.
 #[inline(always)]
 pub(crate) unsafe fn xof_many_avx512(
-  cv: *const u32,
-  block: *const u8,
-  block_len: u8,
+  cv: &[u32; 8],
+  block: &[u8; BLOCK_LEN],
   counter: u64,
-  flags: u8,
-  out: *mut u8,
-  outblocks: usize,
+  block_len: u32,
+  flags: u32,
+  out: &mut [[u8; BLOCK_LEN]],
 ) {
-  // SAFETY: AVX-512 XOF assembly call because:
-  // 1. The caller upholds this wrapper's CPU-feature contract.
-  // 2. The caller upholds the CV, block, output, and aliasing contracts.
-  // 3. The assembly branches only on public counters, flags, and output block counts.
+  // SAFETY: the caller provides the features and at least one output block. The three references are complete
+  // and disjoint. The assembly branches only on public counters, flags, and output block counts.
   unsafe {
-    rscrypto_blake3_xof_many_avx512(cv, block, block_len, counter, flags, out, outblocks);
+    rscrypto_blake3_xof_many_avx512(
+      cv.as_ptr(),
+      block.as_ptr(),
+      abi_byte(block_len),
+      counter,
+      abi_byte(flags),
+      out.as_mut_ptr().cast(),
+      out.len(),
+    );
   }
 }
 

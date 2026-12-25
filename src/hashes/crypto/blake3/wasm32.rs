@@ -1,8 +1,10 @@
-//! SIMD128 BLAKE3 from the portable compression equations.
+//! BLAKE3 with SIMD128, for WebAssembly.
 //!
-//! The module is compiled only when the artifact requires SIMD128. Each vector
-//! holds the same word from four independent chunks or parent blocks.
-//! Loads and stores accept byte-aligned input; no relaxed-SIMD instructions are used.
+//! Vectors take groups of four inputs: a vector holds the same word of each input. One block takes the
+//! portable compression.
+//!
+//! The module compiles only when the artifact requires SIMD128. Each load and store accepts each alignment,
+//! and no function uses a relaxed-SIMD instruction.
 
 use core::arch::wasm32::{
   i8x16_shuffle, i32x4_shuffle, u32x4, u32x4_add, u32x4_shl, u32x4_shr, u32x4_splat, v128, v128_load, v128_or,
@@ -10,19 +12,24 @@ use core::arch::wasm32::{
 };
 
 use super::{
-  BLOCK_LEN, CHUNK_END, CHUNK_LEN, CHUNK_START, IV, OUT_LEN, PARENT, ROOT, kernels::secret, portable::MSG_SCHEDULE,
+  BLOCK_LEN, CHUNK_END, CHUNK_LEN, CHUNK_START, IV, OUT_LEN, ROOT,
+  four_lanes::{InputFlags, clear_vectors, hash_groups, root_output_groups},
+  kernels::{first_flags, last_flags, secret},
+  portable::{MSG_SCHEDULE, block_words},
 };
 use crate::traits::ct;
 
-const DEGREE: usize = 4;
-
-/// Clear explicit vector scratch; the caller supplies one fence after all scratch.
+/// The low and the high counter words of four lanes. The counter of each lane is `counter` plus its index.
 #[inline(always)]
-fn clear_vectors(vectors: &mut [v128]) {
-  for vector in vectors {
-    // SAFETY: the exclusive reference is aligned and writable for one v128.
-    unsafe { core::ptr::write_volatile(vector, u32x4_splat(0)) };
-  }
+fn counter_lanes(counter: u64) -> [v128; 2] {
+  let [a, b, c, d] = [0, 1, 2, 3].map(|lane| {
+    let [c0, c1, c2, c3, c4, c5, c6, c7] = counter.wrapping_add(lane).to_le_bytes();
+    [
+      u32::from_le_bytes([c0, c1, c2, c3]),
+      u32::from_le_bytes([c4, c5, c6, c7]),
+    ]
+  });
+  [u32x4(a[0], b[0], c[0], d[0]), u32x4(a[1], b[1], c[1], d[1])]
 }
 
 #[inline(always)]
@@ -66,202 +73,233 @@ fn round_lanes<const ROUND: usize>(v: &mut [v128; 16], m: &[v128; 16]) {
 
 /// Transpose four rows of four words, without changing byte order.
 #[inline(always)]
-fn transpose(a: v128, b: v128, c: v128, d: v128) -> (v128, v128, v128, v128) {
+fn transpose(a: v128, b: v128, c: v128, d: v128) -> [v128; 4] {
   let ab0 = i32x4_shuffle::<0, 4, 1, 5>(a, b);
   let ab1 = i32x4_shuffle::<2, 6, 3, 7>(a, b);
   let cd0 = i32x4_shuffle::<0, 4, 1, 5>(c, d);
   let cd1 = i32x4_shuffle::<2, 6, 3, 7>(c, d);
-  (
+  [
     i32x4_shuffle::<0, 1, 4, 5>(ab0, cd0),
     i32x4_shuffle::<2, 3, 6, 7>(ab0, cd0),
     i32x4_shuffle::<0, 1, 4, 5>(ab1, cd1),
     i32x4_shuffle::<2, 3, 6, 7>(ab1, cd1),
-  )
+  ]
 }
 
-/// Compress four equal-length chunks or four parent blocks.
+/// Loads one block of each of four inputs. Vector `i` of the result holds word `i` of each input.
 ///
 /// # Safety
 ///
-/// Each input pointer must address `len` readable bytes, with `len` in
-/// `1..=CHUNK_LEN`. For parents, `len` must be `BLOCK_LEN` and every counter
-/// must be zero. Inputs may overlap each other, but not `out`.
-unsafe fn hash4<const IS_PARENT: bool, const IS_ROOT: bool>(
-  inputs: [*const u8; DEGREE],
-  len: usize,
+/// Each input must be readable for `offset + BLOCK_LEN` bytes.
+#[inline(always)]
+unsafe fn load_transposed(inputs: [*const u8; 4], offset: usize) -> [v128; 16] {
+  let mut message = [u32x4_splat(0); 16];
+  for (quarter, words) in message.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+    let offset = offset.strict_add(quarter.strict_mul(16));
+    // SAFETY: the caller provides the complete blocks, and `v128_load` accepts any alignment.
+    let [a, b, c, d] = inputs.map(|input| unsafe { v128_load(input.add(offset).cast()) });
+    *words = transpose(a, b, c, d);
+  }
+  message
+}
+
+/// The seven rounds of four blocks. `v` holds the chaining values in its first eight vectors. The result is
+/// the final state.
+#[inline(always)]
+fn rounds(v: &mut [v128; 16], m: &[v128; 16], counter: [v128; 2], block_len: u32, flags: u32) {
+  for (word, &iv) in v[8..12].iter_mut().zip(&IV) {
+    *word = u32x4_splat(iv);
+  }
+  v[12] = counter[0];
+  v[13] = counter[1];
+  v[14] = u32x4_splat(block_len);
+  v[15] = u32x4_splat(flags);
+  round_lanes::<0>(v, m);
+  round_lanes::<1>(v, m);
+  round_lanes::<2>(v, m);
+  round_lanes::<3>(v, m);
+  round_lanes::<4>(v, m);
+  round_lanes::<5>(v, m);
+  round_lanes::<6>(v, m);
+}
+
+/// Hashes four inputs of `input_len` bytes each. `counter` holds the low and the high counter words of
+/// the lanes.
+///
+/// # Safety
+///
+/// Each input must be readable for `input_len` bytes, and `input_len` must be in `1..=CHUNK_LEN`. `out` must
+/// be writable for four chaining values.
+#[inline(always)]
+unsafe fn hash4(
+  inputs: [*const u8; 4],
+  input_len: usize,
   key: &[u32; 8],
-  counters: [u64; DEGREE],
-  flags: u32,
-  out: &mut [[u8; OUT_LEN]; DEGREE],
+  counter: [v128; 2],
+  flags: InputFlags,
+  out: *mut u8,
 ) {
-  debug_assert!((1..=CHUNK_LEN).contains(&len));
-  debug_assert!(!IS_PARENT || (len == BLOCK_LEN && counters == [0; DEGREE]));
-  // Specialize root batches separately from full-chunk chaining-value calls.
-  let flags = if IS_ROOT { flags | ROOT } else { flags };
+  debug_assert!((1..=CHUNK_LEN).contains(&input_len));
+  debug_assert!(input_len.is_multiple_of(BLOCK_LEN) || !secret(flags.each));
+  // The first eight vectors carry the chaining values between the blocks.
   let mut state = [u32x4_splat(0); 16];
-  // The first eight state words carry the CV between blocks.
   for (word, &key_word) in state.iter_mut().zip(key) {
     *word = u32x4_splat(key_word);
   }
   let mut message = [u32x4_splat(0); 16];
-  let mut padded = [[0u8; BLOCK_LEN]; DEGREE];
-  let low = counters.map(|counter| u32::try_from(counter & u64::from(u32::MAX)).expect("low word fits"));
-  let high = counters.map(|counter| u32::try_from(counter >> 32).expect("high word fits"));
-  let blocks = len.div_ceil(BLOCK_LEN);
+  let blocks = input_len.div_ceil(BLOCK_LEN);
+  let mut block_flags = flags.each | flags.first;
   for block in 0..blocks {
     let offset = block.strict_mul(BLOCK_LEN);
-    let take = len.strict_sub(offset).min(BLOCK_LEN);
-    let mut ptrs = inputs;
-    for (lane, ptr) in ptrs.iter_mut().enumerate() {
-      // SAFETY: offset is inside each len-byte input by the block loop bound.
-      *ptr = unsafe { ptr.add(offset) };
-      if take != BLOCK_LEN {
-        // SAFETY: exactly take remaining bytes are readable; the separate
-        // zero-initialized lane has room for them and the rest stays zero.
-        unsafe { core::ptr::copy_nonoverlapping(*ptr, padded[lane].as_mut_ptr(), take) };
-        *ptr = padded[lane].as_ptr();
-      }
+    let block_len = input_len.strict_sub(offset).min(BLOCK_LEN);
+    if block.strict_add(1) == blocks {
+      block_flags |= flags.last;
     }
-    for word in (0usize..16).step_by(4) {
-      let byte = word.strict_mul(4);
-      // SAFETY: each pointer addresses a full readable block, either in the
-      // input or padded scratch. byte is 0, 16, 32, or 48. Loads are 1-aligned.
-      let (a, b, c, d) = unsafe {
-        transpose(
-          v128_load(ptrs[0].add(byte).cast()),
-          v128_load(ptrs[1].add(byte).cast()),
-          v128_load(ptrs[2].add(byte).cast()),
-          v128_load(ptrs[3].add(byte).cast()),
-        )
-      };
-      message[word] = a;
-      message[word.strict_add(1)] = b;
-      message[word.strict_add(2)] = c;
-      message[word.strict_add(3)] = d;
-    }
-    for (dst, &iv) in state[8..12].iter_mut().zip(&IV) {
-      *dst = u32x4_splat(iv);
-    }
-    state[12] = u32x4(low[0], low[1], low[2], low[3]);
-    state[13] = u32x4(high[0], high[1], high[2], high[3]);
-    state[14] = u32x4_splat(u32::try_from(take).expect("block length fits"));
-    let block_flags = if IS_PARENT {
-      flags | PARENT
-    } else {
-      (flags & !ROOT)
-        | if block == 0 { CHUNK_START } else { 0 }
-        | if block.strict_add(1) == blocks {
-          CHUNK_END | (flags & ROOT)
-        } else {
-          0
+    // SAFETY: each input has `block_len` readable bytes from `offset`. A partial block is read through its
+    // padded copy, which is public: only an unkeyed input ends in a partial block.
+    message = unsafe {
+      if block_len == BLOCK_LEN {
+        load_transposed(inputs, offset)
+      } else {
+        let mut padded = [[0u8; BLOCK_LEN]; 4];
+        for (block, input) in padded.iter_mut().zip(inputs) {
+          core::ptr::copy_nonoverlapping(input.add(offset), block.as_mut_ptr(), block_len);
         }
+        load_transposed(padded.each_ref().map(|block| block.as_ptr()), 0)
+      }
     };
-    state[15] = u32x4_splat(block_flags);
-    round_lanes::<0>(&mut state, &message);
-    round_lanes::<1>(&mut state, &message);
-    round_lanes::<2>(&mut state, &message);
-    round_lanes::<3>(&mut state, &message);
-    round_lanes::<4>(&mut state, &message);
-    round_lanes::<5>(&mut state, &message);
-    round_lanes::<6>(&mut state, &message);
+    let block_len = u32::try_from(block_len).expect("a BLAKE3 block length fits in u32");
+    rounds(&mut state, &message, counter, block_len, block_flags);
     let (cv, upper) = state.split_at_mut(8);
-    for (word, upper_word) in cv.iter_mut().zip(upper) {
-      *word = v128_xor(*word, *upper_word);
+    for (word, upper) in cv.iter_mut().zip(upper) {
+      *word = v128_xor(*word, *upper);
+    }
+    block_flags = flags.each;
+  }
+  for (half, rows) in state[..8].as_chunks::<4>().0.iter().enumerate() {
+    let [a, b, c, d] = *rows;
+    for (lane, row) in transpose(a, b, c, d).into_iter().enumerate() {
+      let offset = lane.strict_mul(OUT_LEN).strict_add(half.strict_mul(16));
+      // SAFETY: the caller provides four writable chaining values, and each has two halves of 16 bytes.
+      unsafe { v128_store(out.add(offset).cast(), row) };
     }
   }
-  for word in [0usize, 4] {
-    let (a, b, c, d) = transpose(
-      state[word],
-      state[word.strict_add(1)],
-      state[word.strict_add(2)],
-      state[word.strict_add(3)],
-    );
-    let byte = word.strict_mul(4);
-    // SAFETY: each output is 32 writable bytes; the two iterations write the
-    // disjoint 16-byte halves. v128_store accepts their byte alignment.
-    unsafe {
-      v128_store(out[0].as_mut_ptr().add(byte).cast(), a);
-      v128_store(out[1].as_mut_ptr().add(byte).cast(), b);
-      v128_store(out[2].as_mut_ptr().add(byte).cast(), c);
-      v128_store(out[3].as_mut_ptr().add(byte).cast(), d);
-    }
-  }
-  if secret(flags) {
-    clear_vectors(&mut state);
-    clear_vectors(&mut message);
-    if !IS_PARENT && !len.is_multiple_of(BLOCK_LEN) {
-      // Only a partial final block populates padded; complete blocks leave it zero.
-      ct::zeroize_no_fence(padded.as_flattened_mut());
-    }
+  if secret(flags.each) {
+    clear_vectors(&mut state, u32x4_splat(0));
+    clear_vectors(&mut message, u32x4_splat(0));
     ct::zeroize_fence();
   }
 }
 
-/// Hash complete contiguous chunks into their chaining values.
+/// Hashes four unkeyed inputs of `input_len` bytes each to their root hashes.
 ///
 /// # Safety
 ///
-/// `input` must address `num_chunks * CHUNK_LEN` readable bytes; `out` must
-/// address `num_chunks * OUT_LEN` writable bytes. The two ranges must not overlap.
-pub(super) unsafe fn hash_many_contiguous(
-  input: *const u8,
-  num_chunks: usize,
+/// Each input must be readable for `input_len` bytes, and `input_len` must be in `1..=CHUNK_LEN`.
+pub(super) unsafe fn hash4_roots(inputs: [*const u8; 4], input_len: usize, out: &mut [[u8; OUT_LEN]; 4]) {
+  let flags = InputFlags {
+    each: 0,
+    first: CHUNK_START,
+    last: CHUNK_END | ROOT,
+  };
+  // SAFETY: the caller upholds the contract of `hash4`, and `out` holds four chaining values.
+  unsafe {
+    hash4(
+      inputs,
+      input_len,
+      &IV,
+      [u32x4_splat(0); 2],
+      flags,
+      out.as_mut_ptr().cast(),
+    )
+  }
+}
+
+/// Hashes four chunks with consecutive counters, or four parent blocks.
+///
+/// # Safety
+///
+/// `out` must be writable for four chaining values.
+unsafe fn hash4_inputs<const LEN: usize>(
+  inputs: [&[u8; LEN]; 4],
   key: &[u32; 8],
   counter: u64,
   flags: u32,
   out: *mut u8,
 ) {
-  let mut outputs = [[0u8; OUT_LEN]; DEGREE];
-  let mut done = 0usize;
-  while done < num_chunks {
-    let take = num_chunks.strict_sub(done).min(DEGREE);
-    // SAFETY: done < num_chunks, so this starts a readable full chunk.
-    let first = unsafe { input.add(done.strict_mul(CHUNK_LEN)) };
-    let mut inputs = [first; DEGREE];
-    for (lane, ptr) in inputs.iter_mut().take(take).enumerate() {
-      // SAFETY: done + lane < num_chunks. Unused lanes repeat the first chunk.
-      *ptr = unsafe { first.add(lane.strict_mul(CHUNK_LEN)) };
-    }
-    let base = counter.wrapping_add(u64::try_from(done).expect("chunk index fits"));
-    let counters = [base, base.wrapping_add(1), base.wrapping_add(2), base.wrapping_add(3)];
-    // SAFETY: every lane addresses a full chunk and outputs is separate scratch.
-    unsafe { hash4::<false, false>(inputs, CHUNK_LEN, key, counters, flags, &mut outputs) };
-    // SAFETY: the caller provides the complete output range; done + take is
-    // bounded by num_chunks, and scratch cannot alias that range.
-    unsafe {
-      core::ptr::copy_nonoverlapping(
-        outputs.as_ptr().cast::<u8>(),
-        out.add(done.strict_mul(OUT_LEN)),
-        take.strict_mul(OUT_LEN),
-      )
-    };
-    done = done.strict_add(take);
-  }
-  if secret(flags) {
-    ct::zeroize(outputs.as_flattened_mut());
-  }
+  let counter = if LEN == CHUNK_LEN {
+    counter_lanes(counter)
+  } else {
+    [u32x4_splat(0); 2]
+  };
+  let flags = InputFlags {
+    each: flags,
+    first: first_flags::<LEN>(),
+    last: last_flags::<LEN>(),
+  };
+  // SAFETY: each input holds `LEN` bytes, and the caller provides the output.
+  unsafe { hash4(inputs.map(|input| input.as_ptr()), LEN, key, counter, flags, out) }
 }
 
-/// Hash four unkeyed, equal-length, one-chunk messages to root digests.
+/// Hashes chunks or parent blocks.
 ///
 /// # Safety
 ///
-/// Each pointer must address `len` readable bytes, `len` must be in
-/// `1..=CHUNK_LEN`, and the inputs must not overlap `out`.
-pub(super) unsafe fn hash4_roots(inputs: [*const u8; DEGREE], len: usize, out: &mut [[u8; OUT_LEN]; DEGREE]) {
-  // SAFETY: the caller establishes the hash4 input and output contract.
-  unsafe { hash4::<false, true>(inputs, len, &IV, [0; DEGREE], 0, out) };
+/// The contract of [`hash_many`](super::kernels::hash_many).
+pub(super) unsafe fn hash_many<const LEN: usize>(
+  inputs: &[[u8; LEN]],
+  key: &[u32; 8],
+  counter: u64,
+  flags: u32,
+  out: *mut u8,
+) {
+  // SAFETY: the caller provides one writable chaining value for each input.
+  unsafe { hash_groups(hash4_inputs, inputs, key, counter, flags, out) }
 }
 
-/// Computes the chaining values of four parent blocks.
-pub(super) fn parent_cvs4(
-  parents: &[[u8; BLOCK_LEN]; DEGREE],
-  key: &[u32; 8],
+/// Writes four root-output blocks. The block of each lane has `counter` plus the lane index.
+fn root_output_blocks4(
+  cv: &[u32; 8],
+  block: &[u8; BLOCK_LEN],
+  counter: u64,
+  block_len: u32,
   flags: u32,
-  out: &mut [[u8; OUT_LEN]; DEGREE],
+  out: &mut [[u8; BLOCK_LEN]; 4],
 ) {
-  let inputs = parents.each_ref().map(|parent| parent.as_ptr());
-  // SAFETY: each input covers one complete parent block. The exclusive output
-  // borrow cannot overlap an input, and parent counters are all zero.
-  unsafe { hash4::<true, false>(inputs, BLOCK_LEN, key, [0; DEGREE], flags, out) };
+  let mut state = [u32x4_splat(0); 16];
+  for (word, &cv) in state.iter_mut().zip(cv) {
+    *word = u32x4_splat(cv);
+  }
+  let mut message = block_words(block).map(|word| u32x4_splat(word));
+  rounds(&mut state, &message, counter_lanes(counter), block_len, flags);
+  let (low, high) = state.split_at_mut(8);
+  for ((low, high), &cv) in low.iter_mut().zip(high).zip(cv) {
+    *low = v128_xor(*low, *high);
+    *high = v128_xor(*high, u32x4_splat(cv));
+  }
+  for (quarter, rows) in state.as_chunks::<4>().0.iter().enumerate() {
+    let [a, b, c, d] = *rows;
+    for (out, row) in out.iter_mut().zip(transpose(a, b, c, d)) {
+      // SAFETY: a block holds four quarters of 16 bytes.
+      unsafe { v128_store(out.as_mut_ptr().add(quarter.strict_mul(16)).cast(), row) };
+    }
+  }
+  if secret(flags) {
+    clear_vectors(&mut state, u32x4_splat(0));
+    clear_vectors(&mut message, u32x4_splat(0));
+    ct::zeroize_fence();
+  }
+}
+
+/// Writes consecutive root-output blocks of one node. The first block has `counter`.
+pub(super) fn root_output_blocks(
+  cv: &[u32; 8],
+  block: &[u8; BLOCK_LEN],
+  counter: u64,
+  block_len: u32,
+  flags: u32,
+  out: &mut [[u8; BLOCK_LEN]],
+) {
+  // SAFETY: the artifact requires SIMD128.
+  unsafe { root_output_groups(root_output_blocks4, cv, block, counter, block_len, flags, out) }
 }

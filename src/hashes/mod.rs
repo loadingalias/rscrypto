@@ -86,8 +86,6 @@
 //! - Use `crate::hashes::introspect` for kernel reporting and size-based
 //!   dispatch details.
 //! - Use `crate::hashes::fast` for explicit fast-hash family access.
-#[doc(hidden)]
-pub(crate) mod common;
 #[cfg(any(
   feature = "sha2",
   feature = "sha3",

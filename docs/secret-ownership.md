@@ -499,10 +499,9 @@ readers do not enter this path.
 
 - The SIMD128 backend borrows keys and input. Its round state also carries the vector
   chaining values; it owns no separate vector CV array. It also owns transposed message
-  words, padded tails, and temporary output arrays.
-- Keyed and derive-key operations clear these explicit copies after their last use.
-- Padding is populated only by a partial final block. Secret-mode calls clear all four
-  padding lanes when that block exists; full-block calls leave the padding owner zero.
+  words, and the padded last blocks of equal-length batches.
+- Keyed and derive-key operations clear the round state and the message words after their last use.
+- Only unkeyed batches end in a partial block, so the padded blocks are public.
 - Returned chaining values remain owned by their callers. Arithmetic locals and compiler-created
   copies retain the documented machine-code evidence boundary.
 
@@ -519,10 +518,10 @@ readers do not enter this path.
 - A kernel call owns the block words that it decodes, its padded last block, and the chaining values and
   compression output that it does not return.
 - Keyed and derive-key calls clear these arrays once, after the last use. Plain calls skip the clear.
-- `SecretWords` owns a decoded key or a chaining value outside the hasher.
-  `OutputState` owns the input chaining value and the last block of a chunk or a parent, and compresses in place.
-  Both clear on drop in keyed and derive-key modes.
-- The AVX2 assembly clears the message words and the state row in its frame in these modes. The AVX-512 and AArch64
+- `SecretWords` owns a decoded key or a chaining value outside the hasher, and `SecretBlock` owns a padded block.
+  `Blake3XofReader` is also the last node of each hash: it owns the input chaining value and the last block of a
+  chunk or a parent, and compresses in place. Each clears on drop in keyed and derive-key modes.
+- The AVX2 assembly clears the message words and the state row in its frame in these modes. The AVX-512 and SVE2
   assembly keep only counters, flags, lengths, pointers, and saved registers in their frames.
 - Vector kernels hold messages and states in registers. The compiler spills what does not fit, and only the
   SIMD128 backend and the NEON partial-chunk worker clear these vectors.
@@ -531,19 +530,19 @@ readers do not enter this path.
 
 ### BLAKE3 partial-chunk forest
 
-- With NEON or AVX-512 dispatch, a streaming update can start at an empty chunk
-  whose counter is divisible by 16. When it holds complete chunks followed by a
-  partial chunk (3, 7, 11 or 15 on NEON; 3 or 15 on AVX-512), it owns scratch for
-  up to 16 leaf, 8 parent and 4 frontier chaining values (896 bytes).
+- With NEON or AVX-512 dispatch, a streaming update can start at an empty chunk and
+  hold 1 to 15 complete chunks followed by a partial chunk. Unless the complete chunks
+  are one aligned subtree and the partial chunk is short, the update owns scratch for
+  16 leaf and 8 parent chaining values (768 bytes).
 - Keyed and derive-key updates clear every slot that shape populates on return or
   unwind, then fence. Plain updates hold chaining values of public input and skip
   the clear.
-- The NEON lane worker clears its named vector working storage in every mode. The
-  AVX-512 lane workers have no named working owner; their register copies and spills
-  retain the documented machine-code evidence boundary.
-- The stack merge replaces each frontier chaining value in place and clears it in
-  secret modes. The partial chunk's chaining value moves into the
-  hasher's existing chunk state. This adds no public secret owner or serialization path.
+- The NEON lane worker clears its named vector working storage in keyed and derive-key
+  modes. The AVX-512 lane workers have no named working owner; their register copies and
+  spills retain the documented machine-code evidence boundary.
+- The stack merge replaces the chaining value of each subtree in place. The partial
+  chunk's chaining value is copied into the hasher's existing chunk state. This adds no
+  public secret owner or serialization path.
 
 ### Password-hashing memory
 

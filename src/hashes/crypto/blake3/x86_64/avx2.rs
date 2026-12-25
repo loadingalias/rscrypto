@@ -3,7 +3,10 @@
 use core::arch::x86_64::*;
 
 use super::{
-  super::{BLOCK_LEN, BLOCK_LEN_U32, CHUNK_END, CHUNK_LEN, CHUNK_START, IV, OUT_LEN, portable::MSG_SCHEDULE},
+  super::{
+    BLOCK_LEN, BLOCK_LEN_U32, CHUNK_END, CHUNK_LEN, CHUNK_START, IV, OUT_LEN,
+    portable::{MSG_SCHEDULE, block_words},
+  },
   HashManyRequest, counter_after, counter_high, counter_low, first_flags, last_flags,
 };
 
@@ -973,28 +976,22 @@ pub(crate) unsafe fn hash_chunks_and_partial8(
   u8::try_from(partial_blocks).expect("unfinished BLAKE3 chunk has fewer than sixteen compressed blocks")
 }
 
-/// Generate 8 root output blocks (64 bytes each) in parallel.
-///
-/// Each lane uses an independent `output_block_counter` (`counter + lane`), but
-/// shares the same `chaining_value`, `block_words`, `block_len`, and `flags`.
+/// Writes eight root-output blocks. The block of each lane has `counter` plus the lane index.
 ///
 /// # Safety
-/// Caller must ensure AVX2 is available and that `out` is valid for `8 * 64`
-/// writable bytes.
+///
+/// The current CPU must support AVX2.
 #[target_feature(enable = "avx2")]
 pub(crate) unsafe fn root_output_blocks8(
   chaining_value: &[u32; 8],
-  block_words: &[u32; 16],
+  block: &[u8; BLOCK_LEN],
   counter: u64,
   block_len: u32,
   flags: u32,
-  out: *mut u8,
+  out: &mut [[u8; BLOCK_LEN]; DEGREE],
 ) {
-  // SAFETY: AVX2 8-block root output because:
-  // 1. The caller guarantees AVX2 availability for this target-feature function.
-  // 2. `out` is writable for 8 full 64-byte root output blocks.
-  // 3. `chaining_value` and `block_words` are fixed-size references with all indexed words present.
-  // 4. All pointer writes are bounded by `lane < DEGREE` and the 64-byte per-lane stride.
+  let block_words = block_words(block);
+  // SAFETY: this function enables AVX2, and each block of `out` holds two vectors.
   unsafe {
     let rot16_mask = _mm256_setr_epi8(
       2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13, 2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13,
@@ -1093,54 +1090,10 @@ pub(crate) unsafe fn root_output_blocks8(
     transpose8x8(&mut out_lo);
     transpose8x8(&mut out_hi);
 
-    for lane in 0..DEGREE {
-      let base = out.add(lane.strict_mul(64));
+    for (lane, out) in out.iter_mut().enumerate() {
+      let base = out.as_mut_ptr();
       storeu(out_lo[lane], base);
-      storeu(out_hi[lane], base.add(32));
+      storeu(out_hi[lane], base.add(OUT_LEN));
     }
   }
-}
-
-/// Generate 1 root output block (64 bytes).
-/// Delegates to SSE4.1 implementation (AVX2 is overkill for single block).
-///
-/// # Safety
-/// Caller must ensure AVX2 is available and that `out` is valid for `64` writable bytes.
-#[target_feature(enable = "avx2")]
-pub(crate) unsafe fn root_output_blocks1(
-  chaining_value: &[u32; 8],
-  block_words: &[u32; 16],
-  counter: u64,
-  block_len: u32,
-  flags: u32,
-  out: *mut u8,
-) {
-  // AVX2 implies SSE4.1, so delegate to the SSE4.1 implementation
-  // SAFETY: Delegating to the SSE4.1 root-output helper because:
-  // 1. The caller guarantees AVX2 availability.
-  // 2. AVX2 implies SSE4.1 on x86_64.
-  // 3. The caller's output-buffer contract is identical to the delegated helper.
-  unsafe { super::sse41::root_output_blocks1(chaining_value, block_words, counter, block_len, flags, out) }
-}
-
-/// Generate 2 root output blocks (128 bytes) with consecutive counters.
-/// Delegates to SSE4.1 implementation.
-///
-/// # Safety
-/// Caller must ensure AVX2 is available and that `out` is valid for `128` writable bytes.
-#[target_feature(enable = "avx2")]
-pub(crate) unsafe fn root_output_blocks2(
-  chaining_value: &[u32; 8],
-  block_words: &[u32; 16],
-  counter: u64,
-  block_len: u32,
-  flags: u32,
-  out: *mut u8,
-) {
-  // AVX2 implies SSE4.1, so delegate to the SSE4.1 implementation
-  // SAFETY: Delegating to the SSE4.1 root-output helper because:
-  // 1. The caller guarantees AVX2 availability.
-  // 2. AVX2 implies SSE4.1 on x86_64.
-  // 3. The caller's output-buffer contract is identical to the delegated helper.
-  unsafe { super::sse41::root_output_blocks2(chaining_value, block_words, counter, block_len, flags, out) }
 }

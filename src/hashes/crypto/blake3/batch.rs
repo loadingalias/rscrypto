@@ -97,16 +97,14 @@ fn digest_secret_batch<T: From<[u8; OUT_LEN]>>(key: &[u32; 8], flags: u32, input
 /// Hash `inputs[i]` into `outputs[i]` with the unkeyed hash.
 pub(super) fn digest_batch(inputs: &[&[u8]], outputs: &mut [[u8; OUT_LEN]]) {
   debug_assert_eq!(inputs.len(), outputs.len());
-  #[cfg(any(
-    all(target_arch = "x86_64", target_feature = "sse2"),
-    target_arch = "aarch64",
-    all(target_arch = "wasm32", target_feature = "simd128", not(feature = "portable-only"))
-  ))]
-  if let Some(lanes) = lanes::Lanes::select() {
-    lanes::digest_batch(lanes, inputs, outputs);
-    return;
+  cfg_select! {
+    any(
+      all(target_arch = "x86_64", target_feature = "sse2"),
+      target_arch = "aarch64",
+      all(target_arch = "wasm32", target_feature = "simd128", not(feature = "portable-only"))
+    ) => lanes::digest_batch(super::dispatch::kernel(), inputs, outputs),
+    _ => digest_serial(inputs, outputs),
   }
-  digest_serial(inputs, outputs);
 }
 
 fn digest_serial(inputs: &[&[u8]], outputs: &mut [[u8; OUT_LEN]]) {
@@ -122,90 +120,15 @@ fn digest_serial(inputs: &[&[u8]], outputs: &mut [[u8; OUT_LEN]]) {
   all(target_arch = "wasm32", target_feature = "simd128", not(feature = "portable-only"))
 ))]
 mod lanes {
-  #[cfg(any(test, not(target_arch = "wasm32")))]
+  #[cfg(any(test, all(target_arch = "x86_64", target_feature = "sse2")))]
   use super::super::IV;
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  use super::super::{BLOCK_LEN, CHUNK_END, CHUNK_START, ROOT, x86_64};
-  use super::super::{CHUNK_LEN, OUT_LEN, dispatch, kernels::Blake3KernelId};
+  use super::super::{BLOCK_LEN, CHUNK_END, CHUNK_START, ROOT, dispatch, x86_64};
+  use super::super::{CHUNK_LEN, OUT_LEN, kernels::Kernel};
   use super::digest_serial;
 
-  /// Widest lane count of any kernel below.
-  const MAX_DEGREE: usize = 16;
-
-  /// A lane-parallel kernel whose CPU features are available.
-  #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-  pub(super) enum Lanes {
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    Sse41,
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    Avx2,
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    Avx512,
-    #[cfg(target_arch = "aarch64")]
-    Neon,
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128", not(feature = "portable-only")))]
-    Wasm,
-  }
-
-  impl Lanes {
-    /// The lane kernel for the bulk backend that dispatch selected, if it has lanes.
-    pub(super) fn select() -> Option<Self> {
-      let bulk = dispatch::hasher_dispatch().bulk_kernel_id_for_update(usize::MAX);
-      #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-      {
-        [Self::Avx512, Self::Avx2, Self::Sse41].into_iter().find(|lanes| {
-          lanes.available()
-            && match lanes {
-              Self::Avx512 => bulk == Blake3KernelId::X86Avx512,
-              Self::Avx2 => matches!(bulk, Blake3KernelId::X86Avx512 | Blake3KernelId::X86Avx2),
-              Self::Sse41 => bulk != Blake3KernelId::Portable,
-            }
-        })
-      }
-      #[cfg(target_arch = "aarch64")]
-      {
-        (bulk == Blake3KernelId::Aarch64Neon && Self::Neon.available()).then_some(Self::Neon)
-      }
-      #[cfg(all(target_arch = "wasm32", target_feature = "simd128", not(feature = "portable-only")))]
-      {
-        (bulk == Blake3KernelId::WasmSimd128 && Self::Wasm.available()).then_some(Self::Wasm)
-      }
-    }
-
-    /// Whether the current CPU has this kernel's target features.
-    fn available(self) -> bool {
-      match self {
-        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-        Self::Sse41 | Self::Avx2 | Self::Avx512 => {
-          use crate::platform::caps::x86;
-          crate::platform::caps().has(match self {
-            Self::Sse41 => x86::SSE41.union(x86::SSSE3),
-            Self::Avx2 => x86::AVX2,
-            Self::Avx512 => x86::AVX512F.union(x86::AVX512VL).union(x86::AVX512DQ).union(x86::AVX2),
-          })
-        }
-        #[cfg(target_arch = "aarch64")]
-        Self::Neon => crate::platform::caps().has(crate::platform::caps::aarch64::NEON),
-        #[cfg(all(target_arch = "wasm32", target_feature = "simd128", not(feature = "portable-only")))]
-        Self::Wasm => crate::platform::caps().has(crate::platform::caps::wasm::SIMD128),
-      }
-    }
-
-    const fn degree(self) -> usize {
-      match self {
-        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-        Self::Sse41 => x86_64::sse41::DEGREE,
-        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-        Self::Avx2 => x86_64::avx2::DEGREE,
-        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-        Self::Avx512 => x86_64::avx512::DEGREE,
-        #[cfg(target_arch = "aarch64")]
-        Self::Neon => 4,
-        #[cfg(all(target_arch = "wasm32", target_feature = "simd128", not(feature = "portable-only")))]
-        Self::Wasm => 4,
-      }
-    }
-  }
+  /// The most inputs in one group of a kernel on this target.
+  const MAX_DEGREE: usize = if cfg!(target_arch = "x86_64") { 16 } else { 4 };
 
   /// A completed lane keeps its root through all later blocks of the group.
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
@@ -219,11 +142,11 @@ mod lanes {
     let Some(group) = inputs.first_chunk::<DEGREE>() else {
       return false;
     };
-    if group.iter().any(|input| input.len() > CHUNK_LEN) || Lanes::select() != Some(Lanes::Avx512) {
+    if group.iter().any(|input| input.len() > CHUNK_LEN) || dispatch::kernel() != Kernel::X86Avx512 {
       return false;
     }
     let mut roots = crate::secret::ZeroizingBytes::<{ DEGREE * OUT_LEN }>::zeroed();
-    // SAFETY: Lanes::select checked AVX-512F, VL, DQ and AVX2.
+    // SAFETY: dispatch checked the CPU features of the kernel.
     // Each input fits one chunk. The scratch holds sixteen outputs and aliases no input.
     unsafe { x86_64::avx512::hash16_roots(group, key, flags, roots.as_mut_array()) };
     for (output, root) in outputs.iter_mut().zip(roots.as_array().as_chunks::<OUT_LEN>().0) {
@@ -232,8 +155,8 @@ mod lanes {
     true
   }
 
-  pub(super) fn digest_batch(lanes: Lanes, inputs: &[&[u8]], outputs: &mut [[u8; OUT_LEN]]) {
-    let degree = lanes.degree();
+  pub(super) fn digest_batch(kernel: Kernel, inputs: &[&[u8]], outputs: &mut [[u8; OUT_LEN]]) {
+    let degree = kernel.simd_degree();
     let mut rest = inputs;
     let mut rest_out = outputs;
     while let Some((first, _)) = rest.split_first() {
@@ -241,7 +164,7 @@ mod lanes {
       // The run of inputs that share this length, capped at one lane group.
       let group = rest.iter().take(degree).take_while(|input| input.len() == len).count();
       #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-      if lanes == Lanes::Avx512 && group < degree && try_hash16(&IV, 0, rest, rest_out) {
+      if kernel == Kernel::X86Avx512 && group < degree && try_hash16(&IV, 0, rest, rest_out) {
         rest = &rest[degree..];
         rest_out = &mut rest_out[degree..];
         continue;
@@ -249,7 +172,7 @@ mod lanes {
       let (group_inputs, next) = rest.split_at(group);
       let (group_outputs, next_out) = rest_out.split_at_mut(group);
       if group >= 2 && (1..=CHUNK_LEN).contains(&len) {
-        hash_group(lanes, len, group_inputs, group_outputs);
+        hash_group(kernel, len, group_inputs, group_outputs);
       } else {
         digest_serial(group_inputs, group_outputs);
       }
@@ -261,8 +184,8 @@ mod lanes {
   /// Hash 2..=degree inputs of `len` bytes each, `len` in `1..=CHUNK_LEN`, in one lane-parallel call.
   ///
   /// Unused lanes repeat the first input; their outputs are discarded.
-  fn hash_group(lanes: Lanes, len: usize, inputs: &[&[u8]], outputs: &mut [[u8; OUT_LEN]]) {
-    debug_assert!((2..=lanes.degree()).contains(&inputs.len()) && inputs.len() == outputs.len());
+  fn hash_group(kernel: Kernel, len: usize, inputs: &[&[u8]], outputs: &mut [[u8; OUT_LEN]]) {
+    debug_assert!((2..=kernel.simd_degree()).contains(&inputs.len()) && inputs.len() == outputs.len());
     debug_assert!((1..=CHUNK_LEN).contains(&len) && inputs.iter().all(|input| input.len() == len));
 
     let mut ptrs = [inputs[0].as_ptr(); MAX_DEGREE];
@@ -271,9 +194,10 @@ mod lanes {
     }
     let mut out = [[0u8; OUT_LEN]; MAX_DEGREE];
 
-    match lanes {
+    match kernel {
+      Kernel::Portable => return digest_serial(inputs, outputs),
       #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-      Lanes::Sse41 | Lanes::Avx2 | Lanes::Avx512 => {
+      _ => {
         let blocks = len.div_ceil(BLOCK_LEN);
         let padded_len = blocks.strict_mul(BLOCK_LEN);
         let last_block_len =
@@ -285,7 +209,7 @@ mod lanes {
         // `with_padded_lanes::<N>` lanes with `N >= padded_len` and zeroed padding.
         // `len` in `1..=CHUNK_LEN` bounds `last_block_len` to `1..=BLOCK_LEN`.
         let hash = |ptrs: &[*const u8; MAX_DEGREE], out: &mut [[u8; OUT_LEN]; MAX_DEGREE]| unsafe {
-          hash_many_x86(lanes, ptrs, blocks, last_block_len, out)
+          hash_many_x86(kernel, ptrs, blocks, last_block_len, out)
         };
         if padded_len == len {
           hash(&ptrs, &mut out);
@@ -298,28 +222,13 @@ mod lanes {
         }
       }
       #[cfg(all(target_arch = "wasm32", target_feature = "simd128", not(feature = "portable-only")))]
-      Lanes::Wasm => {
-        let (lane_ptrs, _) = ptrs.split_first_chunk::<4>().expect("MAX_DEGREE covers SIMD128");
-        let (lane_out, _) = out.split_first_chunk_mut::<4>().expect("MAX_DEGREE covers SIMD128");
-        // SAFETY: selection requires the artifact's SIMD128 capability. Every
-        // pointer addresses len bytes, including repeated unused lanes, and
-        // separate output scratch cannot overlap any input. The kernel pads tails.
-        unsafe { super::super::wasm32::hash4_roots(*lane_ptrs, len, lane_out) };
-      }
+      // SAFETY: the artifact requires SIMD128. Each lane, also an unused one, addresses an input of `len`
+      // bytes, and `len` is in `1..=CHUNK_LEN`. The output is a separate buffer.
+      Kernel::WasmSimd128 => unsafe { super::super::wasm32::hash4_roots(ptrs, len, &mut out) },
       #[cfg(target_arch = "aarch64")]
-      Lanes::Neon => {
-        let (lane_ptrs, _) = ptrs
-          .split_first_chunk::<4>()
-          .expect("MAX_DEGREE covers the NEON degree");
-        let (lane_out, _) = out
-          .split_first_chunk_mut::<4>()
-          .expect("MAX_DEGREE covers the NEON degree");
-        // SAFETY: `Lanes::select` chose NEON only after detecting it. Every lane
-        // pointer addresses an input of `len` readable bytes (unused lanes repeat
-        // input 0), `hash_group`'s contract bounds `len` to `1..=CHUNK_LEN`, and
-        // the kernel pads the partial final block itself.
-        unsafe { super::super::aarch64::hash4_roots_neon(*lane_ptrs, len, &IV, 0, lane_out) };
-      }
+      // SAFETY: dispatch checked NEON. Each lane, also an unused one, addresses an input of `len` bytes, and
+      // `len` is in `1..=CHUNK_LEN`. The output is a separate buffer.
+      Kernel::Aarch64Neon => unsafe { super::super::aarch64::hash4_roots(ptrs, len, &mut out) },
     }
 
     let (used, _) = out.split_at(outputs.len());
@@ -343,7 +252,7 @@ mod lanes {
     f(&ptrs);
   }
 
-  /// Hash one lane group with the owned x86 kernel for `lanes`.
+  /// Hash one lane group with the owned x86 function of `kernel`.
   ///
   /// # Safety
   ///
@@ -352,7 +261,7 @@ mod lanes {
   /// `last_block_len` must be in `1..=BLOCK_LEN`.
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
   unsafe fn hash_many_x86(
-    lanes: Lanes,
+    kernel: Kernel,
     ptrs: &[*const u8; MAX_DEGREE],
     blocks: usize,
     last_block_len: u32,
@@ -364,11 +273,9 @@ mod lanes {
         let (lane_ptrs, _) = ptrs
           .split_first_chunk::<DEGREE>()
           .expect("MAX_DEGREE covers every x86 degree");
-        // SAFETY: `Lanes::select` chose this kernel only after `Lanes::available`
-        // detected its target features. The caller guarantees every lane pointer
-        // is readable for `blocks * BLOCK_LEN` bytes, `hash_group` bounds
-        // `last_block_len` to `1..=BLOCK_LEN`, and `out` holds
-        // `MAX_DEGREE >= DEGREE` outputs of `OUT_LEN` bytes.
+        // SAFETY: dispatch chose this kernel only after it detected its target features. The caller
+        // guarantees that each lane pointer is readable for `blocks * BLOCK_LEN` bytes. `hash_group`
+        // bounds `last_block_len` to `1..=BLOCK_LEN`, and `out` holds `MAX_DEGREE >= DEGREE` outputs.
         unsafe {
           x86_64::$module::$kernel(
             x86_64::HashManyRequest {
@@ -387,23 +294,16 @@ mod lanes {
         }
       }};
     }
-    match lanes {
-      Lanes::Sse41 => hash_many!(sse41::hash4_with_last_block_len),
-      Lanes::Avx2 => hash_many!(avx2::hash8_owned_with_last_block_len),
-      Lanes::Avx512 => hash_many!(avx512::hash16_owned_with_last_block_len),
+    match kernel {
+      Kernel::X86Avx512 => hash_many!(avx512::hash16_owned_with_last_block_len),
+      Kernel::X86Avx2 => hash_many!(avx2::hash8_owned_with_last_block_len),
+      _ => hash_many!(sse41::hash4_with_last_block_len),
     }
   }
 
   #[cfg(test)]
   mod tests {
     use super::*;
-
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    const ALL: &[Lanes] = &[Lanes::Sse41, Lanes::Avx2, Lanes::Avx512];
-    #[cfg(target_arch = "aarch64")]
-    const ALL: &[Lanes] = &[Lanes::Neon];
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128", not(feature = "portable-only")))]
-    const ALL: &[Lanes] = &[Lanes::Wasm];
 
     /// Every lane kernel the CPU supports matches the one-shot path for every
     /// one-chunk length, full and partial lane groups, and unaligned inputs.
@@ -412,7 +312,8 @@ mod lanes {
       let data: alloc::vec::Vec<u8> = (0..MAX_DEGREE * (CHUNK_LEN + 1) + 1)
         .map(|i| u8::try_from(i % 251).expect("fits in u8"))
         .collect();
-      for &lanes in ALL.iter().filter(|lanes| lanes.available()) {
+      let caps = crate::platform::caps();
+      for &kernel in Kernel::ALL.iter().filter(|kernel| caps.has(kernel.required_caps())) {
         for len in 0..=CHUNK_LEN + 1 {
           // Offset by one byte so no input is aligned.
           let inputs: alloc::vec::Vec<&[u8]> = data[1..]
@@ -420,15 +321,15 @@ mod lanes {
             .take(MAX_DEGREE)
             .map(|chunk| &chunk[..len])
             .collect();
-          for count in [2, lanes.degree(), inputs.len().min(MAX_DEGREE)] {
+          for count in [2, kernel.simd_degree(), MAX_DEGREE] {
             let mut outputs = alloc::vec![[0u8; OUT_LEN]; count];
-            digest_batch(lanes, &inputs[..count], &mut outputs);
+            digest_batch(kernel, &inputs[..count], &mut outputs);
             for (input, output) in inputs.iter().zip(&outputs) {
               let mut iv = IV;
               assert_eq!(
                 *output,
                 super::super::super::digest_public_oneshot(&mut iv, 0, input),
-                "{lanes:?} len={len} count={count}"
+                "{kernel:?} len={len} count={count}"
               );
             }
           }

@@ -118,11 +118,15 @@ A restored virtual-machine snapshot or another copied memory image is not detect
   and SHA-512 backends that each target selects for those primitives.
 - **Scalar WebAssembly:** when `simd128` is disabled, hash, AEAD, and Argon2 dispatch exclude SIMD backends.
   This compile-time boundary is separate from `portable-only` runtime dispatch.
-- **BLAKE3 wasm32:** `simd128` enables four-lane chunk hashing, parent reduction, and equal-length
-  digest batching through `core::arch::wasm32`. Serial compression remains portable. The artifact requires a
-  SIMD128-capable engine. Builds without `simd128`, or with `portable-only`, use the portable backend.
-- **BLAKE3 on POWER, IBM Z, and RISC-V** hashes complete chunks and parent nodes in four lanes when dispatch
-  selects the vector backend. Serial compression of chunk blocks remains portable.
+- **BLAKE3** has one kernel for each CPU, which serves every input length. A kernel takes groups of chunks,
+  of parent nodes, and of extendable-output blocks in vector lanes.
+  - x86-64 selects AVX-512 with sixteen lanes, AVX2 with eight, or SSE4.1 with four. A single block uses row vectors.
+  - AArch64 uses four NEON lanes, and SVE2 for groups of four chunks on Linux.
+  - POWER, IBM Z, and RISC-V use four lanes when dispatch selects the vector backend.
+  - wasm32 with `simd128` uses four lanes through `core::arch::wasm32`, and the artifact requires a
+    SIMD128-capable engine.
+  - Outside x86-64, a single block takes the portable compression. Builds with `portable-only`, or for wasm32
+    without `simd128`, use the portable backend.
 - **P-256 ECDH** is a standalone leaf feature with a safe Rust reference implementation on every
   supported target.
   - Apple and Linux AArch64 select embedded s2n-bignum fixed-base and arbitrary-point assembly
