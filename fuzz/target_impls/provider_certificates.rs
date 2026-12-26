@@ -19,7 +19,6 @@ use rustls::{
     CertificateIdentity, Credentials, CryptoProvider, Identity, SignatureScheme, SingleCredential, VerifiedIdentity,
     WebPkiSupportedAlgorithms,
   },
-  error::CertificateError,
   pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, TrustAnchor, UnixTime},
   server::{
     WebPkiClientVerifier,
@@ -110,8 +109,7 @@ pub(super) fn run(data: &[u8]) {
   let issue = |writer: &mut Writer<'_>| writer.certificate(1, &root, 2, intermediate.name, &key, &extensions);
   let (certificate, root_public) = some_or_return!(issue(&mut writer));
   let mut intermediates = vec![CertificateDer::from(certificate)];
-  let has_two_paths = paths & 1 != 0;
-  if has_two_paths {
+  if paths & 1 != 0 {
     let (certificate, _) = some_or_return!(issue(&mut Writer {
       der: Der::valid(),
       change: None
@@ -144,38 +142,18 @@ pub(super) fn run(data: &[u8]) {
   let identity = Identity::X509(CertificateIdentity::new(leaf.into(), intermediates));
   if is_server {
     let (ours, stock) = verifiers!(PreparedClientVerifier, WebPkiClientVerifier, roots, crls, policies);
-    authenticate(
-      Both {
-        ours,
-        stock,
-        has_two_paths,
-      },
-      identity,
-      now,
-    );
+    authenticate(Both { ours, stock }, identity, now);
   } else {
     let (ours, stock) = verifiers!(PreparedServerVerifier, WebPkiServerVerifier, roots, crls, policies);
     let name = ServerName::try_from(["localhost", "other"][usize::from(name % 2)]).expect("the name is valid");
     let input = ServerIdentity::new(&identity, &name, UnixTime::since_unix_epoch(now));
-    assert_same(
-      &ours.verify_identity(&input),
-      &stock.verify_identity(&input),
-      has_two_paths,
-    );
+    assert_same(&ours.verify_identity(&input), &stock.verify_identity(&input));
   }
 }
 
-/// The two results are equal, with one exception. When revocation refuses the only valid path of two, webpki can report
-/// the error of the other path.
-fn assert_same(
-  ours: &Result<VerifiedIdentity<'_>, Error>,
-  stock: &Result<VerifiedIdentity<'_>, Error>,
-  has_two_paths: bool,
-) {
-  let is_other = matches!(ours, Err(Error::InvalidCertificate(CertificateError::Other(_))));
-  if !(has_two_paths && is_other && stock.is_err()) {
-    assert_eq!(format!("{ours:?}"), format!("{stock:?}"));
-  }
+/// `CertificateError::Other` equals nothing, so this compares the text.
+fn assert_same(ours: &Result<VerifiedIdentity<'_>, Error>, stock: &Result<VerifiedIdentity<'_>, Error>) {
+  assert_eq!(format!("{ours:?}"), format!("{stock:?}"));
 }
 
 /// A key that signs certificates and revocation lists.
@@ -313,7 +291,6 @@ impl Writer<'_> {
 struct Both {
   ours: PreparedClientVerifier,
   stock: WebPkiClientVerifier,
-  has_two_paths: bool,
 }
 
 const COMPARED: Error = Error::HandshakeNotComplete;
@@ -323,7 +300,6 @@ impl ClientVerifier for Both {
     assert_same(
       &self.ours.verify_identity(identity),
       &self.stock.verify_identity(identity),
-      self.has_two_paths,
     );
     Err(COMPARED)
   }

@@ -2810,11 +2810,16 @@ fuzz/corpus/provider_certificates/seed-der-fault-8-24
 fuzz/corpus/provider_certificates/seed-der-fault-8-48
 fuzz/corpus/provider_certificates/seed-der-fault-8-72
 fuzz/corpus/provider_certificates/seed-empty-leaf
+fuzz/corpus/provider_certificates/seed-issuer-cannot-sign
+fuzz/corpus/provider_certificates/seed-issuer-unknown-version
+fuzz/corpus/provider_certificates/seed-issuer-validity-reversed
+fuzz/corpus/provider_certificates/seed-malformed-name-and-refused-revocation
 fuzz/corpus/provider_certificates/seed-no-leaf-client
 fuzz/corpus/provider_certificates/seed-other-name
 fuzz/corpus/provider_certificates/seed-root-key-length-form-128
 fuzz/corpus/provider_certificates/seed-root-key-length-form-129
 fuzz/corpus/provider_certificates/seed-root-key-length-form-131
+fuzz/corpus/provider_certificates/seed-second-root-and-refused-revocation
 fuzz/corpus/provider_certificates/seed-server-issuer-contents-longer
 fuzz/corpus/provider_certificates/seed-server-issuer-contents-overwritten
 fuzz/corpus/provider_certificates/seed-server-issuer-list-contents-longer

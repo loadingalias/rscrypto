@@ -92,8 +92,7 @@ mod verifiers {
   //!
   //! Each verifier wraps rustls's WebPKI verifier for the same roots and algorithm catalog. A verifier with prepared
   //! anchors builds each chain through webpki with those keys and checks its own revocation lists, which it parses
-  //! once. The wrapped verifier then holds no lists: it checks handshake signatures and supplies rustls's exact error
-  //! for a rejected chain.
+  //! once. The wrapped verifier then holds no lists and checks only handshake signatures.
   //! Anchor preparation uses the exact public key bytes that webpki supplies for each trust anchor.
   //! Verifiers import peer keys per signature.
 
@@ -106,14 +105,14 @@ mod verifiers {
     CryptoProvider, GetRandomFailed, Identity, SignatureScheme, VerifiedIdentity, WebPkiSupportedAlgorithms,
   };
   use rustls::enums::CertificateType;
-  use rustls::error::{CertRevocationListError, CertificateError, OtherError};
+  use rustls::error::{CertRevocationListError, CertificateError, ExtendedKeyPurpose, OtherError};
   use rustls::pki_types::{CertificateDer, CertificateRevocationListDer, SignatureVerificationAlgorithm, UnixTime};
   use rustls::server::danger::{ClientIdentity, ClientVerifier};
   use rustls::server::{VerifierBuilderError, WebPkiClientVerifier};
   use rustls::{DistinguishedName, Error, RootCertStore};
   use webpki::{
-    CertRevocationList, EndEntityCert, ExpirationPolicy, ExtendedKeyUsage, OwnedCertRevocationList, PathBuilder,
-    RevocationCheckDepth, RevocationOptionsBuilder, UnknownStatusPolicy,
+    CertRevocationList, EndEntityCert, ExpirationPolicy, ExtendedKeyUsage, InvalidNameContext, OwnedCertRevocationList,
+    PathBuilder, RequiredEkuNotFoundContext, RevocationCheckDepth, RevocationOptionsBuilder, UnknownStatusPolicy,
   };
 
   use super::implementation::{Anchors, PreparedAlgorithm, prepared_algorithms};
@@ -267,8 +266,6 @@ mod verifiers {
   ///
   /// Validation, name checks, revocation checks, errors and signature schemes match [`WebPkiServerVerifier`] with the
   /// same roots, algorithm catalog and revocation configuration. Configuration hashing covers the same settings.
-  /// One error differs: when revocation rejects the only path that is otherwise valid, and webpki reports the error
-  /// of another path, this verifier returns [`CertificateError::Other`] with that webpki error.
   /// Install it with `ClientConfig::builder(..).dangerous().with_custom_certificate_verifier`.
   #[derive(Debug)]
   pub struct PreparedServerVerifier {
@@ -313,9 +310,7 @@ mod verifiers {
       let (Some(anchors), Identity::X509(certificates)) = (&self.prepared, identity.identity) else {
         return self.stock.verify_identity(identity);
       };
-      let Ok(cert) = EndEntityCert::try_from(&certificates.end_entity) else {
-        return self.stock.verify_identity(identity);
-      };
+      let cert = EndEntityCert::try_from(&certificates.end_entity).map_err(rejection)?;
       anchors
         .verify(
           &cert,
@@ -324,7 +319,7 @@ mod verifiers {
           identity.now,
         )
         .and_then(|()| cert.verify_is_valid_for_subject_name(identity.server_name))
-        .map_err(|error| rejection(error, || self.stock.verify_identity(identity).map(|_| ())))?;
+        .map_err(rejection)?;
       Ok(VerifiedIdentity::assertion(identity.identity.clone()))
     }
 
@@ -364,8 +359,8 @@ mod verifiers {
   /// Verifies client certificates and can prepare trusted P-256, P-384 and ML-DSA keys.
   ///
   /// Results, errors, revocation checks, root hints, signature schemes and the client-authentication policy are those
-  /// of [`WebPkiClientVerifier`] with the same configuration, with the one error difference that
-  /// [`PreparedServerVerifier`] states. Client authentication is mandatory unless the builder allows anonymous clients.
+  /// of [`WebPkiClientVerifier`] with the same configuration. Client authentication is mandatory unless the builder
+  /// allows anonymous clients.
   /// Install it with `ServerConfig::builder(..).with_client_cert_verifier`.
   #[derive(Debug)]
   pub struct PreparedClientVerifier {
@@ -453,9 +448,7 @@ mod verifiers {
       let (Some(anchors), Identity::X509(certificates)) = (&self.prepared, identity.identity) else {
         return self.stock.verify_identity(identity);
       };
-      let Ok(cert) = EndEntityCert::try_from(&certificates.end_entity) else {
-        return self.stock.verify_identity(identity);
-      };
+      let cert = EndEntityCert::try_from(&certificates.end_entity).map_err(rejection)?;
       anchors
         .verify(
           &cert,
@@ -463,7 +456,7 @@ mod verifiers {
           &ExtendedKeyUsage::CLIENT_AUTH,
           identity.now,
         )
-        .map_err(|error| rejection(error, || self.stock.verify_identity(identity).map(|_| ())))?;
+        .map_err(rejection)?;
       Ok(VerifiedIdentity::assertion(identity.identity.clone()))
     }
 
@@ -601,15 +594,45 @@ mod verifiers {
     }
   }
 
-  /// Rustls's error for a chain that the prepared path rejects with `error`.
-  ///
-  /// Rustls maps webpki errors privately. It maps each revocation error to one value, which this function repeats.
-  /// The wrapped verifier holds no revocation lists, so `stock` supplies every other error exactly. If it accepts the
-  /// chain, revocation rejected the only path that is otherwise valid, and `error` belongs to another path.
-  fn rejection(error: webpki::Error, stock: impl FnOnce() -> Result<(), Error>) -> Error {
+  /// Rustls's error for a webpki error. Rustls keeps its mapping private, so this function repeats it.
+  fn rejection(error: webpki::Error) -> Error {
     use webpki::Error as Webpki;
+    let purpose = |values: Vec<usize>| match &*values {
+      ExtendedKeyUsage::CLIENT_AUTH_REPR => ExtendedKeyPurpose::ClientAuth,
+      ExtendedKeyUsage::SERVER_AUTH_REPR => ExtendedKeyPurpose::ServerAuth,
+      _ => ExtendedKeyPurpose::Other(values),
+    };
     match error {
-      Webpki::CertRevoked => CertificateError::Revoked.into(),
+      Webpki::BadDer | Webpki::BadDerTime | Webpki::TrailingData(_) => CertificateError::BadEncoding.into(),
+      Webpki::CertNotValidYet { time, not_before } => CertificateError::NotValidYetContext { time, not_before }.into(),
+      Webpki::CertExpired { time, not_after } => CertificateError::ExpiredContext { time, not_after }.into(),
+      Webpki::InvalidCertValidity => CertificateError::Expired.into(),
+      Webpki::UnknownIssuer => CertificateError::UnknownIssuer.into(),
+      Webpki::IssuerNotCertSigner => CertificateError::IssuerKeyUsageMissingCertSign.into(),
+      Webpki::CertNotValidForName(InvalidNameContext { expected, presented }) => {
+        CertificateError::NotValidForNameContext { expected, presented }.into()
+      }
+      Webpki::InvalidSignatureForPublicKey => CertificateError::BadSignature.into(),
+      Webpki::UnsupportedSignatureAlgorithm(context) => CertificateError::UnsupportedSignatureAlgorithm {
+        signature_algorithm_id: context.signature_algorithm_id,
+        supported_algorithms: context.supported_algorithms,
+      }
+      .into(),
+      Webpki::UnsupportedSignatureAlgorithmForPublicKey(context) => {
+        CertificateError::UnsupportedSignatureAlgorithmForPublicKey {
+          signature_algorithm_id: context.signature_algorithm_id,
+          public_key_algorithm_id: context.public_key_algorithm_id,
+        }
+        .into()
+      }
+      Webpki::RequiredEkuNotFound(RequiredEkuNotFoundContext { required, present }) => {
+        CertificateError::InvalidPurposeContext {
+          required: purpose(required.oid_values().collect()),
+          presented: present.into_iter().map(purpose).collect(),
+        }
+        .into()
+      }
+      Webpki::CertRevoked | Webpki::CertDistrusted => CertificateError::Revoked.into(),
       Webpki::UnknownRevocationStatus => CertificateError::UnknownRevocationStatus.into(),
       Webpki::CrlExpired { time, next_update } => {
         CertificateError::ExpiredRevocationListContext { time, next_update }.into()
@@ -628,10 +651,7 @@ mod verifiers {
         }
         .into()
       }
-      error => match stock() {
-        Err(rejected) => rejected,
-        Ok(()) => CertificateError::Other(OtherError::new(error)).into(),
-      },
+      error => CertificateError::Other(OtherError::new(error)).into(),
     }
   }
 
