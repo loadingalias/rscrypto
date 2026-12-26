@@ -5,16 +5,17 @@ use crate::auth::rsa::tests::*;
 #[test]
 fn private_key_random_blinding_factor_has_valid_crt_inverse() {
   let key = prevalidated_test_private_key();
-  let blinding = key
+  let mut scratch = key.private_scratch();
+  key
     .components
-    .random_blinding_factor()
+    .random_blinding_factor_into_scratch(&mut scratch)
     .expect("test key must yield an invertible random blinding factor");
 
   let mut check = vec![0u8; key.signature_len()];
   mod_mul_representatives(
     &key.public_key().modulus,
-    blinding.factor(),
-    blinding.inverse(),
+    scratch.blinding_factor.as_slice(),
+    scratch.blinding_inverse.as_slice(),
     &mut check,
   )
   .expect("blinding factor and inverse must multiply modulo n");
@@ -265,14 +266,14 @@ fn private_modular_inverse_matches_biguint_for_full_width_inputs() {
 #[test]
 fn private_key_blinding_inverse_rejects_non_invertible_factor() {
   let key = prevalidated_test_private_key();
-  let mut factor = vec![0u8; key.signature_len()];
-  left_pad_be(&rsa_private_prime_p(), &mut factor).expect("prime fixture must fit the RSA representative width");
-  let mut inverse = vec![0u8; key.signature_len()];
+  let mut scratch = key.private_scratch();
+  left_pad_be(&rsa_private_prime_p(), scratch.blinding_factor.as_mut_slice())
+    .expect("prime fixture must fit the RSA representative width");
 
   assert_eq!(
     key
       .components
-      .blinding_factor_inverse_with(&factor, &mut inverse, crate::entropy::fill),
+      .blinding_factor_inverse_into_scratch(&mut scratch, crate::entropy::fill),
     Err(RsaPrivateOpError::InvalidBlindingFactor)
   );
 }

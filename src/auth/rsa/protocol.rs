@@ -270,14 +270,14 @@ impl RsaPrivateKey {
 
   /// Sign a message using a typed RSA signature profile and caller-provided entropy.
   ///
-  /// Each blinding attempt requests one modulus-width blinding candidate and,
-  /// for a valid candidate, one modulus-width inverse mask, redrawn while it is
-  /// zero or not below the modulus. PSS profiles first request the profile's
-  /// salt length. Invalid or non-invertible candidates are rejected for at most
-  /// 128 attempts, and invalid masks for at most 128 draws per attempt.
-  /// Requested buffer lengths depend only on public key and profile data. The
-  /// callback count also depends on whether the supplied candidates and masks
-  /// pass rejection sampling, subject to those public retry bounds.
+  /// PSS profiles first request the profile's salt length. Each blinding
+  /// attempt then requests two modulus-width values: a blinding factor, and a
+  /// mask for its inverse. The function ignores the bits above the modulus
+  /// length, and requests a value again while it is zero or not below the
+  /// modulus, at most 128 times. Values without an inverse start a new attempt,
+  /// at most 128 times. Requested buffer lengths depend only on public key and
+  /// profile data. The callback count also depends on whether the supplied
+  /// values pass these checks.
   ///
   /// The entropy callback's error type is intentionally unconstrained and is
   /// never exposed. Any callback error becomes

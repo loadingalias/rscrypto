@@ -128,11 +128,9 @@ Keyed and derive-key readers do not use this path.
 - The CRT exponentiation keeps its limbs, window tables, and engine workspaces in
   `RsaPrivateScratch`, which every private operation clears before it returns.
   This includes the radix-2^52 IFMA workspace and the paired radix-2^28 NEON workspace.
-- Each blinding attempt keeps its candidate factor, the factor's inverse, and a fresh inverse
-  mask in `RsaPrivateScratch`. The masked inverse clears the mask and the masked product on
-  every return, and the inverse on failure. A rejected candidate clears the factor and the
-  inverse before the next draw. The allocating path inverts through a temporary scratch and
-  clears it before it returns.
+- The blinding factor, its inverse, and a fresh inverse mask stay in `RsaPrivateScratch`. The next
+  draw overwrites a rejected value. The masked inverse clears the mask and the masked product on
+  every return, and the inverse on failure.
 - AArch64 Montgomery reduction clears its local ten-word parameter array with
   `ct::zeroize_words` before returning. The array can hold copied CRT
   inverse words and transient reduction multipliers. Caller scratch cleanup does not own

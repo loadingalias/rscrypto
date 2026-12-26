@@ -1013,7 +1013,7 @@ fn keygen_random_odd_candidate(drbg: &mut RsaKeygenDrbg, bits: usize) -> SecretB
   let mut candidate = SecretBigEndianBuffer::zeroed(bits.div_ceil(8));
   let bytes = candidate.as_mut_slice();
   drbg.fill(bytes);
-  keygen_mask_unused_top_bits(bytes, bits);
+  mask_unused_top_bits(bytes, bits);
   if let Some(last) = bytes.last_mut() {
     *last |= 1;
   }
@@ -1035,7 +1035,7 @@ fn keygen_probable_prime_meets_fips_lower_bound(candidate: &[u8], bits: usize) -
     .is_ok_and(|square| unsigned_be_bit_len(square.as_slice()) >= bits.strict_mul(2))
 }
 
-fn keygen_mask_unused_top_bits(bytes: &mut [u8], bits: usize) {
+pub(super) fn mask_unused_top_bits(bytes: &mut [u8], bits: usize) {
   let used_top_bits = bits % 8;
   if used_top_bits == 0 {
     return;
@@ -1095,7 +1095,7 @@ fn keygen_miller_rabin_round(
     let found = (0..128).any(|_| {
       let base = base.as_mut_slice();
       drbg.fill(base);
-      keygen_mask_unused_top_bits(base, unsigned_be_bit_len(n_minus_one));
+      mask_unused_top_bits(base, unsigned_be_bit_len(n_minus_one));
       &*base < n_minus_one && !is_zero_unsigned_be(base) && !is_one_fixed(base)
     });
     found.then_some(base).ok_or(RsaPrivateOpError::RepresentativeOutOfRange)
@@ -1202,14 +1202,7 @@ fn keygen_lcm(a: &[u64], b: &[u64]) -> SecretLimbs {
   }
 
   let mut lcm = SecretLimbs::zeroed(limbs.strict_mul(2));
-  let product = lcm.as_mut_slice();
-  for (index, &quotient_limb) in quotient_limbs.iter().enumerate() {
-    let mut carry = 0u64;
-    for (slot, &b_limb) in product[index..].iter_mut().zip(b) {
-      (*slot, carry) = mont_mac(*slot, quotient_limb, b_limb, carry);
-    }
-    product[index.strict_add(limbs)] = carry;
-  }
+  mul_limbs(quotient_limbs, b, lcm.as_mut_slice());
   lcm
 }
 
@@ -1279,7 +1272,7 @@ fn keygen_ct_halve(value: &mut [u64], choice: u64) {
   }
 }
 
-fn is_one_fixed(bytes: &[u8]) -> bool {
+pub(super) fn is_one_fixed(bytes: &[u8]) -> bool {
   bytes.last() == Some(&1)
     && bytes
       .get(..bytes.len().saturating_sub(1))
@@ -1445,65 +1438,16 @@ fn private_import_product_unsigned_be(left: &[u8], right: &[u8]) -> Result<Secre
 }
 
 fn private_import_product_unsigned_be_to_fixed(left: &[u8], right: &[u8], out: &mut [u8]) -> Result<(), RsaKeyError> {
-  let left_limb_count = left.len().strict_add(7) / 8;
-  let right_limb_count = right.len().strict_add(7) / 8;
-  let out_limb_count = out.len().strict_add(7) / 8;
-  if left_limb_count.strict_add(right_limb_count) > out_limb_count {
-    return Err(RsaKeyError::InvalidModulus);
-  }
-
   let left = SecretLimbs::from_be(left);
   let right = SecretLimbs::from_be(right);
-  let mut product = SecretLimbs::zeroed(out_limb_count);
-
-  for (left_index, &left_limb) in left.as_slice().iter().enumerate() {
-    let mut carry = 0u64;
-    for (right_index, &right_limb) in right.as_slice().iter().enumerate() {
-      let index = left_index.strict_add(right_index);
-      let Some(limb) = product.as_mut_slice().get_mut(index) else {
-        return Err(RsaKeyError::InvalidModulus);
-      };
-      let acc = u128::from(*limb)
-        .strict_add(u128::from(left_limb).strict_mul(u128::from(right_limb)))
-        .strict_add(u128::from(carry));
-      let (acc_low, acc_high) = split_u128(acc);
-      *limb = acc_low;
-      carry = acc_high;
-    }
-
-    let index = left_index.strict_add(right.as_slice().len());
-    let Some(carry_limbs) = product.as_mut_slice().get_mut(index..) else {
-      return Err(RsaKeyError::InvalidModulus);
-    };
-    for limb in carry_limbs {
-      let acc = u128::from(*limb).strict_add(u128::from(carry));
-      let (acc_low, acc_high) = split_u128(acc);
-      *limb = acc_low;
-      carry = acc_high;
-    }
-    if carry != 0 {
-      return Err(RsaKeyError::InvalidModulus);
-    }
+  let limbs = left.as_slice().len().strict_add(right.as_slice().len());
+  let mut product = SecretLimbs::zeroed(limbs.max(out.len().div_ceil(8)));
+  mul_limbs(left.as_slice(), right.as_slice(), product.as_mut_slice());
+  if limbs_to_be_checked(product.as_slice(), out) {
+    Ok(())
+  } else {
+    Err(RsaKeyError::InvalidModulus)
   }
-
-  let mut full = vec![0u8; out_limb_count.strict_mul(8)];
-  limbs_to_be(product.as_slice(), &mut full);
-  let excess = full.len().strict_sub(out.len());
-  let Some(prefix) = full.get(..excess) else {
-    ct::zeroize(&mut full);
-    return Err(RsaKeyError::InvalidModulus);
-  };
-  if !is_zero_unsigned_be(prefix) {
-    ct::zeroize(&mut full);
-    return Err(RsaKeyError::InvalidModulus);
-  }
-  let Some(suffix) = full.get(excess..) else {
-    ct::zeroize(&mut full);
-    return Err(RsaKeyError::InvalidModulus);
-  };
-  out.copy_from_slice(suffix);
-  ct::zeroize(&mut full);
-  Ok(())
 }
 
 fn private_import_decrement_unsigned_be_to_fixed(bytes: &[u8], out: &mut [u8]) -> Result<(), RsaKeyError> {

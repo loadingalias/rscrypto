@@ -844,17 +844,7 @@ pub mod expert;
 impl expert::RsaPkcs1v15Decrypt for RsaPrivateKey {
   #[cfg(feature = "os-entropy")]
   fn decrypt_pkcs1v15(&self, ciphertext: &[u8], out: &mut [u8]) -> Result<usize, RsaPrivateOpError> {
-    private_operation::<STACK_SCRUB_WORDS, _>(|| {
-      self.reject_short_decryption_output(RSAES_PKCS1V15_OVERHEAD, out)?;
-      let result = self.components.random_blinding_factor().and_then(|blinding| {
-        self.components.decrypt_pkcs1v15_with_blinding_factor(
-          ciphertext,
-          RsaBlindingPair::trusted(blinding.factor(), blinding.inverse()),
-          out,
-        )
-      });
-      clear_output_on_error(result, out)
-    })
+    self.decrypt_pkcs1v15_with_scratch(ciphertext, out, &mut self.private_scratch())
   }
 
   #[cfg(feature = "os-entropy")]
@@ -1102,12 +1092,6 @@ impl Drop for SecretBigEndianBuffer {
   }
 }
 
-#[cfg(feature = "os-entropy")]
-struct RsaBlindingFactor {
-  factor: SecretBigEndianBuffer,
-  inverse: SecretBigEndianBuffer,
-}
-
 /// Borrowed inputs for a caller-blinded RSA private operation.
 ///
 /// The factor and inverse must be fixed-width, modulus-sized representatives
@@ -1118,7 +1102,6 @@ struct RsaBlindingFactor {
 pub struct RsaBlindingPair<'a> {
   factor: &'a [u8],
   inverse: &'a [u8],
-  validate: bool,
 }
 
 struct SecretLimbs {

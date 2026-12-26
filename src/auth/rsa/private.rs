@@ -134,61 +134,6 @@ impl Drop for RsaPrivateScratch {
 
 impl RsaPrivateKeyComponents {
   #[cfg(feature = "os-entropy")]
-  pub(super) fn random_blinding_factor(&self) -> Result<RsaBlindingFactor, RsaPrivateOpError> {
-    self.random_blinding_factor_with(crate::entropy::fill)
-  }
-
-  #[cfg(feature = "os-entropy")]
-  fn random_blinding_factor_with<E>(
-    &self,
-    mut fill_random: impl FnMut(&mut [u8]) -> Result<(), E>,
-  ) -> Result<RsaBlindingFactor, RsaPrivateOpError> {
-    let len = self.public.modulus().len();
-    for _ in 0..128 {
-      let mut factor = vec![0u8; len];
-      if fill_random(&mut factor).is_err() {
-        ct::zeroize(&mut factor);
-        return Err(RsaPrivateOpError::EntropyUnavailable);
-      }
-      if is_zero_unsigned_be(&factor) || unsigned_be_cmp(&factor, self.public.modulus()) != core::cmp::Ordering::Less {
-        ct::zeroize(&mut factor);
-        continue;
-      }
-
-      let mut inverse = vec![0u8; len];
-      match self.blinding_factor_inverse_with(&factor, &mut inverse, &mut fill_random) {
-        Ok(()) => {
-          let mut check = vec![0u8; len];
-          if mod_mul_representatives(&self.public.modulus, &factor, &inverse, &mut check).is_ok()
-            && check.last() == Some(&1)
-          {
-            let is_one = check
-              .get(..check.len().strict_sub(1))
-              .is_some_and(|prefix| prefix.iter().all(|&byte| byte == 0));
-            if is_one {
-              return Ok(RsaBlindingFactor {
-                factor: SecretBigEndianBuffer::new(factor),
-                inverse: SecretBigEndianBuffer::new(inverse),
-              });
-            }
-          }
-          ct::zeroize(&mut factor);
-          ct::zeroize(&mut inverse);
-        }
-        Err(error) => {
-          ct::zeroize(&mut factor);
-          ct::zeroize(&mut inverse);
-          // A failed mask draw is an entropy failure, not a rejected candidate.
-          if error == RsaPrivateOpError::EntropyUnavailable {
-            return Err(error);
-          }
-        }
-      }
-    }
-    Err(RsaPrivateOpError::InvalidBlindingFactor)
-  }
-
-  #[cfg(feature = "os-entropy")]
   pub(super) fn random_blinding_factor_into_scratch(
     &self,
     scratch: &mut RsaPrivateScratch,
@@ -196,82 +141,52 @@ impl RsaPrivateKeyComponents {
     self.random_blinding_factor_into_scratch_with(scratch, crate::entropy::fill)
   }
 
+  /// Draw `scratch.blinding_factor`, and compute its inverse in `scratch.blinding_inverse`.
+  ///
+  /// A value that shares a prime with the modulus has no inverse, and starts a new attempt.
+  /// The caller clears `scratch` on every error.
   pub(super) fn random_blinding_factor_into_scratch_with<E>(
     &self,
     scratch: &mut RsaPrivateScratch,
     mut fill_random: impl FnMut(&mut [u8]) -> Result<(), E>,
   ) -> Result<(), RsaPrivateOpError> {
-    let len = self.public.modulus().len();
-    scratch.ensure_len(len)?;
+    scratch.ensure_len(self.public.modulus().len())?;
     for _ in 0..128 {
-      if fill_random(scratch.blinding_factor.as_mut_slice()).is_err() {
-        ct::zeroize(scratch.blinding_factor.as_mut_slice());
-        return Err(RsaPrivateOpError::EntropyUnavailable);
-      }
-      if !private_valid_blinding_factor(scratch.blinding_factor.as_slice(), self.public.modulus()) {
-        ct::zeroize(scratch.blinding_factor.as_mut_slice());
-        continue;
-      }
-
-      scratch.blinding_inverse.as_mut_slice().fill(0);
+      self.draw_representative(scratch.blinding_factor.as_mut_slice(), &mut fill_random)?;
       match self.blinding_factor_inverse_into_scratch(scratch, &mut fill_random) {
-        Ok(()) => {
-          mod_mul_representatives_with_scratch(
-            &self.public.modulus,
-            scratch.blinding_factor.as_slice(),
-            scratch.blinding_inverse.as_slice(),
-            scratch.checked.as_mut_slice(),
-            &mut scratch.mul_scratch,
-          )?;
-          if scratch.checked.as_slice().last() == Some(&1) {
-            let is_one = scratch
-              .checked
-              .as_slice()
-              .get(..scratch.checked.as_slice().len().strict_sub(1))
-              .is_some_and(|prefix| prefix.iter().all(|&byte| byte == 0));
-            if is_one {
-              return Ok(());
-            }
-          }
-          ct::zeroize(scratch.blinding_factor.as_mut_slice());
-          ct::zeroize(scratch.blinding_inverse.as_mut_slice());
-          ct::zeroize(scratch.checked.as_mut_slice());
-        }
-        Err(error) => {
-          ct::zeroize(scratch.blinding_factor.as_mut_slice());
-          ct::zeroize(scratch.blinding_inverse.as_mut_slice());
-          ct::zeroize(scratch.checked.as_mut_slice());
-          // A failed mask draw is an entropy failure, not a rejected candidate.
-          if error == RsaPrivateOpError::EntropyUnavailable {
-            return Err(error);
-          }
-        }
+        Err(RsaPrivateOpError::InvalidBlindingFactor) => continue,
+        result => result?,
+      }
+      mod_mul_representatives_with_scratch(
+        &self.public.modulus,
+        scratch.blinding_factor.as_slice(),
+        scratch.blinding_inverse.as_slice(),
+        scratch.checked.as_mut_slice(),
+        &mut scratch.mul_scratch,
+      )?;
+      if is_one_fixed(scratch.checked.as_slice()) {
+        return Ok(());
       }
     }
     Err(RsaPrivateOpError::InvalidBlindingFactor)
   }
 
-  #[cfg(feature = "os-entropy")]
-  pub(super) fn blinding_factor_inverse_with<E>(
+  /// Fill `out` with a uniform value from 1 to `n - 1`.
+  ///
+  /// Without the bits above the modulus length, at least half of the draws are valid.
+  fn draw_representative<E>(
     &self,
-    factor: &[u8],
     out: &mut [u8],
-    fill_random: impl FnMut(&mut [u8]) -> Result<(), E>,
+    mut fill_random: impl FnMut(&mut [u8]) -> Result<(), E>,
   ) -> Result<(), RsaPrivateOpError> {
-    let n_len = self.public.modulus().len();
-    if factor.len() != n_len || out.len() != n_len {
-      return Err(RsaPrivateOpError::InvalidLength);
+    for _ in 0..128 {
+      fill_random(out).map_err(|_| RsaPrivateOpError::EntropyUnavailable)?;
+      mask_unused_top_bits(out, self.public.modulus.bits);
+      if private_valid_blinding_factor(out, self.public.modulus()) {
+        return Ok(());
+      }
     }
-
-    let mut scratch = RsaPrivateScratch::new_components(self);
-    scratch.blinding_factor.as_mut_slice().copy_from_slice(factor);
-    let result = self
-      .blinding_factor_inverse_into_scratch(&mut scratch, fill_random)
-      .map(|()| {
-        out.copy_from_slice(scratch.blinding_inverse.as_slice());
-      });
-    scratch.clear();
-    result
+    Err(RsaPrivateOpError::InvalidBlindingFactor)
   }
 
   /// Invert `scratch.blinding_factor` into `scratch.blinding_inverse` through a fresh
@@ -286,26 +201,12 @@ impl RsaPrivateKeyComponents {
   pub(super) fn blinding_factor_inverse_into_scratch<E>(
     &self,
     scratch: &mut RsaPrivateScratch,
-    mut fill_random: impl FnMut(&mut [u8]) -> Result<(), E>,
+    fill_random: impl FnMut(&mut [u8]) -> Result<(), E>,
   ) -> Result<(), RsaPrivateOpError> {
-    let n_len = self.public.modulus().len();
-    scratch.ensure_len(n_len)?;
-    let mut mask_valid = false;
-    for _ in 0..128 {
-      if fill_random(scratch.inverse_mask.as_mut_slice()).is_err() {
-        ct::zeroize(scratch.inverse_mask.as_mut_slice());
-        return Err(RsaPrivateOpError::EntropyUnavailable);
-      }
-      if private_valid_blinding_factor(scratch.inverse_mask.as_slice(), self.public.modulus()) {
-        mask_valid = true;
-        break;
-      }
-    }
-    let result = if mask_valid {
-      self.masked_inverse_steps(scratch)
-    } else {
-      Err(RsaPrivateOpError::InvalidBlindingFactor)
-    };
+    scratch.ensure_len(self.public.modulus().len())?;
+    let result = self
+      .draw_representative(scratch.inverse_mask.as_mut_slice(), fill_random)
+      .and_then(|()| self.masked_inverse_steps(scratch));
     ct::zeroize(scratch.inverse_mask.as_mut_slice());
     ct::zeroize(scratch.checked.as_mut_slice());
     if result.is_err() {
@@ -434,18 +335,16 @@ impl RsaPrivateKeyComponents {
     }
     scratch.ensure_len(len)?;
 
-    if blinding.validate {
-      scratch.set_one()?;
-      mod_mul_representatives_with_scratch(
-        &self.public.modulus,
-        blinding.factor,
-        blinding.inverse,
-        scratch.checked.as_mut_slice(),
-        &mut scratch.mul_scratch,
-      )?;
-      if !ct::public_len_eq(scratch.checked.as_slice(), scratch.one.as_slice()).declassify() {
-        return Err(RsaPrivateOpError::InvalidBlindingFactor);
-      }
+    scratch.set_one()?;
+    mod_mul_representatives_with_scratch(
+      &self.public.modulus,
+      blinding.factor,
+      blinding.inverse,
+      scratch.checked.as_mut_slice(),
+      &mut scratch.mul_scratch,
+    )?;
+    if !ct::public_len_eq(scratch.checked.as_slice(), scratch.one.as_slice()).declassify() {
+      return Err(RsaPrivateOpError::InvalidBlindingFactor);
     }
 
     self
@@ -987,19 +886,6 @@ impl RsaPrivateKeyComponents {
   }
 }
 
-#[cfg(feature = "os-entropy")]
-impl RsaBlindingFactor {
-  #[inline]
-  pub(super) fn factor(&self) -> &[u8] {
-    self.factor.as_slice()
-  }
-
-  #[inline]
-  pub(super) fn inverse(&self) -> &[u8] {
-    self.inverse.as_slice()
-  }
-}
-
 impl fmt::Debug for RsaBlindingPair<'_> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.debug_struct("RsaBlindingPair")
@@ -1017,21 +903,7 @@ impl<'a> RsaBlindingPair<'a> {
   #[inline]
   #[must_use]
   pub const fn new(factor: &'a [u8], inverse: &'a [u8]) -> Self {
-    Self {
-      factor,
-      inverse,
-      validate: true,
-    }
-  }
-
-  #[cfg(feature = "os-entropy")]
-  #[inline]
-  pub(super) const fn trusted(factor: &'a [u8], inverse: &'a [u8]) -> Self {
-    Self {
-      factor,
-      inverse,
-      validate: false,
-    }
+    Self { factor, inverse }
   }
 }
 

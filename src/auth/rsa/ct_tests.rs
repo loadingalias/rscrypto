@@ -104,11 +104,15 @@ pub(crate) fn diag_rsa_blinding_factor_inverse(
   factor: &[u8],
   out: &mut [u8],
 ) -> Result<(), RsaPrivateOpError> {
+  let mut scratch = key.private_scratch();
+  scratch.blinding_factor.as_mut_slice().copy_from_slice(factor);
   ct::with_data_independent_timing(|| {
     key
       .components
-      .blinding_factor_inverse_with(factor, out, crate::entropy::fill)
-  })
+      .blinding_factor_inverse_into_scratch(&mut scratch, crate::entropy::fill)
+  })?;
+  out.copy_from_slice(scratch.blinding_inverse.as_slice());
+  Ok(())
 }
 
 /// Derive a blinding-factor inverse with reusable scratch for side-channel diagnostics.

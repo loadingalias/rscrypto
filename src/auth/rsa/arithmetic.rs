@@ -376,6 +376,28 @@ pub(super) fn limbs_to_be(limbs: &[u64], out: &mut [u8]) {
   }
 }
 
+/// Like [`limbs_to_be`], and return whether `out` holds the whole value.
+pub(super) fn limbs_to_be_checked(limbs: &[u64], out: &mut [u8]) -> bool {
+  limbs_to_be(limbs, out);
+  let (top, above) = limbs[out.len() / 8..].split_first().unwrap_or((&0, &[]));
+  above
+    .iter()
+    .fold(top >> (out.len() % 8).strict_mul(8), |excess, limb| excess | limb)
+    == 0
+}
+
+/// Write `left · right` into `product`, which holds at least the sum of their limb counts.
+pub(super) fn mul_limbs(left: &[u64], right: &[u64], product: &mut [u64]) {
+  product.fill(0);
+  for (index, &left_limb) in left.iter().enumerate() {
+    let mut carry = 0;
+    for (slot, &right_limb) in product[index..].iter_mut().zip(right) {
+      (*slot, carry) = mont_mac(*slot, left_limb, right_limb, carry);
+    }
+    product[index.strict_add(right.len())] = carry;
+  }
+}
+
 pub(super) fn copy_limbs(dst: &mut [u64], src: &[u64]) {
   for (d, s) in dst.iter_mut().zip(src.iter().copied()) {
     *d = s;
@@ -392,14 +414,6 @@ pub(super) fn is_zero_unsigned_be(bytes: &[u8]) -> bool {
 
 pub(super) fn is_canonical_positive_unsigned_be(bytes: &[u8]) -> bool {
   matches!(bytes.first(), Some(&first) if first != 0)
-}
-
-#[cfg(feature = "os-entropy")]
-pub(super) fn unsigned_be_cmp(left: &[u8], right: &[u8]) -> core::cmp::Ordering {
-  match left.len().cmp(&right.len()) {
-    core::cmp::Ordering::Equal => left.cmp(right),
-    ordering => ordering,
-  }
 }
 
 fn ct_lt_u8(left: u8, right: u8) -> u8 {
@@ -727,65 +741,16 @@ pub(super) fn private_product_add_unsigned_be_to_fixed(
     return Err(RsaPrivateOpError::InvalidLength);
   }
 
-  let left_limb_count = left.len().strict_add(7) / 8;
-  let right_limb_count = right.len().strict_add(7) / 8;
-  let out_limb_count = out.len().strict_add(7) / 8;
-  if left_limb_count.strict_add(right_limb_count) > out_limb_count {
-    return Err(RsaPrivateOpError::RepresentativeOutOfRange);
-  }
-  scratch.ensure_limb_count(out_limb_count)?;
-
-  let left_limbs = scratch
-    .left_limbs
-    .as_mut_slice()
-    .get_mut(..left_limb_count)
-    .ok_or(RsaPrivateOpError::InvalidScratch)?;
-  let right_limbs = scratch
-    .right_limbs
-    .as_mut_slice()
-    .get_mut(..right_limb_count)
-    .ok_or(RsaPrivateOpError::InvalidScratch)?;
-  let product = scratch
-    .product
-    .as_mut_slice()
-    .get_mut(..out_limb_count)
-    .ok_or(RsaPrivateOpError::InvalidScratch)?;
-
+  scratch.ensure_limb_count(out.len().div_ceil(8))?;
+  let left_limbs = private_scratch_prefix(&mut scratch.left_limbs, left.len().div_ceil(8))?;
+  let right_limbs = private_scratch_prefix(&mut scratch.right_limbs, right.len().div_ceil(8))?;
   limbs_from_be_into(left, left_limbs);
   limbs_from_be_into(right, right_limbs);
-  product.fill(0);
-
-  for (left_index, &left_limb) in left_limbs.iter().enumerate() {
-    let mut carry = 0u64;
-    for (right_index, &right_limb) in right_limbs.iter().enumerate() {
-      let index = left_index.strict_add(right_index);
-      let limb = product
-        .get_mut(index)
-        .ok_or(RsaPrivateOpError::RepresentativeOutOfRange)?;
-      let acc = u128::from(*limb)
-        .strict_add(u128::from(left_limb).strict_mul(u128::from(right_limb)))
-        .strict_add(u128::from(carry));
-      let (acc_low, acc_high) = split_u128(acc);
-      *limb = acc_low;
-      carry = acc_high;
-    }
-
-    let index = left_index.strict_add(right_limbs.len());
-    let carry_limbs = product
-      .get_mut(index..)
-      .ok_or(RsaPrivateOpError::RepresentativeOutOfRange)?;
-    for limb in carry_limbs {
-      let acc = u128::from(*limb).strict_add(u128::from(carry));
-      let (acc_low, acc_high) = split_u128(acc);
-      *limb = acc_low;
-      carry = acc_high;
-    }
-    if carry != 0 {
-      return Err(RsaPrivateOpError::RepresentativeOutOfRange);
-    }
+  let product = scratch.t.as_mut_slice();
+  mul_limbs(left_limbs, right_limbs, product);
+  if !limbs_to_be_checked(product, out) {
+    return Err(RsaPrivateOpError::RepresentativeOutOfRange);
   }
-
-  limbs_to_be(product, out);
 
   let mut carry = 0u16;
   for index in 0..out.len() {

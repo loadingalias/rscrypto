@@ -2034,7 +2034,8 @@ fn generated_private_key_outputs_verify_and_decrypt_with_external_oracles() {
 fn generated_modern_private_key_outputs_verify_and_decrypt_with_external_oracles() {
   use rsa::{oaep::DecryptingKey as RustCryptoOaepDecryptingKey, traits::Decryptor as _};
 
-  for bits in [3072, 4096] {
+  // The limbs of two 1,537-bit factors outnumber the limbs of their 3,074-bit product.
+  for bits in [3072, 3074, 4096] {
     let key = RsaPrivateKey::generate(bits).expect("modern RSA key generation should succeed");
     assert_eq!(key.public_key().modulus_bits(), bits);
 
@@ -2058,6 +2059,25 @@ fn generated_modern_private_key_outputs_verify_and_decrypt_with_external_oracles
       &spki,
       &key_description,
     );
+
+    // Blinding must not change this deterministic signature. The draw is valid only without the
+    // bits above the modulus length.
+    let message = b"rscrypto generated private key external oracle check";
+    let mut signature = vec![0u8; key.signature_len()];
+    RsaPrivateKey::from_pkcs8_der(&pkcs8)
+      .expect("a generated PKCS#8 key must re-import")
+      .sign_signature_with_random_fill(
+        RsaSignatureProfile::pkcs1v15(RsaPkcs1v15Profile::Sha256),
+        message,
+        &mut signature,
+        |out| {
+          out.fill(0x7d);
+          Ok::<(), ()>(())
+        },
+      )
+      .expect("a re-imported key must sign");
+    let oracle = RustCryptoPkcs1v15SigningKey::<rsa::sha2::Sha256>::new(rustcrypto_from_pkcs8);
+    assert_eq!(signature, oracle.sign(message).to_vec());
 
     if let Some(openssl_spki_from_pkcs1) = openssl_private_key_to_spki_der(&pkcs1) {
       assert_eq!(openssl_spki_from_pkcs1, spki);
