@@ -178,7 +178,7 @@ The project makes no claim of FIPS 140-3 validation, formal verification, or con
 A security claim applies only while its evidence passes. Missing or stale evidence removes the claim.
 
 - **Correctness.** Tests use NIST, RFC, upstream, and Wycheproof vectors, independent implementations, property tests, negative tests, and Miri.
-- **Fuzzing.** Fuzz targets exercise production primitives, parsers, state machines, and trait boundaries.
+- **Fuzzing.** Fuzz targets compare each result and each rejection with an independent implementation where one exists.
   Tests replay minimized inputs. A separate job runs them with sanitizers.
 - **Backends.** Differential tests compare accelerated backends with portable Rust on native targets.
   They cover lengths, alignments, tails, state transitions, dispatch, and fallback.
@@ -189,6 +189,7 @@ A security claim applies only while its evidence passes. Missing or stale eviden
   Each claim covers only the tested operation, target, features, compiler, and profile.
   Branchless source alone cannot establish constant-time execution.
 - **Secrets.** Secret owners redact `Debug` output and clear initialized storage on drop.
+  Calls with a secret also overwrite the stack that they used.
   [Copy rules](docs/secret-ownership.md) vary by type. For example, keyed BLAKE2 and BLAKE3 states support `Clone`.
 - **Failures.** Verification errors hide the reason for failure. A failed AEAD open clears unauthenticated plaintext.
 

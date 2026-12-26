@@ -164,8 +164,8 @@ in `src/**/*_assembly_provenance.tsv` manifests, which `just check` verifies aga
 Published assurance is evidence with a stated scope.
 It is not a proof for the whole crate.
 
-- Source-level cleanup does not cover register or spill copies that the compiler makes,
-  swapped pages, or crash dumps.
+- Cleanup does not cover registers, swapped pages, crash dumps, or spill copies
+  outside the [stack scrub](docs/secret-lifecycle.md#dead-stack-scrub).
 - Miri covers portable paths, not native SIMD or assembly backends.
 - No third-party security audit and no formal proof of the whole crate is claimed.
 
