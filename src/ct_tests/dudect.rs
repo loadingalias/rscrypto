@@ -22,9 +22,9 @@ use rscrypto::{
   P384EphemeralSecret, Pbkdf2Sha256, Pbkdf2Sha512, RsaBlindingPair, RsaEncryptionError, RsaOaepProfile,
   RsaPkcs1v15Profile, RsaPrivateKey, RsaPrivateScratch, RsaPssProfile, RsaPublicKeyPolicy, SecretBytes, Sha512,
   SlhDsaSha2_128s, SlhDsaSha2_128sSecretKey, X25519SecretKey, XChaCha20Poly1305, XChaCha20Poly1305Key, XWing,
-  XWingDecapsulationKey, XWingError, XWingPreparedDecapsulationKey, XWingSharedSecret,
+  XWingCiphertext, XWingDecapsulationKey, XWingError, XWingPreparedDecapsulationKey, XWingSharedSecret,
   aead::{
-    Nonce96, Nonce128, Nonce192, Nonce256,
+    AeadNonce as _, Nonce96, Nonce128, Nonce192, Nonce256,
     ct_tests::{
       diag_aes_siv_cmac256_open_portable, diag_aes_siv_cmac256_s2v_portable, diag_aes128gcm_ctr32_be,
       diag_aes128gcm_ghash, diag_aes128gcm_tag_aes, diag_aes128gcmsiv_ctr32, diag_aes128gcmsiv_derive_keys,
@@ -862,6 +862,56 @@ aead_fixed_vs_random_key_open!(
   0x1A
 );
 
+/// Both classes reject the same message. The left class changes the first byte of the tag, and the right class the
+/// last byte. A comparison with an accepted tag cannot gate: a rejection also clears the message, which is public work
+/// after a public verdict.
+fn aead_first_vs_last_tag_mismatch<C: AeadWithNonce>(runner: &mut CtRunner, rng: &mut BenchRng, key: C::Key) {
+  let cipher = C::new(&key);
+  let nonce = C::Nonce::generate(|bytes| bytes.fill(0x5D));
+  let mut ciphertext = AEAD_PLAINTEXT;
+  let valid_tag = cipher
+    .encrypt_in_place(&nonce, AAD, &mut ciphertext)
+    .expect("fixed-size AEAD timing fixture must encrypt");
+  let mut inputs = Vec::with_capacity(samples());
+
+  for class in balanced_classes(rng, samples()) {
+    let mut tag = valid_tag.as_ref().to_vec();
+    let mismatch = if matches!(class, Class::Left) {
+      0
+    } else {
+      C::TAG_SIZE.strict_sub(1)
+    };
+    tag[mismatch] ^= 1;
+    inputs.push((class, C::tag_from_slice(&tag).expect("a tag of the right length")));
+  }
+
+  for (class, tag) in inputs {
+    runner.run_one(class, || {
+      let mut buffer = ciphertext;
+      cipher.decrypt_in_place(&nonce, AAD, &mut buffer, &tag).is_err()
+    });
+  }
+}
+
+macro_rules! aead_tag_mismatch_cases {
+  ($($name:ident: $cipher:ty, $key:ty;)+) => {$(
+    fn $name(runner: &mut CtRunner, rng: &mut BenchRng) {
+      aead_first_vs_last_tag_mismatch::<$cipher>(runner, rng, <$key>::from_bytes([0x5E; <$key>::LENGTH]));
+    }
+  )+};
+}
+
+aead_tag_mismatch_cases! {
+  aes128gcm_first_vs_last_tag_mismatch: Aes128Gcm, Aes128GcmKey;
+  aes256gcm_first_vs_last_tag_mismatch: Aes256Gcm, Aes256GcmKey;
+  aes128gcmsiv_first_vs_last_tag_mismatch: Aes128GcmSiv, Aes128GcmSivKey;
+  aes256gcmsiv_first_vs_last_tag_mismatch: Aes256GcmSiv, Aes256GcmSivKey;
+  ietf_chacha20poly1305_first_vs_last_tag_mismatch: ChaCha20Poly1305, ChaCha20Poly1305Key;
+  xchacha20poly1305_first_vs_last_tag_mismatch: XChaCha20Poly1305, XChaCha20Poly1305Key;
+  aegis256_first_vs_last_tag_mismatch: Aegis256, Aegis256Key;
+  ascon_aead128_first_vs_last_tag_mismatch: AsconAead128, AsconAead128Key;
+}
+
 fn aes128_gcm_siv_diag_derive_fixed_vs_random_key(runner: &mut CtRunner, rng: &mut BenchRng) {
   let nonce = Nonce96::from_bytes([0x51; Nonce96::LENGTH]);
   let mut inputs = Vec::with_capacity(samples());
@@ -1552,6 +1602,7 @@ macro_rules! mlkem_dudect_profile {
     $encapsulate_coins:ident,
     $decapsulate_secret_key:ident,
     $decapsulate_rejection_seed:ident,
+    $decapsulate_rejected_ciphertext:ident,
     $profile:ty,
     $ciphertext:ty,
     $decapsulation_key:ty,
@@ -1686,6 +1737,37 @@ macro_rules! mlkem_dudect_profile {
         });
       }
     }
+
+    /// Both classes have the same key and a fresh ciphertext. The right class flips the lowest bit of its first
+    /// byte. The message stays the same, so only the comparison of the first byte can tell the classes apart.
+    /// The compact and the prepared key compare the ciphertext with different code, so the sample runs both.
+    fn $decapsulate_rejected_ciphertext(runner: &mut CtRunner, rng: &mut BenchRng) {
+      let (encapsulation_key, decapsulation_key) = <$profile>::generate_keypair(|out| {
+        out.copy_from_slice(&[0x74; <$profile>::KEY_GENERATION_RANDOM_SIZE]);
+        Ok::<(), MlKemError>(())
+      })
+      .expect("fixed ML-KEM key-generation entropy must produce a keypair");
+      let prepared = decapsulation_key.prepare();
+      let mut inputs = Vec::with_capacity(samples());
+      for class in balanced_classes(rng, samples()) {
+        let (ciphertext, _) = <$profile>::encapsulate(&encapsulation_key, |out| {
+          rng.fill(out);
+          Ok::<(), MlKemError>(())
+        })
+        .expect("ML-KEM encapsulation must produce a ciphertext");
+        let mut ciphertext = ciphertext.to_bytes();
+        ciphertext[0] ^= u8::from(matches!(class, Class::Right));
+        inputs.push((class, <$ciphertext>::from_bytes(ciphertext)));
+      }
+
+      for (class, ciphertext) in inputs {
+        runner.run_one(class, || {
+          let shared_secret = <$profile>::decapsulate(&decapsulation_key, &ciphertext)
+            .expect("well-formed ML-KEM ciphertext must decapsulate");
+          core::hint::black_box(shared_secret.as_bytes()[0] ^ prepared.decapsulate(&ciphertext).as_bytes()[0])
+        });
+      }
+    }
   };
 }
 
@@ -1694,6 +1776,7 @@ mlkem_dudect_profile!(
   mlkem512_encapsulate_fixed_vs_random_coins,
   mlkem512_decapsulate_fixed_vs_random_secret_key,
   mlkem512_decapsulate_rejection_seed_fixed_vs_random,
+  mlkem512_decapsulate_valid_vs_rejected_ciphertext,
   MlKem512,
   MlKem512Ciphertext,
   MlKem512DecapsulationKey,
@@ -1704,6 +1787,7 @@ mlkem_dudect_profile!(
   mlkem768_encapsulate_fixed_vs_random_coins,
   mlkem768_decapsulate_fixed_vs_random_secret_key,
   mlkem768_decapsulate_rejection_seed_fixed_vs_random,
+  mlkem768_decapsulate_valid_vs_rejected_ciphertext,
   MlKem768,
   MlKem768Ciphertext,
   MlKem768DecapsulationKey,
@@ -1714,6 +1798,7 @@ mlkem_dudect_profile!(
   mlkem1024_encapsulate_fixed_vs_random_coins,
   mlkem1024_decapsulate_fixed_vs_random_secret_key,
   mlkem1024_decapsulate_rejection_seed_fixed_vs_random,
+  mlkem1024_decapsulate_valid_vs_rejected_ciphertext,
   MlKem1024,
   MlKem1024Ciphertext,
   MlKem1024DecapsulationKey,
@@ -1811,6 +1896,34 @@ fn xwing_decapsulate_fixed_vs_random_key(runner: &mut CtRunner, rng: &mut BenchR
     runner.run_one(class, || {
       let shared_secret: XWingSharedSecret = key
         .decapsulate(core::hint::black_box(&ciphertext))
+        .expect("a full-order X25519 part decapsulates");
+      core::hint::black_box(shared_secret.as_bytes()[0])
+    });
+  }
+}
+
+/// Both classes have the same prepared key and a fresh ciphertext. The right class flips the lowest bit of the first
+/// byte of the ML-KEM-768 part, which ML-KEM rejects implicitly.
+fn xwing_decapsulate_valid_vs_rejected_ciphertext(runner: &mut CtRunner, rng: &mut BenchRng) {
+  let key = XWingDecapsulationKey::from_bytes([0x93; XWing::DECAPSULATION_KEY_SIZE]).prepare();
+  let recipient = key.encapsulation_key().prepare();
+  let mut inputs = Vec::with_capacity(samples());
+  for class in balanced_classes(rng, samples()) {
+    let (ciphertext, _) = recipient
+      .encapsulate(|out| {
+        rng.fill(out);
+        Ok(())
+      })
+      .expect("X-Wing encapsulation");
+    let mut ciphertext = ciphertext.to_bytes();
+    ciphertext[0] ^= u8::from(matches!(class, Class::Right));
+    inputs.push((class, XWingCiphertext::from_bytes(ciphertext)));
+  }
+
+  for (class, ciphertext) in inputs {
+    runner.run_one(class, || {
+      let shared_secret = key
+        .decapsulate(&ciphertext)
         .expect("a full-order X25519 part decapsulates");
       core::hint::black_box(shared_secret.as_bytes()[0])
     });
@@ -3812,6 +3925,17 @@ fn measure() {
     (xchacha20poly1305_fixed_vs_random_key_open, Some(0x7863686163686132)),
     (aegis256_fixed_vs_random_key_open, Some(0x61656769736f706e)),
     (ascon_aead128_fixed_vs_random_key_open, Some(0x6173636f6e6f706e)),
+    (aes128gcm_first_vs_last_tag_mismatch, Some(0x61656164666c0000)),
+    (aes256gcm_first_vs_last_tag_mismatch, Some(0x61656164666c0001)),
+    (aes128gcmsiv_first_vs_last_tag_mismatch, Some(0x61656164666c0002)),
+    (aes256gcmsiv_first_vs_last_tag_mismatch, Some(0x61656164666c0003)),
+    (
+      ietf_chacha20poly1305_first_vs_last_tag_mismatch,
+      Some(0x61656164666c0004)
+    ),
+    (xchacha20poly1305_first_vs_last_tag_mismatch, Some(0x61656164666c0005)),
+    (aegis256_first_vs_last_tag_mismatch, Some(0x61656164666c0006)),
+    (ascon_aead128_first_vs_last_tag_mismatch, Some(0x61656164666c0007)),
     (aes128_header_protection_fixed_vs_random_key, Some(0x6870616573313238)),
     (aes256_header_protection_fixed_vs_random_key, Some(0x6870616573323536)),
     (chacha20_header_protection_fixed_vs_random_key, Some(0x687063686132305f)),
@@ -3880,6 +4004,10 @@ fn measure() {
       mlkem512_decapsulate_rejection_seed_fixed_vs_random,
       Some(0x6d6b35313272656a)
     ),
+    (
+      mlkem512_decapsulate_valid_vs_rejected_ciphertext,
+      Some(0x6d6b353132767663)
+    ),
     (mlkem768_keygen_secret_noise_fixed_vs_random, Some(0x6d6c6b656d6b676e)),
     (mlkem768_encapsulate_fixed_vs_random_coins, Some(0x6d6c6b656d656e63)),
     (
@@ -3891,11 +4019,16 @@ fn measure() {
       Some(0x6d6c6b656d72656a)
     ),
     (
+      mlkem768_decapsulate_valid_vs_rejected_ciphertext,
+      Some(0x6d6b373638767663)
+    ),
+    (
       mlkem768_keygen_prepared_secret_noise_fixed_vs_random,
       Some(0x6d6c6b656d6b6770)
     ),
     (xwing_encapsulate_fixed_vs_random_coins, Some(0x7877696e67656e63)),
     (xwing_decapsulate_fixed_vs_random_key, Some(0x7877696e67646563)),
+    (xwing_decapsulate_valid_vs_rejected_ciphertext, Some(0x7877696e67767663)),
     (hpke_x25519_setup_sender_fixed_vs_random_ikm, Some(0x68706b6578736e64)),
     (hpke_x25519_setup_receiver_fixed_vs_random_key, Some(0x68706b6578726376)),
     (hpke_xwing_setup_sender_fixed_vs_random_coins, Some(0x68706b6577736e64)),
@@ -3909,6 +4042,10 @@ fn measure() {
     (
       mlkem1024_decapsulate_rejection_seed_fixed_vs_random,
       Some(0x6d6b31303234726a)
+    ),
+    (
+      mlkem1024_decapsulate_valid_vs_rejected_ciphertext,
+      Some(0x6d6b313032347663)
     ),
     (mlkem_arithmetic_ntt_fixed_vs_random_poly, Some(0x6d6c6b6e7474706f)),
     (

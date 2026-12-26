@@ -683,11 +683,29 @@ samples = 20000
 smoke_samples = 2000
 
 [[dudect_case]]
+name = "aes128gcm_first_vs_last_tag_mismatch"
+primitive = "aead.open_authentication"
+filter = "aes128gcm_first_vs_last_tag_mismatch"
+left_class = "failed open with first tag byte corrupted"
+right_class = "failed open with last tag byte corrupted"
+samples = 20000
+smoke_samples = 2000
+
+[[dudect_case]]
 name = "aes256gcm_fixed_vs_random_key_open"
 primitive = "aead.open_authentication"
 filter = "aes256gcm_fixed_vs_random_key_open"
 left_class = "valid open of random plaintext with fixed secret key"
 right_class = "valid open of random plaintext with random secret key"
+samples = 20000
+smoke_samples = 2000
+
+[[dudect_case]]
+name = "aes256gcm_first_vs_last_tag_mismatch"
+primitive = "aead.open_authentication"
+filter = "aes256gcm_first_vs_last_tag_mismatch"
+left_class = "failed open with first tag byte corrupted"
+right_class = "failed open with last tag byte corrupted"
 samples = 20000
 smoke_samples = 2000
 
@@ -701,11 +719,29 @@ samples = 20000
 smoke_samples = 2000
 
 [[dudect_case]]
+name = "aes128gcmsiv_first_vs_last_tag_mismatch"
+primitive = "aead.open_authentication"
+filter = "aes128gcmsiv_first_vs_last_tag_mismatch"
+left_class = "failed open with first tag byte corrupted"
+right_class = "failed open with last tag byte corrupted"
+samples = 20000
+smoke_samples = 2000
+
+[[dudect_case]]
 name = "aes256gcmsiv_fixed_vs_random_key_open"
 primitive = "aead.open_authentication"
 filter = "aes256gcmsiv_fixed_vs_random_key_open"
 left_class = "valid open of random plaintext with fixed secret key"
 right_class = "valid open of random plaintext with random secret key"
+samples = 20000
+smoke_samples = 2000
+
+[[dudect_case]]
+name = "aes256gcmsiv_first_vs_last_tag_mismatch"
+primitive = "aead.open_authentication"
+filter = "aes256gcmsiv_first_vs_last_tag_mismatch"
+left_class = "failed open with first tag byte corrupted"
+right_class = "failed open with last tag byte corrupted"
 samples = 20000
 smoke_samples = 2000
 
@@ -836,11 +872,29 @@ samples = 20000
 smoke_samples = 2000
 
 [[dudect_case]]
+name = "ietf_chacha20poly1305_first_vs_last_tag_mismatch"
+primitive = "aead.open_authentication"
+filter = "ietf_chacha20poly1305_first_vs_last_tag_mismatch"
+left_class = "failed open with first tag byte corrupted"
+right_class = "failed open with last tag byte corrupted"
+samples = 20000
+smoke_samples = 2000
+
+[[dudect_case]]
 name = "xchacha20poly1305_fixed_vs_random_key_open"
 primitive = "aead.open_authentication"
 filter = "xchacha20poly1305_fixed_vs_random_key_open"
 left_class = "valid open with fixed secret key"
 right_class = "valid open with random secret key"
+samples = 20000
+smoke_samples = 2000
+
+[[dudect_case]]
+name = "xchacha20poly1305_first_vs_last_tag_mismatch"
+primitive = "aead.open_authentication"
+filter = "xchacha20poly1305_first_vs_last_tag_mismatch"
+left_class = "failed open with first tag byte corrupted"
+right_class = "failed open with last tag byte corrupted"
 samples = 20000
 smoke_samples = 2000
 
@@ -863,6 +917,15 @@ samples = 20000
 smoke_samples = 2000
 
 [[dudect_case]]
+name = "aegis256_first_vs_last_tag_mismatch"
+primitive = "aead.open_authentication"
+filter = "aegis256_first_vs_last_tag_mismatch"
+left_class = "failed open with first tag byte corrupted"
+right_class = "failed open with last tag byte corrupted"
+samples = 20000
+smoke_samples = 2000
+
+[[dudect_case]]
 name = "aegis256_direct_fixed_vs_random_key_open"
 primitive = "aead.open_authentication"
 filter = "aegis256_direct_fixed_vs_random_key_open"
@@ -877,6 +940,15 @@ primitive = "aead.open_authentication"
 filter = "ascon_aead128_fixed_vs_random_key_open"
 left_class = "valid open with fixed secret key"
 right_class = "valid open with random secret key"
+samples = 20000
+smoke_samples = 2000
+
+[[dudect_case]]
+name = "ascon_aead128_first_vs_last_tag_mismatch"
+primitive = "aead.open_authentication"
+filter = "ascon_aead128_first_vs_last_tag_mismatch"
+left_class = "failed open with first tag byte corrupted"
+right_class = "failed open with last tag byte corrupted"
 samples = 20000
 smoke_samples = 2000
 
@@ -1051,6 +1123,15 @@ samples = 20000
 smoke_samples = 512
 
 [[dudect_case]]
+name = "mlkem512_decapsulate_valid_vs_rejected_ciphertext"
+primitive = "kem.mlkem512"
+filter = "mlkem512_decapsulate_valid_vs_rejected_ciphertext"
+left_class = "ML-KEM-512 decapsulation of a fresh valid ciphertext with a fixed key"
+right_class = "ML-KEM-512 decapsulation of a fresh ciphertext with one changed bit, which it implicitly rejects, with the same key"
+samples = 20000
+smoke_samples = 512
+
+[[dudect_case]]
 name = "mlkem768_keygen_secret_noise_fixed_vs_random"
 primitive = "kem.mlkem768"
 filter = "mlkem768_keygen_secret_noise_fixed_vs_random"
@@ -1096,6 +1177,15 @@ samples = 20000
 smoke_samples = 512
 
 [[dudect_case]]
+name = "mlkem768_decapsulate_valid_vs_rejected_ciphertext"
+primitive = "kem.mlkem768"
+filter = "mlkem768_decapsulate_valid_vs_rejected_ciphertext"
+left_class = "ML-KEM-768 decapsulation of a fresh valid ciphertext with a fixed key"
+right_class = "ML-KEM-768 decapsulation of a fresh ciphertext with one changed bit, which it implicitly rejects, with the same key"
+samples = 20000
+smoke_samples = 512
+
+[[dudect_case]]
 name = "mlkem1024_keygen_secret_noise_fixed_vs_random"
 primitive = "kem.mlkem1024"
 filter = "mlkem1024_keygen_secret_noise_fixed_vs_random"
@@ -1132,6 +1222,15 @@ samples = 20000
 smoke_samples = 512
 
 [[dudect_case]]
+name = "mlkem1024_decapsulate_valid_vs_rejected_ciphertext"
+primitive = "kem.mlkem1024"
+filter = "mlkem1024_decapsulate_valid_vs_rejected_ciphertext"
+left_class = "ML-KEM-1024 decapsulation of a fresh valid ciphertext with a fixed key"
+right_class = "ML-KEM-1024 decapsulation of a fresh ciphertext with one changed bit, which it implicitly rejects, with the same key"
+samples = 20000
+smoke_samples = 512
+
+[[dudect_case]]
 name = "xwing_encapsulate_fixed_vs_random_coins"
 primitive = "kem.xwing"
 filter = "xwing_encapsulate_fixed_vs_random_coins"
@@ -1146,6 +1245,15 @@ primitive = "kem.xwing"
 filter = "xwing_decapsulate_fixed_vs_random_key"
 left_class = "X-Wing prepared decapsulation of a fixed ciphertext with its fixed key"
 right_class = "X-Wing prepared decapsulation of the same ciphertext with random keys, which ML-KEM implicitly rejects"
+samples = 20000
+smoke_samples = 512
+
+[[dudect_case]]
+name = "xwing_decapsulate_valid_vs_rejected_ciphertext"
+primitive = "kem.xwing"
+filter = "xwing_decapsulate_valid_vs_rejected_ciphertext"
+left_class = "X-Wing prepared decapsulation of a fresh valid ciphertext with a fixed key"
+right_class = "X-Wing prepared decapsulation of a fresh ciphertext with one changed bit, which ML-KEM implicitly rejects, with the same key"
 samples = 20000
 smoke_samples = 512
 
@@ -2024,8 +2132,9 @@ variant = "Decapsulate"
 dudect = [
   "mlkem512_decapsulate_fixed_vs_random_secret_key",
   "mlkem512_decapsulate_rejection_seed_fixed_vs_random",
+  "mlkem512_decapsulate_valid_vs_rejected_ciphertext",
 ]
-notes = "Decapsulation evidence varies the secret PKE key with the embedded public key fixed, and separately covers the implicit-rejection seed path."
+notes = "Decapsulation evidence varies the secret PKE key with the embedded public key fixed, and separately covers the implicit-rejection seed path. A third case compares accepted with implicitly rejected ciphertexts under one key, in its compact and its prepared form."
 
 [[evidence_unit]]
 id = "kem.mlkem768.keygen"
@@ -2049,9 +2158,10 @@ variant = "Decapsulate"
 dudect = [
   "mlkem768_decapsulate_fixed_vs_random_secret_key",
   "mlkem768_decapsulate_rejection_seed_fixed_vs_random",
+  "mlkem768_decapsulate_valid_vs_rejected_ciphertext",
 ]
 binsec = ["kem.mlkem768.compression.portable.all"]
-notes = "Decapsulation evidence varies the secret PKE key with the embedded public key fixed, and separately covers the implicit-rejection seed path."
+notes = "Decapsulation evidence varies the secret PKE key with the embedded public key fixed, and separately covers the implicit-rejection seed path. A third case compares accepted with implicitly rejected ciphertexts under one key, in its compact and its prepared form."
 
 [[evidence_unit]]
 id = "kem.mlkem1024.keygen"
@@ -2074,8 +2184,9 @@ variant = "Decapsulate"
 dudect = [
   "mlkem1024_decapsulate_fixed_vs_random_secret_key",
   "mlkem1024_decapsulate_rejection_seed_fixed_vs_random",
+  "mlkem1024_decapsulate_valid_vs_rejected_ciphertext",
 ]
-notes = "Decapsulation evidence varies the secret PKE key with the embedded public key fixed, and separately covers the implicit-rejection seed path."
+notes = "Decapsulation evidence varies the secret PKE key with the embedded public key fixed, and separately covers the implicit-rejection seed path. A third case compares accepted with implicitly rejected ciphertexts under one key, in its compact and its prepared form."
 
 [[evidence_unit]]
 id = "kem.xwing.encapsulate"
@@ -2088,8 +2199,8 @@ notes = "Encapsulation evidence holds the public encapsulation key fixed and var
 id = "kem.xwing.decapsulate"
 primitive = "kem.xwing"
 variant = "Decapsulate"
-dudect = ["xwing_decapsulate_fixed_vs_random_key"]
-notes = "Decapsulation evidence times prepared keys, so the secret ML-KEM, X25519, and combiner work varies while key expansion stays outside timing. The random class decapsulates through ML-KEM implicit rejection."
+dudect = ["xwing_decapsulate_fixed_vs_random_key", "xwing_decapsulate_valid_vs_rejected_ciphertext"]
+notes = "Decapsulation evidence times prepared keys, so the secret ML-KEM, X25519, and combiner work varies while key expansion stays outside timing. The random class decapsulates through ML-KEM implicit rejection. A second case compares accepted with implicitly rejected ciphertexts under one key."
 
 [[evidence_unit]]
 id = "hpke.x25519_aes128gcm.setup_sender"
@@ -2127,6 +2238,7 @@ dudect = [
   "aes128_gcm_diag_ghash_fixed_vs_random_h",
   "aes128_gcm_diag_tag_aes_fixed_vs_random_key",
   "aes128gcm_fixed_vs_random_key_open",
+  "aes128gcm_first_vs_last_tag_mismatch",
   "aes128gcm_segments_fixed_vs_random_key_open",
 ]
 binsec = [
@@ -2142,6 +2254,7 @@ dudect = [
   "aes256_gcm_diag_ghash_fixed_vs_random_h",
   "aes256_gcm_diag_tag_aes_fixed_vs_random_key",
   "aes256gcm_fixed_vs_random_key_open",
+  "aes256gcm_first_vs_last_tag_mismatch",
   "aes256gcm_segments_fixed_vs_random_key_open",
 ]
 binsec = [
@@ -2158,6 +2271,7 @@ dudect = [
   "gcm_siv_diag_polyval_fixed_vs_random_auth_key",
   "aes128_gcm_siv_diag_raw_tag_aes_fixed_vs_random_key",
   "aes128gcmsiv_fixed_vs_random_key_open",
+  "aes128gcmsiv_first_vs_last_tag_mismatch",
 ]
 binsec = [
   "aead.open_authentication.aes_round_portable.all",
@@ -2173,6 +2287,7 @@ dudect = [
   "gcm_siv_diag_polyval_fixed_vs_random_auth_key",
   "aes256_gcm_siv_diag_raw_tag_aes_fixed_vs_random_key",
   "aes256gcmsiv_fixed_vs_random_key_open",
+  "aes256gcmsiv_first_vs_last_tag_mismatch",
 ]
 binsec = [
   "aead.open_authentication.aes_round_portable.all",
@@ -2185,6 +2300,7 @@ primitive = "aead.open_authentication"
 variant = "ChaCha20Poly1305"
 dudect = [
   "ietf_chacha20poly1305_fixed_vs_random_key_open",
+  "ietf_chacha20poly1305_first_vs_last_tag_mismatch",
   "chacha20poly1305_segments_fixed_vs_random_key_open",
 ]
 binsec = ["aead.open_authentication.poly1305_block_portable.all"]
@@ -2193,21 +2309,29 @@ binsec = ["aead.open_authentication.poly1305_block_portable.all"]
 id = "aead.open_authentication.xchacha20poly1305"
 primitive = "aead.open_authentication"
 variant = "XChaCha20Poly1305"
-dudect = ["xchacha20poly1305_fixed_vs_random_key_open", "xchacha20poly1305_direct_fixed_vs_random_key_open"]
+dudect = [
+  "xchacha20poly1305_fixed_vs_random_key_open",
+  "xchacha20poly1305_first_vs_last_tag_mismatch",
+  "xchacha20poly1305_direct_fixed_vs_random_key_open",
+]
 binsec = ["aead.open_authentication.poly1305_block_portable.all"]
 
 [[evidence_unit]]
 id = "aead.open_authentication.aegis256"
 primitive = "aead.open_authentication"
 variant = "Aegis256"
-dudect = ["aegis256_fixed_vs_random_key_open", "aegis256_direct_fixed_vs_random_key_open"]
+dudect = [
+  "aegis256_fixed_vs_random_key_open",
+  "aegis256_first_vs_last_tag_mismatch",
+  "aegis256_direct_fixed_vs_random_key_open",
+]
 binsec = ["aead.open_authentication.aes_round_portable.all"]
 
 [[evidence_unit]]
 id = "aead.open_authentication.ascon_aead128"
 primitive = "aead.open_authentication"
 variant = "AsconAead128"
-dudect = ["ascon_aead128_fixed_vs_random_key_open"]
+dudect = ["ascon_aead128_fixed_vs_random_key_open", "ascon_aead128_first_vs_last_tag_mismatch"]
 binsec = ["aead.open_authentication.ascon_aead128_tag_portable.all"]
 
 [[evidence_unit]]

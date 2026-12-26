@@ -1776,6 +1776,22 @@ That first sample lasted 2.2 to 3.7 times the later median,
 so three cases timed one call per sample and their medians fell below the floor.
 The report records the tick, the calls per sample, and the median ticks of each case.
 
+### Rejected inputs
+
+The time of a rejection must not show more than the verdict that the caller sees.
+Each of these DudeCT comparisons uses one key for both classes:
+
+| Operation | Classes |
+| --- | --- |
+| HMAC, KMAC256, and keyed BLAKE3 verification | a valid tag, and a tag with a wrong first byte |
+| AEAD opening | a tag with a wrong first byte, and a tag with a wrong last byte |
+| ML-KEM and X-Wing decapsulation | a valid ciphertext, and a ciphertext with one changed bit |
+| RSAES-PKCS1-v1_5 and RSAES-OAEP decryption | valid and invalid padding |
+
+ML-KEM and RSAES-PKCS1-v1_5 return no verdict, so an accepted and a rejected ciphertext must take the same time.
+An AEAD returns a verdict, and a rejected open also clears the message.
+It thus takes longer than an accepted open, and the AEAD cases compare two rejections.
+
 ### ECDSA
 
 ECDSA hardening keeps masked point selection and table traversal with fixed bounds,
