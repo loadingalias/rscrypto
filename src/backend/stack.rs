@@ -146,7 +146,10 @@ cfg_select! {
     #[cfg(all(
       target_arch = "x86_64",
       target_feature = "sse2",
-      any(feature = "aes-gcm", feature = "chacha20poly1305")
+      any(
+        feature = "aes-gcm",
+        all(feature = "chacha20poly1305", not(feature = "portable-only"))
+      )
     ))]
     #[inline(never)]
     #[target_feature(enable = "avx512f")]
