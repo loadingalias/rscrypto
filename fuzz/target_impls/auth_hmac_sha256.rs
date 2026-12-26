@@ -1,27 +1,20 @@
-use rscrypto::HmacSha256;
-use rscrypto_fuzz::{
-  FuzzInput, assert_mac_against_oracle, assert_mac_reset, assert_mac_streaming, some_or_return, split_at_ratio,
-};
+use hmac::{Hmac, KeyInit as _, Mac as _};
+use rscrypto::{HmacSha256, VerificationError};
+use rscrypto_fuzz::{FuzzInput, assert_mac, some_or_return};
 
 pub(super) fn run(data: &[u8]) {
   let mut input = FuzzInput::new(data);
-  let split: u8 = some_or_return!(input.byte());
-  let key_split: u8 = some_or_return!(input.byte());
-  let rest = input.rest();
+  let cuts = some_or_return!(input.cuts());
+  let mutation = some_or_return!(input.bit_mutation());
+  let (key, message) = some_or_return!(input.split_rest());
+  let mut oracle = Hmac::<sha2::Sha256>::new_from_slice(key).expect("HMAC accepts each key length");
+  oracle.update(message);
+  let expected: [u8; 32] = oracle.finalize().into_bytes().into();
+  assert_mac::<HmacSha256>(key, message, &cuts, &mutation, &expected);
 
-  // Variable-length key is important for HMAC's longer-than-block-size path.
-  let (key, message) = split_at_ratio(rest, key_split);
-
-  assert_mac_streaming::<HmacSha256>(key, message, split);
-  assert_mac_reset::<HmacSha256>(key, message);
-
-  let tag = HmacSha256::mac(key, message);
-  HmacSha256::verify_tag(key, message, &tag).expect("verify must accept correct tag");
-
-  assert_mac_against_oracle::<HmacSha256>(key, message, &tag, |key, msg| {
-    use hmac::{Hmac, KeyInit, Mac as _};
-    let mut oracle = <Hmac<sha2::Sha256> as KeyInit>::new_from_slice(key).expect("HMAC accepts keys of every length");
-    oracle.update(msg);
-    oracle.finalize().into_bytes().to_vec()
-  });
+  let mut truncated = *expected.first_chunk::<8>().expect("the tag has 32 bytes");
+  assert_eq!(HmacSha256::verify_truncated_tag_64(key, message, &truncated), Ok(()));
+  mutation.apply(&mut truncated);
+  let refused = Err(VerificationError::new());
+  assert_eq!(HmacSha256::verify_truncated_tag_64(key, message, &truncated), refused);
 }

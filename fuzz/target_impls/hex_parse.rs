@@ -1,189 +1,109 @@
-use core::{
-  assert_matches,
-  fmt::{Debug, UpperHex},
-  str::FromStr,
-};
+use core::str::FromStr;
 
 use rscrypto::{
   Aes256GcmKey, Aes256GcmTag, Ed25519PublicKey, Ed25519SecretKey, Ed25519Signature, InvalidHexError, X25519PublicKey,
   X25519SecretKey, X25519SharedSecret, aead::Nonce96,
 };
-use rscrypto_fuzz::{FuzzInput, some_or_return};
+use rscrypto_fuzz::{BitMutation, FuzzInput, some_or_return};
 
-fn ascii_candidate(bytes: &[u8], len: usize) -> String {
-  if len == 0 {
-    return String::new();
-  }
-
-  if bytes.is_empty() {
-    return "~".repeat(len);
-  }
-
-  bytes
-    .iter()
-    .copied()
-    .cycle()
-    .take(len)
-    .map(|byte| char::from(byte.rem_euclid(95).strict_add(32)))
-    .collect()
-}
-
-fn exercise_public_parse<T>(value: T, candidate: &str)
-where
-  T: Copy + Eq + Debug + core::fmt::Display + UpperHex + FromStr<Err = InvalidHexError>,
-{
-  let lower = value.to_string();
-  let upper = format!("{value:X}");
-  let short = lower
-    .get(..lower.len().strict_sub(1))
-    .expect("hex rendering has an ASCII boundary before its final byte");
-
-  assert_eq!(
-    lower.parse::<T>().expect("lowercase rendering must parse"),
-    value,
-    "public lower parse mismatch"
-  );
-  assert_eq!(
-    upper.parse::<T>().expect("uppercase rendering must parse"),
-    value,
-    "public upper parse mismatch"
-  );
-  assert_eq!(
-    short.parse::<T>(),
-    Err(InvalidHexError::InvalidLength),
-    "public invalid length mismatch"
-  );
-
-  if let Ok(parsed) = candidate.parse::<T>() {
-    assert_eq!(
-      parsed
-        .to_string()
-        .parse::<T>()
-        .expect("parsed value must round-trip through lowercase rendering"),
-      parsed
-    );
-    assert_eq!(
-      format!("{parsed:X}")
-        .parse::<T>()
-        .expect("parsed value must round-trip through uppercase rendering"),
-      parsed
-    );
-  }
-}
-
-fn exercise_sensitive_parse<T>(
-  value: T,
-  lower: String,
-  upper: String,
-  candidate: &str,
-  equivalent: impl Fn(&T, &T) -> bool,
-) where
-  T: Debug + FromStr<Err = InvalidHexError>,
-{
-  let short = lower
-    .get(..lower.len().strict_sub(1))
-    .expect("hex rendering has an ASCII boundary before its final byte");
-
-  assert!(
-    equivalent(
-      &lower.parse::<T>().expect("lowercase secret rendering must parse"),
-      &value
-    ),
-    "sensitive lower parse mismatch"
-  );
-  assert!(
-    equivalent(
-      &upper.parse::<T>().expect("uppercase secret rendering must parse"),
-      &value
-    ),
-    "sensitive upper parse mismatch"
-  );
-  assert_matches!(
-    short.parse::<T>(),
-    Err(InvalidHexError::InvalidLength),
-    "sensitive invalid length mismatch"
-  );
-
-  if let Ok(parsed) = candidate.parse::<T>() {
-    let rendered = format!("{parsed:?}");
-    assert!(!rendered.is_empty(), "sensitive debug output must exist");
-  }
-}
-
+/// The digits of the standard library judge the text of each type after one change.
 pub(super) fn run(data: &[u8]) {
   let mut input = FuzzInput::new(data);
-  let nonce_bytes: [u8; 12] = some_or_return!(input.bytes());
-  let tag_bytes: [u8; 16] = some_or_return!(input.bytes());
-  let key_bytes: [u8; 32] = some_or_return!(input.bytes());
-  let public_bytes: [u8; 32] = some_or_return!(input.bytes());
-  let secret_bytes: [u8; 32] = some_or_return!(input.bytes());
-  let signature_bytes: [u8; 64] = some_or_return!(input.bytes());
-  let candidate_bytes = input.rest();
+  let [case, kind] = some_or_return!(input.bytes());
+  let mutation = some_or_return!(input.bit_mutation());
+  let (value, noise) = some_or_return!(input.split_rest());
+  let text = Text {
+    case,
+    kind,
+    mutation,
+    value,
+    noise,
+  };
 
-  let nonce_candidate = ascii_candidate(candidate_bytes, Nonce96::LENGTH.strict_mul(2));
-  let tag_candidate = ascii_candidate(candidate_bytes, Aes256GcmTag::LENGTH.strict_mul(2));
-  let key_candidate = ascii_candidate(candidate_bytes, Aes256GcmKey::LENGTH.strict_mul(2));
-  let public_candidate = ascii_candidate(candidate_bytes, Ed25519PublicKey::LENGTH.strict_mul(2));
-  let secret_candidate = ascii_candidate(candidate_bytes, Ed25519SecretKey::LENGTH.strict_mul(2));
-  let signature_candidate = ascii_candidate(candidate_bytes, Ed25519Signature::LENGTH.strict_mul(2));
-  let x25519_public_candidate = ascii_candidate(candidate_bytes, X25519PublicKey::LENGTH.strict_mul(2));
-  let x25519_secret_candidate = ascii_candidate(candidate_bytes, X25519SecretKey::LENGTH.strict_mul(2));
-  let x25519_shared_candidate = ascii_candidate(candidate_bytes, X25519SharedSecret::LENGTH.strict_mul(2));
-
-  let nonce = Nonce96::from_bytes(nonce_bytes);
-  exercise_public_parse(nonce, &nonce_candidate);
-
-  let tag = Aes256GcmTag::from_bytes(tag_bytes);
-  exercise_sensitive_parse(
-    tag,
-    tag.to_string(),
-    format!("{tag:X}"),
-    &tag_candidate,
-    |left, right| left.ct_eq(right).declassify(),
+  macro_rules! public {
+    ($($Type:ident),*) => {$(
+      assert_parse(&text, |value: &$Type| value.to_bytes(), |value, lower| {
+        assert_eq!([value.to_string(), format!("{value:x}")], [lower; 2]);
+        assert_eq!(format!("{value:X}"), lower.to_uppercase());
+      });
+    )*};
+  }
+  macro_rules! secret {
+    ($($Type:ident),*) => {$(
+      assert_parse(&text, |value: &$Type| *value.as_bytes(), |value, lower| {
+        assert_eq!(value.display_secret().to_string(), lower);
+      });
+    )*};
+  }
+  public!(
+    Nonce96,
+    Aes256GcmTag,
+    Ed25519PublicKey,
+    Ed25519Signature,
+    X25519PublicKey
   );
+  secret!(Aes256GcmKey, Ed25519SecretKey, X25519SecretKey, X25519SharedSecret);
+}
 
-  let key = Aes256GcmKey::from_bytes(key_bytes);
-  exercise_sensitive_parse(
-    key.duplicate_secret(),
-    format!("{}", key.display_secret()),
-    format!("{}", key.display_secret()).to_uppercase(),
-    &key_candidate,
-    |left, right| left.ct_eq(right).declassify(),
+struct Text<'a> {
+  /// Each set bit makes one digit of eight a capital letter.
+  case: u8,
+  kind: u8,
+  mutation: BitMutation,
+  value: &'a [u8],
+  noise: &'a [u8],
+}
+
+fn assert_parse<T: FromStr<Err = InvalidHexError>, const N: usize>(
+  text: &Text<'_>,
+  bytes: impl Fn(&T) -> [u8; N],
+  assert_format: impl Fn(&T, &str),
+) {
+  let value = text.value.iter().chain([&0]).cycle().take(N);
+  let digits: String = value.map(|byte| format!("{byte:02x}")).collect();
+  let has_capital = |index: usize| {
+    text
+      .case
+      .rotate_right(u32::try_from(index % 8).expect("a small number"))
+      & 1
+      == 1
+  };
+  let digits = digits.bytes().enumerate();
+  let mut digits = digits
+    .map(|(index, digit)| {
+      if has_capital(index) {
+        digit.to_ascii_uppercase()
+      } else {
+        digit
+      }
+    })
+    .collect();
+  text.mutation.change_any(text.kind, text.noise, &mut digits);
+  let digits = String::from_utf8_lossy(&digits);
+
+  let parsed = digits.parse::<T>();
+  let expected = decode(&digits);
+  assert_eq!(
+    parsed.as_ref().map(&bytes).map_err(|error| *error),
+    expected,
+    "{digits:?}"
   );
+  if let Ok(parsed) = parsed {
+    assert_format(&parsed, &digits.to_lowercase());
+  }
+}
 
-  let public = Ed25519PublicKey::from_bytes(public_bytes);
-  exercise_public_parse(public, &public_candidate);
-
-  let secret = Ed25519SecretKey::from_bytes(secret_bytes);
-  exercise_sensitive_parse(
-    secret.duplicate_secret(),
-    format!("{}", secret.display_secret()),
-    format!("{}", secret.display_secret()).to_uppercase(),
-    &secret_candidate,
-    |left, right| left.ct_eq(right).declassify(),
-  );
-
-  let signature = Ed25519Signature::from_bytes(signature_bytes);
-  exercise_public_parse(signature, &signature_candidate);
-
-  let x25519_public = X25519PublicKey::from_bytes(public_bytes);
-  exercise_public_parse(x25519_public, &x25519_public_candidate);
-
-  let x25519_secret = X25519SecretKey::from_bytes(secret_bytes);
-  exercise_sensitive_parse(
-    x25519_secret.duplicate_secret(),
-    format!("{}", x25519_secret.display_secret()),
-    format!("{}", x25519_secret.display_secret()).to_uppercase(),
-    &x25519_secret_candidate,
-    |left, right| left.ct_eq(right).declassify(),
-  );
-
-  let x25519_shared = X25519SharedSecret::from_bytes(key_bytes);
-  exercise_sensitive_parse(
-    x25519_shared.duplicate_secret(),
-    format!("{}", x25519_shared.display_secret()),
-    format!("{}", x25519_shared.display_secret()).to_uppercase(),
-    &x25519_shared_candidate,
-    |left, right| left.ct_eq(right).declassify(),
-  );
+fn decode<const N: usize>(text: &str) -> Result<[u8; N], InvalidHexError> {
+  if text.len() != N.strict_mul(2) {
+    return Err(InvalidHexError::InvalidLength);
+  }
+  let mut value = [0; N];
+  for (index, byte) in text.bytes().enumerate() {
+    let digit = char::from(byte)
+      .to_digit(16)
+      .ok_or(InvalidHexError::InvalidChar { byte, index })?;
+    let out = &mut value[index / 2];
+    *out = *out << 4 | u8::try_from(digit).expect("a hexadecimal digit");
+  }
+  Ok(value)
 }

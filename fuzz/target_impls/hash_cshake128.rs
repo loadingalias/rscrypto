@@ -1,1 +1,4 @@
-rscrypto_fuzz::cshake_target!(rscrypto::Cshake128, cshake::CShake128);
+use cshake::CShake128 as Oracle;
+use rscrypto::Cshake128 as Cshake;
+
+include!("common/cshake.rs");

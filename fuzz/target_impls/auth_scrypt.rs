@@ -1,45 +1,49 @@
-use rscrypto::{Scrypt, ScryptParams};
-use rscrypto_fuzz::{FuzzInput, some_or_return, split_at_ratio};
+use rscrypto::{Scrypt, ScryptBlock, ScryptParams, VerificationError};
+use rscrypto_fuzz::{FuzzInput, some_or_return};
 
+/// The oracle judges the costs, the lengths, and each verifier.
 pub(super) fn run(data: &[u8]) {
   let mut input = FuzzInput::new(data);
-  let pw_salt_split: u8 = some_or_return!(input.byte());
-  let out_len_byte: u8 = some_or_return!(input.byte());
-  let log_n_byte: u8 = some_or_return!(input.byte());
-  let r_byte: u8 = some_or_return!(input.byte());
-  let rest = input.rest();
+  let [log_n, r, p, output_len, memory_blocks, change] = some_or_return!(input.bytes());
+  let mutation = some_or_return!(input.bit_mutation());
+  let (password, salt) = some_or_return!(input.split_rest());
+  let (log_n, r, p) = (log_n % 7, u32::from(r % 5), u32::from(p % 5));
+  let mut output = vec![0; usize::from(output_len % 101)];
 
-  // Fuzzer-friendly cost: log_n ∈ [1, 6] (N ≤ 64), r ∈ [1, 4], p = 1.
-  // Keeps each iteration ≤ ~1ms while still exercising every code path
-  // including the log_n=1 pair-unroll boundary.
-  let log_n = 1u8.strict_add(log_n_byte % 6);
-  let r = 1u32.strict_add(u32::from(r_byte) % 4);
-  let out_len = 1u32.strict_add(u32::from(out_len_byte) % 64);
+  let params = ScryptParams::new(log_n, r, p);
+  // The oracle also accepts `N = 1`, which RFC 7914 section 2 excludes.
+  let oracle = scrypt::Params::new(log_n, r, p).ok().filter(|_| log_n != 0);
+  assert_eq!(params.is_ok(), oracle.is_some());
+  let (Ok(params), Some(oracle)) = (params, oracle) else {
+    return;
+  };
+  let oracle = |len: usize| {
+    let mut output = vec![0; len];
+    scrypt::scrypt(password, salt, &oracle, &mut output).map(|()| output)
+  };
 
-  let params = ScryptParams::new(log_n, r, 1).expect("params must be valid for fuzzer ranges");
+  let expected = oracle(output.len()).ok();
+  let mut in_memory = output.clone();
+  let mut blocks = vec![ScryptBlock::ZERO; usize::from(memory_blocks).strict_mul(3)];
+  let has_memory = blocks.len() >= params.memory_blocks().expect("the costs are small");
+  let results = [
+    Scrypt::derive(&params, password, salt, &mut output),
+    Scrypt::derive_with_memory(&params, password, salt, &mut in_memory, &mut blocks),
+  ];
+  assert_eq!(results[0].ok().map(|()| output), expected);
+  assert_eq!(
+    results[1].ok().map(|()| in_memory),
+    expected.clone().filter(|_| has_memory)
+  );
 
-  let (password, salt) = split_at_ratio(rest, pw_salt_split);
-
-  // Property: hash succeeds for valid inputs.
-  let mut actual = vec![0u8; out_len as usize];
-  Scrypt::derive(&params, password, salt, &mut actual).expect("hash within fuzz ranges");
-
-  // Property: verify accepts the hash it just produced.
-  Scrypt::verify(&params, password, salt, &actual).expect("verify must accept the hash it just produced");
-
-  // Property: a single-bit flip in the hash is always rejected.
-  if !actual.is_empty() {
-    let mut tampered = actual.clone();
-    tampered[0] ^= 1;
-    assert!(
-      Scrypt::verify(&params, password, salt, &tampered).is_err(),
-      "verify must reject single-bit flip"
-    );
-  }
-
-  // Differential: rscrypto ↔ RustCrypto scrypt oracle.
-  let oracle_params = scrypt::Params::new(log_n, r, 1).expect("oracle params");
-  let mut expected = vec![0u8; out_len as usize];
-  scrypt::scrypt(password, salt, &oracle_params, &mut expected).expect("oracle scrypt");
-  assert_eq!(actual, expected, "scrypt oracle mismatch");
+  let mut verifier = expected.unwrap_or_default();
+  mutation.change_any(change, salt, &mut verifier);
+  let is_genuine = oracle(verifier.len()).is_ok_and(|expected| expected == verifier);
+  let verdicts =
+    [is_genuine, is_genuine && has_memory].map(|is_valid| is_valid.then_some(()).ok_or(VerificationError::new()));
+  let results = [
+    Scrypt::verify(&params, password, salt, &verifier),
+    Scrypt::verify_with_memory(&params, password, salt, &verifier, &mut blocks),
+  ];
+  assert_eq!(results, verdicts);
 }

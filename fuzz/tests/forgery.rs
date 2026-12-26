@@ -46,7 +46,7 @@ fn aead_long_input_forgeries() {
     (aead_aegis256::run, 32, 32),
   ];
   for &(run, key_len, nonce_len) in targets {
-    for target in 0..3 {
+    for target in 0..7 {
       for position in [15u64, 84, 85, 86, 255, 256, 511, 1015, 1023] {
         for bit in 0..8 {
           let mut data = vec![0; key_len + nonce_len];

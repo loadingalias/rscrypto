@@ -195,7 +195,7 @@ It does not download upstream archives.
   The shim selects rscrypto's HPKE suite for ECH and GREASE.
   The runner requires passes for AES-128-GCM, GREASE, authenticated retry configurations, and rejection of an incorrect public-name certificate.
   `summary.json` records each selected result and the upstream exit code.
-- The `provider_quic_*` fuzz targets call the provider's public QUIC API.
+- The `provider_*` fuzz targets call the provider's public API.
   Ordinary builds compile and lint them, and `just test-fuzz-asan` replays their
   committed corpora. Live campaigns use the normal
   `just test-fuzz --targets` front door with explicit duration and limits.

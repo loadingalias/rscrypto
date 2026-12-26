@@ -1,101 +1,87 @@
 use rscrypto::{
   Kem as _, XWing, XWingCiphertext, XWingDecapsulationKey, XWingEncapsulationKey, XWingError,
-  XWingPreparedDecapsulationKey,
+  XWingPreparedEncapsulationKey, XWingSharedSecret,
 };
 use rscrypto_fuzz::{FuzzInput, some_or_return};
 use x_wing::{Decapsulator as _, KeyExport as _, TryDecapsulate as _};
 
-/// X-Wing against RustCrypto `x-wing`. Its `DecapsulationKeyRejectNonContrib`
-/// rejects an all-zero X25519 output, as rscrypto does.
+/// RustCrypto `x-wing` judges the public key or the ciphertext after one change, and each shared secret.
 pub(super) fn run(data: &[u8]) {
   let mut input = FuzzInput::new(data);
-  let seed: [u8; XWing::DECAPSULATION_KEY_SIZE] = some_or_return!(input.bytes());
-  let randomness: [u8; XWing::ENCAPSULATION_RANDOM_SIZE] = some_or_return!(input.bytes());
-  let fill = |out: &mut [u8]| {
-    out.copy_from_slice(&randomness);
-    Ok::<(), XWingError>(())
-  };
-
-  let decapsulation_key = XWingDecapsulationKey::from_bytes(seed);
-  let prepared = decapsulation_key.prepare();
-  let oracle = x_wing::DecapsulationKeyRejectNonContrib::from(seed);
-  let oracle_key = oracle.encapsulation_key();
-  let encapsulation_key = prepared.encapsulation_key();
-  assert_eq!(
-    encapsulation_key.as_bytes().as_slice(),
-    oracle_key.to_bytes().as_slice(),
-    "X-Wing encapsulation key mismatch"
-  );
-
-  let (ciphertext, shared_secret) =
-    XWing::encapsulate(&encapsulation_key, fill).expect("a derived X-Wing key must be valid");
-  let (oracle_ciphertext, oracle_secret) = oracle_key.encapsulate_deterministic(&randomness.into());
-  assert_eq!(ciphertext.as_bytes().as_slice(), oracle_ciphertext.as_slice());
-  assert_eq!(shared_secret.as_bytes().as_slice(), oracle_secret.as_slice());
-  let decapsulated = prepared.decapsulate(&ciphertext).expect("X-Wing round trip");
-  assert!(
-    shared_secret.ct_eq(&decapsulated).declassify(),
-    "X-Wing round trip mismatch"
-  );
-
-  // A changed ciphertext gets ML-KEM implicit rejection or, for a small-order
-  // X25519 part, an error: the same outcome on both paths and in the oracle.
+  let [part, kind, random_fails] = some_or_return!(input.bytes());
   let mutation = some_or_return!(input.bit_mutation());
-  let mut modified = ciphertext.to_bytes();
-  mutation.apply(&mut modified);
-  decapsulates_as_oracle(&decapsulation_key, &prepared, &oracle, modified);
+  let seed: [u8; 32] = some_or_return!(input.bytes());
+  let random: [u8; 64] = some_or_return!(input.bytes());
+  let noise = input.rest();
+  assert_eq!(XWingDecapsulationKey::try_from_slice(noise).is_ok(), noise.len() == 32);
 
-  let parse_material = input.rest();
-  if let Ok(candidate) = <[u8; XWing::CIPHERTEXT_SIZE]>::try_from(parse_material) {
-    decapsulates_as_oracle(&decapsulation_key, &prepared, &oracle, candidate);
+  let key = XWingDecapsulationKey::from_bytes(seed);
+  let prepared = key.prepare();
+  // This key of the oracle rejects a point of small order, as rscrypto does.
+  let oracle_key = x_wing::DecapsulationKeyRejectNonContrib::from(seed);
+  let mut public = oracle_key.encapsulation_key().to_bytes().to_vec();
+  assert_eq!(key.encapsulation_key().as_bytes()[..], public);
+  assert_eq!(prepared.encapsulation_key().as_bytes()[..], public);
+
+  if part % 2 == 0 {
+    mutation.change_any(kind, noise, &mut public);
   }
-  let parsed = XWingEncapsulationKey::try_from_slice(parse_material);
-  let oracle_parsed = x_wing::EncapsulationKey::try_from(parse_material);
+  let ours = XWingEncapsulationKey::try_from_slice(&public);
+  let ours_prepared = XWingPreparedEncapsulationKey::try_from_slice(&public);
+  let oracle = x_wing::EncapsulationKey::try_from(&public[..]);
+  let error = oracle.is_err().then_some(XWingError::InvalidEncapsulationKey);
+  assert_eq!(ours.as_ref().err(), error.as_ref(), "import of the public key");
   assert_eq!(
-    parsed.is_ok(),
-    oracle_parsed.is_ok(),
-    "X-Wing encapsulation key validation mismatch"
+    ours_prepared.as_ref().err(),
+    error.as_ref(),
+    "import of a prepared public key"
   );
-  if let (Ok(parsed), Ok(oracle_parsed)) = (parsed, oracle_parsed) {
-    // The oracle encapsulates to a small-order X25519 part, which rscrypto rejects.
-    if let Ok((ciphertext, shared_secret)) = XWing::encapsulate(&parsed, fill) {
-      let (oracle_ciphertext, oracle_secret) = oracle_parsed.encapsulate_deterministic(&randomness.into());
-      assert_eq!(ciphertext.as_bytes().as_slice(), oracle_ciphertext.as_slice());
-      assert_eq!(shared_secret.as_bytes().as_slice(), oracle_secret.as_slice());
+  let (Ok(ours), Ok(ours_prepared), Ok(oracle)) = (ours, ours_prepared, oracle) else {
+    return;
+  };
+  assert_eq!(ours_prepared.encapsulation_key(), ours);
+  let random_fails = random_fails % 4 == 3;
+  let fill = |out: &mut [u8]| {
+    out.copy_from_slice(&random);
+    if random_fails {
+      Err(XWingError::RandomGenerationFailed)
+    } else {
+      Ok(())
     }
+  };
+  let (ciphertext, secret) = oracle.encapsulate_deterministic(&random.into());
+  let mut ciphertext = ciphertext.to_vec();
+  let expected = match has_large_order(&public) {
+    _ if random_fails => Err(XWingError::RandomGenerationFailed),
+    true => Ok((ciphertext.clone(), secret.to_vec())),
+    false => Err(XWingError::InvalidEncapsulationKey),
+  };
+  let bytes = |secret: XWingSharedSecret| secret.as_bytes().to_vec();
+  let parts = |(ciphertext, secret): (XWingCiphertext, _)| (ciphertext.to_bytes().to_vec(), bytes(secret));
+  assert_eq!(XWing::encapsulate(&ours, fill).map(parts), expected, "encapsulation");
+  for prepared in [ours.prepare(), ours_prepared] {
+    assert_eq!(
+      prepared.encapsulate(fill).map(parts),
+      expected,
+      "encapsulation with a prepared key"
+    );
   }
-  let _decapsulation_key_result = XWingDecapsulationKey::try_from_slice(parse_material);
-  let _ciphertext_result = XWingCiphertext::try_from_slice(parse_material);
+
+  if part % 2 == 1 {
+    mutation.change_any(kind, noise, &mut ciphertext);
+  }
+  let ours = XWingCiphertext::try_from_slice(&ciphertext);
+  assert_eq!(ours.is_ok(), ciphertext.len() == XWing::CIPHERTEXT_SIZE);
+  let Ok(ours) = ours else { return };
+  let ciphertext = (&ciphertext[..]).try_into().expect("the length is valid");
+  let expected = oracle_key.try_decapsulate(&ciphertext).map(|secret| secret.to_vec());
+  let expected = expected.map_err(|_| XWingError::InvalidCiphertext);
+  assert_eq!(XWing::decapsulate(&key, &ours).map(bytes), expected, "decapsulation");
+  assert_eq!(
+    prepared.decapsulate(&ours).map(bytes),
+    expected,
+    "decapsulation with a prepared key"
+  );
 }
 
-fn decapsulates_as_oracle(
-  decapsulation_key: &XWingDecapsulationKey,
-  prepared: &XWingPreparedDecapsulationKey,
-  oracle: &x_wing::DecapsulationKeyRejectNonContrib,
-  ciphertext: [u8; XWing::CIPHERTEXT_SIZE],
-) {
-  let typed = XWingCiphertext::from_bytes(ciphertext);
-  let compact = XWing::decapsulate(decapsulation_key, &typed);
-  let reused = prepared.decapsulate(&typed);
-  let expected = oracle.try_decapsulate(&ciphertext.into());
-  match expected {
-    Ok(expected) => {
-      let compact = compact.expect("the oracle accepted this X-Wing ciphertext");
-      assert_eq!(
-        compact.as_bytes().as_slice(),
-        expected.as_slice(),
-        "X-Wing decapsulation mismatch"
-      );
-      let reused = reused.expect("the oracle accepted this X-Wing ciphertext");
-      assert_eq!(
-        reused.as_bytes(),
-        compact.as_bytes(),
-        "X-Wing prepared decapsulation mismatch"
-      );
-    }
-    Err(_) => {
-      assert_eq!(compact.err(), Some(XWingError::InvalidCiphertext));
-      assert_eq!(reused.err(), Some(XWingError::InvalidCiphertext));
-    }
-  }
-}
+include!("common/x25519.rs");

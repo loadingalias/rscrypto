@@ -51,13 +51,13 @@ while IFS= read -r target; do
 done <<<"$targets"
 [[ "$missing" -eq 0 ]] || { echo "ASan fuzz corpus replay failed" >&2; exit 1; }
 
-# The library under test builds at opt-level 1, the usual level for ASan. Unoptimized, the
-# unrolled AArch64 Keccak rounds keep every temporary in memory, and the SLH-DSA replay alone
-# exceeded the CI job limit. Debug assertions and overflow checks stay on.
+# The library under test and its oracles build at opt-level 1, the usual level for ASan.
+# Unoptimized, the unrolled AArch64 Keccak rounds keep every temporary in memory, and the
+# SLH-DSA replay alone exceeded the CI job limit. Debug assertions and overflow checks stay on.
 cargo_test=(cargo test
   --locked
   -Zbuild-std
-  --config 'profile.test.package.rscrypto.opt-level=1'
+  --config 'profile.test.package."*".opt-level=1'
   --target "$host"
   --manifest-path "$FUZZ_ROOT/Cargo.toml"
   --all-features

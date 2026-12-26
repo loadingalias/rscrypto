@@ -75,6 +75,7 @@ replay_tests! {
   replay_hash_blake2s_corpus, hash_blake2s, "../target_impls/hash_blake2s.rs";
   replay_hash_blake3_corpus, hash_blake3, "../target_impls/hash_blake3.rs";
   replay_hash_blake3_derive_corpus, hash_blake3_derive, "../target_impls/hash_blake3_derive.rs";
+  replay_hash_blake3_tree_corpus, hash_blake3_tree, "../target_impls/hash_blake3_tree.rs";
   replay_hash_blake3_keyed_corpus, hash_blake3_keyed, "../target_impls/hash_blake3_keyed.rs";
   replay_hash_cshake256_corpus, hash_cshake256, "../target_impls/hash_cshake256.rs";
   replay_hash_sha2_corpus, hash_sha2, "../target_impls/hash_sha2.rs";
@@ -90,11 +91,17 @@ replay_tests! {
   replay_provider_quic_retry_corpus, provider_quic_retry, "../target_impls/provider_quic_retry.rs";
   replay_provider_quic_token_corpus, provider_quic_token, "../target_impls/provider_quic_token.rs";
   replay_provider_quic_lb_corpus, provider_quic_lb, "../target_impls/provider_quic_lb.rs";
+  replay_provider_records_corpus, provider_records, "../target_impls/provider_records.rs";
+  replay_provider_tickets_corpus, provider_tickets, "../target_impls/provider_tickets.rs";
+  replay_provider_hpke_corpus, provider_hpke, "../target_impls/provider_hpke.rs";
+  replay_provider_key_exchange_corpus, provider_key_exchange, "../target_impls/provider_key_exchange.rs";
+  replay_provider_signatures_corpus, provider_signatures, "../target_impls/provider_signatures.rs";
+  replay_provider_certificates_corpus, provider_certificates, "../target_impls/provider_certificates.rs";
   replay_auth_chacha20_rng_corpus, auth_chacha20_rng, "../target_impls/auth_chacha20_rng.rs";
   replay_auth_hkdf_sha512_corpus, auth_hkdf_sha512, "../target_impls/auth_hkdf_sha512.rs";
   replay_auth_hmac_sha3_corpus, auth_hmac_sha3, "../target_impls/auth_hmac_sha3.rs";
   replay_auth_kmac128_corpus, auth_kmac128, "../target_impls/auth_kmac128.rs";
   replay_auth_poly1305_corpus, auth_poly1305, "../target_impls/auth_poly1305.rs";
   replay_hash_cshake128_corpus, hash_cshake128, "../target_impls/hash_cshake128.rs";
-  replay_serde_secrets_corpus, serde_secrets, "../target_impls/serde_secrets.rs";
+  replay_serde_import_corpus, serde_import, "../target_impls/serde_import.rs";
 }

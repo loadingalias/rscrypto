@@ -1,119 +1,174 @@
-use rscrypto::{
-  Aes256Gcm, Aes256GcmKey,
-  aead::{NonceCounter, expert::AeadWithNonce},
+use aes_gcm::{
+  KeyInit,
+  aead::{Aead, Payload},
 };
-use rscrypto_fuzz::{FuzzInput, some_or_return, split_at_ratio};
+use rscrypto::{
+  Aes128Gcm, Aes128GcmKey, Aes256Gcm, Aes256GcmKey, ChaCha20Poly1305Key, ChaCha20Poly1305SealingKey,
+  aead::{Nonce96, NonceCounter, NonceCounterSealError, SealError},
+};
+use rscrypto_fuzz::{Cuts, FuzzInput, some_or_return};
 
-// Bound the per-iteration nonce burst so the fuzz job stays fast even when
-// the cipher path runs the full AES-GCM round set per call.
-const MAX_NONCES_PER_ITER: u32 = 64;
-
-fn assert_monotonic_and_roundtrip(
-  cipher: &Aes256Gcm,
-  counter: &mut NonceCounter<Aes256Gcm>,
-  aad: &[u8],
-  plaintext: &[u8],
-  burst: u32,
-  initial: u64,
-) {
-  let prefix = counter.fixed_prefix();
-
-  for i in 0..burst {
-    let nonce = counter
-      .next_nonce()
-      .expect("counter must not exhaust within bounded burst");
-
-    // Property: prefix never mutates and the counter field equals the
-    // expected absolute value (catches both off-by-one and duplicate-
-    // emit bugs that monotonic-only checks would miss).
-    let bytes = nonce.to_bytes();
-    assert_eq!(
-      &bytes[..NonceCounter::<Aes256Gcm>::FIXED_PREFIX_LEN],
-      &prefix[..],
-      "nonce counter mutated the fixed prefix"
-    );
-    let mut ctr_bytes = [0u8; 8];
-    ctr_bytes.copy_from_slice(&bytes[NonceCounter::<Aes256Gcm>::FIXED_PREFIX_LEN..]);
-    let ctr_value = u64::from_be_bytes(ctr_bytes);
-    let expected = initial.strict_add(u64::from(i));
-    assert_eq!(ctr_value, expected, "counter value drifted from monotonic sequence");
-
-    // Property: the issued nonce produces a valid encrypt → decrypt roundtrip.
-    let mut buf = plaintext.to_vec();
-    let tag = cipher
-      .encrypt_in_place(&nonce, aad, &mut buf)
-      .expect("encrypt under fresh nonce must succeed");
-    cipher
-      .decrypt_in_place(&nonce, aad, &mut buf, &tag)
-      .expect("decrypt with the same nonce must succeed");
-    assert_eq!(buf, plaintext, "roundtrip plaintext mismatch");
-  }
-
-  // Property: issued + remaining = MAX_MESSAGES, and next_counter reflects the burst.
-  assert_eq!(
-    counter.next_counter(),
-    initial.strict_add(u64::from(burst)),
-    "next_counter did not advance by burst length"
-  );
-  assert_eq!(
-    counter.issued().strict_add(counter.remaining()),
-    NonceCounter::<Aes256Gcm>::MAX_MESSAGES,
-    "issued + remaining must always equal MAX_MESSAGES"
-  );
-}
-
-fn assert_resume_equivalence(prefix: [u8; 4], advance: u32) {
-  // Property: a counter resumed at `advance` produces the same nonce as a
-  // fresh counter advanced to `advance` by issuing-and-discarding. Bounded
-  // by `MAX_NONCES_PER_ITER` so the advance loop is always short.
-  let mut resumed =
-    NonceCounter::<Aes256Gcm>::with_counter(prefix, u64::from(advance)).expect("resume below cap must succeed");
-  let mut fresh = NonceCounter::<Aes256Gcm>::new(prefix);
-  for _ in 0..advance {
-    fresh.next_nonce().expect("advance fresh counter to resume point");
-  }
-  let resumed_nonce = resumed.next_nonce().expect("resumed counter must issue");
-  let fresh_nonce = fresh.next_nonce().expect("fresh-advanced counter must issue");
-  assert_eq!(
-    resumed_nonce, fresh_nonce,
-    "resume vs advance produced different nonces"
-  );
-  // The fresh counter has now issued `advance + 1` nonces; assert the
-  // monotonic invariant holds across the resume bridge.
-  assert_eq!(
-    fresh.next_counter(),
-    u64::from(advance).strict_add(1),
-    "fresh-advanced counter did not advance by `advance + 1`"
-  );
-}
-
+/// The oracle makes each message of a sequence. The sequence can start near its end.
 pub(super) fn run(data: &[u8]) {
   let mut input = FuzzInput::new(data);
-  let key_bytes: [u8; 32] = some_or_return!(input.bytes());
-  let prefix: [u8; 4] = some_or_return!(input.bytes());
-  let initial_bytes: [u8; 8] = some_or_return!(input.bytes());
-  let burst_byte: u8 = some_or_return!(input.byte());
-  let aad_split: u8 = some_or_return!(input.byte());
-  let rest = input.rest();
+  let [sender, is_near_end] = some_or_return!(input.bytes());
+  let key: [u8; 32] = some_or_return!(input.bytes());
+  let mut prefix = some_or_return!(input.bytes());
+  let start = u64::from_le_bytes(some_or_return!(input.bytes()));
+  let steps = some_or_return!(input.bytes());
+  let cuts = some_or_return!(input.cuts());
+  let (aad, plaintext) = some_or_return!(input.split_rest());
 
-  // Bound `initial` so the burst cannot collide with MAX_MESSAGES — keeps
-  // the monotonic-burst path on the success branch. Exhaustion semantics
-  // are pinned by `aes_gcm_nonce_counter_exhausts_cleanly` and
-  // `aes_gcm_nonce_counter_with_counter_rejects_max` in src/aead/nonce_counter.rs.
-  let initial = u64::from_le_bytes(initial_bytes)
-    .rem_euclid(NonceCounter::<Aes256Gcm>::MAX_MESSAGES.strict_sub(u64::from(MAX_NONCES_PER_ITER)));
-  let burst = u32::from(burst_byte).rem_euclid(MAX_NONCES_PER_ITER).strict_add(1);
-  // Resume-equivalence advance bounded so the fresh-counter loop runs
-  // ≤ MAX_NONCES_PER_ITER times — exercised every iteration rather than
-  // gated on a 10⁻¹² fuzzer probability.
-  let resume_advance = u32::from(burst_byte).rem_euclid(MAX_NONCES_PER_ITER);
+  let mut start = if is_near_end % 2 == 0 {
+    start
+  } else {
+    MAX_MESSAGES.strict_sub(start % 9)
+  };
+  let message = Message { cuts, aad, plaintext };
+  match sender % 3 {
+    0 => {
+      let key = key.first_chunk().expect("the key is long enough");
+      let cipher = Aes128Gcm::new(&Aes128GcmKey::from_bytes(*key));
+      let counter = NonceCounter::<Aes128Gcm>::with_counter(prefix, start).ok();
+      let sender = counter.map(|counter| (cipher, counter));
+      assert_sequence::<aes_gcm::Aes128Gcm>(sender, key, prefix, start, MAX_MESSAGES, steps, &message);
+    }
+    1 => {
+      let cipher = Aes256Gcm::new(&Aes256GcmKey::from_bytes(key));
+      let counter = NonceCounter::<Aes256Gcm>::with_counter(prefix, start).ok();
+      let sender = counter.map(|counter| (cipher, counter));
+      assert_sequence::<aes_gcm::Aes256Gcm>(sender, &key, prefix, start, MAX_MESSAGES, steps, &message);
+    }
+    _ => {
+      (prefix, start) = ([0; 4], 0);
+      let sender = Some(ChaCha20Poly1305SealingKey::new(ChaCha20Poly1305Key::from_bytes(key)));
+      assert_sequence::<chacha20poly1305::ChaCha20Poly1305>(sender, &key, prefix, start, u64::MAX, steps, &message);
+    }
+  }
+}
 
-  let cipher = Aes256Gcm::new(&Aes256GcmKey::from_bytes(key_bytes));
-  let (aad, plaintext) = split_at_ratio(rest, aad_split);
+const MAX_MESSAGES: u64 = 1 << 48;
 
-  let mut counter =
-    NonceCounter::<Aes256Gcm>::with_counter(prefix, initial).expect("initial < MAX_MESSAGES by construction");
+struct Message<'a> {
+  cuts: Cuts,
+  aad: &'a [u8],
+  plaintext: &'a [u8],
+}
 
-  assert_monotonic_and_roundtrip(&cipher, &mut counter, aad, plaintext, burst, initial);
-  assert_resume_equivalence(prefix, resume_advance);
+/// A key or a cipher with its nonces.
+trait Sender {
+  /// Seal in one of four forms. The output has no text if the form gives only a nonce.
+  fn seal(&mut self, form: u8, message: &Message<'_>, out: &mut Vec<u8>) -> Result<Nonce96, NonceCounterSealError>;
+
+  fn assert_state(&self, _prefix: [u8; 4], _next: u64) {}
+}
+
+/// Add the tag of a seal to the ciphertext in `out`.
+fn attached<T: AsRef<[u8]>>((nonce, tag): (Nonce96, T), out: &mut Vec<u8>) -> Nonce96 {
+  out.extend(tag.as_ref());
+  nonce
+}
+
+macro_rules! aes_sender {
+  ($Cipher:ident) => {
+    impl Sender for ($Cipher, NonceCounter<$Cipher>) {
+      fn seal(&mut self, form: u8, message: &Message<'_>, out: &mut Vec<u8>) -> Result<Nonce96, NonceCounterSealError> {
+        let (cipher, counter) = self;
+        let Message { cuts, aad, plaintext } = message;
+        match form {
+          0 => counter.encrypt(cipher, aad, plaintext, out),
+          1 => counter
+            .encrypt_in_place(cipher, aad, out)
+            .map(|sealed| attached(sealed, out)),
+          2 => counter
+            .encrypt_gather(cipher, aad, cuts.parts(plaintext), out)
+            .map(|sealed| attached(sealed, out)),
+          _ => {
+            out.clear();
+            Ok(counter.next_nonce()?)
+          }
+        }
+      }
+
+      fn assert_state(&self, prefix: [u8; 4], next: u64) {
+        let (_, counter) = self;
+        let state = (
+          counter.fixed_prefix(),
+          counter.next_counter(),
+          counter.issued(),
+          counter.remaining(),
+        );
+        assert_eq!(state, (prefix, next, next, MAX_MESSAGES.strict_sub(next)));
+      }
+    }
+  };
+}
+
+aes_sender!(Aes128Gcm);
+aes_sender!(Aes256Gcm);
+
+impl Sender for ChaCha20Poly1305SealingKey {
+  fn seal(&mut self, form: u8, message: &Message<'_>, out: &mut Vec<u8>) -> Result<Nonce96, NonceCounterSealError> {
+    let Message { cuts, aad, plaintext } = message;
+    match form {
+      0 => self.seal(aad, plaintext, out),
+      1 => self.seal_in_place(aad, out).map(|sealed| attached(sealed, out)),
+      2 => self
+        .seal_gather(aad, cuts.parts(plaintext), out)
+        .map(|sealed| attached(sealed, out)),
+      _ => self.seal_to_vec(aad, plaintext).map(|(nonce, sealed)| {
+        *out = sealed;
+        nonce
+      }),
+    }
+  }
+}
+
+fn assert_sequence<O: Aead + KeyInit>(
+  sender: Option<impl Sender>,
+  key: &[u8],
+  prefix: [u8; 4],
+  mut next: u64,
+  limit: u64,
+  steps: [u8; 8],
+  message: &Message<'_>,
+) {
+  assert_eq!(sender.is_some(), next < limit, "start of the sequence");
+  let Some(mut sender) = sender else { return };
+  let oracle = O::new_from_slice(key).expect("the key has the right length");
+  let &Message { aad, plaintext, .. } = message;
+  for step in steps {
+    let form = step % 4;
+    let mut out = plaintext.to_vec();
+    if form == 0 {
+      out.extend([0; 16]);
+    }
+    // Two forms can get a buffer with a wrong length.
+    let has_wrong_length = step >= 128 && matches!(form, 0 | 2);
+    if has_wrong_length {
+      out.push(0);
+    }
+
+    let result = sender.seal(form, message, &mut out);
+    if next == limit {
+      assert_eq!(result, Err(NonceCounterSealError::exhausted()));
+    } else {
+      // A failed seal also takes its nonce.
+      let [a, b, c, d] = prefix;
+      let [e, f, g, h, i, j, k, l] = next.to_be_bytes();
+      let nonce = [a, b, c, d, e, f, g, h, i, j, k, l];
+      next = next.strict_add(1);
+      if has_wrong_length {
+        assert_eq!(result, Err(SealError::buffer().into()));
+      } else {
+        assert_eq!(result.map(|nonce| nonce.to_bytes()), Ok(nonce));
+        let nonce = (&nonce[..]).try_into().expect("the nonce has 12 bytes");
+        let sealed = oracle
+          .encrypt(nonce, Payload { msg: plaintext, aad })
+          .expect("the oracle seals each message");
+        assert!(out == sealed || out.is_empty() && form == 3, "ciphertext");
+      }
+    }
+    sender.assert_state(prefix, next);
+  }
 }

@@ -1,3 +1,4 @@
+use rscrypto::HkdfOutputLengthError;
 use rscrypto_fuzz::{FuzzInput, assert_hkdf_against_oracle, some_or_return, split_at_ratio};
 
 pub(super) fn run(data: &[u8]) {
@@ -40,6 +41,18 @@ pub(super) fn run(data: &[u8]) {
   let mut oracle_okm = vec![0u8; out_len];
   let oracle_expand = oracle.expand(info, &mut oracle_okm);
   assert_hkdf_against_oracle(ours_expand.is_ok(), &okm, oracle_expand.is_ok(), &oracle_okm);
+
+  // The array functions have the same limit.
+  let mut short = [0; 33];
+  oracle.expand(info, &mut short).expect("the output is short");
+  assert_eq!(hk.expand_array(info), Ok(short));
+  assert_eq!(Hkdf::derive_array(salt, ikm, info), Ok(short));
+  const TOO_LONG: usize = Hkdf::MAX_OUTPUT_SIZE + 1;
+  assert_eq!(hk.expand_array::<TOO_LONG>(info), Err(HkdfOutputLengthError::new()));
+  assert_eq!(
+    Hkdf::derive_array::<TOO_LONG>(salt, ikm, info),
+    Err(HkdfOutputLengthError::new())
+  );
 
   // Differential: PRK import and two-part info, rscrypto ↔ hkdf crate.
   let (info_head, info_tail) = split_at_ratio(info, salt_split ^ ikm_split);

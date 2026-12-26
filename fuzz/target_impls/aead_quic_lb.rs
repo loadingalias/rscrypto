@@ -16,13 +16,10 @@ pub(super) fn run(data: &[u8]) {
   // Each length is at most 20.
   let len = server_id_len.strict_add(nonce_len);
 
-  let Some(cipher) = QuicLbCipher::new(&QuicLbKey::from_bytes(key), server_id_len, nonce_len) else {
-    assert!(
-      server_id_len < 1 || nonce_len < 4 || len > 19,
-      "refused {server_id_len}+{nonce_len}"
-    );
-    return;
-  };
+  let cipher = QuicLbCipher::new(&QuicLbKey::from_bytes(key), server_id_len, nonce_len);
+  let is_permitted = server_id_len >= 1 && nonce_len >= 4 && len <= 19;
+  assert_eq!(cipher.is_some(), is_permitted, "{server_id_len}+{nonce_len}");
+  let cipher = some_or_return!(cipher);
 
   let mut encrypted = buffer;
   cipher.encrypt(&mut encrypted);

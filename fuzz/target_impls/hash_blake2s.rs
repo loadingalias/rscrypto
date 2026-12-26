@@ -1,63 +1,61 @@
 use blake2::{
-  Blake2s as OracleBlake2s, Blake2s256 as OracleBlake2s256, Blake2sMac,
+  Blake2sMac,
   digest::{
-    Digest as _, KeyInit as _, Mac as _,
+    FixedOutput as _, Update as _,
     consts::{U16, U32},
   },
 };
-use rscrypto::{Blake2s128, Blake2s256, Blake2sKey, Digest};
-use rscrypto_fuzz::{FuzzInput, assert_digest_chunked, assert_digest_reset, some_or_return, split_at_ratio};
+use rscrypto::{Blake2s128, Blake2s256, Blake2sKey, Blake2sParams, Digest as _};
+use rscrypto_fuzz::{FuzzInput, assert_stream, pad_salt_to, some_or_return};
 
-type OracleBlake2sMac128 = Blake2sMac<U16>;
-type OracleBlake2sMac256 = Blake2sMac<U32>;
-type OracleBlake2s128 = OracleBlake2s<U16>;
+include!("common/blake2.rs");
 
 pub(super) fn run(data: &[u8]) {
   let mut input = FuzzInput::new(data);
-  let split: u8 = some_or_return!(input.byte());
-  let key_ratio: u8 = some_or_return!(input.byte());
-  let data = input.rest();
+  let cuts = some_or_return!(input.cuts());
+  let key_len = some_or_return!(input.byte());
+  let salt: [u8; 8] = some_or_return!(input.bytes());
+  let personal: [u8; 8] = some_or_return!(input.bytes());
+  let message = input.rest();
 
-  assert_digest_chunked::<Blake2s128>(data, split);
-  assert_digest_chunked::<Blake2s256>(data, split);
-  assert_digest_reset::<Blake2s128>(data);
-  assert_digest_reset::<Blake2s256>(data);
+  // A key has 1 to 32 bytes. The message without a key is the other half of the test.
+  let key = pad_salt_to::<33>(message, key_len);
+  let key = Blake2sKey::new(&key[..usize::from(key_len % 34)]);
+  assert_eq!(key.is_ok(), !matches!(key_len % 34, 0 | 33));
+  let key = key.ok();
+  let params = Blake2sParams::new().salt(salt).personal(personal);
+  let params = match key {
+    Some(key) => params.key(key),
+    None => params,
+  };
 
-  let ours_128 = Blake2s128::digest(data);
-  let oracle_128 = OracleBlake2s128::digest(data);
-  assert_eq!(&ours_128[..], oracle_128.as_slice(), "blake2s128 mismatch");
-
-  let ours_256 = Blake2s256::digest(data);
-  let oracle_256 = OracleBlake2s256::digest(data);
-  assert_eq!(&ours_256[..], oracle_256.as_slice(), "blake2s256 mismatch");
-
-  if !data.is_empty() {
-    let split_idx = split_at_ratio(data, key_ratio).0.len();
-    let key_len = split_idx.clamp(1, 32);
-    let (key, msg) = data.split_at(key_len);
-    let typed_key = Blake2sKey::new(key).expect("the bounded BLAKE2s key length is valid");
-    let (msg_a, msg_b) = split_at_ratio(msg, split);
-
-    let mut ours_128_stream = Blake2s128::new_keyed(typed_key);
-    ours_128_stream.update(msg_a);
-    ours_128_stream.update(msg_b);
-    let ours_128_keyed = ours_128_stream.finalize();
-
-    let mut oracle_128_mac =
-      OracleBlake2sMac128::new_from_slice(key).expect("the bounded BLAKE2s oracle key length is valid");
-    oracle_128_mac.update(msg);
-    let oracle_128_keyed = oracle_128_mac.finalize().into_bytes();
-    assert_eq!(&ours_128_keyed[..], &oracle_128_keyed[..], "blake2s128 keyed mismatch");
-
-    let mut ours_256_stream = Blake2s256::new_keyed(typed_key);
-    ours_256_stream.update(msg_a);
-    ours_256_stream.update(msg_b);
-    let ours_256_keyed = ours_256_stream.finalize();
-
-    let mut oracle_256_mac =
-      OracleBlake2sMac256::new_from_slice(key).expect("the bounded BLAKE2s oracle key length is valid");
-    oracle_256_mac.update(msg);
-    let oracle_256_keyed = oracle_256_mac.finalize().into_bytes();
-    assert_eq!(&ours_256_keyed[..], &oracle_256_keyed[..], "blake2s256 keyed mismatch");
+  macro_rules! oracle {
+    ($size:ty) => {
+      |[salt, personal]: [&[u8]; 2]| {
+        let mut oracle = Blake2sMac::<$size>::new_with_salt_and_personal(key.map(Blake2sKey::as_bytes), salt, personal)
+          .expect("the lengths are valid");
+        oracle.update(message);
+        oracle.finalize_fixed().to_vec()
+      }
+    };
   }
+  let case = (key, message, &cuts);
+  let oracle_128 = oracle!(U16);
+  let oracle_256 = oracle!(U32);
+  check_digest!(
+    Blake2s128,
+    build_128,
+    hash_128,
+    case,
+    (&params, [&salt, &personal]),
+    oracle_128
+  );
+  check_digest!(
+    Blake2s256,
+    build_256,
+    hash_256,
+    case,
+    (&params, [&salt, &personal]),
+    oracle_256
+  );
 }

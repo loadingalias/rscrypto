@@ -1,65 +1,86 @@
-use rscrypto::{RsaPkcs1v15Profile, RsaPssProfile, RsaPublicKey};
-use rscrypto_fuzz::{FuzzInput, some_or_return, split_at_ratio};
+use core::iter;
 
-const RSA3072_SPKI: &[u8] = include_bytes!("../../testdata/rsa/fixtures/rsa3072_spki.der");
-const RSA3072_PSS_SHA256: &[u8] = include_bytes!("../../testdata/rsa/fixtures/rsa3072_pss_sha256.sig");
-const RSA3072_PKCS1V15_SHA256: &[u8] = include_bytes!("../../testdata/rsa/fixtures/rsa3072_pkcs1v15_sha256.sig");
-const MESSAGE_PSS: &[u8] = b"rscrypto RSA-PSS verification fixture";
-const MESSAGE_PKCS1V15: &[u8] = b"rscrypto RSA-PKCS1-v1_5 verification fixture";
+use rscrypto::RsaSignatureProfile::{Pkcs1v15, Pss};
+use rscrypto_fuzz::{Der, FuzzInput, pkcs1v15_encode, pss_encode, rsa_key, rsa_profile, some_or_return, with_sha2};
 
-fn signature_candidate(material: &[u8], len: usize) -> Vec<u8> {
-  let mut out = vec![0u8; len];
-  if material.is_empty() {
-    return out;
-  }
-
-  for (index, byte) in out.iter_mut().enumerate() {
-    *byte = material[index.rem_euclid(material.len())];
-  }
-  out
-}
-
+/// Sign an encoded message with up to three changes: inside the encoding, after it, and in the signature. The oracle
+/// judges the signature under each profile.
 pub(super) fn run(data: &[u8]) {
   let mut input = FuzzInput::new(data);
-  let mode = some_or_return!(input.byte());
-  let split = some_or_return!(input.byte());
-  let (signature_material, message) = split_at_ratio(input.rest(), split);
+  let [key, scheme, salt_len, claimed_salt_len, inside, after, signed] = some_or_return!(input.bytes());
+  let mut der = Der::new(some_or_return!(input.bytes()));
+  let mutation = some_or_return!(input.bit_mutation());
+  let (message, noise) = some_or_return!(input.split_rest());
 
-  let key = RsaPublicKey::from_spki_der(RSA3072_SPKI).expect("fuzz RSA fixture must parse");
-  let mut scratch = key.public_scratch();
+  let key = rsa_key(key);
+  let (hash, is_pss, is_typed) = (usize::from(scheme / 2 % 3), scheme % 2 == 0, scheme / 6 % 2 == 0);
+  let salt: Vec<u8> = noise
+    .iter()
+    .copied()
+    .chain(iter::repeat(0))
+    .take(usize::from(salt_len))
+    .collect();
+  let encoded = with_sha2!(hash, D => if is_pss {
+    pss_encode::<D>(key.bits(), message, &salt, |block| mutation.change(inside, noise, block))
+  } else {
+    let tail = &noise[..noise.len().min(usize::from(inside))];
+    Some(pkcs1v15_encode::<D>(key.modulus_len(), message, &mut der, tail))
+  });
+  let mut encoded = some_or_return!(encoded);
+  mutation.change(after, noise, &mut encoded);
+  let unchanged = some_or_return!(key.raw_private(&encoded));
+  let mut signature = unchanged.clone();
+  key.change(&mutation, signed, noise, &mut signature);
 
-  match mode.rem_euclid(6) {
-    0 => {
-      key
-        .verify_pss_with_scratch(RsaPssProfile::Sha256, MESSAGE_PSS, RSA3072_PSS_SHA256, &mut scratch)
-        .expect("valid RSA-PSS fixture must verify");
-    }
-    1 => {
-      key
-        .verify_pkcs1v15_with_scratch(
-          RsaPkcs1v15Profile::Sha256,
-          MESSAGE_PKCS1V15,
-          RSA3072_PKCS1V15_SHA256,
-          &mut scratch,
-        )
-        .expect("valid RSA-PKCS1-v1_5 fixture must verify");
-    }
-    2 => {
-      let signature = signature_candidate(signature_material, key.modulus().len());
-      let _verification_result = key.verify_pss_with_scratch(RsaPssProfile::Sha256, message, &signature, &mut scratch);
-    }
-    3 => {
-      let signature = signature_candidate(signature_material, key.modulus().len());
-      let _verification_result =
-        key.verify_pkcs1v15_with_scratch(RsaPkcs1v15Profile::Sha256, message, &signature, &mut scratch);
-    }
-    4 => {
-      let _verification_result =
-        key.verify_pss_with_scratch(RsaPssProfile::Sha384, message, signature_material, &mut scratch);
-    }
-    _ => {
-      let _verification_result =
-        key.verify_pkcs1v15_with_scratch(RsaPkcs1v15Profile::Sha512, message, signature_material, &mut scratch);
+  // The largest length is a claim that no key can hold.
+  let claimed = if claimed_salt_len == u8::MAX {
+    usize::MAX
+  } else {
+    usize::from(claimed_salt_len)
+  };
+  let is_genuine = signature == unchanged
+    && key.encode(hash, is_pss.then_some(&salt), message) == Some(encoded)
+    && (!is_pss || claimed == salt.len());
+  // The public half of a private key has more precomputed numbers than an imported public key.
+  let ours = key
+    .ours
+    .as_ref()
+    .filter(|_| !is_typed)
+    .map_or(&key.public, |private| private.public_key());
+  let mut scratch = ours.public_scratch();
+  let mut accepted = 0u8;
+  for hash in 0..3 {
+    for salt_len in [None, Some(claimed)] {
+      let verdict = key.verify(hash, salt_len, message, &signature);
+      let results = match rsa_profile(hash, salt_len) {
+        profile if !is_typed => [
+          ours.verify_signature(profile, message, &signature),
+          ours.verify_signature_with_scratch(profile, message, &signature, &mut scratch),
+        ],
+        Pkcs1v15(profile) => [
+          ours.verify_pkcs1v15(profile, message, &signature),
+          ours.verify_pkcs1v15_with_scratch(profile, message, &signature, &mut scratch),
+        ],
+        Pss { profile, salt_len } if salt_len == profile.digest_len() => [
+          ours.verify_pss(profile, message, &signature),
+          ours.verify_pss_with_scratch(profile, message, &signature, &mut scratch),
+        ],
+        Pss { profile, salt_len } => [
+          ours.verify_pss_with_salt_len(profile, salt_len, message, &signature),
+          ours.verify_pss_with_salt_len_and_scratch(profile, salt_len, message, &signature, &mut scratch),
+        ],
+      };
+      assert_eq!(
+        results.map(|result| result.is_ok()),
+        [verdict; 2],
+        "hash {hash}, salt length {salt_len:?}"
+      );
+      accepted = accepted.strict_add(u8::from(verdict));
     }
   }
+  assert_eq!(
+    accepted,
+    u8::from(is_genuine),
+    "only a genuine signature is valid, for one profile"
+  );
 }

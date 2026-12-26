@@ -9,11 +9,12 @@ license = "Apache-2.0"
 cargo-fuzz = true
 
 [dependencies]
-rscrypto-rustls = { path = "../rscrypto-rustls", default-features = false, features = ["aes-gcm", "hkdf", "x25519", "ecdsa-p256", "os-entropy", "chacha20-rng"] }
-rustls = { version = "=0.24.0-dev.3", default-features = false, features = ["std"] }
+rscrypto-rustls = { path = "../rscrypto-rustls", features = ["chacha20-rng", "ml-dsa", "mldsa65-ecdsa-p256", "mldsa65-ed25519"] }
+rustls = { version = "=0.24.0-dev.3", default-features = false, features = ["std", "webpki"] }
 libfuzzer-sys = "0.4.13"
 rscrypto_fuzz = { package = "rscrypto-fuzz-support", path = "support", features = [
   "aead",
+  "rsa",
   "traits_io",
 ] }
 
@@ -46,14 +47,18 @@ poly1305 = "0.9.1"
 serde = { version = "1.0.229", default-features = false }
 
 # Auth
-argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
-ed25519-dalek = "3.0.0"
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "password-hash"] }
+ed25519-dalek = { version = "3.0.0", features = ["hazmat", "pkcs8"] }
 hmac = "0.13.0"
 hkdf = "0.13.0"
+ml-dsa = { version = "=0.1.1", default-features = false, features = ["alloc", "pkcs8"] }
+ml-kem = { version = "0.3.4", default-features = false, features = ["alloc", "hazmat", "pkcs8"] }
 p256 = { version = "0.14.0", default-features = false, features = ["ecdh", "ecdsa", "pkcs8", "std"] }
 p384 = { version = "0.14.0", default-features = false, features = ["ecdh", "ecdsa", "pkcs8", "std"] }
 pbkdf2 = "0.13.0"
+rsa = { version = "0.10.0", default-features = false, features = ["encoding", "hazmat", "pkcs1v15"] }
 scrypt = { version = "0.12.0", default-features = false }
+slh-dsa = { version = "=0.2.0-rc.5", default-features = false, features = ["alloc"] }
 x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
 x-wing = { version = "=0.1.1", default-features = false, features = ["hazmat"] }
 hpke = { version = "=0.15.1", default-features = false, features = ["alloc", "x25519", "aes", "chacha", "hkdfsha2", "mlkem"] }
@@ -68,7 +73,7 @@ digest = "0.11.3"
 sha2 = "0.11.1"
 sha3 = "0.12.0"
 sha1 = { version = "0.11.0", default-features = false }
-tiny-keccak = { version = "2.0.2", features = ["kmac", "shake"] }
+tiny-keccak = { version = "2.0.2", features = ["shake"] }
 
 # Keyed hashes
 siphasher = "1.0.4"
@@ -334,6 +339,11 @@ path = "fuzz_targets/hash_blake3_derive.rs"
 doc = false
 
 [[bin]]
+name = "hash_blake3_tree"
+path = "fuzz_targets/hash_blake3_tree.rs"
+doc = false
+
+[[bin]]
 name = "hash_ascon"
 path = "fuzz_targets/hash_ascon.rs"
 doc = false
@@ -436,6 +446,36 @@ path = "fuzz_targets/provider_quic_handshake.rs"
 doc = false
 
 [[bin]]
+name = "provider_records"
+path = "fuzz_targets/provider_records.rs"
+doc = false
+
+[[bin]]
+name = "provider_tickets"
+path = "fuzz_targets/provider_tickets.rs"
+doc = false
+
+[[bin]]
+name = "provider_hpke"
+path = "fuzz_targets/provider_hpke.rs"
+doc = false
+
+[[bin]]
+name = "provider_key_exchange"
+path = "fuzz_targets/provider_key_exchange.rs"
+doc = false
+
+[[bin]]
+name = "provider_signatures"
+path = "fuzz_targets/provider_signatures.rs"
+doc = false
+
+[[bin]]
+name = "provider_certificates"
+path = "fuzz_targets/provider_certificates.rs"
+doc = false
+
+[[bin]]
 name = "auth_poly1305"
 path = "fuzz_targets/auth_poly1305.rs"
 doc = false
@@ -466,6 +506,6 @@ path = "fuzz_targets/hash_cshake128.rs"
 doc = false
 
 [[bin]]
-name = "serde_secrets"
-path = "fuzz_targets/serde_secrets.rs"
+name = "serde_import"
+path = "fuzz_targets/serde_import.rs"
 doc = false

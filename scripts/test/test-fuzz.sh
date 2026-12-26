@@ -106,8 +106,11 @@ fuzz_dictionary_for_target() {
   local dict=""
 
   case "$target" in
-    aead_aegis256|aead_aes256gcm|aead_aes256gcmsiv|aead_aes_siv_cmac256|aead_ascon128|aead_chacha20poly1305|aead_xchacha20poly1305)
+    aead_aegis256|aead_aes128gcm|aead_aes128gcmsiv|aead_aes256gcm|aead_aes256gcmsiv|aead_aes_siv_cmac256|aead_ascon128|aead_chacha20poly1305|aead_xchacha20poly1305)
       dict="$REPO_ROOT/fuzz/dictionaries/aead_boundary.dict"
+      ;;
+    auth_composite_mldsa|auth_ecdsa_*|auth_ed25519*|auth_mldsa|auth_mlkem*|auth_rsa_*|auth_slhdsa|provider_certificates|provider_signatures)
+      dict="$REPO_ROOT/fuzz/dictionaries/pkix.dict"
       ;;
     auth_phc)
       dict="$REPO_ROOT/fuzz/dictionaries/phc.dict"

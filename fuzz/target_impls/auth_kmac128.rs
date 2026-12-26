@@ -1,1 +1,6 @@
-rscrypto_fuzz::kmac_target!(rscrypto::Kmac128, v128, 168);
+use cshake::CShake128 as Oracle;
+use rscrypto::Kmac128 as Kmac;
+
+const RATE: usize = 168;
+
+include!("common/kmac.rs");

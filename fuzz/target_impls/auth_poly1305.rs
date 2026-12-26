@@ -1,32 +1,30 @@
 use poly1305::universal_hash::KeyInit as _;
-use rscrypto::{Poly1305, Poly1305OneTimeKey, Poly1305Tag};
-use rscrypto_fuzz::{FuzzInput, some_or_return, split_at_ratio};
+use rscrypto::{Poly1305, Poly1305OneTimeKey, Poly1305Tag, VerificationError};
+use rscrypto_fuzz::{FuzzInput, some_or_return};
 
 pub(super) fn run(data: &[u8]) {
   let mut input = FuzzInput::new(data);
   let key: [u8; 32] = some_or_return!(input.bytes());
-  let split: u8 = some_or_return!(input.byte());
+  let cuts = some_or_return!(input.cuts());
+  let mutation = some_or_return!(input.bit_mutation());
   let message = input.rest();
-  let one_time_key = || Poly1305OneTimeKey::from_bytes(key);
+  // A key authenticates one message, so each operation consumes a new value.
+  let key_value = || Poly1305OneTimeKey::from_bytes(key);
+  let mac = || {
+    let mut mac = Poly1305::new(key_value());
+    cuts.parts(message).iter().for_each(|part| mac.update(part));
+    mac
+  };
 
-  // Differential: rscrypto ↔ RustCrypto poly1305
-  let tag = Poly1305::authenticate_once(one_time_key(), message);
-  let oracle = poly1305::Poly1305::new(&key.into()).compute_unpadded(message);
-  assert_eq!(tag.as_slice(), oracle.as_slice(), "poly1305 oracle mismatch");
+  let expected: [u8; 16] = poly1305::Poly1305::new(&key.into()).compute_unpadded(message).into();
+  assert_eq!(*Poly1305::authenticate_once(key_value(), message).as_bytes(), expected);
+  assert_eq!(*mac().finalize().as_bytes(), expected);
 
-  // Property: streaming over an arbitrary split matches the one-shot tag.
-  let (a, b) = split_at_ratio(message, split);
-  let mut mac = Poly1305::new(one_time_key());
-  mac.update(a);
-  mac.update(b);
-  assert_eq!(mac.finalize().as_bytes(), tag.as_bytes(), "poly1305 streaming mismatch");
-
-  // Property: verification accepts the tag and rejects a one-bit change.
-  Poly1305::verify_once(one_time_key(), message, &tag).expect("verify must accept the correct tag");
-  let mut forged = tag.to_bytes();
-  forged[usize::from(split) % Poly1305::TAG_SIZE] ^= 1;
-  assert!(
-    Poly1305::verify_once(one_time_key(), message, &Poly1305Tag::from_bytes(forged)).is_err(),
-    "poly1305 verification accepted a forged tag"
-  );
+  let mut forged = expected;
+  mutation.apply(&mut forged);
+  for (tag, verdict) in [(expected, Ok(())), (forged, Err(VerificationError::new()))] {
+    let tag = Poly1305Tag::from_bytes(tag);
+    assert_eq!(mac().verify(&tag), verdict);
+    assert_eq!(Poly1305::verify_once(key_value(), message, &tag), verdict);
+  }
 }

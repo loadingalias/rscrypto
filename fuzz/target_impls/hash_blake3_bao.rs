@@ -38,6 +38,9 @@ pub(super) fn run(data: &[u8]) {
         n.wrapping_mul(257).wrapping_add(usize::from(b))
       })
       .strict_rem(encoded.len());
+    let mut other = *root.as_bytes();
+    other[position.strict_rem(root.as_bytes().len())] ^= control | 1;
+    compare(&encoded, &other);
     let mut damaged = encoded;
     damaged[position] ^= control | 1;
     compare(&damaged, root.as_bytes());

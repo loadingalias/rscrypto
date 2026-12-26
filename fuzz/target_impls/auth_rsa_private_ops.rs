@@ -1,339 +1,288 @@
-use core::assert_matches;
-use rscrypto::auth::rsa::expert::RsaPkcs1v15Decrypt;
-use rscrypto::{
-  RsaBlindingPair, RsaEncryptionError, RsaOaepProfile, RsaPkcs1v15Profile, RsaPrivateKey, RsaPrivateOpError,
-  RsaPssProfile, RsaPublicKeyPolicy, RsaSignatureProfile,
+use core::convert::Infallible;
+
+use rsa::{
+  Oaep, Pkcs1v15Encrypt,
+  sha2::{Digest as _, Sha256},
 };
-use rscrypto_fuzz::rsa_fixture::valid_pkcs1_private_key_der;
-use rscrypto_fuzz::{FuzzInput, some_or_return, split_at_ratio};
+use rscrypto::{
+  RsaBlindingPair, RsaEncryptionError, RsaOaepProfile, RsaPrivateKey, RsaPrivateOpError, RsaSignatureProfile,
+  auth::rsa::expert::RsaPkcs1v15Decrypt as _,
+};
+use rscrypto_fuzz::{BitMutation, FuzzInput, RsaKeyPair, oaep_encode, rsa_key, rsa_profile, some_or_return, with_sha2};
 
-const PKCS1_PROFILES: [RsaPkcs1v15Profile; 3] = [
-  RsaPkcs1v15Profile::Sha256,
-  RsaPkcs1v15Profile::Sha384,
-  RsaPkcs1v15Profile::Sha512,
-];
-const PSS_PROFILES: [RsaPssProfile; 3] = [RsaPssProfile::Sha256, RsaPssProfile::Sha384, RsaPssProfile::Sha512];
-const OAEP_PROFILES: [RsaOaepProfile; 3] = [RsaOaepProfile::Sha256, RsaOaepProfile::Sha384, RsaOaepProfile::Sha512];
-
+/// The oracle computes each signature and each message. Entropy, blinding, and ciphertexts come from the input.
 pub(super) fn run(data: &[u8]) {
   let mut input = FuzzInput::new(data);
-  let mode = some_or_return!(input.byte());
-  let selector = some_or_return!(input.byte());
-  let split = some_or_return!(input.byte());
-  let (left, right) = split_at_ratio(input.rest(), split);
+  let [key, operation, salt_len, form, fail_at, paired, padded, encoded, sealed] = some_or_return!(input.bytes());
+  let mutation = some_or_return!(input.bit_mutation());
+  let (message, noise) = some_or_return!(input.split_rest());
 
-  let key = RsaPrivateKey::from_pkcs1_der_with_policy(
-    &valid_pkcs1_private_key_der(),
-    &RsaPublicKeyPolicy::modulus_2048_to_8192(),
-  )
-  .expect("fuzz RSA private-key fixture must parse");
-  let (one, one_inverse) = factor_one(key.signature_len());
+  let key = rsa_key(key);
+  let ours = some_or_return!(&key.ours);
+  let factor = key.raw_public(&Random::new(noise, NEVER).bytes(key.modulus_len()));
+  // Only one number is the inverse of a factor.
+  let genuine = [key.inverse(&factor), factor];
+  let mut pair = genuine.clone();
+  key.change(&mutation, paired / 2, noise, &mut pair[usize::from(paired % 2)]);
+  let case = Case {
+    key,
+    ours,
+    hash: usize::from(operation / 4 % 3),
+    form: form % 4,
+    message,
+    noise,
+    fail_at: u32::from(fail_at % 8),
+    has_wrong_pair: form % 4 >= 2 && pair != genuine,
+    pair,
+    mutation,
+    changes: [padded, encoded, sealed],
+  };
+  match operation % 4 {
+    0 => case.sign(Some(usize::from(salt_len))),
+    1 => case.sign(None),
+    2 => case.decrypt(true),
+    _ => case.decrypt(false),
+  }
+}
 
-  match mode.rem_euclid(13) {
-    0 => {
-      let profile = PKCS1_PROFILES[usize::from(selector).rem_euclid(PKCS1_PROFILES.len())];
-      let mut signature = vec![0u8; key.signature_len()];
-      key
-        .sign_pkcs1v15_with_blinding_factor(profile, left, RsaBlindingPair::new(&one, &one_inverse), &mut signature)
-        .expect("fixture RSA-PKCS1-v1_5 signing must succeed");
-      key
-        .public_key()
-        .verify_pkcs1v15(profile, left, &signature)
-        .expect("self-produced RSA-PKCS1-v1_5 signature must verify");
-    }
-    1 => {
-      let profile = PSS_PROFILES[usize::from(selector).rem_euclid(PSS_PROFILES.len())];
-      let salt = bounded_slice(right, profile.digest_len());
-      let mut signature = vec![0u8; key.signature_len()];
-      key
-        .sign_pss_with_salt_and_blinding_factor(
-          profile,
-          left,
-          salt,
-          RsaBlindingPair::new(&one, &one_inverse),
-          &mut signature,
-        )
-        .expect("fixture RSA-PSS signing must succeed");
-      key
-        .public_key()
-        .verify_pss_with_salt_len(profile, salt.len(), left, &signature)
-        .expect("self-produced RSA-PSS signature must verify");
-    }
-    2 => {
-      let profile = OAEP_PROFILES[usize::from(selector).rem_euclid(OAEP_PROFILES.len())];
-      let label = left;
-      let message = bounded_slice(right, oaep_message_limit(&key, profile));
-      let seed = oaep_seed(profile, selector, left, right);
-      let mut ciphertext = vec![0u8; key.signature_len()];
-      key
-        .public_key()
-        .encrypt_oaep_with_random_fill(profile, label, message, &mut ciphertext, fill_random_from(&seed))
-        .expect("fixture RSA-OAEP encryption must succeed for bounded message");
-      let mut plaintext = vec![0u8; key.signature_len()];
-      let plaintext_len = key
-        .decrypt_oaep_with_blinding_factor(
-          profile,
-          label,
-          &ciphertext,
-          RsaBlindingPair::new(&one, &one_inverse),
-          &mut plaintext,
-        )
-        .expect("self-produced RSA-OAEP ciphertext must decrypt");
-      assert_eq!(&plaintext[..plaintext_len], message);
-    }
-    3 => {
-      let profile =
-        RsaSignatureProfile::pkcs1v15(PKCS1_PROFILES[usize::from(selector).rem_euclid(PKCS1_PROFILES.len())]);
-      let mut signature = vec![0u8; key.signature_len()];
-      key
-        .sign_pkcs1v15_with_blinding_factor(
-          profile.pkcs1v15_profile().expect("profile is PKCS1-v1_5"),
-          left,
-          RsaBlindingPair::new(&one, &one_inverse),
-          &mut signature,
-        )
-        .expect("typed fixture RSA-PKCS1-v1_5 signing must succeed");
-      key
-        .public_key()
-        .verify_signature(profile, left, &signature)
-        .expect("typed self-produced RSA-PKCS1-v1_5 signature must verify");
-    }
-    4 => {
-      let profile = OAEP_PROFILES[usize::from(selector).rem_euclid(OAEP_PROFILES.len())];
-      let mut plaintext = vec![0u8; key.signature_len()];
-      let ciphertext = full_width_candidate(left, key.signature_len());
-      let _decryption_result = key.decrypt_oaep_with_blinding_factor(
-        profile,
-        right,
-        &ciphertext,
-        RsaBlindingPair::new(&one, &one_inverse),
-        &mut plaintext,
-      );
-    }
-    5 => {
-      let profile = PKCS1_PROFILES[usize::from(selector).rem_euclid(PKCS1_PROFILES.len())];
-      let mut signature = vec![0u8; key.signature_len()];
-      let bad_factor = full_width_candidate(left, key.signature_len());
-      let _signing_result = key.sign_pkcs1v15_with_blinding_factor(
-        profile,
-        right,
-        RsaBlindingPair::new(&bad_factor, &one_inverse),
-        &mut signature,
-      );
-    }
-    6 => {
-      let profile = PSS_PROFILES[usize::from(selector).rem_euclid(PSS_PROFILES.len())];
-      let mut short_signature = vec![0u8; key.signature_len().saturating_sub(1)];
-      let _signing_error = key
-        .sign_pss_with_salt_and_blinding_factor(
-          profile,
-          left,
-          right,
-          RsaBlindingPair::new(&one, &one_inverse),
-          &mut short_signature,
-        )
-        .expect_err("RSA-PSS signing must reject a short output buffer");
-    }
-    7 => {
-      let profile = OAEP_PROFILES[usize::from(selector).rem_euclid(OAEP_PROFILES.len())];
-      let mut ciphertext = vec![0u8; key.signature_len()];
-      let _encryption_error = key
-        .public_key()
-        .encrypt_oaep_with_random_fill(profile, left, right, &mut ciphertext, |_| {
-          Err(RsaEncryptionError::EntropyUnavailable)
-        })
-        .expect_err("RSA-OAEP encryption must propagate entropy failure");
-    }
-    8 => {
-      let message = bounded_slice(right, pkcs1v15_message_limit(&key));
-      let seed = pkcs1v15_seed(&key, message.len(), selector, left, right);
-      let mut ciphertext = vec![0u8; key.signature_len()];
-      key
-        .public_key()
-        .encrypt_pkcs1v15_with_random_fill(message, &mut ciphertext, fill_random_from(&seed))
-        .expect("fixture RSAES-PKCS1-v1_5 encryption must succeed for bounded message");
-      let mut plaintext = vec![0u8; key.signature_len()];
-      let plaintext_len = key
-        .decrypt_pkcs1v15_with_blinding_factor(&ciphertext, RsaBlindingPair::new(&one, &one_inverse), &mut plaintext)
-        .expect("self-produced RSAES-PKCS1-v1_5 ciphertext must decrypt");
-      assert_eq!(&plaintext[..plaintext_len], message);
-    }
-    9 => {
-      // Implicit rejection decrypts every reduced ciphertext deterministically;
-      // only public structure fails, and scratch must not change the result.
-      let ciphertext = full_width_candidate(left, key.signature_len());
-      let mut plaintext = vec![0u8; key.signature_len()];
-      let result = key
-        .decrypt_pkcs1v15_with_blinding_factor(&ciphertext, RsaBlindingPair::new(&one, &one_inverse), &mut plaintext)
-        .map(|len| plaintext[..len].to_vec());
-      let mut scratch = key.private_scratch();
-      let mut scratch_plaintext = vec![0u8; key.signature_len()];
-      let scratch_result = key
-        .decrypt_pkcs1v15_with_blinding_factor_and_scratch(
-          &ciphertext,
-          RsaBlindingPair::new(&one, &one_inverse),
-          &mut scratch_plaintext,
-          &mut scratch,
-        )
-        .map(|len| scratch_plaintext[..len].to_vec());
-      assert_eq!(result, scratch_result);
-      if let Ok(message) = &result {
-        assert!(message.len() <= key.signature_len().saturating_sub(11));
-      }
-    }
-    10 => {
-      let profile = PSS_PROFILES[usize::from(selector).rem_euclid(PSS_PROFILES.len())];
-      let salt = caller_pss_salt(profile, selector, left, right);
-      let mut calls = 0usize;
-      let mut signature = vec![0u8; key.signature_len()];
-      key
-        .sign_pss_with_random_fill(profile, left, &mut signature, |out| {
-          if calls == 0 {
+struct Case<'a> {
+  key: &'static RsaKeyPair,
+  ours: &'static RsaPrivateKey,
+  hash: usize,
+  /// Selects one of four functions with the same result. The last two take the blinding pair.
+  form: u8,
+  message: &'a [u8],
+  noise: &'a [u8],
+  fail_at: u32,
+  has_wrong_pair: bool,
+  pair: [Vec<u8>; 2],
+  mutation: BitMutation,
+  /// Selects a change before the padding or the mask, a change after it, and a change of the ciphertext.
+  changes: [u8; 3],
+}
+
+impl Case<'_> {
+  /// Each source of blinding gives the signature of the oracle.
+  fn sign(&self, salt_len: Option<usize>) {
+    let (key, message) = (self.ours, self.message);
+    // The salt is the first draw.
+    let salt = salt_len.map(|len| Random::new(self.noise, NEVER).bytes(len));
+    let expected = self.key.encode(self.hash, salt.as_deref(), message);
+    let expected = expected.and_then(|encoded| self.key.raw_private(&encoded));
+    let profile = rsa_profile(self.hash, salt_len);
+    let salt = salt.unwrap_or_default();
+    let pair = RsaBlindingPair::new(&self.pair[1], &self.pair[0]);
+    let mut scratch = key.private_scratch();
+    let mut workspace = key.signing_workspace();
+    let len = self.key.modulus_len();
+    self.check(len, expected.ok_or(RsaPrivateOpError::MessageTooLong), |out, random| {
+      let fill = |out: &mut [u8]| random.fill(out);
+      let result = match (self.form, profile) {
+        (0, _) => key.sign_signature_with_random_fill_and_scratch(profile, message, out, &mut scratch, fill),
+        (1, _) => {
+          let fill_salt = |out: &mut [u8]| {
             out.copy_from_slice(&salt);
-          } else {
-            // The blinding factor, then its inverse mask.
-            out.copy_from_slice(&one);
-          }
-          calls = calls.strict_add(1);
-          Ok::<(), ()>(())
+            Ok::<_, Infallible>(())
+          };
+          // The second signature squares the blinding pair of the first one.
+          key.sign_signature_with_random_fill_and_workspace(profile, message, out, &mut workspace, fill_salt, fill)
+        }
+        (2, RsaSignatureProfile::Pss { profile, .. }) => {
+          key.sign_pss_with_salt_and_blinding_factor(profile, message, &salt, pair, out)
+        }
+        (_, RsaSignatureProfile::Pss { profile, .. }) => {
+          key.sign_pss_with_salt_and_blinding_factor_and_scratch(profile, message, &salt, pair, out, &mut scratch)
+        }
+        (2, RsaSignatureProfile::Pkcs1v15(profile)) => {
+          key.sign_pkcs1v15_with_blinding_factor(profile, message, pair, out)
+        }
+        (_, RsaSignatureProfile::Pkcs1v15(profile)) => {
+          key.sign_pkcs1v15_with_blinding_factor_and_scratch(profile, message, pair, out, &mut scratch)
+        }
+      };
+      result.map(|()| len)
+    });
+  }
+
+  /// The oracle opens each ciphertext of rscrypto, and judges a hostile one.
+  fn decrypt(&self, is_oaep: bool) {
+    let (key, len, label) = (self.key, self.key.modulus_len(), self.noise);
+    let profile = [RsaOaepProfile::Sha256, RsaOaepProfile::Sha384, RsaOaepProfile::Sha512][self.hash];
+    let overhead = if is_oaep {
+      profile.digest_len().strict_mul(2).strict_add(2)
+    } else {
+      11
+    };
+    let longest = len.strict_sub(overhead);
+    let open = |ciphertext: &[u8]| {
+      if is_oaep {
+        let message = with_sha2!(self.hash, D => key.oracle.decrypt(Oaep::<D>::new_with_label(label), ciphertext)).ok();
+        // The oracle ignores the first byte of the encoded message, which must be zero (RFC 8017 section 7.1.2).
+        message.filter(|_| {
+          key
+            .raw_private(ciphertext)
+            .is_some_and(|encoded| encoded.starts_with(&[0]))
         })
-        .expect("fixture caller-random RSA-PSS signing must succeed");
-      assert_eq!(calls, 3);
-      key
-        .public_key()
-        .verify_pss(profile, left, &signature)
-        .expect("self-produced caller-random RSA-PSS signature must verify");
+      } else {
+        // Both implementations reject a wrong padding with the same synthetic message.
+        key.oracle.decrypt(Pkcs1v15Encrypt, ciphertext).ok()
+      }
+    };
+
+    let public = self.ours.public_key();
+    let mut random = Random::new(self.noise, self.fail_at);
+    let fill = |out: &mut [u8]| random.fill(out);
+    let mut out = vec![0xa5; len];
+    let result = if is_oaep {
+      public.encrypt_oaep_with_random_fill(profile, label, self.message, &mut out, fill)
+    } else {
+      public.encrypt_pkcs1v15_with_random_fill(self.message, &mut out, fill)
+    };
+    let expected = if random.has_failed {
+      Err(RsaEncryptionError::EntropyUnavailable)
+    } else if self.message.len() > longest {
+      Err(RsaEncryptionError::MessageTooLong)
+    } else {
+      Ok(())
+    };
+    assert_eq!(result, expected, "encryption");
+    match result {
+      Ok(()) => assert_eq!(open(&out).as_deref(), Some(self.message), "a message of rscrypto"),
+      Err(_) => assert_eq!(out, vec![0; len], "an error left bytes in the output"),
     }
-    11 => {
-      let profile = PSS_PROFILES[usize::from(selector).rem_euclid(PSS_PROFILES.len())];
-      let fail_at = usize::from(split) % 130;
-      let mut calls = 0usize;
-      let mut signature = vec![0xa5; key.signature_len()];
-      let mut scratch = key.private_scratch();
-      let result = key.sign_pss_with_random_fill_and_scratch(profile, left, &mut signature, &mut scratch, |out| {
-        let call = calls;
-        calls = calls.strict_add(1);
-        out.fill(0);
-        if call == fail_at { Err(()) } else { Ok(()) }
+
+    let [padded, encoded, sealed] = self.changes;
+    let change = |kind, bytes: &mut [u8]| self.mutation.change(kind, self.noise, bytes);
+    let mut random = Random::new(self.noise, NEVER);
+    let mut representative = if is_oaep {
+      let message = &self.message[..self.message.len().min(longest)];
+      let seed = random.bytes(profile.digest_len());
+      let encoded =
+        with_sha2!(self.hash, D => oaep_encode::<D>(len, label, message, &seed, |block| change(padded, block)));
+      encoded.expect("the message has a permitted length")
+    } else {
+      // The longest messages leave less than eight bytes for the padding.
+      let message = &self.message[..self.message.len().min(len.strict_sub(3))];
+      let mut padding = random.bytes(len.strict_sub(3).strict_sub(message.len()));
+      padding.iter_mut().for_each(|byte| *byte = (*byte).max(1));
+      let mut encoded = [&[0, 2][..], &padding, &[0], message].concat();
+      change(padded, &mut encoded);
+      encoded
+    };
+    change(encoded, &mut representative);
+    let mut ciphertext = key.raw_public(&representative);
+    key.change(&self.mutation, sealed, self.noise, &mut ciphertext);
+
+    let expected = if ciphertext.len() != len {
+      Err(RsaPrivateOpError::InvalidLength)
+    } else if ciphertext[..] >= *public.modulus() {
+      Err(RsaPrivateOpError::RepresentativeOutOfRange)
+    } else {
+      open(&ciphertext).ok_or(RsaPrivateOpError::DecryptionFailed)
+    };
+    let (key, ciphertext) = (self.ours, &ciphertext);
+    let pair = RsaBlindingPair::new(&self.pair[1], &self.pair[0]);
+    let mut scratch = key.private_scratch();
+    self.check(longest, expected, |out, _| match (is_oaep, self.form) {
+      (true, form) => {
+        let len = match form {
+          0 => key.decrypt_oaep(profile, label, ciphertext, out),
+          1 => key.decrypt_oaep_with_scratch(profile, label, ciphertext, out, &mut scratch),
+          2 => key.decrypt_oaep_with_blinding_factor(profile, label, ciphertext, pair, out),
+          _ => key.decrypt_oaep_with_blinding_factor_and_scratch(profile, label, ciphertext, pair, out, &mut scratch),
+        }?;
+        // The rest of the output has no promise.
+        out[len..].fill(0);
+        Ok(len)
+      }
+      (false, 0) => key.decrypt_pkcs1v15(ciphertext, out),
+      (false, 1) => key.decrypt_pkcs1v15_with_scratch(ciphertext, out, &mut scratch),
+      (false, 2) => key.decrypt_pkcs1v15_with_blinding_factor(ciphertext, pair, out),
+      (false, _) => key.decrypt_pkcs1v15_with_blinding_factor_and_scratch(ciphertext, pair, out, &mut scratch),
+    });
+  }
+
+  /// Run one operation with an output that is too short, and two times with one of `len` bytes. The first of these can
+  /// lose its entropy. The output holds the expected bytes and zeros.
+  fn check(
+    &self,
+    len: usize,
+    expected: Result<Vec<u8>, RsaPrivateOpError>,
+    mut operation: impl FnMut(&mut [u8], &mut Random<'_>) -> Result<usize, RsaPrivateOpError>,
+  ) {
+    let mut out = vec![0xa5; len.strict_sub(1)];
+    let error = operation(&mut out, &mut Random::new(self.noise, NEVER)).expect_err("the output is too short");
+    if expected != Err(RsaPrivateOpError::MessageTooLong) {
+      assert_eq!(error, RsaPrivateOpError::InvalidLength);
+    }
+    assert!(out.iter().all(|byte| *byte == 0), "an error left bytes in the output");
+
+    for fail_at in [self.fail_at, NEVER] {
+      let mut random = Random::new(self.noise, fail_at);
+      let mut out = vec![0xa5; len];
+      let result = operation(&mut out, &mut random).map_err(|error| match error {
+        // The length, the range, or the product of a pair can be wrong.
+        RsaPrivateOpError::InvalidLength | RsaPrivateOpError::RepresentativeOutOfRange if self.has_wrong_pair => {
+          RsaPrivateOpError::InvalidBlindingFactor
+        }
+        error => error,
       });
-      assert_matches!(
-        result,
-        Err(RsaPrivateOpError::EntropyUnavailable | RsaPrivateOpError::InvalidBlindingFactor)
-      );
-      assert!(signature.iter().all(|&byte| byte == 0));
-
-      key
-        .sign_pss_with_random_fill_and_scratch(profile, right, &mut signature, &mut scratch, |out| {
-          if out.len() == key.signature_len() {
-            out.copy_from_slice(&one);
-          } else {
-            out.fill(selector);
-          }
-          Ok::<(), ()>(())
-        })
-        .expect("caller-random RSA scratch must be reusable after a scheduled entropy failure");
-      key
-        .public_key()
-        .verify_pss(profile, right, &signature)
-        .expect("caller-random RSA-PSS signature after scratch reuse must verify");
+      let expected = match &expected {
+        _ if random.has_failed => Err(RsaPrivateOpError::EntropyUnavailable),
+        Err(RsaPrivateOpError::MessageTooLong) => Err(RsaPrivateOpError::MessageTooLong),
+        _ if self.has_wrong_pair => Err(RsaPrivateOpError::InvalidBlindingFactor),
+        expected => expected.clone(),
+      };
+      assert_eq!(result, expected.as_ref().map(Vec::len).map_err(|error| *error));
+      let mut bytes = expected.unwrap_or_default();
+      bytes.resize(len, 0);
+      assert_eq!(out, bytes);
     }
-    12 => {
-      const TLS_SCHEMES: [u16; 9] = [0x0401, 0x0501, 0x0601, 0x0804, 0x0805, 0x0806, 0x0809, 0x080a, 0x080b];
-      let scheme = TLS_SCHEMES[usize::from(selector).rem_euclid(TLS_SCHEMES.len())];
-      let profile = RsaSignatureProfile::from_tls_certificate_signature_scheme(scheme)
-        .expect("fixture TLS scheme must map to an RSA profile");
-      let mut signature = vec![0u8; key.signature_len()];
-      key
-        .sign_tls_certificate_signature_scheme_with_random_fill(scheme, left, &mut signature, |out| {
-          if out.len() == key.signature_len() {
-            out.copy_from_slice(&one);
-          } else {
-            out.fill(split);
-          }
-          Ok::<(), ()>(())
-        })
-        .expect("fixture TLS caller-random RSA signing must succeed");
-      key
-        .public_key()
-        .verify_signature(profile, left, &signature)
-        .expect("fixture TLS caller-random RSA signature must verify");
+  }
+}
+
+const NEVER: u32 = u32::MAX;
+
+/// Entropy from the input. One draw fails.
+struct Random<'a> {
+  seed: &'a [u8],
+  draw: u32,
+  fail_at: u32,
+  has_failed: bool,
+}
+
+impl<'a> Random<'a> {
+  fn new(seed: &'a [u8], fail_at: u32) -> Self {
+    Self {
+      seed,
+      draw: 0,
+      fail_at,
+      has_failed: false,
     }
-    _ => {}
   }
-}
 
-fn factor_one(len: usize) -> (Vec<u8>, Vec<u8>) {
-  let mut one = vec![0u8; len];
-  if let Some(last) = one.last_mut() {
-    *last = 1;
-  }
-  (one.clone(), one)
-}
-
-fn bounded_slice(input: &[u8], max_len: usize) -> &[u8] {
-  &input[..input.len().min(max_len)]
-}
-
-fn full_width_candidate(input: &[u8], len: usize) -> Vec<u8> {
-  let mut out = vec![0u8; len];
-  if input.is_empty() {
-    return out;
-  }
-  for (index, byte) in out.iter_mut().enumerate() {
-    *byte = input[index.rem_euclid(input.len())];
-  }
-  out
-}
-
-fn fill_random_from(bytes: &[u8]) -> impl FnMut(&mut [u8]) -> Result<(), RsaEncryptionError> + '_ {
-  let mut offset = 0usize;
-  move |out| {
-    let end = offset.strict_add(out.len());
-    if end > bytes.len() {
-      return Err(RsaEncryptionError::EntropyUnavailable);
+  fn fill(&mut self, out: &mut [u8]) -> Result<(), RsaEncryptionError> {
+    for (block, bytes) in (0u8..).zip(out.chunks_mut(32)) {
+      let stream = Sha256::new()
+        .chain_update(self.draw.to_be_bytes())
+        .chain_update([block])
+        .chain_update(self.seed)
+        .finalize();
+      bytes.copy_from_slice(&stream[..bytes.len()]);
     }
-    out.copy_from_slice(&bytes[offset..end]);
-    offset = end;
-    Ok(())
+    let fails = self.draw == self.fail_at;
+    self.has_failed |= fails;
+    self.draw = self.draw.strict_add(1);
+    if fails {
+      Err(RsaEncryptionError::EntropyUnavailable)
+    } else {
+      Ok(())
+    }
   }
-}
 
-fn oaep_message_limit(key: &RsaPrivateKey, profile: RsaOaepProfile) -> usize {
-  key
-    .signature_len()
-    .saturating_sub(profile.digest_len().saturating_mul(2))
-    .saturating_sub(2)
-}
-
-fn oaep_seed(profile: RsaOaepProfile, selector: u8, left: &[u8], right: &[u8]) -> Vec<u8> {
-  let mut seed = vec![selector; profile.digest_len()];
-  for (index, byte) in left.iter().chain(right.iter()).copied().enumerate() {
-    let seed_len = seed.len();
-    seed[index.rem_euclid(seed_len)] ^= byte;
+  fn bytes(&mut self, len: usize) -> Vec<u8> {
+    let mut bytes = vec![0; len];
+    self.fill(&mut bytes).expect("this draw does not fail");
+    bytes
   }
-  seed
-}
-
-fn caller_pss_salt(profile: RsaPssProfile, selector: u8, left: &[u8], right: &[u8]) -> Vec<u8> {
-  let mut salt = vec![selector; profile.digest_len()];
-  for (index, byte) in left.iter().chain(right.iter()).copied().enumerate() {
-    let salt_len = salt.len();
-    salt[index.rem_euclid(salt_len)] ^= byte;
-  }
-  salt
-}
-
-fn pkcs1v15_message_limit(key: &RsaPrivateKey) -> usize {
-  key.signature_len().saturating_sub(11)
-}
-
-fn pkcs1v15_seed(key: &RsaPrivateKey, message_len: usize, selector: u8, left: &[u8], right: &[u8]) -> Vec<u8> {
-  let len = key.signature_len().saturating_sub(message_len).saturating_sub(3);
-  let mut seed = vec![selector.wrapping_add(1).max(1); len];
-  for (index, byte) in left.iter().chain(right.iter()).copied().enumerate() {
-    let seed_len = seed.len();
-    let value = seed[index.rem_euclid(seed_len)] ^ byte;
-    seed[index.rem_euclid(seed_len)] = if value == 0 { 1 } else { value };
-  }
-  seed
 }

@@ -8,7 +8,9 @@ license = "Apache-2.0"
 [features]
 # Each feature enables the rscrypto surface that its helpers call.
 aead = ["rscrypto/aead"]
+rsa = ["dep:rsa", "rscrypto/rsa"]
 traits_io = []
 
 [dependencies]
 rscrypto = { path = "../..", default-features = false, features = ["std"] }
+rsa = { version = "0.10.0", default-features = false, features = ["encoding", "hazmat", "pkcs1v15"], optional = true }

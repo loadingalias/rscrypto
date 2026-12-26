@@ -1,26 +1,4 @@
-use rscrypto::HmacSha512;
-use rscrypto_fuzz::{
-  FuzzInput, assert_mac_against_oracle, assert_mac_reset, assert_mac_streaming, some_or_return, split_at_ratio,
-};
+use rscrypto::HmacSha512 as Hmac;
+use sha2::Sha512 as Hash;
 
-pub(super) fn run(data: &[u8]) {
-  let mut input = FuzzInput::new(data);
-  let split: u8 = some_or_return!(input.byte());
-  let key_split: u8 = some_or_return!(input.byte());
-  let rest = input.rest();
-
-  let (key, message) = split_at_ratio(rest, key_split);
-
-  assert_mac_streaming::<HmacSha512>(key, message, split);
-  assert_mac_reset::<HmacSha512>(key, message);
-
-  let tag = HmacSha512::mac(key, message);
-  HmacSha512::verify_tag(key, message, &tag).expect("verify must accept correct tag");
-
-  assert_mac_against_oracle::<HmacSha512>(key, message, &tag, |key, msg| {
-    use hmac::{Hmac, KeyInit, Mac as _};
-    let mut oracle = <Hmac<sha2::Sha512> as KeyInit>::new_from_slice(key).expect("HMAC accepts keys of every length");
-    oracle.update(msg);
-    oracle.finalize().into_bytes().to_vec()
-  });
-}
+include!("common/hmac.rs");

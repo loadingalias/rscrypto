@@ -1,58 +1,29 @@
-use rscrypto::{Blake3, Digest};
-use rscrypto_fuzz::{FuzzInput, assert_xof_prefix, some_or_return};
+use rscrypto::{Blake3DeriveContext, Xof as _};
+use rscrypto_fuzz::{some_or_return, split_at_ratio};
 
-// Blake3 derive_key context must be a valid &str. We use a fixed context
-// and let the fuzzer vary the key material — the context is just a domain
-// separator, not the interesting input.
-const CONTEXT: &str = "rscrypto fuzz 2026-04-12 derive_key test context";
+include!("common/blake3.rs");
 
 pub(super) fn run(data: &[u8]) {
   let mut input = FuzzInput::new(data);
-  let split: u8 = some_or_return!(input.byte());
-  let data = input.rest();
+  let context_ratio = some_or_return!(input.byte());
+  let stream = some_or_return!(Stream::new(&mut input));
+  let material = &stream.message;
 
-  // Property: chunk-split equivalence (derive_key mode)
-  let expected = Blake3::derive_key(CONTEXT, data);
-  let (a, b) = rscrypto_fuzz::split_at_ratio(data, split);
-  let mut h = Blake3::new_derive_key(CONTEXT);
-  h.update(a);
-  h.update(b);
-  let got = h.finalize();
-  assert_eq!(expected, got, "derive_key blake3: chunk-split mismatch");
+  let (context, _) = split_at_ratio(input.rest(), context_ratio);
+  let context = String::from_utf8_lossy(context);
+  let context = context.as_ref();
+  let prepared = Blake3DeriveContext::new(context);
+  let expected = blake3::derive_key(context, material);
+  assert_eq!(Blake3::derive_key(context, material), expected);
+  assert_eq!(Blake3::derive_key_with(&prepared, material), expected);
+  assert_eq!(
+    Blake3::derive_key_with(&Blake3DeriveContext::new_const(context), material),
+    expected
+  );
 
-  // Property: reset preserves derive_key mode
-  let mut h2 = Blake3::new_derive_key(CONTEXT);
-  h2.update(data);
-  let first = h2.finalize();
-  h2.reset();
-  h2.update(data);
-  let second = h2.finalize();
-  assert_eq!(first, second, "derive_key blake3: reset changed result");
-
-  // Property: XOF prefix consistency (derive_key mode)
-  {
-    let mut h = Blake3::new_derive_key(CONTEXT);
-    h.update(data);
-    assert_xof_prefix!(h.finalize_xof(), 32, 128, "derive_key blake3 xof prefix mismatch");
-  }
-
-  // Differential: rscrypto ↔ blake3 crate (derive_key mode)
-  {
-    let oracle = blake3::derive_key(CONTEXT, data);
-    assert_eq!(expected, oracle, "derive_key blake3 oracle mismatch");
-
-    // XOF differential
-    let mut h = Blake3::new_derive_key(CONTEXT);
-    h.update(data);
-    let mut reader = h.finalize_xof();
-    let mut ours = [0u8; 64];
-    rscrypto::Xof::squeeze(&mut reader, &mut ours);
-
-    let mut oh = blake3::Hasher::new_derive_key(CONTEXT);
-    oh.update(data);
-    let mut or = oh.finalize_xof();
-    let mut theirs = [0u8; 64];
-    or.fill(&mut theirs);
-    assert_eq!(ours, theirs, "derive_key blake3 xof oracle mismatch");
-  }
+  // This mode has no function that gives the output in one step.
+  let mut finished = Blake3::new_derive_key_from(&prepared);
+  finished.update(material);
+  let hasher = Blake3::new_derive_key(context);
+  stream.check(hasher, finished.finalize_xof(), blake3::Hasher::new_derive_key(context));
 }
