@@ -14,16 +14,16 @@
       "portable": 69632
     },
     "riscv64gc-unknown-linux-gnu": {
-      "native": 68608,
-      "portable": 68608
+      "native": 67584,
+      "portable": 67584
     },
     "s390x-unknown-linux-gnu": {
       "native": 68608,
       "portable": 68608
     },
     "x86_64-pc-windows-msvc": {
-      "native": 71680,
-      "portable": 69632
+      "native": 68608,
+      "portable": 68608
     },
     "x86_64-unknown-linux-gnu": {
       "native": 68608,

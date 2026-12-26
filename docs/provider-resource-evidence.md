@@ -78,7 +78,7 @@ No bound covers signal handlers. Apple and Windows have only the worker measurem
 `just stack-worker` runs each TLS scenario of `tools/stack-paint` on a painted 8 MiB stack and reads the deepest use.
 The scenarios cover each credential, group, and suite, resumption, TLS 1.2, and each recoverable failure.
 CI measures Linux and Windows. macOS is measured locally.
-The largest release budget is 70 KiB, in
+The largest release budget is 68 KiB, in
 [`.config/stack-worker-budgets.json`](../.config/stack-worker-budgets.json).
 The frames of your application add to it.
 
