@@ -1,9 +1,8 @@
 //! Argon2 BlaMka compression kernels.
 //!
 //! The compression function `G(X, Y)` per RFC 9106 §3.6 is the wall-clock
-//! bottleneck for Argon2. Each arch ships its best kernel through the
-//! common [`CompressFn`] contract so the fill engine can call through a
-//! function pointer resolved once per platform.
+//! bottleneck for Argon2. Each kernel computes `dst = G(x, y)`, or
+//! `dst ^= G(x, y)` with `xor_into`.
 //!
 //! This module holds the **portable** kernel. Per-architecture kernels live
 //! in sibling files (`aarch64.rs`, `x86_64.rs`, …) and are gated by
@@ -13,19 +12,6 @@
 // every index is bounds-proven by the fixed `[u64; BLOCK_WORDS]` shape.
 
 use super::{BLOCK_WORDS, P_LANE_WORDS};
-
-/// Architecture-agnostic signature for an Argon2 BlaMka compression kernel.
-///
-/// Computes `dst = G(x, y)` (when `xor_into == false`) or
-/// `dst ^= G(x, y)` (when `xor_into == true`, RFC 9106 v1.3 pass > 0).
-///
-/// Marked `unsafe fn` because per-arch SIMD kernels require their
-/// `target_feature` precondition to hold at the call site. The dispatcher
-/// in [`super::dispatch`] only returns a pointer whose required caps are
-/// present in `crate::platform::caps()`, so call sites that route through
-/// the dispatcher uphold the contract by construction.
-pub(super) type CompressFn =
-  unsafe fn(dst: &mut [u64; BLOCK_WORDS], x: &[u64; BLOCK_WORDS], y: &[u64; BLOCK_WORDS], xor_into: bool);
 
 // ─── BlaMka primitives (portable) ──────────────────────────────────────────
 
@@ -72,15 +58,8 @@ macro_rules! p_direct {
 /// Reference implementation per RFC 9106 §3.6. This is the correctness
 /// oracle for the compression kernel tests in `dispatch.rs`.
 /// Each backend must produce identical bytes for the same input blocks.
-///
-/// # Safety
-///
-/// The `unsafe fn` signature is syntactic — this implementation uses no
-/// unsafe and has no precondition beyond the fixed-size-array contract.
-/// It is marked unsafe only to fit the shared [`CompressFn`] type used by
-/// SIMD kernels with `target_feature` preconditions.
-#[inline(always)]
-pub(super) unsafe fn compress_portable(
+#[inline(never)]
+pub(super) fn compress_portable(
   dst: &mut [u64; BLOCK_WORDS],
   x: &[u64; BLOCK_WORDS],
   y: &[u64; BLOCK_WORDS],

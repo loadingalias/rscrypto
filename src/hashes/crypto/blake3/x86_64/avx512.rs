@@ -552,24 +552,19 @@ pub(crate) unsafe fn hash16_roots(
   inputs: &[&[u8]; DEGREE],
   key: &[u32; 8],
   flags: u32,
-  out: &mut [u8; DEGREE * OUT_LEN],
+  out: &mut [[u8; OUT_LEN]; DEGREE],
 ) {
-  let mut tails = crate::secret::ZeroizingBytes::<{ DEGREE * BLOCK_LEN }>::zeroed();
+  let mut tails = [[0; BLOCK_LEN]; DEGREE];
   let mut offsets = [0u32; DEGREE];
   let mut lengths = [0u32; DEGREE];
   let mut last = 0;
-  for (i, (input, tail)) in inputs
-    .iter()
-    .zip(tails.as_mut_array().as_chunks_mut::<BLOCK_LEN>().0)
-    .enumerate()
-  {
+  for (i, (input, tail)) in inputs.iter().zip(&mut tails).enumerate() {
     let (prefix, end) = split_chunk(input);
     tail[..end.len()].copy_from_slice(end);
     offsets[i] = u32::try_from(prefix.len()).expect("one chunk offset fits u32");
     lengths[i] = u32::try_from(end.len()).expect("one block length fits u32");
     last = last.max(offsets[i]);
   }
-  let tails = tails.as_array().as_chunks::<BLOCK_LEN>().0;
   // SAFETY: The caller establishes the features. The two unaligned loads read exactly sixteen u32s.
   // Before a lane's final offset its input has a full block remaining. From that offset on,
   // the lane reads its own padded block. The output holds exactly sixteen digests.
@@ -592,7 +587,7 @@ pub(crate) unsafe fn hash16_roots(
       let block_flags = _mm512_mask_mov_epi32(set1(base), final_lanes, set1(base | CHUNK_END | ROOT));
       compress16(&mut h, &inputs, 0, [set1(0), set1(0), length, block_flags], active);
     }
-    store16(&h, out.as_mut_ptr());
+    store16(&h, out.as_mut_ptr().cast());
   }
 }
 

@@ -341,46 +341,48 @@ impl RsaPrivateKey {
     scratch: &mut RsaPrivateScratch,
     mut fill_random: impl FnMut(&mut [u8]) -> Result<(), E>,
   ) -> Result<(), RsaPrivateOpError> {
-    let modulus_len = self.public_key().modulus().len();
-    let result = scratch.ensure_len(modulus_len).and_then(|()| {
-      if out.len() != modulus_len {
-        return Err(RsaPrivateOpError::InvalidLength);
-      }
+    private_operation::<STACK_SCRUB_WORDS, _>(|| {
+      let modulus_len = self.public_key().modulus().len();
+      let result = scratch.ensure_len(modulus_len).and_then(|()| {
+        if out.len() != modulus_len {
+          return Err(RsaPrivateOpError::InvalidLength);
+        }
 
-      match profile {
-        RsaSignatureProfile::Pss { profile, salt_len } => {
-          if !self.public_key().pss_salt_len_is_possible(profile, salt_len) {
-            return Err(RsaPrivateOpError::MessageTooLong);
+        match profile {
+          RsaSignatureProfile::Pss { profile, salt_len } => {
+            if !self.public_key().pss_salt_len_is_possible(profile, salt_len) {
+              return Err(RsaPrivateOpError::MessageTooLong);
+            }
+            {
+              let salt = scratch
+                .salt
+                .as_mut_slice()
+                .get_mut(..salt_len)
+                .ok_or(RsaPrivateOpError::MessageTooLong)?;
+              fill_random(salt).map_err(|_| RsaPrivateOpError::EntropyUnavailable)?;
+            }
+            self
+              .components
+              .random_blinding_factor_into_scratch_with(scratch, &mut fill_random)
+              .and_then(|()| {
+                self
+                  .components
+                  .sign_pss_with_stored_salt_and_blinding_and_scratch(profile, message, salt_len, out, scratch)
+              })
           }
-          {
-            let salt = scratch
-              .salt
-              .as_mut_slice()
-              .get_mut(..salt_len)
-              .ok_or(RsaPrivateOpError::MessageTooLong)?;
-            fill_random(salt).map_err(|_| RsaPrivateOpError::EntropyUnavailable)?;
-          }
-          self
+          RsaSignatureProfile::Pkcs1v15(profile) => self
             .components
             .random_blinding_factor_into_scratch_with(scratch, &mut fill_random)
             .and_then(|()| {
               self
                 .components
-                .sign_pss_with_stored_salt_and_blinding_and_scratch(profile, message, salt_len, out, scratch)
-            })
+                .sign_pkcs1v15_with_stored_blinding_and_scratch(profile, message, out, scratch)
+            }),
         }
-        RsaSignatureProfile::Pkcs1v15(profile) => self
-          .components
-          .random_blinding_factor_into_scratch_with(scratch, &mut fill_random)
-          .and_then(|()| {
-            self
-              .components
-              .sign_pkcs1v15_with_stored_blinding_and_scratch(profile, message, out, scratch)
-          }),
-      }
-    });
-    scratch.clear();
-    clear_output_on_error(result, out)
+      });
+      scratch.clear();
+      clear_output_on_error(result, out)
+    })
   }
 
   /// Sign a message using a typed RSA signature profile and OS-backed randomness.

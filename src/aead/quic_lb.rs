@@ -9,7 +9,7 @@
 use core::fmt;
 
 use super::aes;
-use crate::traits::ct;
+use crate::{backend::stack::scrubbed, traits::ct};
 
 /// Length of the QUIC-LB key in octets.
 const KEY_LEN: usize = 16;
@@ -17,6 +17,11 @@ const KEY_LEN: usize = 16;
 const MAX_LEN: usize = 19;
 /// Total that selects the single-pass form (section 5.4.1).
 const SINGLE_PASS_LEN: usize = 16;
+/// Eight-byte words of dead stack that [`QuicLbCipher::new`] overwrites.
+const NEW_SCRUB_WORDS: usize = cfg_select! {
+  any(target_arch = "x86_64", target_arch = "aarch64") => 256,
+  _ => 544,
+};
 
 /// A 128-bit QUIC-LB connection-ID key.
 ///
@@ -109,12 +114,15 @@ impl QuicLbCipher {
       return None;
     }
     let len = server_id_len.strict_add(nonce_len);
-    Some(Self {
-      encrypt: aes::Aes128EncKey::expand(&key.0),
-      decrypt: (len == SINGLE_PASS_LEN).then(|| aes::aes128_expand_decrypt_key(&key.0)),
-      layout: Layout::new(len),
-      server_id_len: u8::try_from(server_id_len).ok()?,
-      nonce_len: u8::try_from(nonce_len).ok()?,
+    // The schedules move into the result, and leave a copy below the scrub.
+    scrubbed::<NEW_SCRUB_WORDS, _>(true, || {
+      Some(Self {
+        encrypt: aes::Aes128EncKey::expand(&key.0),
+        decrypt: (len == SINGLE_PASS_LEN).then(|| aes::aes128_expand_decrypt_key(&key.0)),
+        layout: Layout::new(len),
+        server_id_len: u8::try_from(server_id_len).ok()?,
+        nonce_len: u8::try_from(nonce_len).ok()?,
+      })
     })
   }
 
@@ -247,6 +255,8 @@ impl aes::Aes128Serial for Feistel<'_> {
         pass.strict_sub(1)
       };
     }
+    // Read the block again. The compiler otherwise keeps its plaintext on the stack during the passes.
+    let block = core::hint::black_box(block);
     layout.apply([xor(left, before[0]), xor(right, before[1])], block);
   }
 }

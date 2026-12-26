@@ -76,8 +76,9 @@ use crate::{
   backend::{
     der::{self, MalformedDer, TAG_BIT_STRING, TAG_OBJECT_IDENTIFIER, TAG_SEQUENCE},
     mgf1::mgf1,
+    stack::private_operation,
   },
-  hashes::crypto::{Sha256, Sha384, Sha512},
+  hashes::crypto::{Sha256, Sha384, Sha512, sha256},
   platform::ProcessOrigin,
   traits::{Digest, VerificationError, ct},
 };
@@ -119,6 +120,12 @@ mod rsa_x86_64_mont;
 ))]
 #[path = "rsa_x86_64_ifma.rs"]
 mod rsa_x86_64_ifma;
+
+/// Eight-byte words of dead stack that each private-key operation overwrites.
+const STACK_SCRUB_WORDS: usize = cfg_select! {
+  target_arch = "x86_64" => 896,
+  _ => 640,
+};
 
 /// RSAES-PKCS1-v1_5 padding bytes: `0x00 0x02`, at least eight PS bytes, and `0x00` (RFC 8017 7.2.1).
 const RSAES_PKCS1V15_OVERHEAD: usize = 11;
@@ -837,7 +844,7 @@ pub mod expert;
 impl expert::RsaPkcs1v15Decrypt for RsaPrivateKey {
   #[cfg(feature = "os-entropy")]
   fn decrypt_pkcs1v15(&self, ciphertext: &[u8], out: &mut [u8]) -> Result<usize, RsaPrivateOpError> {
-    crate::traits::ct::with_data_independent_timing(|| {
+    private_operation::<STACK_SCRUB_WORDS, _>(|| {
       self.reject_short_decryption_output(RSAES_PKCS1V15_OVERHEAD, out)?;
       let result = self.components.random_blinding_factor().and_then(|blinding| {
         self.components.decrypt_pkcs1v15_with_blinding_factor(
@@ -857,7 +864,7 @@ impl expert::RsaPkcs1v15Decrypt for RsaPrivateKey {
     out: &mut [u8],
     scratch: &mut RsaPrivateScratch,
   ) -> Result<usize, RsaPrivateOpError> {
-    crate::traits::ct::with_data_independent_timing(|| {
+    private_operation::<STACK_SCRUB_WORDS, _>(|| {
       self.reject_short_decryption_output(RSAES_PKCS1V15_OVERHEAD, out)?;
       let result = self
         .components
@@ -878,7 +885,7 @@ impl expert::RsaPkcs1v15Decrypt for RsaPrivateKey {
     blinding: RsaBlindingPair<'_>,
     out: &mut [u8],
   ) -> Result<usize, RsaPrivateOpError> {
-    crate::traits::ct::with_data_independent_timing(|| {
+    private_operation::<STACK_SCRUB_WORDS, _>(|| {
       self.reject_short_decryption_output(RSAES_PKCS1V15_OVERHEAD, out)?;
       let result = self
         .components
@@ -894,7 +901,7 @@ impl expert::RsaPkcs1v15Decrypt for RsaPrivateKey {
     out: &mut [u8],
     scratch: &mut RsaPrivateScratch,
   ) -> Result<usize, RsaPrivateOpError> {
-    crate::traits::ct::with_data_independent_timing(|| {
+    private_operation::<STACK_SCRUB_WORDS, _>(|| {
       self.reject_short_decryption_output(RSAES_PKCS1V15_OVERHEAD, out)?;
       let result = self
         .components
@@ -1613,28 +1620,28 @@ fn hmac_sha256_parts<'a>(
   key: &[u8; HMAC_SHA256_OUT_BYTES],
   data: impl IntoIterator<Item = &'a [u8]>,
 ) -> [u8; HMAC_SHA256_OUT_BYTES] {
-  let mut ipad = [0x36u8; HMAC_SHA256_BLOCK_BYTES];
-  let mut opad = [0x5cu8; HMAC_SHA256_BLOCK_BYTES];
-  for ((ipad_byte, opad_byte), key_byte) in ipad.iter_mut().zip(opad.iter_mut()).zip(key) {
-    *ipad_byte ^= key_byte;
-    *opad_byte ^= key_byte;
+  let kernel = sha256::dispatch::compress_dispatch();
+  let mut pad = [0x36u8; HMAC_SHA256_BLOCK_BYTES];
+  for (pad_byte, key_byte) in pad.iter_mut().zip(key) {
+    *pad_byte ^= key_byte;
   }
-
-  let mut inner = Sha256::new();
-  inner.update(&ipad);
+  let mut inner = Sha256::with_kernel(kernel);
+  inner.absorb(&pad);
   for part in data {
-    inner.update(part);
+    inner.absorb(part);
   }
-  let mut inner_digest = inner.finalize_secret();
+  let mut tag = [0u8; HMAC_SHA256_OUT_BYTES];
+  inner.finish(&mut tag);
 
-  let mut outer = Sha256::new();
-  outer.update(&opad);
-  outer.update(inner_digest.as_ref());
-  let tag = outer.finalize_secret();
+  for pad_byte in core::hint::black_box(&mut pad) {
+    *pad_byte ^= 0x36 ^ 0x5c;
+  }
+  let mut outer = Sha256::with_kernel(kernel);
+  outer.absorb(&pad);
+  outer.absorb(&tag);
+  outer.finish(&mut tag);
 
-  ct::zeroize(&mut ipad);
-  ct::zeroize(&mut opad);
-  ct::zeroize(&mut inner_digest);
+  ct::zeroize(&mut pad);
   tag
 }
 

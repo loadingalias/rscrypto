@@ -30,17 +30,19 @@ impl RsaPrivateKey {
     ciphertext: &[u8],
     out: &mut [u8],
   ) -> Result<usize, RsaPrivateOpError> {
-    self.reject_short_decryption_output(rsaes_oaep_overhead(profile), out)?;
-    let result = self.components.random_blinding_factor().and_then(|blinding| {
-      self.components.decrypt_oaep_with_blinding_factor(
-        profile,
-        label,
-        ciphertext,
-        RsaBlindingPair::trusted(blinding.factor(), blinding.inverse()),
-        out,
-      )
-    });
-    clear_output_on_error(result, out)
+    private_operation::<STACK_SCRUB_WORDS, _>(|| {
+      self.reject_short_decryption_output(rsaes_oaep_overhead(profile), out)?;
+      let result = self.components.random_blinding_factor().and_then(|blinding| {
+        self.components.decrypt_oaep_with_blinding_factor(
+          profile,
+          label,
+          ciphertext,
+          RsaBlindingPair::trusted(blinding.factor(), blinding.inverse()),
+          out,
+        )
+      });
+      clear_output_on_error(result, out)
+    })
   }
 
   /// Decrypt an RSAES-OAEP ciphertext using OS-backed blinding and caller-owned scratch.
@@ -70,17 +72,19 @@ impl RsaPrivateKey {
     out: &mut [u8],
     scratch: &mut RsaPrivateScratch,
   ) -> Result<usize, RsaPrivateOpError> {
-    self.reject_short_decryption_output(rsaes_oaep_overhead(profile), out)?;
-    let result = self
-      .components
-      .random_blinding_factor_into_scratch(scratch)
-      .and_then(|()| {
-        self
-          .components
-          .decrypt_oaep_with_stored_blinding_and_scratch(profile, label, ciphertext, out, scratch)
-      });
-    scratch.clear();
-    clear_decryption_output_on_error(result, out)
+    private_operation::<STACK_SCRUB_WORDS, _>(|| {
+      self.reject_short_decryption_output(rsaes_oaep_overhead(profile), out)?;
+      let result = self
+        .components
+        .random_blinding_factor_into_scratch(scratch)
+        .and_then(|()| {
+          self
+            .components
+            .decrypt_oaep_with_stored_blinding_and_scratch(profile, label, ciphertext, out, scratch)
+        });
+      scratch.clear();
+      clear_decryption_output_on_error(result, out)
+    })
   }
 
   /// Decrypt an RSAES-OAEP ciphertext with caller-supplied blinding.
@@ -108,11 +112,13 @@ impl RsaPrivateKey {
     blinding: RsaBlindingPair<'_>,
     out: &mut [u8],
   ) -> Result<usize, RsaPrivateOpError> {
-    self.reject_short_decryption_output(rsaes_oaep_overhead(profile), out)?;
-    let result = self
-      .components
-      .decrypt_oaep_with_blinding_factor(profile, label, ciphertext, blinding, out);
-    clear_decryption_output_on_error(result, out)
+    private_operation::<STACK_SCRUB_WORDS, _>(|| {
+      self.reject_short_decryption_output(rsaes_oaep_overhead(profile), out)?;
+      let result = self
+        .components
+        .decrypt_oaep_with_blinding_factor(profile, label, ciphertext, blinding, out);
+      clear_decryption_output_on_error(result, out)
+    })
   }
 
   /// Decrypt RSAES-OAEP with caller-supplied blinding and scratch.
@@ -142,11 +148,13 @@ impl RsaPrivateKey {
     out: &mut [u8],
     scratch: &mut RsaPrivateScratch,
   ) -> Result<usize, RsaPrivateOpError> {
-    self.reject_short_decryption_output(rsaes_oaep_overhead(profile), out)?;
-    let result = self
-      .components
-      .decrypt_oaep_with_blinding_factor_and_scratch(profile, label, ciphertext, blinding, out, scratch);
-    clear_decryption_output_on_error(result, out)
+    private_operation::<STACK_SCRUB_WORDS, _>(|| {
+      self.reject_short_decryption_output(rsaes_oaep_overhead(profile), out)?;
+      let result = self
+        .components
+        .decrypt_oaep_with_blinding_factor_and_scratch(profile, label, ciphertext, blinding, out, scratch);
+      clear_decryption_output_on_error(result, out)
+    })
   }
 }
 

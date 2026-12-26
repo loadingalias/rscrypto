@@ -325,7 +325,7 @@ fn padded_rest(bytes: &[u8]) -> uint8x16_t {
   unsafe {
     match bytes.last_chunk::<16>() {
       Some(last) => vqtbl1q_u8(vld1q_u8(last.as_ptr()), window(16usize.strict_sub(bytes.len() % 16))),
-      None => vreinterpretq_u8_p128(super::padded_block(bytes).to_be()),
+      None => vreinterpretq_u8_p128(crate::aead::padded_block(bytes).to_be()),
     }
   }
 }

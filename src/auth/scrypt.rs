@@ -57,6 +57,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use super::pbkdf2::Pbkdf2Sha256;
+use crate::backend::stack::private_operation;
 use crate::traits::{VerificationError, ct};
 
 // ─── Constants ──────────────────────────────────────────────────────────────
@@ -73,6 +74,9 @@ const DEFAULT_R: u32 = 8;
 const DEFAULT_P: u32 = 1;
 #[cfg(feature = "phc-strings")]
 const DEFAULT_OUTPUT_LEN: usize = 32;
+
+/// Eight-byte words of dead stack that each derivation and verification overwrites.
+const STACK_SCRUB_WORDS: usize = 256;
 
 /// Minimum salt length (bytes) recommended for production deployments.
 ///
@@ -908,7 +912,7 @@ fn scrypt_hash(
   out: &mut [u8],
   memory: Option<&mut [ScryptBlock]>,
 ) -> Result<(), ScryptError> {
-  crate::traits::ct::with_data_independent_timing(|| {
+  private_operation::<STACK_SCRUB_WORDS, _>(|| {
     if out.len() < MIN_OUTPUT_LEN {
       return Err(ScryptError::InvalidOutputLen);
     }
@@ -1158,7 +1162,7 @@ impl ScryptPassword {
     password: &[u8],
     encoded: &str,
   ) -> Result<crate::auth::PasswordStatus, VerificationError> {
-    ct::with_data_independent_timing(|| self.verify_password_inner(password, encoded, None))
+    private_operation::<STACK_SCRUB_WORDS, _>(|| self.verify_password_inner(password, encoded, None))
   }
 
   /// Verify a PHC password record using caller-provided work memory.
@@ -1187,7 +1191,7 @@ impl ScryptPassword {
     encoded: &str,
     memory: &mut [ScryptBlock],
   ) -> Result<crate::auth::PasswordStatus, VerificationError> {
-    ct::with_data_independent_timing(|| self.verify_password_inner(password, encoded, Some(memory)))
+    private_operation::<STACK_SCRUB_WORDS, _>(|| self.verify_password_inner(password, encoded, Some(memory)))
   }
 
   fn verify_password_inner(

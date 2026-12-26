@@ -90,6 +90,26 @@ impl<T: Copy> OnceCache<T> {
     }
   }
 
+  /// Return the published value, if any.
+  ///
+  /// Secret code reads its choices here, because this path never runs an initializer on its stack.
+  #[cfg(all(
+    feature = "blake3",
+    any(
+      all(target_arch = "aarch64", target_endian = "little", not(feature = "portable-only")),
+      all(target_arch = "x86_64", target_feature = "sse2")
+    )
+  ))]
+  #[inline]
+  pub(crate) fn get(&self) -> Option<&T> {
+    if self.state.load(Ordering::Acquire) != STATE_READY {
+      return None;
+    }
+    // SAFETY: this thread observed `STATE_READY` with an Acquire load, so the slot holds an initialized `T`
+    // that no later write changes.
+    Some(unsafe { (*self.value.get()).assume_init_ref() })
+  }
+
   /// Publish `f()` unless another caller already did, and return once the
   /// slot is published.
   #[cfg(target_has_atomic = "8")]

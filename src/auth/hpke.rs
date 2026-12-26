@@ -71,6 +71,7 @@ use core::{error::Error, fmt};
 use crate::{
   HkdfSha256,
   aead::{Nonce96, expert::AeadWithNonce},
+  backend::stack::scrubbed,
   platform::ProcessOrigin,
   secret::ZeroizingBytes,
   traits::{
@@ -128,6 +129,8 @@ const NONCE_SIZE: usize = 12;
 /// Nsecret of every suite's KEM.
 const SHARED_SECRET_SIZE: usize = 32;
 const MAX_EXPORT_SIZE: usize = 255 * HASH_SIZE;
+/// Eight-byte words of dead stack that the key schedule clears.
+const SCHEDULE_SCRUB_WORDS: usize = 576;
 
 /// `concat("HPKE", I2OSP(kem_id, 2), I2OSP(kdf_id, 2), I2OSP(aead_id, 2))`.
 const fn hpke_suite_id(kem_id: u16, kdf_id: u16, aead_id: u16) -> [u8; 10] {
@@ -258,12 +261,10 @@ pub trait HpkeSuite: sealed::Sealed + Sized {
     mut fill_random: impl FnMut(&mut [u8]) -> Result<(), HpkeError>,
   ) -> Result<Self::Encapsulation, HpkeError> {
     let mut encapsulation = Self::__empty_encapsulation();
-    // Borrow the context where `set_up` built it: `?` would move it out of the `Result`.
+    let mut sender = HpkeSender::<Self>(Context::unkeyed());
     with_data_independent_timing(|| {
-      match &mut HpkeSender::<Self>::set_up(public_key, info, &mut fill_random, &mut encapsulation) {
-        Ok(sender) => sender.seal(aad, plaintext, out),
-        Err(error) => Err(*error),
-      }
+      sender.set_up(public_key, info, &mut fill_random, &mut encapsulation)?;
+      sender.seal(aad, plaintext, out)
     })?;
     Ok(encapsulation)
   }
@@ -281,12 +282,11 @@ pub trait HpkeSuite: sealed::Sealed + Sized {
     ciphertext: &[u8],
     out: &mut [u8],
   ) -> Result<(), HpkeError> {
-    with_data_independent_timing(
-      || match &mut HpkeReceiver::<Self>::set_up(encapsulation, private_key, info) {
-        Ok(receiver) => receiver.open(aad, ciphertext, out),
-        Err(error) => Err(*error),
-      },
-    )
+    let mut receiver = HpkeReceiver::<Self>(Context::unkeyed());
+    with_data_independent_timing(|| {
+      receiver.set_up(encapsulation, private_key, info)?;
+      receiver.open(aad, ciphertext, out)
+    })
   }
 }
 
@@ -301,71 +301,39 @@ struct Context<S: HpkeSuite> {
   origin: ProcessOrigin,
 }
 
-/// `KeySchedule<ROLE>(mode_base, shared_secret, info, "", "")` up to its
-/// `secret`, which `expand` receives with the suite identifier and the
-/// `key_schedule_context`.
-fn key_schedule<S: HpkeSuite, R>(
-  shared_secret: &[u8; SHARED_SECRET_SIZE],
-  info: &[u8],
-  expand: impl FnOnce(&HkdfSha256, &[u8; 10], [&[u8]; 2]) -> R,
-) -> R {
-  let suite_id = hpke_suite_id(S::KEM_ID, S::KDF_ID, S::AEAD_ID);
-  let mut key_schedule_context = [0u8; 1 + 2 * HASH_SIZE];
-  key_schedule_context[0] = BASE_MODE;
-  key_schedule_context[1..=HASH_SIZE].copy_from_slice(&S::__PSK_ID_HASH);
-  key_schedule_context[1 + HASH_SIZE..].copy_from_slice(labeled_extract(&suite_id, b"", b"info_hash", info).prk());
-  let secret = labeled_extract(&suite_id, shared_secret, b"secret", b"");
-  expand(&secret, &suite_id, [key_schedule_context.as_slice(), b""])
-}
-
 impl<S: HpkeSuite> Context<S> {
-  /// The key schedule. No call borrows the context before it is complete, so
-  /// it is built in the return place.
-  fn new(shared_secret: &[u8; SHARED_SECRET_SIZE], info: &[u8]) -> Self {
-    key_schedule::<S, _>(shared_secret, info, |secret, suite_id, context| {
-      let mut base_nonce = ZeroizingBytes::<NONCE_SIZE>::zeroed();
-      labeled_expand(secret, suite_id, b"base_nonce", context, base_nonce.as_mut_array());
-      let mut exporter_secret = ZeroizingBytes::<HASH_SIZE>::zeroed();
-      labeled_expand(secret, suite_id, b"exp", context, exporter_secret.as_mut_array());
-      Self {
-        aead: S::__aead(
-          |key| labeled_expand(secret, suite_id, b"key", context, key),
-          HpkeSuiteToken(()),
-        ),
-        base_nonce: *base_nonce.as_array(),
-        exporter: HkdfSha256::from_prk(exporter_secret.as_array()),
-        sequence: 0,
-        origin: ProcessOrigin::current(),
-      }
-    })
-  }
-
   /// A context with an all-zero AEAD key, which [`Self::schedule`] replaces.
-  #[cfg(feature = "alloc")]
   fn unkeyed() -> Self {
     Self {
       aead: S::__aead(|key| key.fill(0), HpkeSuiteToken(())),
       base_nonce: [0; NONCE_SIZE],
-      exporter: HkdfSha256::zeroed(),
+      exporter: HkdfSha256::unkeyed(),
       sequence: 0,
       origin: ProcessOrigin::current(),
     }
   }
 
-  /// The key schedule, written into this context where it is.
-  #[cfg(feature = "alloc")]
+  /// `KeySchedule<ROLE>(mode_base, shared_secret, info, "", "")`, written into this context where it is.
   fn schedule(&mut self, shared_secret: &[u8; SHARED_SECRET_SIZE], info: &[u8]) {
-    key_schedule::<S, _>(shared_secret, info, |secret, suite_id, context| {
+    // The assigned AEAD context leaves a copy of its key schedule on the stack.
+    scrubbed::<SCHEDULE_SCRUB_WORDS, _>(true, || {
+      let suite_id = hpke_suite_id(S::KEM_ID, S::KDF_ID, S::AEAD_ID);
+      let mut context = [0u8; 1 + 2 * HASH_SIZE];
+      context[0] = BASE_MODE;
+      context[1..=HASH_SIZE].copy_from_slice(&S::__PSK_ID_HASH);
+      context[1 + HASH_SIZE..].copy_from_slice(labeled_extract(&suite_id, b"", b"info_hash", info).prk());
+      let context = [context.as_slice(), b""];
+      let secret = labeled_extract(&suite_id, shared_secret, b"secret", b"");
       self.aead = S::__aead(
-        |key| labeled_expand(secret, suite_id, b"key", context, key),
+        |key| labeled_expand(&secret, &suite_id, b"key", context, key),
         HpkeSuiteToken(()),
       );
-      labeled_expand(secret, suite_id, b"base_nonce", context, &mut self.base_nonce);
+      labeled_expand(&secret, &suite_id, b"base_nonce", context, &mut self.base_nonce);
       let mut exporter_secret = ZeroizingBytes::<HASH_SIZE>::zeroed();
-      labeled_expand(secret, suite_id, b"exp", context, exporter_secret.as_mut_array());
+      labeled_expand(&secret, &suite_id, b"exp", context, exporter_secret.as_mut_array());
       self.exporter.set_prk(exporter_secret.as_array());
+      self.origin = ProcessOrigin::current();
     });
-    self.origin = ProcessOrigin::current();
   }
 
   /// `ComputeNonce(seq)` for the current sequence number. The last `u64`
@@ -512,17 +480,19 @@ impl<S: HpkeSuite> HpkeSender<S> {
     mut fill_random: impl FnMut(&mut [u8]) -> Result<(), HpkeError>,
   ) -> Result<(S::Encapsulation, Self), HpkeError> {
     let mut encapsulation = S::__empty_encapsulation();
-    let sender = with_data_independent_timing(|| Self::set_up(public_key, info, &mut fill_random, &mut encapsulation))?;
+    let mut sender = Self(Context::unkeyed());
+    with_data_independent_timing(|| sender.set_up(public_key, info, &mut fill_random, &mut encapsulation))?;
     Ok((encapsulation, sender))
   }
 
-  /// [`Self::setup`] without its DIT scope, writing the encapsulation in place.
+  /// [`Self::setup`] without its DIT scope, written into this context and `encapsulation`.
   fn set_up(
+    &mut self,
     public_key: &S::PublicKey,
     info: &[u8],
     fill_random: &mut impl FnMut(&mut [u8]) -> Result<(), HpkeError>,
     encapsulation: &mut S::Encapsulation,
-  ) -> Result<Self, HpkeError> {
+  ) -> Result<(), HpkeError> {
     let mut shared_secret = ZeroizingBytes::<SHARED_SECRET_SIZE>::zeroed();
     S::__encap(
       public_key,
@@ -531,7 +501,8 @@ impl<S: HpkeSuite> HpkeSender<S> {
       shared_secret.as_mut_array(),
       HpkeSuiteToken(()),
     )?;
-    Ok(Self(Context::new(shared_secret.as_array(), info)))
+    self.0.schedule(shared_secret.as_array(), info);
+    Ok(())
   }
 
   /// Like [`Self::setup`], with the context built in place in memory from
@@ -612,11 +583,18 @@ impl<S: HpkeSuite> HpkeReceiver<S> {
   /// Returns [`HpkeError::DecapsulationFailed`] when the KEM rejects
   /// `encapsulation`.
   pub fn setup(encapsulation: &S::Encapsulation, private_key: &S::PrivateKey, info: &[u8]) -> Result<Self, HpkeError> {
-    with_data_independent_timing(|| Self::set_up(encapsulation, private_key, info))
+    let mut receiver = Self(Context::unkeyed());
+    with_data_independent_timing(|| receiver.set_up(encapsulation, private_key, info))?;
+    Ok(receiver)
   }
 
-  /// [`Self::setup`] without its DIT scope.
-  fn set_up(encapsulation: &S::Encapsulation, private_key: &S::PrivateKey, info: &[u8]) -> Result<Self, HpkeError> {
+  /// [`Self::setup`] without its DIT scope, written into this context.
+  fn set_up(
+    &mut self,
+    encapsulation: &S::Encapsulation,
+    private_key: &S::PrivateKey,
+    info: &[u8],
+  ) -> Result<(), HpkeError> {
     let mut shared_secret = ZeroizingBytes::<SHARED_SECRET_SIZE>::zeroed();
     S::__decap(
       encapsulation,
@@ -624,7 +602,8 @@ impl<S: HpkeSuite> HpkeReceiver<S> {
       shared_secret.as_mut_array(),
       HpkeSuiteToken(()),
     )?;
-    Ok(Self(Context::new(shared_secret.as_array(), info)))
+    self.0.schedule(shared_secret.as_array(), info);
+    Ok(())
   }
 
   /// Like [`Self::setup`], with the context built in place in memory from
@@ -746,8 +725,11 @@ mod x25519_aes128gcm {
     /// (`SerializePrivateKey`) is the secret key's bytes, as given.
     #[must_use]
     pub fn new(secret: X25519SecretKey) -> Self {
-      let public = secret.public_key();
-      Self { secret, public }
+      Self {
+        public: secret.public_key(),
+        // A copy: a moved secret would stay in the memory of the caller.
+        secret: secret.duplicate_secret(),
+      }
     }
 
     /// The public key `pkR`.

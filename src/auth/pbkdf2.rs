@@ -34,41 +34,23 @@
 //! explicit primitive APIs only for RFC test vectors, protocol compatibility,
 //! or migration code that has its own policy boundary.
 
-use core::{fmt, num::NonZeroU32};
+use core::{fmt, num::NonZeroU32, ops::BitXorAssign};
 
-use super::hmac::{HmacSha256, hmac_prefix_state};
-use super::sha2_words::{write_u32x8_be, write_u64_be};
+use super::hmac::{hmac_states, pad_digest_block};
 use crate::{
   hashes::crypto::{
-    Sha256, Sha512,
+    Sha2Word, Sha256, Sha512,
     sha256::{H0 as SHA256_H0, dispatch as sha256_dispatch, kernels::Sha256KernelId},
     sha512::{H0 as SHA512_H0, dispatch as sha512_dispatch, kernels::Sha512KernelId},
   },
+  secret::ZeroizingBytes,
   traits::{VerificationError, ct},
 };
 
 const SHA256_OUTPUT_SIZE: usize = 32;
 const SHA256_BLOCK_SIZE: usize = 64;
-/// Maximum salt length whose `salt || INT_32_BE(block_index) || 0x80 || len`
-/// payload fits in a single SHA-256 block: 64 - 4 (block index) - 1 (`0x80`)
-/// - 8 (length) = 51.
-const SHA256_INLINE_SALT_MAX: usize = SHA256_BLOCK_SIZE - 4 - 1 - 8;
-
 const SHA512_OUTPUT_SIZE: usize = 64;
 const SHA512_BLOCK_SIZE: usize = 128;
-/// Maximum salt length whose `salt || INT_32_BE(block_index) || 0x80 || len`
-/// payload fits in a single SHA-512 block: 128 - 4 - 1 - 16 = 107.
-const SHA512_INLINE_SALT_MAX: usize = SHA512_BLOCK_SIZE - 4 - 1 - 16;
-
-#[inline(always)]
-fn zeroize_u32x8_no_fence(words: &mut [u32; 8]) {
-  ct::zeroize_words_no_fence(words);
-}
-
-#[inline(always)]
-fn zeroize_u64x8_no_fence(words: &mut [u64; 8]) {
-  ct::zeroize_words_no_fence(words);
-}
 
 // ─── Error ──────────────────────────────────────────────────────────────────
 
@@ -225,13 +207,9 @@ macro_rules! define_pbkdf2_sha2 {
       output_size_const: $output_size_const:ident,
       block_size_const: $block_size_const:ident,
       compress_ty: $compress_ty:ty,
-      digest_ty: $digest_ty:ty,
+      digest_ty: $digest_ty:ident,
       h0: $h0:path,
       dispatch: $dispatch:ident,
-      new_fast_path: $new_fast_path:path,
-      f_fn: $f_fn:path,
-      iter1_fn: $iter1_fn:path,
-      derive_key_fast_path: $derive_key_fast_path:path,
       word_ty: $word_ty:ty,
       recommended_iterations: $recommended_iterations:expr,
     }
@@ -316,56 +294,71 @@ macro_rules! define_pbkdf2_sha2 {
         Ok(params)
       }
 
-      /// Pre-compute HMAC prefix states from `password`.
+      /// Pre-compute the HMAC states of `password`.
       #[must_use]
       pub fn new(password: &[u8]) -> Self {
-        if let Some(state) = $new_fast_path(password) {
-          return state;
-        }
-
-        Self::from_key_schedule(password, $dispatch::compress_dispatch(), <$digest_ty>::digest_secret)
+        Self::with_kernel($dispatch::compress_dispatch(), password)
       }
 
-      /// Run the HMAC key schedule with `compress`, hashing a long password with `digest_long_password`.
+      /// Run the HMAC key schedule with `kernel`.
       #[inline(always)]
-      fn from_key_schedule(
-        password: &[u8],
-        compress: $compress_ty,
-        digest_long_password: impl FnOnce(&[u8]) -> [u8; $output_size_const],
-      ) -> Self {
-        let mut key_block = [0u8; $block_size_const];
-        if password.len() > $block_size_const {
-          let mut digest = digest_long_password(password);
-          key_block[..$output_size_const].copy_from_slice(&digest);
-          ct::zeroize(&mut digest);
-        } else {
-          key_block[..password.len()].copy_from_slice(password);
-        }
+      fn with_kernel(kernel: $compress_ty, password: &[u8]) -> Self {
+        let mut state = Self {
+          inner_init: [0; 8],
+          outer_init: [0; 8],
+          compress: kernel,
+        };
+        let mut block = [0u8; $block_size_const];
+        $digest_ty::load_hmac_key(kernel, password, &mut block);
+        let compress = |state: &mut _, blocks: &[u8]| kernel.call(state, blocks);
+        hmac_states(&mut block, $h0, compress, &mut state.inner_init, &mut state.outer_init);
+        kernel.scrub();
+        // The tail expression writes the caller's memory, and `state` then clears itself. A returned
+        // `state` would leave its moved-from copy on the stack.
+        Self { ..state }
+      }
 
-        // The owner is built inside the closure from the two prefix states, which are then cleared, so no
-        // prefix state leaves this frame by value.
-        hmac_prefix_state(&mut key_block, |ipad, opad| {
-          let mut inner_init = $h0;
-          compress.call(&mut inner_init, ipad);
-
-          let mut outer_init = $h0;
-          compress.call(&mut outer_init, opad);
-
-          let owner = Self {
-            inner_init,
-            outer_init,
-            compress,
-          };
-          ct::zeroize_words(&mut inner_init);
-          ct::zeroize_words(&mut outer_init);
-          owner
-        })
+      /// Derive the output block for each item of `chunks`, and pass both to `sink`.
+      #[inline(always)]
+      fn derive_blocks<C>(
+        &self,
+        salt: &[u8],
+        iterations: u32,
+        chunks: impl Iterator<Item = C>,
+        sink: impl FnMut(C, &[u8; $output_size_const]),
+      ) {
+        let kernel = self.compress;
+        let compress = |state: &mut _, blocks: &[u8]| kernel.call(state, blocks);
+        derive_blocks::<_, $block_size_const, $output_size_const, _>(
+          (&self.inner_init, &self.outer_init),
+          compress,
+          salt,
+          iterations,
+          chunks,
+          sink,
+        );
+        kernel.scrub();
       }
 
       /// Derive a key into `okm`.
       #[inline]
       pub fn derive(&self, salt: &[u8], iterations: u32, okm: &mut [u8]) -> Result<(), Pbkdf2Error> {
-        Self::derive_with_prefixes(self.compress, &self.inner_init, &self.outer_init, salt, iterations, okm)
+        crate::traits::ct::with_data_independent_timing(|| {
+          if iterations == 0 {
+            return Err(Pbkdf2Error::InvalidIterations);
+          }
+          if u32::try_from(okm.len().div_ceil($output_size_const)).is_err() {
+            return Err(Pbkdf2Error::OutputTooLong);
+          }
+          self.derive_blocks(salt, iterations, okm.chunks_mut($output_size_const), |chunk, block| {
+            if let Some(chunk) = chunk.as_mut_array() {
+              *chunk = *block;
+            } else {
+              chunk.copy_from_slice(&block[..chunk.len()]);
+            }
+          });
+          Ok(())
+        })
       }
 
       /// Derive a key into `okm` using validated password parameters.
@@ -374,75 +367,19 @@ macro_rules! define_pbkdf2_sha2 {
         self.derive(params.salt(), params.iterations(), okm)
       }
 
-      #[inline]
-      fn derive_with_prefixes(
-        compress: $compress_ty,
-        inner_init: &[$word_ty; 8],
-        outer_init: &[$word_ty; 8],
-        salt: &[u8],
-        iterations: u32,
-        okm: &mut [u8],
-      ) -> Result<(), Pbkdf2Error> {
-        crate::traits::ct::with_data_independent_timing(|| {
-          if iterations == 0 {
-            return Err(Pbkdf2Error::InvalidIterations);
-          }
-          if okm.is_empty() {
-            return Ok(());
-          }
-          let num_blocks = u32::try_from(okm.len().div_ceil($output_size_const))
-            .map_err(|_| Pbkdf2Error::OutputTooLong)?;
-
-          if iterations == 1 {
-            $iter1_fn(compress, inner_init, outer_init, salt, num_blocks, okm);
-            return Ok(());
-          }
-
-          let (chunks, tail) = okm.as_chunks_mut::<$output_size_const>();
-
-          for (block_index, chunk) in (1..=num_blocks).zip(chunks) {
-            $f_fn(
-              compress,
-              inner_init,
-              outer_init,
-              salt,
-              iterations,
-              block_index,
-              chunk,
-            );
-          }
-
-          if !tail.is_empty() {
-            let mut block_out = [0u8; $output_size_const];
-            $f_fn(
-              compress,
-              inner_init,
-              outer_init,
-              salt,
-              iterations,
-              num_blocks,
-              &mut block_out,
-            );
-            tail.copy_from_slice(&block_out[..tail.len()]);
-            ct::zeroize(&mut block_out);
-          }
-          Ok(())
-        })
-      }
-
       /// Derive a key into a fixed-size array.
       pub fn derive_array<const N: usize>(&self, salt: &[u8], iterations: u32) -> Result<[u8; N], Pbkdf2Error> {
-        let mut out = [0u8; N];
-        self.derive(salt, iterations, &mut out)?;
-        Ok(out)
+        let mut out = ZeroizingBytes::<N>::zeroed();
+        self.derive(salt, iterations, out.as_mut_array())?;
+        Ok(*out.as_array())
       }
 
       /// Derive a key into a fixed-size array using validated password
       /// parameters.
       pub fn derive_array_with_params<const N: usize>(&self, params: Pbkdf2Params<'_>) -> Result<[u8; N], Pbkdf2Error> {
-        let mut out = [0u8; N];
-        self.derive_with_params(params, &mut out)?;
-        Ok(out)
+        let mut out = ZeroizingBytes::<N>::zeroed();
+        self.derive_with_params(params, out.as_mut_array())?;
+        Ok(*out.as_array())
       }
 
       /// Verify `expected` after a full public-length comparison using the
@@ -523,30 +460,16 @@ macro_rules! define_pbkdf2_sha2 {
         if iterations == 0 || expected.is_empty() {
           return Err(VerificationError::new());
         }
-        let num_blocks = u32::try_from(expected.len().div_ceil($output_size_const))
-          .map_err(|_| VerificationError::new())?;
-
-        let compress = self.compress;
-
-        let mut block_out = [0u8; $output_size_const];
-        let mut acc = 0u8;
-
-        for (block_index, chunk) in (1..=num_blocks).zip(expected.chunks($output_size_const)) {
-          $f_fn(
-            compress,
-            &self.inner_init,
-            &self.outer_init,
-            salt,
-            iterations,
-            block_index,
-            &mut block_out,
-          );
-          for (&a, &b) in block_out[..chunk.len()].iter().zip(chunk.iter()) {
-            acc |= a ^ b;
-          }
+        if u32::try_from(expected.len().div_ceil($output_size_const)).is_err() {
+          return Err(VerificationError::new());
         }
 
-        ct::zeroize(&mut block_out);
+        let mut acc = 0u8;
+        self.derive_blocks(salt, iterations, expected.chunks($output_size_const), |chunk, block| {
+          for (a, b) in block.iter().zip(chunk) {
+            acc |= a ^ b;
+          }
+        });
 
         if ct::opaque(acc) == 0 {
           Ok(())
@@ -584,9 +507,6 @@ macro_rules! define_pbkdf2_sha2 {
       #[inline]
       pub fn derive_key_primitive(password: &[u8], salt: &[u8], iterations: u32, okm: &mut [u8]) -> Result<(), Pbkdf2Error> {
         crate::traits::ct::with_data_independent_timing(|| {
-          if $derive_key_fast_path(password, salt, iterations, okm)? {
-            return Ok(());
-          }
           Self::new(password).derive(salt, iterations, okm)
         })
       }
@@ -685,11 +605,8 @@ macro_rules! define_pbkdf2_sha2 {
 
     impl Drop for $name {
       fn drop(&mut self) {
-        for word in self.inner_init.iter_mut().chain(self.outer_init.iter_mut()) {
-          // SAFETY: word is a valid, aligned, dereferenceable pointer to initialized memory.
-          unsafe { core::ptr::write_volatile(word, 0) };
-        }
-        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+        ct::zeroize_words_no_fence(&mut self.inner_init);
+        ct::zeroize_words(&mut self.outer_init);
       }
     }
   };
@@ -729,333 +646,9 @@ define_pbkdf2_sha2! {
     digest_ty: Sha256,
     h0: SHA256_H0,
     dispatch: sha256_dispatch,
-    new_fast_path: pbkdf2_sha256_new_fast_path,
-    f_fn: pbkdf2_sha256_f,
-    iter1_fn: pbkdf2_sha256_iter1,
-    derive_key_fast_path: pbkdf2_sha256_derive_key_fast_path,
     word_ty: u32,
     recommended_iterations: 600_000,
   }
-}
-
-#[inline]
-fn pbkdf2_sha256_new_fast_path(password: &[u8]) -> Option<Pbkdf2Sha256> {
-  if !pbkdf2_sha256_spr_prefers_hmac_iter1() {
-    return None;
-  }
-
-  let mut key_block = [0u8; SHA256_BLOCK_SIZE];
-  if password.len() > SHA256_BLOCK_SIZE {
-    let mut digest = Sha256::digest_secret(password);
-    key_block[..SHA256_OUTPUT_SIZE].copy_from_slice(&digest);
-    ct::zeroize(&mut digest);
-  } else {
-    key_block[..password.len()].copy_from_slice(password);
-  }
-
-  // The owner is built inside the closure, and every prefix copy is cleared there. The two digest states
-  // clear themselves on drop.
-  Some(hmac_prefix_state(&mut key_block, |ipad, opad| {
-    let mut inner = Sha256::new();
-    inner.update(ipad);
-    let mut inner_prefix = inner.aligned_prefix();
-
-    let mut outer = Sha256::new();
-    outer.update(opad);
-    let mut outer_prefix = outer.aligned_prefix();
-
-    let (mut inner_init, compress) = inner_prefix.pbkdf2_parts();
-    let (mut outer_init, _) = outer_prefix.pbkdf2_parts();
-    let owner = Pbkdf2Sha256 {
-      inner_init,
-      outer_init,
-      compress,
-    };
-    inner_prefix.zeroize();
-    outer_prefix.zeroize();
-    ct::zeroize_words(&mut inner_init);
-    ct::zeroize_words(&mut outer_init);
-    owner
-  }))
-}
-
-#[inline]
-#[must_use]
-fn pbkdf2_sha256_spr_prefers_hmac_iter1() -> bool {
-  cfg_select! {
-    target_arch = "x86_64" => crate::platform::caps().has(crate::platform::caps::x86::INTEL_SAPPHIRE_RAPIDS),
-    _ => false,
-  }
-}
-
-#[inline]
-fn pbkdf2_sha256_hmac_iter1_small(password: &[u8], salt: &[u8], okm: &mut [u8]) {
-  debug_assert!(salt.len() <= SHA256_INLINE_SALT_MAX);
-  debug_assert!(okm.len() <= SHA256_OUTPUT_SIZE * 2);
-
-  let mut msg = [0u8; SHA256_INLINE_SALT_MAX + 4];
-  msg[..salt.len()].copy_from_slice(salt);
-  let msg_len = salt.len().strict_add(4);
-
-  for (block_index, chunk) in (1u32..=2).zip(okm.chunks_mut(SHA256_OUTPUT_SIZE)) {
-    msg[salt.len()..msg_len].copy_from_slice(&block_index.to_be_bytes());
-    if let Ok(block) = <&mut [u8; SHA256_OUTPUT_SIZE]>::try_from(&mut *chunk) {
-      HmacSha256::mac_into(password, &msg[..msg_len], block);
-    } else {
-      // A short last chunk keeps only a prefix of the derived block; the rest is cleared.
-      let mut block = [0u8; SHA256_OUTPUT_SIZE];
-      HmacSha256::mac_into(password, &msg[..msg_len], &mut block);
-      chunk.copy_from_slice(&block[..chunk.len()]);
-      ct::zeroize(&mut block);
-    }
-  }
-}
-
-#[inline]
-fn pbkdf2_sha256_derive_key_fast_path(
-  password: &[u8],
-  salt: &[u8],
-  iterations: u32,
-  okm: &mut [u8],
-) -> Result<bool, Pbkdf2Error> {
-  pbkdf2_sha256_derive_key_fast_path_with_preference(
-    password,
-    salt,
-    iterations,
-    okm,
-    pbkdf2_sha256_spr_prefers_hmac_iter1(),
-  )
-}
-
-#[inline]
-fn pbkdf2_sha256_derive_key_fast_path_with_preference(
-  password: &[u8],
-  salt: &[u8],
-  iterations: u32,
-  okm: &mut [u8],
-  prefer_hmac_iter1: bool,
-) -> Result<bool, Pbkdf2Error> {
-  if iterations != 1 || okm.is_empty() {
-    return Ok(false);
-  }
-  if salt.len() > SHA256_INLINE_SALT_MAX || okm.len() > SHA256_OUTPUT_SIZE.strict_mul(2) {
-    return Ok(false);
-  }
-  if !prefer_hmac_iter1 {
-    return Ok(false);
-  }
-
-  pbkdf2_sha256_hmac_iter1_small(password, salt, okm);
-  Ok(true)
-}
-
-/// Compute one PBKDF2-SHA256 block: `F(Password, Salt, c, i)`.
-///
-/// Each HMAC iteration in the hot loop runs exactly 2 SHA-256 compress calls
-/// using pre-padded block templates — no hash struct creation, no dispatch
-/// overhead, no padding recomputation.
-#[inline(always)]
-fn pbkdf2_sha256_f(
-  compress: Sha256KernelId,
-  inner_init: &[u32; 8],
-  outer_init: &[u32; 8],
-  salt: &[u8],
-  iterations: u32,
-  block_index: u32,
-  output: &mut [u8; SHA256_OUTPUT_SIZE],
-) {
-  let mut state: [u32; 8];
-  let mut u_words: [u32; 8];
-  let mut result_words: [u32; 8];
-
-  // ── U1 = HMAC(Password, Salt || INT_32_BE(block_index)) ──────────────
-  state = *inner_init;
-  let msg_len = salt.len().strict_add(4);
-  let total_inner = (SHA256_BLOCK_SIZE as u64).strict_add(msg_len as u64);
-
-  let mut block = [0u8; SHA256_BLOCK_SIZE];
-  if salt.len() <= SHA256_INLINE_SALT_MAX {
-    block[..salt.len()].copy_from_slice(salt);
-    let pos = salt.len().strict_add(4);
-    block[salt.len()..pos].copy_from_slice(&block_index.to_be_bytes());
-    block[pos] = 0x80;
-    block[56..SHA256_BLOCK_SIZE].copy_from_slice(&total_inner.strict_mul(8).to_be_bytes());
-    compress.call(&mut state, &block);
-  } else {
-    let mut pos = 0usize;
-
-    // Feed salt
-    let mut salt_off = 0usize;
-    while salt_off < salt.len() {
-      let space = SHA256_BLOCK_SIZE.strict_sub(pos);
-      let remaining = salt.len().strict_sub(salt_off);
-      let take = if space < remaining { space } else { remaining };
-      block[pos..pos.strict_add(take)].copy_from_slice(&salt[salt_off..salt_off.strict_add(take)]);
-      pos = pos.strict_add(take);
-      salt_off = salt_off.strict_add(take);
-      if pos == SHA256_BLOCK_SIZE {
-        compress.call(&mut state, &block);
-        block = [0u8; SHA256_BLOCK_SIZE];
-        pos = 0;
-      }
-    }
-
-    // Feed block_index (4 bytes big-endian)
-    for &b in &block_index.to_be_bytes() {
-      block[pos] = b;
-      pos = pos.strict_add(1);
-      if pos == SHA256_BLOCK_SIZE {
-        compress.call(&mut state, &block);
-        block = [0u8; SHA256_BLOCK_SIZE];
-        pos = 0;
-      }
-    }
-
-    // SHA-256 padding
-    block[pos] = 0x80;
-    if pos.strict_add(1) > 56 {
-      compress.call(&mut state, &block);
-      block = [0u8; SHA256_BLOCK_SIZE];
-    }
-    block[56..SHA256_BLOCK_SIZE].copy_from_slice(&total_inner.strict_mul(8).to_be_bytes());
-    compress.call(&mut state, &block);
-  }
-
-  // Outer hash of U1: single block
-  let mut outer_block = [0u8; SHA256_BLOCK_SIZE];
-  write_u32x8_be(&mut outer_block[..SHA256_OUTPUT_SIZE], &state);
-  outer_block[SHA256_OUTPUT_SIZE] = 0x80;
-  // total outer bytes = 64 (opad, pre-compressed) + 32 (inner hash) = 96 → 768 bits
-  outer_block[56..SHA256_BLOCK_SIZE].copy_from_slice(&768u64.to_be_bytes());
-
-  state = *outer_init;
-  compress.call(&mut state, &outer_block);
-  u_words = state;
-  result_words = u_words;
-
-  if iterations == 1 {
-    write_u32x8_be(output, &result_words);
-    ct::zeroize_no_fence(&mut outer_block);
-    ct::zeroize_no_fence(&mut block);
-    zeroize_u32x8_no_fence(&mut state);
-    zeroize_u32x8_no_fence(&mut u_words);
-    zeroize_u32x8_no_fence(&mut result_words);
-    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-    return;
-  }
-
-  // ── Iterations 2..=c (fixed-size HMAC, 2 compress calls each) ────────
-  // Inner template: [32-byte U] [0x80] [zeros] [768-bit length]
-  let mut inner_block = [0u8; SHA256_BLOCK_SIZE];
-  inner_block[SHA256_OUTPUT_SIZE] = 0x80;
-  inner_block[56..SHA256_BLOCK_SIZE].copy_from_slice(&768u64.to_be_bytes());
-
-  for _ in 1..iterations {
-    // Inner: compress(inner_init, U_{j-1} || padding)
-    write_u32x8_be(&mut inner_block[..SHA256_OUTPUT_SIZE], &u_words);
-    state = *inner_init;
-    compress.call(&mut state, &inner_block);
-
-    // Serialize inner hash directly into outer block
-    write_u32x8_be(&mut outer_block[..SHA256_OUTPUT_SIZE], &state);
-
-    // Outer: compress(outer_init, inner_hash || padding)
-    state = *outer_init;
-    compress.call(&mut state, &outer_block);
-
-    u_words = state;
-
-    // XOR into output
-    for (dst, &word) in result_words.iter_mut().zip(u_words.iter()) {
-      *dst ^= word;
-    }
-  }
-
-  write_u32x8_be(output, &result_words);
-
-  // Zeroize sensitive state
-  ct::zeroize_no_fence(&mut inner_block);
-  ct::zeroize_no_fence(&mut outer_block);
-  ct::zeroize_no_fence(&mut block);
-  zeroize_u32x8_no_fence(&mut state);
-  zeroize_u32x8_no_fence(&mut u_words);
-  zeroize_u32x8_no_fence(&mut result_words);
-  core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-}
-
-#[inline(always)]
-fn pbkdf2_sha256_iter1(
-  compress: Sha256KernelId,
-  inner_init: &[u32; 8],
-  outer_init: &[u32; 8],
-  salt: &[u8],
-  num_blocks: u32,
-  okm: &mut [u8],
-) {
-  if salt.len() > SHA256_INLINE_SALT_MAX {
-    let (chunks, tail) = okm.as_chunks_mut::<SHA256_OUTPUT_SIZE>();
-    for (block_index, chunk) in (1..=num_blocks).zip(chunks) {
-      pbkdf2_sha256_f(compress, inner_init, outer_init, salt, 1, block_index, chunk);
-    }
-    if !tail.is_empty() {
-      let mut block_out = [0u8; SHA256_OUTPUT_SIZE];
-      pbkdf2_sha256_f(compress, inner_init, outer_init, salt, 1, num_blocks, &mut block_out);
-      tail.copy_from_slice(&block_out[..tail.len()]);
-      ct::zeroize(&mut block_out);
-    }
-    return;
-  }
-
-  let msg_len = salt.len().strict_add(4);
-  let total_inner = (SHA256_BLOCK_SIZE as u64).strict_add(msg_len as u64);
-  let index_pos = salt.len();
-  let pad_pos = index_pos.strict_add(4);
-
-  let mut block = [0u8; SHA256_BLOCK_SIZE];
-  block[..salt.len()].copy_from_slice(salt);
-  block[pad_pos] = 0x80;
-  block[56..SHA256_BLOCK_SIZE].copy_from_slice(&total_inner.strict_mul(8).to_be_bytes());
-
-  let mut outer_block = [0u8; SHA256_BLOCK_SIZE];
-  outer_block[SHA256_OUTPUT_SIZE] = 0x80;
-  outer_block[56..SHA256_BLOCK_SIZE].copy_from_slice(&768u64.to_be_bytes());
-
-  let mut state = [0u32; 8];
-
-  let (chunks, tail) = okm.as_chunks_mut::<SHA256_OUTPUT_SIZE>();
-  for (block_index, chunk) in (1..=num_blocks).zip(chunks) {
-    block[index_pos..pad_pos].copy_from_slice(&block_index.to_be_bytes());
-
-    state = *inner_init;
-    compress.call(&mut state, &block);
-
-    write_u32x8_be(&mut outer_block[..SHA256_OUTPUT_SIZE], &state);
-    state = *outer_init;
-    compress.call(&mut state, &outer_block);
-
-    write_u32x8_be(chunk, &state);
-  }
-
-  if !tail.is_empty() {
-    block[index_pos..pad_pos].copy_from_slice(&num_blocks.to_be_bytes());
-
-    state = *inner_init;
-    compress.call(&mut state, &block);
-
-    write_u32x8_be(&mut outer_block[..SHA256_OUTPUT_SIZE], &state);
-    state = *outer_init;
-    compress.call(&mut state, &outer_block);
-
-    let mut block_out = [0u8; SHA256_OUTPUT_SIZE];
-    write_u32x8_be(&mut block_out, &state);
-    tail.copy_from_slice(&block_out[..tail.len()]);
-    ct::zeroize_no_fence(&mut block_out);
-  }
-
-  ct::zeroize_no_fence(&mut block);
-  ct::zeroize_no_fence(&mut outer_block);
-  zeroize_u32x8_no_fence(&mut state);
-  core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
 }
 
 // ─── PBKDF2-HMAC-SHA512 ────────────────────────────────────────────────────
@@ -1083,216 +676,78 @@ define_pbkdf2_sha2! {
     digest_ty: Sha512,
     h0: SHA512_H0,
     dispatch: sha512_dispatch,
-    new_fast_path: pbkdf2_sha512_new_fast_path,
-    f_fn: pbkdf2_sha512_f,
-    iter1_fn: pbkdf2_sha512_iter1,
-    derive_key_fast_path: pbkdf2_sha512_derive_key_fast_path,
     word_ty: u64,
     recommended_iterations: 220_000,
   }
 }
 
-#[inline]
-fn pbkdf2_sha512_new_fast_path(_password: &[u8]) -> Option<Pbkdf2Sha512> {
-  None
-}
-
-#[inline]
-fn pbkdf2_sha512_derive_key_fast_path(
-  _password: &[u8],
-  _salt: &[u8],
-  _iterations: u32,
-  _okm: &mut [u8],
-) -> Result<bool, Pbkdf2Error> {
-  Ok(false)
-}
-
-/// Compute one PBKDF2-SHA512 block: `F(Password, Salt, c, i)`.
+/// Compute `F(Password, Salt, c, i)` of RFC 8018 section 5.2 for each item of `chunks`, and pass both
+/// to `sink`. `inner_init` and `outer_init` are the HMAC states of the password.
 #[inline(always)]
-fn pbkdf2_sha512_f(
-  compress: Sha512KernelId,
-  inner_init: &[u64; 8],
-  outer_init: &[u64; 8],
+fn derive_blocks<W, const BLOCK: usize, const OUTPUT: usize, C>(
+  (inner_init, outer_init): (&[W; 8], &[W; 8]),
+  compress: impl Fn(&mut [W; 8], &[u8]),
   salt: &[u8],
   iterations: u32,
-  block_index: u32,
-  output: &mut [u8; SHA512_OUTPUT_SIZE],
-) {
-  let mut state: [u64; 8];
-  let mut u_words: [u64; 8];
-  let mut result_words: [u64; 8];
+  chunks: impl Iterator<Item = C>,
+  mut sink: impl FnMut(C, &[u8; OUTPUT]),
+) where
+  W: Sha2Word + ct::WordZero + BitXorAssign,
+{
+  // Hash the whole blocks of the salt once. `first` ends the first message: the rest of the salt, the
+  // block index, and the padding. The index moves into it for each output block.
+  let (salt_blocks, salt_rest) = salt.as_chunks::<BLOCK>();
+  let mut salted = *inner_init;
+  if !salt_blocks.is_empty() {
+    compress(&mut salted, salt_blocks.as_flattened());
+  }
+  let index = salt_rest.len()..salt_rest.len().strict_add(4);
+  let mut first = [[0u8; BLOCK]; 2];
+  let first_blocks = if index.end < BLOCK.strict_sub(BLOCK / 8) { 1 } else { 2 };
+  let first = first[..first_blocks].as_flattened_mut();
+  first[..salt_rest.len()].copy_from_slice(salt_rest);
+  first[index.end] = 0x80;
+  let first_bits = (BLOCK as u64).strict_add(salt.len() as u64).strict_add(4).strict_mul(8);
+  let length_at = first.len().strict_sub(8);
+  first[length_at..].copy_from_slice(&first_bits.to_be_bytes());
 
-  // ── U1 = HMAC(Password, Salt || INT_32_BE(block_index)) ──────────────
-  state = *inner_init;
-  let msg_len = salt.len().strict_add(4);
-  let total_inner = (SHA512_BLOCK_SIZE as u128).strict_add(msg_len as u128);
+  // The message of every later hash is one digest.
+  let mut block = [0u8; BLOCK];
+  pad_digest_block::<BLOCK, OUTPUT>(&mut block);
 
-  let mut block = [0u8; SHA512_BLOCK_SIZE];
-  if salt.len() <= SHA512_INLINE_SALT_MAX {
-    block[..salt.len()].copy_from_slice(salt);
-    let pos = salt.len().strict_add(4);
-    block[salt.len()..pos].copy_from_slice(&block_index.to_be_bytes());
-    block[pos] = 0x80;
-    block[112..SHA512_BLOCK_SIZE].copy_from_slice(&total_inner.strict_mul(8).to_be_bytes());
-    compress.call(&mut state, &block);
-  } else {
-    let mut pos = 0usize;
-
-    // Feed salt
-    let mut salt_off = 0usize;
-    while salt_off < salt.len() {
-      let space = SHA512_BLOCK_SIZE.strict_sub(pos);
-      let remaining = salt.len().strict_sub(salt_off);
-      let take = if space < remaining { space } else { remaining };
-      block[pos..pos.strict_add(take)].copy_from_slice(&salt[salt_off..salt_off.strict_add(take)]);
-      pos = pos.strict_add(take);
-      salt_off = salt_off.strict_add(take);
-      if pos == SHA512_BLOCK_SIZE {
-        compress.call(&mut state, &block);
-        block = [0u8; SHA512_BLOCK_SIZE];
-        pos = 0;
+  let mut state = salted;
+  let mut sum = salted;
+  let mut output = [0u8; OUTPUT];
+  for (number, chunk) in (1u32..=u32::MAX).zip(chunks) {
+    first[index.clone()].copy_from_slice(&number.to_be_bytes());
+    state = salted;
+    compress(&mut state, first);
+    W::write_digest::<OUTPUT>(&state, &mut block.as_chunks_mut::<OUTPUT>().0[0]);
+    state = *outer_init;
+    compress(&mut state, &block);
+    sum = state;
+    for _ in 1..iterations {
+      W::write_digest::<OUTPUT>(&state, &mut block.as_chunks_mut::<OUTPUT>().0[0]);
+      state = *inner_init;
+      compress(&mut state, &block);
+      W::write_digest::<OUTPUT>(&state, &mut block.as_chunks_mut::<OUTPUT>().0[0]);
+      state = *outer_init;
+      compress(&mut state, &block);
+      // The opaque reference keeps the sum in its own memory, so no copy is spilled across a
+      // compression.
+      for (sum, word) in core::hint::black_box(&mut sum).iter_mut().zip(state) {
+        *sum ^= word;
       }
     }
-
-    // Feed block_index (4 bytes big-endian)
-    for &b in &block_index.to_be_bytes() {
-      block[pos] = b;
-      pos = pos.strict_add(1);
-      if pos == SHA512_BLOCK_SIZE {
-        compress.call(&mut state, &block);
-        block = [0u8; SHA512_BLOCK_SIZE];
-        pos = 0;
-      }
-    }
-
-    // SHA-512 padding (16-byte length field)
-    block[pos] = 0x80;
-    if pos.strict_add(1) > 112 {
-      compress.call(&mut state, &block);
-      block = [0u8; SHA512_BLOCK_SIZE];
-    }
-    block[112..SHA512_BLOCK_SIZE].copy_from_slice(&total_inner.strict_mul(8).to_be_bytes());
-    compress.call(&mut state, &block);
+    W::write_digest(&sum, &mut output);
+    sink(chunk, &output);
   }
 
-  // Outer hash of U1: single block
-  let mut outer_block = [0u8; SHA512_BLOCK_SIZE];
-  write_u64_be::<8>(&mut outer_block[..SHA512_OUTPUT_SIZE], &state);
-  outer_block[SHA512_OUTPUT_SIZE] = 0x80;
-  // total outer bytes = 128 (opad, pre-compressed) + 64 (inner hash) = 192 → 1536 bits
-  outer_block[112..SHA512_BLOCK_SIZE].copy_from_slice(&1536u128.to_be_bytes());
-
-  state = *outer_init;
-  compress.call(&mut state, &outer_block);
-  u_words = state;
-  result_words = u_words;
-
-  // ── Iterations 2..=c (fixed-size HMAC, 2 compress calls each) ────────
-  let mut inner_block = [0u8; SHA512_BLOCK_SIZE];
-  inner_block[SHA512_OUTPUT_SIZE] = 0x80;
-  inner_block[112..SHA512_BLOCK_SIZE].copy_from_slice(&1536u128.to_be_bytes());
-
-  for _ in 1..iterations {
-    write_u64_be::<8>(&mut inner_block[..SHA512_OUTPUT_SIZE], &u_words);
-    state = *inner_init;
-    compress.call(&mut state, &inner_block);
-
-    write_u64_be::<8>(&mut outer_block[..SHA512_OUTPUT_SIZE], &state);
-
-    state = *outer_init;
-    compress.call(&mut state, &outer_block);
-
-    u_words = state;
-
-    for (dst, &word) in result_words.iter_mut().zip(u_words.iter()) {
-      *dst ^= word;
-    }
-  }
-
-  write_u64_be::<8>(output, &result_words);
-
-  ct::zeroize_no_fence(&mut inner_block);
-  ct::zeroize_no_fence(&mut outer_block);
+  ct::zeroize_words_no_fence(&mut salted);
+  ct::zeroize_words_no_fence(&mut state);
+  ct::zeroize_words_no_fence(&mut sum);
   ct::zeroize_no_fence(&mut block);
-  zeroize_u64x8_no_fence(&mut state);
-  zeroize_u64x8_no_fence(&mut u_words);
-  zeroize_u64x8_no_fence(&mut result_words);
-  core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-}
-
-#[inline(always)]
-fn pbkdf2_sha512_iter1(
-  compress: Sha512KernelId,
-  inner_init: &[u64; 8],
-  outer_init: &[u64; 8],
-  salt: &[u8],
-  num_blocks: u32,
-  okm: &mut [u8],
-) {
-  if salt.len() > SHA512_INLINE_SALT_MAX {
-    let (chunks, tail) = okm.as_chunks_mut::<SHA512_OUTPUT_SIZE>();
-    for (block_index, chunk) in (1..=num_blocks).zip(chunks) {
-      pbkdf2_sha512_f(compress, inner_init, outer_init, salt, 1, block_index, chunk);
-    }
-    if !tail.is_empty() {
-      let mut block_out = [0u8; SHA512_OUTPUT_SIZE];
-      pbkdf2_sha512_f(compress, inner_init, outer_init, salt, 1, num_blocks, &mut block_out);
-      tail.copy_from_slice(&block_out[..tail.len()]);
-      ct::zeroize(&mut block_out);
-    }
-    return;
-  }
-
-  let msg_len = salt.len().strict_add(4);
-  let total_inner = (SHA512_BLOCK_SIZE as u128).strict_add(msg_len as u128);
-  let index_pos = salt.len();
-  let pad_pos = index_pos.strict_add(4);
-
-  let mut block = [0u8; SHA512_BLOCK_SIZE];
-  block[..salt.len()].copy_from_slice(salt);
-  block[pad_pos] = 0x80;
-  block[112..SHA512_BLOCK_SIZE].copy_from_slice(&total_inner.strict_mul(8).to_be_bytes());
-
-  let mut outer_block = [0u8; SHA512_BLOCK_SIZE];
-  outer_block[SHA512_OUTPUT_SIZE] = 0x80;
-  outer_block[112..SHA512_BLOCK_SIZE].copy_from_slice(&1536u128.to_be_bytes());
-
-  let mut state = [0u64; 8];
-
-  let (chunks, tail) = okm.as_chunks_mut::<SHA512_OUTPUT_SIZE>();
-  for (block_index, chunk) in (1..=num_blocks).zip(chunks) {
-    block[index_pos..pad_pos].copy_from_slice(&block_index.to_be_bytes());
-
-    state = *inner_init;
-    compress.call(&mut state, &block);
-
-    write_u64_be::<8>(&mut outer_block[..SHA512_OUTPUT_SIZE], &state);
-    state = *outer_init;
-    compress.call(&mut state, &outer_block);
-
-    write_u64_be::<8>(chunk, &state);
-  }
-
-  if !tail.is_empty() {
-    block[index_pos..pad_pos].copy_from_slice(&num_blocks.to_be_bytes());
-
-    state = *inner_init;
-    compress.call(&mut state, &block);
-
-    write_u64_be::<8>(&mut outer_block[..SHA512_OUTPUT_SIZE], &state);
-    state = *outer_init;
-    compress.call(&mut state, &outer_block);
-
-    let mut block_out = [0u8; SHA512_OUTPUT_SIZE];
-    write_u64_be::<8>(&mut block_out, &state);
-    tail.copy_from_slice(&block_out[..tail.len()]);
-    ct::zeroize_no_fence(&mut block_out);
-  }
-
-  ct::zeroize_no_fence(&mut block);
-  ct::zeroize_no_fence(&mut outer_block);
-  zeroize_u64x8_no_fence(&mut state);
-  core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+  ct::zeroize(&mut output);
 }
 
 #[cfg(test)]
@@ -1315,52 +770,6 @@ mod tests {
         0xf1, 0x79, 0xb6, 0x45, 0x99, 0x16, 0x64, 0xb3, 0x9d, 0x77, 0xef, 0x31, 0x7c, 0x71, 0xb8, 0x45, 0xb1, 0xe3,
         0x0b, 0xd5, 0x09, 0x11, 0x20, 0x41, 0xd3, 0xa1, 0x97, 0x83,
       ]
-    );
-  }
-
-  #[test]
-  fn sha256_hmac_iter1_small_matches_state_path() {
-    let password = [0x55u8; 32];
-    let salt = [0x33u8; 16];
-    let state = Pbkdf2Sha256::new(&password);
-
-    for len in [1usize, 16, 31, 32, 33, 63, 64] {
-      let mut expected = vec![0u8; len];
-      let mut actual = vec![0u8; len];
-      state
-        .derive(&salt, 1, &mut expected)
-        .expect("nonempty output and one iteration are valid");
-      pbkdf2_sha256_hmac_iter1_small(&password, &salt, &mut actual);
-      assert_eq!(actual, expected, "len={len}");
-    }
-  }
-
-  #[test]
-  fn sha256_hmac_iter1_fast_path_selects_two_output_blocks_when_preferred() {
-    let password = [0x55u8; 32];
-    let salt = [0x33u8; 16];
-    let mut expected = [0u8; 64];
-    let mut actual = [0u8; 64];
-
-    oracle_sha256(&password, &salt, 1, &mut expected);
-    assert!(
-      pbkdf2_sha256_derive_key_fast_path_with_preference(&password, &salt, 1, &mut actual, true)
-        .expect("fast-path parameters are valid")
-    );
-    assert_eq!(actual, expected);
-
-    let mut rejected = [0u8; 65];
-    assert!(
-      !pbkdf2_sha256_derive_key_fast_path_with_preference(&password, &salt, 1, &mut rejected, true)
-        .expect("oversized fast-path output is a supported fallback")
-    );
-    assert!(
-      !pbkdf2_sha256_derive_key_fast_path_with_preference(&password, &salt, 2, &mut actual, true)
-        .expect("multi-iteration fast-path input is a supported fallback")
-    );
-    assert!(
-      !pbkdf2_sha256_derive_key_fast_path_with_preference(&password, &salt, 1, &mut actual, false)
-        .expect("disabled fast-path input is a supported fallback")
     );
   }
 
@@ -1852,131 +1261,72 @@ mod tests {
     assert_eq!(actual, expected);
   }
 
-  // ── Error traits ──────────────────────────────────────────────────────
-
-  #[test]
-  fn error_is_copy() {
-    let e = Pbkdf2Error::InvalidIterations;
-    let e2 = e;
-    assert_eq!(e, e2);
-  }
-
-  #[test]
-  fn error_display() {
-    fn assert_display<T: core::fmt::Display>() {}
-    assert_display::<Pbkdf2Error>();
-  }
-
-  #[test]
-  fn error_debug() {
-    fn assert_debug<T: core::fmt::Debug>() {}
-    assert_debug::<Pbkdf2Error>();
-  }
-
-  #[test]
-  fn error_implements_error_trait() {
-    fn assert_error<T: core::error::Error>() {}
-    assert_error::<Pbkdf2Error>();
-  }
-
-  // ── Forced-kernel oracle tests ──────────────────────────────────────
+  // ── Every kernel against the oracle ───────────────────────────────────
 
   use crate::hashes::crypto::{
-    sha256::kernel_test::ALL as SHA256_KERNELS,
-    sha256::kernels::{Sha256KernelId, required_caps as sha256_required_caps},
-    sha512::kernel_test::ALL as SHA512_KERNELS,
-    sha512::kernels::{Sha512KernelId, required_caps as sha512_required_caps},
+    sha256::{kernel_test::ALL as SHA256_KERNELS, kernels::required_caps as sha256_required_caps},
+    sha512::{kernel_test::ALL as SHA512_KERNELS, kernels::required_caps as sha512_required_caps},
   };
 
-  fn assert_pbkdf2_sha256_kernel(id: Sha256KernelId) {
-    let cases: &[(&[u8], &[u8], u32, usize)] = &[
-      (b"password", b"salt", 1, 32),
-      (b"password", b"salt", 4, 32),
-      (b"password", b"salt", 100, 32),
-      (b"password", b"salt", 1, 64),      // multi-block
-      (b"", b"salt", 1, 32),              // empty password
-      (b"password", b"", 1, 32),          // empty salt
-      (b"p", b"s", 1, 1),                 // minimal output
-      (b"password", &[0xBB; 200], 1, 32), // long salt
-      (&[0xCC; 128], b"salt", 1, 32),     // password > block_size (triggers key hashing)
-    ];
-
-    for &(password, salt, iterations, dk_len) in cases {
-      let mut expected = vec![0u8; dk_len];
-      oracle_sha256(password, salt, iterations, &mut expected);
-
-      let state = Pbkdf2Sha256::from_key_schedule(password, id, Sha256::digest_secret);
-      let mut actual = vec![0u8; dk_len];
-      state
-        .derive(salt, iterations, &mut actual)
-        .expect("forced SHA-256 kernel case parameters are valid");
-
-      assert_eq!(
-        actual,
-        expected,
-        "pbkdf2-sha256 forced mismatch kernel={} pw_len={} salt_len={} c={} dk_len={}",
-        id.as_str(),
-        password.len(),
-        salt.len(),
-        iterations,
-        dk_len,
-      );
-    }
-  }
-
-  fn assert_pbkdf2_sha512_kernel(id: Sha512KernelId) {
-    let cases: &[(&[u8], &[u8], u32, usize)] = &[
-      (b"password", b"salt", 1, 64),
-      (b"password", b"salt", 4, 64),
-      (b"password", b"salt", 100, 64),
-      (b"password", b"salt", 1, 128),     // multi-block
-      (b"", b"salt", 1, 64),              // empty password
-      (b"password", b"", 1, 64),          // empty salt
-      (b"p", b"s", 1, 1),                 // minimal output
-      (b"password", &[0xBB; 200], 1, 64), // long salt
-      (&[0xCC; 200], b"salt", 1, 64),     // password > block_size
-    ];
-
-    for &(password, salt, iterations, dk_len) in cases {
-      let mut expected = vec![0u8; dk_len];
-      oracle_sha512(password, salt, iterations, &mut expected);
-
-      let state = Pbkdf2Sha512::from_key_schedule(password, id, Sha512::digest_secret);
-      let mut actual = vec![0u8; dk_len];
-      state
-        .derive(salt, iterations, &mut actual)
-        .expect("forced SHA-512 kernel case parameters are valid");
-
-      assert_eq!(
-        actual,
-        expected,
-        "pbkdf2-sha512 forced mismatch kernel={} pw_len={} salt_len={} c={} dk_len={}",
-        id.as_str(),
-        password.len(),
-        salt.len(),
-        iterations,
-        dk_len,
-      );
-    }
-  }
-
-  #[test]
-  fn pbkdf2_sha256_forced_kernels_match_oracle() {
-    let caps = crate::platform::caps();
-    for &id in SHA256_KERNELS {
-      if caps.has(sha256_required_caps(id)) {
-        assert_pbkdf2_sha256_kernel(id);
+  /// The salt lengths surround each padding edge of the block that ends the first message. The output
+  /// ends in a partial block after two whole ones, so the index moves and the last block is cut.
+  macro_rules! kernel_test {
+    ($name:ident, $pbkdf2:ident, $oracle:ident, $kernels:ident, $required_caps:ident, $block:ident) => {
+      #[test]
+      fn $name() {
+        let caps = crate::platform::caps();
+        for &kernel in $kernels
+          .iter()
+          .filter(|&&kernel| caps.has($required_caps(kernel)))
+        {
+          for password_len in [0, 9, $block, $block + 1] {
+            let password = vec![0xCC; password_len];
+            let state = $pbkdf2::with_kernel(kernel, &password);
+            for salt_len in [
+              0,
+              16,
+              $block - 21,
+              $block - 20,
+              $block - 13,
+              $block - 12,
+              $block - 1,
+              $block,
+              3 * $block - 20,
+            ] {
+              let salt = vec![0xBB; salt_len];
+              for iterations in [1, 2, 5] {
+                let mut expected = vec![0u8; 2 * $pbkdf2::OUTPUT_SIZE + 1];
+                $oracle(&password, &salt, iterations, &mut expected);
+                let mut actual = vec![0u8; expected.len()];
+                state
+                  .derive(&salt, iterations, &mut actual)
+                  .expect("kernel case parameters are valid");
+                assert_eq!(
+                  actual, expected,
+                  "{kernel:?} password={password_len} salt={salt_len} iterations={iterations}"
+                );
+              }
+            }
+          }
+        }
       }
-    }
+    };
   }
 
-  #[test]
-  fn pbkdf2_sha512_forced_kernels_match_oracle() {
-    let caps = crate::platform::caps();
-    for &id in SHA512_KERNELS {
-      if caps.has(sha512_required_caps(id)) {
-        assert_pbkdf2_sha512_kernel(id);
-      }
-    }
-  }
+  kernel_test!(
+    sha256_kernels_match_oracle,
+    Pbkdf2Sha256,
+    oracle_sha256,
+    SHA256_KERNELS,
+    sha256_required_caps,
+    SHA256_BLOCK_SIZE
+  );
+  kernel_test!(
+    sha512_kernels_match_oracle,
+    Pbkdf2Sha512,
+    oracle_sha512,
+    SHA512_KERNELS,
+    sha512_required_caps,
+    SHA512_BLOCK_SIZE
+  );
 }

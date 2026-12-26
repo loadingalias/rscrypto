@@ -316,34 +316,31 @@ impl RsaPrivateKeyComponents {
 
   /// `blinding_inverse = (factor · mask · R⁻¹)⁻¹ · mask · R⁻¹ mod n`, with `checked` as the masked value.
   fn masked_inverse_steps(&self, scratch: &mut RsaPrivateScratch) -> Result<(), RsaPrivateOpError> {
-    // The products read the secret factor and mask, so they run under DIT like the inverse.
-    crate::traits::ct::with_data_independent_timing(|| {
-      mont_mul_representatives_with_scratch(
-        &self.public.modulus,
-        scratch.blinding_factor.as_slice(),
-        scratch.inverse_mask.as_slice(),
-        scratch.checked.as_mut_slice(),
-        &mut scratch.mul_scratch,
-      )?;
-      private_modular_inverse_odd(
-        &self.public.modulus,
-        scratch.checked.as_slice(),
-        scratch.blinding_inverse.as_mut_slice(),
-        &mut scratch.inverse_scratch,
-      )?;
-      mont_mul_representatives_with_scratch(
-        &self.public.modulus,
-        scratch.blinding_inverse.as_slice(),
-        scratch.inverse_mask.as_slice(),
-        scratch.checked.as_mut_slice(),
-        &mut scratch.mul_scratch,
-      )?;
-      scratch
-        .blinding_inverse
-        .as_mut_slice()
-        .copy_from_slice(scratch.checked.as_slice());
-      Ok(())
-    })
+    mont_mul_representatives_with_scratch(
+      &self.public.modulus,
+      scratch.blinding_factor.as_slice(),
+      scratch.inverse_mask.as_slice(),
+      scratch.checked.as_mut_slice(),
+      &mut scratch.mul_scratch,
+    )?;
+    private_modular_inverse_odd(
+      &self.public.modulus,
+      scratch.checked.as_slice(),
+      scratch.blinding_inverse.as_mut_slice(),
+      &mut scratch.inverse_scratch,
+    )?;
+    mont_mul_representatives_with_scratch(
+      &self.public.modulus,
+      scratch.blinding_inverse.as_slice(),
+      scratch.inverse_mask.as_slice(),
+      scratch.checked.as_mut_slice(),
+      &mut scratch.mul_scratch,
+    )?;
+    scratch
+      .blinding_inverse
+      .as_mut_slice()
+      .copy_from_slice(scratch.checked.as_slice());
+    Ok(())
   }
 
   pub(super) fn sign_encoded_message_with_blinding_factor(
@@ -858,7 +855,7 @@ impl RsaPrivateKey {
     fill_salt: impl FnOnce(&mut [u8]) -> Result<(), E>,
     fill_blinding: impl FnMut(&mut [u8]) -> Result<(), F>,
   ) -> Result<(), RsaPrivateOpError> {
-    crate::traits::ct::with_data_independent_timing(|| {
+    private_operation::<STACK_SCRUB_WORDS, _>(|| {
       let result = if workspace.belongs_to(self.public_key()) {
         self.sign_with_workspace(profile, message, out, workspace, fill_salt, fill_blinding)
       } else {

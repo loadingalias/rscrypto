@@ -7,11 +7,7 @@ use core::arch::x86_64::{
 };
 
 use super::{BLOCK_SIZE, CONSTANTS, KEY_SIZE, NONCE_SIZE, load_u32_le};
-use crate::backend::{m128, nonce_block, stack::scrub_dead_stack_avx512};
-
-/// Dead stack cleared after [`columns`]. Its linked frame holds spilled
-/// keystream on the reviewed targets and must fit within this bound.
-const COLUMN_STACK_SCRUB_WORDS: usize = 160;
+use crate::backend::{m128, nonce_block};
 
 /// Generate and XOR a ChaCha20 stream with the AVX-512 kernel.
 ///
@@ -408,8 +404,8 @@ unsafe fn store(source: &Source<'_>, dst: *mut u8, len: usize, offset: usize, ke
 /// `first` while more than eight blocks remain, counting block 0 when `extra`
 /// is 1. Returns the message blocks written.
 ///
-/// The batch's transposed keystream spills, so this runs out of line and its
-/// caller scrubs the released frame.
+/// The batch's transposed keystream spills, so this runs out of line and each
+/// caller of [`xor_from`] scrubs the released frames.
 ///
 /// # Safety
 ///
@@ -457,7 +453,8 @@ unsafe fn columns(
 ///
 /// Full batches of sixteen blocks take the column kernel. A final group of at
 /// most eight blocks, counting block 0 when requested, takes the row kernel;
-/// a longer final group takes one masked column batch.
+/// a longer final group takes one masked column batch. The caller scrubs the
+/// stack below its frame after each message that has a column batch.
 ///
 /// # Safety
 ///
@@ -465,6 +462,7 @@ unsafe fn columns(
 /// valid for its reads, that `dst` is valid for `len` writes and either equals the head or is disjoint from the source,
 /// that the source holds `len` bytes, and that the message's blocks fit the counter range from `first`.
 #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq")]
+#[inline(never)]
 pub(crate) unsafe fn xor_from(
   key: &[u8; KEY_SIZE],
   nonce: __m128i,
@@ -481,8 +479,6 @@ pub(crate) unsafe fn xor_from(
   if blocks.strict_add(extra) > 8 {
     // SAFETY: the caller establishes the features and ranges.
     done = unsafe { columns(key, nonce, first, &source, dst, len, extra) };
-    // SAFETY: the caller establishes AVX512F.
-    unsafe { scrub_dead_stack_avx512::<COLUMN_STACK_SCRUB_WORDS>() };
   }
   // Column batches cover sixteen blocks each, so this is their next counter
   // whenever message blocks remain.

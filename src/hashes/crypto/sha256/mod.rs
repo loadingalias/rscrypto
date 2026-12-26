@@ -2,7 +2,10 @@
 
 use self::kernels::Sha256KernelId;
 use crate::{
-  hashes::util::{Aligned64, rotr32},
+  hashes::{
+    crypto::Sha2Word,
+    util::{Aligned64, rotr32},
+  },
   traits::Digest,
 };
 
@@ -349,88 +352,6 @@ pub struct Sha256 {
   compress_blocks: Sha256KernelId,
   // True also preserves an explicitly supplied compression backend.
   dispatch_initialized: bool,
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  update_mode: Sha256UpdateMode,
-}
-
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Sha256UpdateMode {
-  RuntimeDispatch,
-  X86ShaDirect,
-}
-
-#[derive(Clone, Copy)]
-#[cfg(feature = "hmac")]
-pub(crate) struct Sha256Prefix {
-  state: [u32; 8],
-  bytes_hashed: u64,
-  compress_blocks: Sha256KernelId,
-  // True also preserves an explicitly supplied compression backend.
-  dispatch_initialized: bool,
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  update_mode: Sha256UpdateMode,
-}
-
-#[cfg(feature = "hmac")]
-struct SecretFinalization {
-  state: [u32; 8],
-  block: [u8; BLOCK_LEN],
-}
-
-#[cfg(feature = "hmac")]
-impl Drop for SecretFinalization {
-  fn drop(&mut self) {
-    crate::traits::ct::zeroize_words(&mut self.state);
-    crate::traits::ct::zeroize(&mut self.block);
-  }
-}
-
-#[cfg(feature = "hmac")]
-impl Sha256Prefix {
-  #[inline]
-  pub(crate) fn finalize_hmac(&self, inner: &Sha256, output: &mut [u8; 32]) {
-    let mut work = SecretFinalization {
-      state: [0; 8],
-      block: [0; BLOCK_LEN],
-    };
-    inner.finalize_secret_into(&mut work.block.as_chunks_mut::<32>().0[0]);
-    work.state.copy_from_slice(&self.state);
-    // HMAC prefixes have already compressed a full pad block. Preserve the
-    // compile-time override and the stored runtime/explicit backend.
-    let compress_blocks = if kernels::COMPILE_TIME_HW {
-      kernels::compile_time_best()
-    } else {
-      self.compress_blocks
-    };
-    Sha256::finalize_state_words_in_place(
-      &mut work.state,
-      &mut work.block,
-      32,
-      self.bytes_hashed.strict_add(32),
-      compress_blocks,
-    );
-    for (chunk, word) in output.as_chunks_mut::<4>().0.iter_mut().zip(work.state.iter()) {
-      chunk.copy_from_slice(&word.to_be_bytes());
-    }
-  }
-
-  #[cfg(feature = "pbkdf2")]
-  #[inline]
-  pub(crate) fn pbkdf2_parts(&self) -> ([u32; 8], Sha256KernelId) {
-    (self.state, self.compress_blocks)
-  }
-
-  /// Volatile-zero key-derived state to prevent lingering in memory.
-  pub(crate) fn zeroize(&mut self) {
-    for word in self.state.iter_mut() {
-      // SAFETY: word is a valid, aligned, dereferenceable pointer to initialized memory.
-      unsafe { core::ptr::write_volatile(word, 0) };
-    }
-    // SAFETY: bytes_hashed is a valid, aligned, dereferenceable pointer to initialized memory.
-    unsafe { core::ptr::write_volatile(&raw mut self.bytes_hashed, 0) };
-    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-  }
 }
 
 impl core::fmt::Debug for Sha256 {
@@ -449,8 +370,6 @@ impl Default for Sha256 {
       bytes_hashed: 0,
       compress_blocks: kernels::compile_time_best(),
       dispatch_initialized: false,
-      #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-      update_mode: Sha256UpdateMode::RuntimeDispatch,
     }
   }
 }
@@ -475,14 +394,26 @@ impl Sha256 {
   /// Update the streaming state with additional data.
   #[inline]
   pub fn update(&mut self, data: &[u8]) {
-    self.update_impl(data);
+    if data.is_empty() {
+      return;
+    }
+    // A compile-time kernel needs no selection. The portable-only constructor already installs the
+    // portable kernel; keep that path independent of process-wide capability initialization.
+    let compress = if kernels::COMPILE_TIME_HW || cfg!(feature = "portable-only") {
+      self.kernel()
+    } else {
+      self.select_compress()
+    };
+    self.update_with(data, compress);
   }
 
   /// Return the digest for the current state without consuming it.
   #[inline]
   #[must_use]
   pub fn finalize(&self) -> [u8; 32] {
-    self.finalize_impl()
+    let mut output = [0u8; 32];
+    self.finalize_with(self.kernel(), &mut output);
+    output
   }
 
   /// Reset the streaming state to its initial value.
@@ -491,7 +422,8 @@ impl Sha256 {
     *self = Self::default();
   }
 
-  #[inline]
+  /// One out-of-line function, as the wrappers of the other kernels are.
+  #[inline(never)]
   pub(crate) fn compress_blocks_portable(state: &mut [u32; 8], blocks: &[u8]) {
     let (chunks, remainder) = blocks.as_chunks::<BLOCK_LEN>();
     for block in chunks {
@@ -510,73 +442,7 @@ impl Sha256 {
   }
 
   #[inline]
-  fn update_impl(&mut self, data: &[u8]) {
-    if data.is_empty() {
-      return;
-    }
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    {
-      // Check this before `COMPILE_TIME_HW`: SPR + `target-cpu=native` otherwise
-      // keeps streaming on the slower out-of-line kernel wrapper.
-      if !cfg!(feature = "portable-only")
-        && (self.update_mode == Sha256UpdateMode::X86ShaDirect || self.try_enable_x86_sha_direct_update())
-      {
-        self.update_with_x86_sha(data);
-        return;
-      }
-    }
-    if kernels::COMPILE_TIME_HW {
-      self.update_with(data, kernels::compile_time_best());
-      return;
-    }
-    let _total_len = self
-      .bytes_hashed
-      .strict_add(self.block_len as u64)
-      .strict_add(data.len() as u64);
-    // The portable-only constructor already installs the portable compressor;
-    // keep that path independent of process-wide capability initialization.
-    let compress = if cfg!(feature = "portable-only") {
-      self.compress_blocks
-    } else {
-      self.select_compress()
-    };
-    self.update_with(data, compress);
-  }
-
-  #[inline]
-  fn update_with(&mut self, data: &[u8], compress_blocks: Sha256KernelId) {
-    self.update_with_fn(data, |state, blocks| compress_blocks.call(state, blocks));
-  }
-
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  #[inline]
-  fn try_enable_x86_sha_direct_update(&mut self) -> bool {
-    if self.dispatch_initialized || !sha256_streaming_prefers_direct_x86_sha(crate::platform::caps()) {
-      return false;
-    }
-
-    self.compress_blocks = kernels::Sha256KernelId::X86Sha;
-    self.update_mode = Sha256UpdateMode::X86ShaDirect;
-    true
-  }
-
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  #[inline]
-  fn update_with_x86_sha(&mut self, data: &[u8]) {
-    self.update_with_fn(data, |state, blocks| {
-      // SAFETY: Direct SHA-NI compression for the SPR streaming fast path because:
-      // 1. `Sha256UpdateMode::X86ShaDirect` is only enabled after runtime caps confirm Intel Sapphire
-      //    Rapids plus `sha` and `sse4.1`.
-      // 2. `update_with_fn` passes only complete SHA-256 blocks to the compression callback.
-      // 3. `state` is the initialized, hasher-owned SHA-256 chaining state.
-      unsafe { x86_64::compress_blocks_sha_ni(state, blocks) }
-    });
-  }
-
-  #[inline]
-  fn update_with_fn(&mut self, mut data: &[u8], mut compress_blocks: impl FnMut(&mut [u32; 8], &[u8])) {
-    debug_assert!(!data.is_empty());
-
+  fn update_with(&mut self, mut data: &[u8], compress_blocks: Sha256KernelId) {
     debug_assert!(
       self
         .bytes_hashed
@@ -593,7 +459,7 @@ impl Sha256 {
       data = &data[take..];
 
       if self.block_len == BLOCK_LEN {
-        compress_blocks(&mut self.state, &self.block);
+        compress_blocks.call(&mut self.state, &self.block);
         self.bytes_hashed = self.bytes_hashed.strict_add(BLOCK_LEN as u64);
         self.block_len = 0;
       }
@@ -602,7 +468,7 @@ impl Sha256 {
     let full_len = data.len().strict_sub(data.len() % BLOCK_LEN);
     if full_len != 0 {
       let (blocks, rest) = data.split_at(full_len);
-      compress_blocks(&mut self.state, blocks);
+      compress_blocks.call(&mut self.state, blocks);
       self.bytes_hashed = self.bytes_hashed.strict_add(blocks.len() as u64);
       data = rest;
     }
@@ -613,30 +479,13 @@ impl Sha256 {
     }
   }
 
-  #[inline]
-  fn finalize_impl(&self) -> [u8; 32] {
+  /// The kernel of this state: the compile-time one, or else the stored one.
+  #[inline(always)]
+  fn kernel(&self) -> Sha256KernelId {
     if kernels::COMPILE_TIME_HW {
-      return self.finalize_inner_with::<false>(kernels::compile_time_best());
-    }
-    self.finalize_inner_with::<false>(self.compress_blocks)
-  }
-
-  #[cfg(any(feature = "hmac", feature = "rsa"))]
-  #[inline]
-  pub(crate) fn finalize_secret(&self) -> [u8; 32] {
-    if kernels::COMPILE_TIME_HW {
-      return self.finalize_inner_with::<true>(kernels::compile_time_best());
-    }
-    self.finalize_inner_with::<true>(self.compress_blocks)
-  }
-
-  #[cfg(feature = "hmac")]
-  #[inline]
-  pub(crate) fn finalize_secret_into(&self, output: &mut [u8; 32]) {
-    if kernels::COMPILE_TIME_HW {
-      self.finalize_inner_into::<true>(kernels::compile_time_best(), output);
+      kernels::compile_time_best()
     } else {
-      self.finalize_inner_into::<true>(self.compress_blocks, output);
+      self.compress_blocks
     }
   }
 
@@ -645,28 +494,14 @@ impl Sha256 {
     compress_block_with(state, block, big_sigma0, big_sigma1, small_sigma0, small_sigma1);
   }
 
-  #[inline]
-  fn finalize_inner_with<const ZEROIZE: bool>(&self, compress_blocks: Sha256KernelId) -> [u8; 32] {
-    let mut output = [0u8; 32];
-    self.finalize_inner_into::<ZEROIZE>(compress_blocks, &mut output);
-    output
-  }
-
-  #[inline]
-  fn finalize_inner_into<const ZEROIZE: bool>(&self, compress_blocks: Sha256KernelId, output: &mut [u8; 32]) {
+  /// Write the digest to `output`.
+  #[inline(always)]
+  fn finalize_with(&self, compress_blocks: Sha256KernelId, output: &mut [u8; 32]) {
     let mut state = self.state;
     let mut block = self.block;
     let total_len = self.bytes_hashed.strict_add(self.block_len as u64);
     Self::finalize_state_words_in_place(&mut state, &mut block, self.block_len, total_len, compress_blocks);
-
-    for (chunk, &word) in output.as_chunks_mut::<4>().0.iter_mut().zip(state.iter()) {
-      chunk.copy_from_slice(&word.to_be_bytes());
-    }
-    if ZEROIZE {
-      crate::traits::ct::zeroize_words_no_fence(&mut state);
-      crate::traits::ct::zeroize_no_fence(&mut block);
-      core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-    }
+    Sha2Word::write_digest(&state, output);
   }
 
   #[inline(always)]
@@ -693,70 +528,11 @@ impl Sha256 {
     block[56..64].copy_from_slice(&bit_len.to_be_bytes());
     compress_blocks.call(state, block);
   }
-
-  #[inline]
-  #[must_use]
-  #[cfg(feature = "hmac")]
-  pub(crate) fn aligned_prefix(&self) -> Sha256Prefix {
-    debug_assert_eq!(self.block_len, 0);
-    Sha256Prefix {
-      state: self.state,
-      bytes_hashed: self.bytes_hashed,
-      compress_blocks: self.compress_blocks,
-      dispatch_initialized: self.dispatch_initialized,
-      #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-      update_mode: self.update_mode,
-    }
-  }
-
-  #[inline]
-  #[cfg(feature = "hmac")]
-  pub(crate) fn reset_to_aligned_prefix(&mut self, prefix: &Sha256Prefix) {
-    self.state.copy_from_slice(&prefix.state);
-    self.block_len = 0;
-    self.bytes_hashed = prefix.bytes_hashed;
-    self.compress_blocks = prefix.compress_blocks;
-    self.dispatch_initialized = prefix.dispatch_initialized;
-    self.reset_update_mode_to_aligned_prefix(prefix);
-  }
-
-  #[inline]
-  #[cfg(any(feature = "hmac", feature = "rsa"))]
-  pub(crate) fn zeroize_secret_state(&mut self) {
-    crate::traits::ct::zeroize_words_no_fence(&mut self.state);
-    crate::traits::ct::zeroize_no_fence(&mut self.block);
-    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-  }
-
-  #[inline]
-  #[cfg(any(feature = "hmac", feature = "rsa"))]
-  pub(crate) fn digest_secret(data: &[u8]) -> [u8; 32] {
-    let mut state = Self::new();
-    state.update(data);
-    let digest = state.finalize_secret();
-    state.zeroize_secret_state();
-    digest
-  }
-
-  #[inline]
-  #[cfg(all(feature = "hmac", all(target_arch = "x86_64", target_feature = "sse2")))]
-  fn reset_update_mode_to_aligned_prefix(&mut self, prefix: &Sha256Prefix) {
-    self.update_mode = prefix.update_mode;
-  }
-
-  #[inline]
-  #[cfg(all(feature = "hmac", not(all(target_arch = "x86_64", target_feature = "sse2"))))]
-  fn reset_update_mode_to_aligned_prefix(&mut self, _prefix: &Sha256Prefix) {}
 }
 
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-#[inline]
-fn sha256_streaming_prefers_direct_x86_sha(caps: crate::platform::Caps) -> bool {
-  caps.has(
-    crate::platform::caps::x86::INTEL_SAPPHIRE_RAPIDS
-      | crate::platform::caps::x86::SHA
-      | crate::platform::caps::x86::SSE41,
-  )
+#[cfg(any(feature = "hmac", feature = "rsa"))]
+impl Sha256 {
+  impl_sha2_secret!(Sha256, u32, u64, Sha256KernelId, 32, |state| state.kernel());
 }
 
 impl Drop for Sha256 {
@@ -809,8 +585,6 @@ impl_std_io_write_for_digest!(Sha256);
 #[cfg(test)]
 mod tests {
   use super::Sha256;
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  use super::sha256_streaming_prefers_direct_x86_sha;
 
   fn hex32(bytes: &[u8; 32]) -> alloc::string::String {
     use alloc::string::String;
@@ -862,22 +636,5 @@ mod tests {
     h.update(b"a");
     h.update(b"bc");
     assert_eq!(h.finalize(), Sha256::digest(b"abc"));
-  }
-
-  #[test]
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  fn sapphire_rapids_streaming_policy_uses_direct_sha_ni() {
-    let spr_sha = crate::platform::caps::x86::INTEL_SAPPHIRE_RAPIDS
-      | crate::platform::caps::x86::SHA
-      | crate::platform::caps::x86::SSE41;
-    assert!(sha256_streaming_prefers_direct_x86_sha(spr_sha));
-
-    assert!(!sha256_streaming_prefers_direct_x86_sha(
-      crate::platform::caps::x86::INTEL_SAPPHIRE_RAPIDS | crate::platform::caps::x86::SHA
-    ));
-    assert!(!sha256_streaming_prefers_direct_x86_sha(
-      crate::platform::caps::x86::SHA | crate::platform::caps::x86::SSE41
-    ));
-    assert!(!sha256_streaming_prefers_direct_x86_sha(crate::platform::Caps::NONE));
   }
 }

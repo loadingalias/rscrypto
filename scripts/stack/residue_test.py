@@ -5,7 +5,7 @@ from __future__ import annotations
 from mldsa_residue import judge as native_judge
 from mldsa_residue import needles as native_needles
 from mldsa_residue import windows as native_windows
-from residue import found_bytes, judge, parse, windows, word_views
+from residue import found_bytes, judge, parse, words
 
 NEEDLE = bytes(range(0x40, 0x40 + 40))
 OTHER = bytes(range(0x90, 0x90 + 32))
@@ -39,51 +39,45 @@ def log(*scenarios: list[str], declared: int | None = None, done: bool = True) -
   return "\n".join(lines) + "\n"
 
 
-def test_windows_cover_every_byte() -> None:
-  assert windows(bytes(32)) == [0, 16]
-  assert windows(bytes(40)) == [0, 16, 24]
-  try:
-    windows(bytes(15))
-  except ValueError:
-    pass
-  else:
-    raise AssertionError("short needles must be rejected")
+def found(data: bytes, base: int = 0x80000000) -> int:
+  return found_bytes(NEEDLE, set(words(base, data)))
 
 
-def test_partial_and_scattered_residue() -> None:
-  # The first and last windows remain, in separate places; the middle is gone.
-  region_bytes = NEEDLE[24:] + b"\xa5" * 8 + NEEDLE[:16]
-  assert found_bytes(NEEDLE, [region_bytes]) == 32
-  assert found_bytes(NEEDLE, [NEEDLE[:15] + NEEDLE[16:]]) == 24
-  assert found_bytes(NEEDLE, [b"\xa5" * 64]) == 0
+def test_scattered_words() -> None:
+  # Three words remain, out of order and apart from each other.
+  assert found(NEEDLE[36:] + b"\xa5" * 8 + NEEDLE[:4] + bytes(4) + NEEDLE[8:12]) == 12
+  assert found(b"\xa5" * 64) == 0
+  # A register is spilled to an aligned address, wherever the region starts.
+  assert found(b"\xa5\xa5" + NEEDLE[4:8], base=0x80000002) == 4
+  assert found(b"\xa5\xa5" + NEEDLE[4:8]) == 0
+  for needle in (b"", NEEDLE[:15]):
+    try:
+      found_bytes(needle, set())
+    except ValueError:
+      pass
+    else:
+      raise AssertionError("a needle without whole words must be rejected")
 
 
 def test_word_order_residue() -> None:
   # A hash keeps a secret in big-endian words, which little-endian memory
   # stores reversed within each aligned word.
-  def reversed_words(data: bytes, size: int) -> bytes:
-    return b"".join(data[index : index + size][::-1] for index in range(0, len(data), size))
-
-  assert found_bytes(NEEDLE, word_views(0x80000000, reversed_words(NEEDLE, 4))) == 40
-  assert found_bytes(NEEDLE, word_views(0x80000000, reversed_words(NEEDLE, 8))) == 40
-  # A region that starts four bytes past an 8-byte boundary keeps 8-byte words aligned.
-  assert found_bytes(NEEDLE, word_views(0x80000004, b"\xa5" * 4 + reversed_words(NEEDLE, 8))) == 40
-  assert found_bytes(NEEDLE, word_views(0x80000000, b"\xa5" * 4 + reversed_words(NEEDLE, 8))) == 0
+  for size in (4, 8):
+    assert found(b"".join(NEEDLE[index : index + size][::-1] for index in range(0, len(NEEDLE), size))) == 40
 
 
 def test_expectations() -> None:
   clean = judge(parse(log(scenario("in", "none", b"\xa5" * 64), scenario("ctl", "stack", NEEDLE + bytes(24)))))
   assert clean["passed"], clean
-  assert clean["scenarios"][1]["needles"]["secret"]["copies"] == 1
 
-  leaked = judge(parse(log(scenario("in", "none", b"\xa5" * 8 + NEEDLE[:16] + bytes(8)))))
-  assert leaked["problems"] == ["in: 16 bytes of secret remain"], leaked
+  leaked = judge(parse(log(scenario("in", "none", b"\xa5" * 8 + NEEDLE[:4] + bytes(20)))))
+  assert leaked["problems"] == ["in: 4 bytes of secret remain"], leaked
 
   missed = judge(parse(log(scenario("ctl", "arena", NEEDLE + bytes(24), arena=NEEDLE[:32]))))
   assert missed["problems"] == ["ctl: control secret not found in full in arena"], missed
 
   measured = judge(parse(log(scenario("by-value", "report", NEEDLE + NEEDLE + bytes(16)))))
-  assert measured["passed"] and measured["scenarios"][0]["needles"]["secret"]["copies"] == 2, measured
+  assert measured["passed"] and measured["scenarios"][0]["needles"]["secret"]["found"]["stack"] == 40, measured
 
 
 def test_incomplete_runs_fail() -> None:
@@ -191,8 +185,7 @@ def test_native_capture_completeness_and_injected_residue() -> None:
 
 
 def main() -> None:
-  test_windows_cover_every_byte()
-  test_partial_and_scattered_residue()
+  test_scattered_words()
   test_word_order_residue()
   test_expectations()
   test_incomplete_runs_fail()

@@ -21,13 +21,15 @@ pub(crate) fn diag_rsa_private_exponentiate_fixed_width_with_scratch(
   scratch: &mut RsaPrivateScratch,
 ) -> Result<(), RsaPrivateOpError> {
   let result = scratch.ensure_len(key.signature_len()).and_then(|()| {
-    private_exponentiate_representative_with_scratch(
-      &key.components.prime_p_modulus,
-      exponent,
-      input,
-      out,
-      &mut scratch.exponent_scratch,
-    )
+    ct::with_data_independent_timing(|| {
+      private_exponentiate_representative_with_scratch(
+        &key.components.prime_p_modulus,
+        exponent,
+        input,
+        out,
+        &mut scratch.exponent_scratch,
+      )
+    })
   });
   clear_output_on_error(result, out)
 }
@@ -54,11 +56,13 @@ pub(crate) fn diag_rsa_private_exponentiate_crt_pair_with_scratch(
 ) -> Result<(), RsaPrivateOpError> {
   let [out_p, out_q] = outs;
   let result = scratch.ensure_len(key.signature_len()).and_then(|()| {
-    private_exponentiate_crt_with_scratch(
-      (&key.components.prime_p_modulus, exponents[0], inputs[0], &mut *out_p),
-      (&key.components.prime_q_modulus, exponents[1], inputs[1], &mut *out_q),
-      &mut scratch.exponent_scratch,
-    )
+    ct::with_data_independent_timing(|| {
+      private_exponentiate_crt_with_scratch(
+        (&key.components.prime_p_modulus, exponents[0], inputs[0], &mut *out_p),
+        (&key.components.prime_q_modulus, exponents[1], inputs[1], &mut *out_q),
+        &mut scratch.exponent_scratch,
+      )
+    })
   });
   if result.is_err() {
     ct::zeroize(out_p);
@@ -100,9 +104,11 @@ pub(crate) fn diag_rsa_blinding_factor_inverse(
   factor: &[u8],
   out: &mut [u8],
 ) -> Result<(), RsaPrivateOpError> {
-  key
-    .components
-    .blinding_factor_inverse_with(factor, out, crate::entropy::fill)
+  ct::with_data_independent_timing(|| {
+    key
+      .components
+      .blinding_factor_inverse_with(factor, out, crate::entropy::fill)
+  })
 }
 
 /// Derive a blinding-factor inverse with reusable scratch for side-channel diagnostics.
@@ -126,12 +132,14 @@ pub(crate) fn diag_rsa_blinding_factor_inverse_with_scratch(
       return Err(RsaPrivateOpError::InvalidLength);
     }
     scratch.blinding_factor.as_mut_slice().copy_from_slice(factor);
-    key
-      .components
-      .blinding_factor_inverse_into_scratch(scratch, |random: &mut [u8]| {
-        random.copy_from_slice(mask);
-        Ok::<(), core::convert::Infallible>(())
-      })?;
+    ct::with_data_independent_timing(|| {
+      key
+        .components
+        .blinding_factor_inverse_into_scratch(scratch, |random: &mut [u8]| {
+          random.copy_from_slice(mask);
+          Ok::<(), core::convert::Infallible>(())
+        })
+    })?;
     out.copy_from_slice(scratch.blinding_inverse.as_slice());
     Ok(())
   });

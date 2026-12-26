@@ -292,8 +292,10 @@ pub(super) fn open_in_place(key: &[u8; KEY_SIZE], nonce: &[u8; 12], aad: &[u8], 
       aad.len(),
       core::ptr::from_mut(&mut data),
     );
-    crate::traits::ct::zeroize(&mut data.input.key[16..]);
-    data.out.tag
+    let tag = data.out.tag;
+    // The key half and the computed tag, which is the valid tag of a rejected message.
+    crate::traits::ct::zeroize(&mut data.input.key);
+    tag
   }
 }
 
@@ -328,7 +330,9 @@ pub(super) fn open_scatter(key: &[u8; KEY_SIZE], nonce: &[u8; 12], aad: &[u8], s
       aad.len(),
       core::ptr::from_mut(&mut data),
     );
-    crate::traits::ct::zeroize(&mut data.input.key[16..]);
-    data.out.tag
+    let tag = data.out.tag;
+    // The key half and the computed tag, which is the valid tag of a rejected message.
+    crate::traits::ct::zeroize(&mut data.input.key);
+    tag
   }
 }

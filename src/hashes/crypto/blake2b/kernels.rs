@@ -1,20 +1,7 @@
 //! Blake2b portable compression function and kernel dispatch (RFC 7693).
 
-#[cfg(any(test, not(all(target_arch = "aarch64", target_os = "macos"))))]
-use crate::platform::Caps;
-#[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-use crate::platform::caps::riscv;
-#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-use crate::platform::caps::wasm;
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-use crate::platform::caps::x86;
+use super::super::blake2::Kernel;
 use crate::traits::ct;
-
-/// Blake2b compress function pointer type.
-///
-/// Parameters: mutable state (8×u64), 128-byte message block, byte counter, finalization flag.
-pub(crate) type CompressFn = fn(&mut [u64; 8], &[u8; 128], u128, bool);
-pub(crate) type CompressBlocksFn = fn(&mut [u64; 8], &[u8], &mut Blake2bCounter);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Blake2bCounter {
@@ -67,169 +54,44 @@ impl Blake2bCounter {
   }
 }
 
-/// Blake2b kernel identifier.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-#[non_exhaustive]
-pub(crate) enum Blake2bKernelId {
-  Portable = 0,
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  X86Avx2 = 1,
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  X86Avx512vl = 2,
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-  Riscv64V = 6,
-  #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-  WasmSimd128 = 7,
-}
-
-impl Blake2bKernelId {
-  #[inline]
-  #[must_use]
-  pub(crate) const fn as_str(self) -> &'static str {
-    match self {
-      Self::Portable => "portable",
-      #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-      Self::X86Avx2 => "x86/avx2",
-      #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-      Self::X86Avx512vl => "x86/avx512vl",
-      #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-      Self::Riscv64V => "riscv64/v",
-      #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-      Self::WasmSimd128 => "wasm/simd128",
-    }
-  }
-}
-
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-fn compress_x86_avx2(h: &mut [u64; 8], block: &[u8; 128], t: u128, last: bool) {
-  // SAFETY: Only called when dispatch has verified AVX2 is available.
-  unsafe { super::x86_64::compress_avx2(h, block, t, last) }
-}
-
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-fn compress_x86_avx512vl(h: &mut [u64; 8], block: &[u8; 128], t: u128, last: bool) {
-  // SAFETY: Only called when dispatch has verified AVX-512F+VL is available.
-  unsafe { super::x86_64::compress_avx512vl(h, block, t, last) }
-}
-
-#[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-fn compress_riscv64_v(h: &mut [u64; 8], block: &[u8; 128], t: u128, last: bool) {
-  // SAFETY: Only called when dispatch has verified V extension is available.
-  unsafe { super::riscv64::compress_rvv(h, block, t, last) }
-}
-
-#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-fn compress_wasm_simd128(h: &mut [u64; 8], block: &[u8; 128], t: u128, last: bool) {
-  // SAFETY: Only called when dispatch has verified SIMD128 is available.
-  unsafe { super::wasm::compress_simd128(h, block, t, last) }
-}
-
-#[inline(always)]
-fn compress_blocks_with(h: &mut [u64; 8], blocks: &[u8], t: &mut Blake2bCounter, compress: CompressFn) {
-  debug_assert_eq!(blocks.len() % 128, 0);
-  let (chunks, remainder) = blocks.as_chunks::<128>();
-  for block in chunks {
-    t.add_len(128);
-    compress(h, block, t.as_u128(), false);
-  }
-  debug_assert!(remainder.is_empty());
-}
-
-fn compress_blocks_portable(h: &mut [u64; 8], blocks: &[u8], t: &mut Blake2bCounter) {
-  compress_blocks_with(h, blocks, t, compress);
-}
-
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-fn compress_blocks_x86_avx2(h: &mut [u64; 8], blocks: &[u8], t: &mut Blake2bCounter) {
-  // SAFETY: Only called when dispatch has verified AVX2 is available.
-  unsafe { super::x86_64::compress_blocks_avx2(h, blocks, t) }
-}
-
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-fn compress_blocks_x86_avx512vl(h: &mut [u64; 8], blocks: &[u8], t: &mut Blake2bCounter) {
-  // SAFETY: Only called when dispatch has verified AVX-512F+VL is available.
-  unsafe { super::x86_64::compress_blocks_avx512vl(h, blocks, t) }
-}
-
-#[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-fn compress_blocks_riscv64_v(h: &mut [u64; 8], blocks: &[u8], t: &mut Blake2bCounter) {
-  compress_blocks_with(h, blocks, t, compress_riscv64_v);
-}
-
-#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-fn compress_blocks_wasm_simd128(h: &mut [u64; 8], blocks: &[u8], t: &mut Blake2bCounter) {
-  compress_blocks_with(h, blocks, t, compress_wasm_simd128);
-}
-
-/// Return the compress function for the given kernel.
-#[must_use]
-pub(crate) fn compress_fn(id: Blake2bKernelId) -> CompressFn {
-  match id {
-    Blake2bKernelId::Portable => compress,
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    Blake2bKernelId::X86Avx2 => compress_x86_avx2,
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    Blake2bKernelId::X86Avx512vl => compress_x86_avx512vl,
-    #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-    Blake2bKernelId::Riscv64V => compress_riscv64_v,
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    Blake2bKernelId::WasmSimd128 => compress_wasm_simd128,
-  }
-}
-
-#[must_use]
-pub(crate) fn compress_blocks_fn(id: Blake2bKernelId) -> CompressBlocksFn {
-  match id {
-    Blake2bKernelId::Portable => compress_blocks_portable,
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    Blake2bKernelId::X86Avx2 => compress_blocks_x86_avx2,
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    Blake2bKernelId::X86Avx512vl => compress_blocks_x86_avx512vl,
-    #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-    Blake2bKernelId::Riscv64V => compress_blocks_riscv64_v,
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    Blake2bKernelId::WasmSimd128 => compress_blocks_wasm_simd128,
-  }
-}
-
-/// Capabilities required to run the given kernel.
-#[cfg(any(test, not(all(target_arch = "aarch64", target_os = "macos"))))]
-#[inline]
-#[must_use]
-pub(crate) const fn required_caps(id: Blake2bKernelId) -> Caps {
-  match id {
-    Blake2bKernelId::Portable => Caps::NONE,
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    Blake2bKernelId::X86Avx2 => x86::AVX2,
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    Blake2bKernelId::X86Avx512vl => x86::AVX512F.union(x86::AVX512VL),
-    #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-    Blake2bKernelId::Riscv64V => riscv::V,
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    Blake2bKernelId::WasmSimd128 => wasm::SIMD128,
-  }
-}
-
-/// Whether runtime dispatch keeps the portable kernel although a SIMD kernel
-/// is available.
+/// Compress one block into `h` with `kernel`.
 ///
-/// AMD Zen 5 runs the four-lane row kernels slower than the portable scalar
-/// kernel: one G step is a chain of dependent operations, and on Zen 5 each
-/// dependent vector operation costs about two cycles, while the scalar kernel
-/// issues them with single-cycle latency on six integer ALUs. On an EPYC 9R45
-/// the AVX-512VL kernel takes about 590 cycles per BLAKE2b block and the scalar
-/// kernel about 330.
-#[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
+/// `t` counts the input bytes up to the end of this block. `last` marks the final block.
 #[inline]
-#[must_use]
-pub(crate) const fn prefers_portable(caps: Caps) -> bool {
-  cfg_select! {
-    all(target_arch = "x86_64", target_feature = "sse2") => caps.has(x86::AMD_ZEN5),
-    _ => {{
-      let _ = caps;
-      false
-    }}
+pub(super) fn compress(kernel: Kernel, h: &mut [u64; 8], block: &[u8; 128], t: u128, last: bool) {
+  match kernel {
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    // SAFETY: `Kernel::active` returns this kernel only on a CPU with AVX-512F and AVX-512VL.
+    Kernel::X86Avx512vl => unsafe { super::x86_64::compress_avx512vl(h, block, t, last) },
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    // SAFETY: `Kernel::active` returns this kernel only on a CPU with AVX2.
+    Kernel::X86Avx2 => unsafe { super::x86_64::compress_avx2(h, block, t, last) },
+    #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+    // SAFETY: `Kernel::active` returns this kernel only on a CPU with the V extension.
+    Kernel::Riscv64V => unsafe { super::riscv64::compress_rvv(h, block, t, last) },
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    // SAFETY: this kernel exists only in a build with SIMD128.
+    Kernel::WasmSimd128 => unsafe { super::wasm::compress_simd128(h, block, t, last) },
+    Kernel::Portable => compress_portable(h, block, t, last),
+  }
+}
+
+/// Compress the whole non-final `blocks` into `h` with `kernel`, and advance `t` past them.
+#[inline]
+pub(super) fn compress_blocks(kernel: Kernel, h: &mut [u64; 8], blocks: &[u8], t: &mut Blake2bCounter) {
+  match kernel {
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    // SAFETY: `Kernel::active` returns this kernel only on a CPU with AVX-512F and AVX-512VL.
+    Kernel::X86Avx512vl => unsafe { super::x86_64::compress_blocks_avx512vl(h, blocks, t) },
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    // SAFETY: `Kernel::active` returns this kernel only on a CPU with AVX2.
+    Kernel::X86Avx2 => unsafe { super::x86_64::compress_blocks_avx2(h, blocks, t) },
+    _ => {
+      for block in blocks.as_chunks::<128>().0 {
+        t.add_len(128);
+        compress(kernel, h, block, t.as_u128(), false);
+      }
+    }
   }
 }
 
@@ -478,7 +340,7 @@ pub(crate) fn init_v(h: &[u64; 8], t: u128, last: bool) -> [u64; 16] {
 ///
 /// `t` is the total number of input bytes after this block (inclusive).
 /// `last` is `true` for the final block (sets the finalization flag).
-pub(crate) fn compress(h: &mut [u64; 8], block: &[u8; 128], t: u128, last: bool) {
+fn compress_portable(h: &mut [u64; 8], block: &[u8; 128], t: u128, last: bool) {
   let m = load_msg(block);
   let (t0, t1) = split_counter(t);
   let f0 = if last { u64::MAX } else { 0 };

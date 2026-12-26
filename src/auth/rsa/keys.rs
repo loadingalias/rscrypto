@@ -68,20 +68,22 @@ impl RsaPrivateKey {
     policy: &RsaPublicKeyPolicy,
     fill: impl FnOnce(&mut [u8]) -> Result<(), E>,
   ) -> Result<Self, RsaKeyGenerationError<E>> {
-    if !(policy.min_modulus_bits.max(MIN_RSA_MODULUS_BITS)..=policy.max_modulus_bits).contains(&modulus_bits)
-      || !modulus_bits.is_multiple_of(2)
-      || !policy.exponent_policy.accepts(RSA_KEYGEN_PUBLIC_EXPONENT)
-    {
-      return Err(RsaKeyGenerationError::InvalidModulusBits);
-    }
+    private_operation::<STACK_SCRUB_WORDS, _>(|| {
+      if !(policy.min_modulus_bits.max(MIN_RSA_MODULUS_BITS)..=policy.max_modulus_bits).contains(&modulus_bits)
+        || !modulus_bits.is_multiple_of(2)
+        || !policy.exponent_policy.accepts(RSA_KEYGEN_PUBLIC_EXPONENT)
+      {
+        return Err(RsaKeyGenerationError::InvalidModulusBits);
+      }
 
-    let mut seed = SecretBigEndianBuffer::zeroed(RSA_KEYGEN_SEED_BYTES);
-    fill(seed.as_mut_slice()).map_err(RsaKeyGenerationError::Random)?;
-    match generate_rsa_private_key(modulus_bits, policy, seed.as_slice()) {
-      Ok(components) => Ok(Self { components }),
-      Err(RsaKeygenFailure::PrimeSearch) => Err(RsaKeyGenerationError::PrimeSearchFailed),
-      Err(RsaKeygenFailure::Arithmetic) => Err(RsaKeyGenerationError::ArithmeticFailure),
-    }
+      let mut seed = SecretBigEndianBuffer::zeroed(RSA_KEYGEN_SEED_BYTES);
+      fill(seed.as_mut_slice()).map_err(RsaKeyGenerationError::Random)?;
+      match generate_rsa_private_key(modulus_bits, policy, seed.as_slice()) {
+        Ok(components) => Ok(Self { components }),
+        Err(RsaKeygenFailure::PrimeSearch) => Err(RsaKeyGenerationError::PrimeSearchFailed),
+        Err(RsaKeygenFailure::Arithmetic) => Err(RsaKeyGenerationError::ArithmeticFailure),
+      }
+    })
   }
 
   /// Parse a PKCS #1 `RSAPrivateKey` DER object with the default policy.
@@ -107,7 +109,9 @@ impl RsaPrivateKey {
   /// Returns [`RsaKeyError`] if parsing, factor-strength validation, or
   /// component consistency validation fails.
   pub fn from_pkcs1_der_with_policy(der: &[u8], policy: &RsaPublicKeyPolicy) -> Result<Self, RsaKeyError> {
-    parse_pkcs1_private_key_der_with_policy(der, policy).map(|components| Self { components })
+    private_operation::<STACK_SCRUB_WORDS, _>(|| {
+      parse_pkcs1_private_key_der_with_policy(der, policy).map(|components| Self { components })
+    })
   }
 
   /// Parse a PKCS #8 `PrivateKeyInfo` DER object with the default policy.
@@ -133,7 +137,9 @@ impl RsaPrivateKey {
   /// Returns [`RsaKeyError`] if parsing, factor-strength validation, or
   /// component consistency validation fails.
   pub fn from_pkcs8_der_with_policy(der: &[u8], policy: &RsaPublicKeyPolicy) -> Result<Self, RsaKeyError> {
-    parse_pkcs8_private_key_der_with_policy(der, policy).map(|components| Self { components })
+    private_operation::<STACK_SCRUB_WORDS, _>(|| {
+      parse_pkcs8_private_key_der_with_policy(der, policy).map(|components| Self { components })
+    })
   }
 
   /// Build an RSA private key from canonical unsigned big-endian CRT components.
@@ -167,7 +173,9 @@ impl RsaPrivateKey {
       exponent_q: parts.exponent_q,
       coefficient: parts.coefficient,
     };
-    private_key_components_from_parts(&components, policy).map(|components| Self { components })
+    private_operation::<STACK_SCRUB_WORDS, _>(|| {
+      private_key_components_from_parts(&components, policy).map(|components| Self { components })
+    })
   }
 
   /// Borrow the validated RSA public key corresponding to this private key.
@@ -184,7 +192,7 @@ impl RsaPrivateKey {
   /// [`SecretVec::into_unprotected_vec`].
   #[must_use]
   pub fn to_pkcs1_der(&self) -> SecretVec {
-    self.components.encode_der(false)
+    private_operation::<STACK_SCRUB_WORDS, _>(|| self.components.encode_der(false))
   }
 
   /// Encode this private key as a PKCS #8 `PrivateKeyInfo` DER object.
@@ -194,7 +202,7 @@ impl RsaPrivateKey {
   /// [`SecretVec::into_unprotected_vec`].
   #[must_use]
   pub fn to_pkcs8_der(&self) -> SecretVec {
-    self.components.encode_der(true)
+    private_operation::<STACK_SCRUB_WORDS, _>(|| self.components.encode_der(true))
   }
 
   /// Return the fixed signature length for this key.

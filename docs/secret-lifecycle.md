@@ -17,35 +17,56 @@ The claim covers:
 - reusable scratch;
 - parser and generator staging;
 - finalized keyed-hash snapshots;
-- expanded key state.
+- expanded key state;
+- the stack that the calls under [Dead-stack scrub](#dead-stack-scrub) used.
 
 The claim does not cover:
 
 - input that the caller owns;
 - ordinary bytes after an explicit export;
-- register or spill copies that the compiler makes;
+- registers, and compiler-made copies that no dead-stack scrub overwrites;
 - swapped pages and crash dumps;
 - hardware-backed storage.
 
 ## Cleanup boundaries
 
-Keyed BLAKE3 batches clear the decoded key on drop. Derive-key batches borrow the context key.
-Both clear temporary digests. The AVX-512 path also clears the padded final blocks of each group of sixteen inputs.
-The [batch inventory](secret-ownership.md#blake3-mixed-batches) describes these buffers.
-In keyed and derive-key modes, `merge_level` clears the child and parent slots it uses.
-These guards cover normal return and ordinary unwinding after population.
+### Dead-stack scrub
 
-In keyed and derive-key modes, each BLAKE3 kernel clears the arrays that it fills, once, before it returns.
-They hold decoded message words, padded blocks, and chaining values. The AVX2 assembly clears its stack frame.
-The other BLAKE3 assembly stores no input, key, or chaining value on the stack.
-Construction, `reset`, and tree merges write keys and chaining values in place.
-[BLAKE3 kernel scratch](secret-ownership.md#blake3-kernel-scratch) lists the owners.
+The compiler spills registers to the stack, and copies a value when it moves it. No owner clears these copies.
+So the calls below run their secret work in an out-of-line worker. Then their caller overwrites the part of the
+stack that the worker used, also on ordinary unwind.
 
-BLAKE3 does not overwrite its dead stack. This claim excludes:
+| Family | Calls |
+| --- | --- |
+| AEAD | AES-GCM, AES-GCM-SIV, AES-SIV, AEGIS-256, Ascon-AEAD128, ChaCha20-Poly1305, XChaCha20-Poly1305, header protection, and QUIC-LB |
+| MAC | HMAC, KMAC, Poly1305, and keyed BLAKE2 and BLAKE3 |
+| Key derivation and passwords | HKDF, PBKDF2, BLAKE3 key derivation, the HPKE key schedule, scrypt, and Argon2 |
+| Private keys | RSA, ECDSA, Ed25519, X25519, P-256 and P-384 ECDH, and SLH-DSA |
+| Random numbers | `ChaCha20Rng` |
+| ML-KEM, ML-DSA, and X-Wing | Only their secret SHA-3 and SHAKE calls |
 
-- message words, keys, and chaining values that the compiler spills from scalar and vector registers;
-- the stack copy that remains when a caller moves a hasher, a subtree, or a chaining value;
-- kernel arrays after an unwind, which only a broken internal invariant can cause.
+A kernel that keeps each secret word in registers needs no scrub. These are the SHA-2 kernels that use hash
+instructions, the BLAKE3 assembly for one lane, and the AES-NI and AES-CE kernels.
+The AVX2 ChaCha20-Poly1305 kernels clear their own frame.
+
+`just stack-frames` checks on five Linux targets that each worker fits in its scrub. The
+[native results](#native-results) check the dead stack after each call.
+
+**Not claimed:** registers, the arithmetic of ML-KEM and ML-DSA, a copy that the caller makes when it moves a
+returned secret, and a process that aborts.
+
+### BLAKE3
+
+- Keyed batches clear the decoded key on drop. Derive-key batches borrow the context key. Both clear temporary
+  digests. The AVX-512 path also clears the padded final blocks of each group of sixteen inputs.
+  The [batch inventory](secret-ownership.md#blake3-mixed-batches) describes these buffers.
+- In keyed and derive-key modes, `merge_level` and the partial-chunk forest clear the chaining values that they
+  fill, on return and on ordinary unwind.
+- No kernel clears its own frame. In these modes, a scrub follows each kernel and the tree code.
+- Construction, `reset`, and tree merges write keys and chaining values in place.
+  [BLAKE3 kernel scratch](secret-ownership.md#blake3-kernel-scratch) lists the owners.
+
+### Data-independent timing
 
 On AArch64, `with_data_independent_timing` passes the result of each scope through a compiler
 barrier, so the result gets its own stack slot inside the call. The scope reads the result into its
@@ -53,8 +74,9 @@ return place, then clears the slot before it restores DIT. ML-KEM key
 generation, preparation, encapsulation, and decapsulation, X-Wing encapsulation, and the HPKE
 `*_in`, single-shot `seal`, and single-shot `open` forms write their results in place, so their
 scopes return no secret and the slot costs no stack. A by-value result, such as the context of the
-by-value HPKE `setup`, still passes through the slot, and its return place is the moved owner. The
-residue boards have no DIT, so no residue run measures this path.
+by-value HPKE `setup`, still passes through the slot, and its return place is the moved owner.
+
+### Readers
 
 The Bao decoder clears its fixed input buffer on returned errors and on drop.
 A caught reader panic permanently disables decoding; the buffer is cleared
@@ -78,25 +100,20 @@ through the same `ct::zeroize` and has no separate machine-code review.
 The return copy and the plain arrays of the recursion remain outside that scope.
 Keyed and derive-key readers do not use this path.
 
-The BLAKE3 SIMD128 backend clears its named vector scratch in keyed and derive-key modes.
-
-The BLAKE3 partial-chunk forest clears its populated leaf and parent scratch on normal
-return and unwinding in keyed and derive-key modes. Its NEON lane worker clears named
-vector working storage in these modes. Abort exits and the AVX-512 lane workers' register
-and spill copies remain outside this claim.
+### Owners and operations
 
 | Owner or operation | When cleanup happens |
 | --- | --- |
-| Typed keys, private keys, and shared secrets | On concrete or nested `Drop`. A consuming export clears the source, or moves responsibility to the caller explicitly. |
+| Typed keys, private keys, and shared secrets | On concrete or nested `Drop`. A consuming export clears the source, or moves responsibility to the caller explicitly. A key pair, a sealing key, and an HPKE key clear the secret key that they consume. |
 | AEAD, header protection, and the QUIC-LB cipher | Context drop clears the retained keys. Operation-local schedules, authentication state, and materialized cipher output are cleared after use. A failed open clears the unauthenticated plaintext; a failed segmented open zeroes every segment. See [AES message cleanup](#aes-message-cleanup). The server ID that decryption returns belongs to the caller. |
 | `ChaCha20Poly1305SealingKey` | Construction moves the key into one AEAD context. Dropping the context clears the key. The nonce counter and process origin are public data. |
-| Poly1305 | The shared arithmetic owner clears its clamped key, accumulator, and additive pad on drop. The standalone authenticator's arithmetic owner does the same, and the authenticator also clears its partial-block buffer. On 64-bit targets its one-shot path builds the final fragment in registers instead of a stack copy. Its bulk kernels derive key powers on each call and clear their named stack copies of the powers and of the multi-chain scalar accumulators before returning. Each AEAD kernel state clears every key-derived value that it stores when it drops: the shared state clears `r`, the accumulator, and the pad; the NEON and RVV states clear the four key powers; the AVX2 state clears its R¹ and R² multipliers and the four-lane accumulator with its spaced powers; and the AVX-512 IFMA state clears its eight powers, its scalar state, and the pad. The kernel state of one AEAD message is built in the frame that selects the kernel and finishes there in place, so no Rust move copies it to another frame. No vector backend clears key powers held only in vector registers or compiler spill slots. |
-| HMAC, HKDF, KMAC, PBKDF2, and keyed BLAKE2/BLAKE3 | Finalization copies, keyed prefixes, work buffers, emitted blocks, and replaced state are cleared after their last use. HKDF state clears its PRK and HMAC prefixes on drop, whether `new`, `extract`, or `from_prk` built it. Extract writes the HMAC tag into a cleared PRK copy, and the compression function sees only cleared scratch; the state is built from plain values. |
+| Poly1305 | The shared arithmetic owner clears its clamped key, accumulator, and additive pad on drop. The standalone authenticator's arithmetic owner does the same, and the authenticator also clears its partial-block buffer. Its bulk kernels derive key powers on each call and clear their arrays of the powers and of the multi-chain accumulators. Each AEAD kernel state clears every key-derived value that it stores when it drops: the shared state clears `r`, the accumulator, and the pad; the NEON and RVV states clear the four key powers; the AVX2 state clears its R¹ and R² multipliers and the four-lane accumulator with its spaced powers; and the AVX-512 IFMA state clears its eight powers, its scalar state, and the pad. |
+| HMAC, HKDF, KMAC, PBKDF2, and keyed BLAKE2/BLAKE3 | Finalization copies, keyed prefixes, work buffers, emitted blocks, and replaced state are cleared after their last use. HKDF state clears its PRK and HMAC prefixes on drop. |
 | SipHash | `SipHashKey` clears its key bytes on drop, and `SipRandomState` its keyed starting words. `SipHash13` and `SipHash24` hashers hold key-derived state for one hash and do not clear it. |
 | `ChaCha20Rng` | See [ChaCha20 generator](#chacha20-generator). |
 | ECDSA, P-256 ECDH, P-384 ECDH, ML-KEM, and RSA private work | Secret scalars, digests, limbs, encoded messages, inverse state, and initialized scratch are cleared on every return path. See the notes below. |
 | X-Wing and HPKE private work | See [X-Wing](#x-wing) and [HPKE](#hpke). |
-| Ed25519 and X25519 private work | Secret owners and staging are cleared; arithmetic temporaries have a narrower boundary. See [Ed25519 and X25519](#ed25519-and-x25519). |
+| Ed25519 and X25519 private work | See [Ed25519 and X25519](#ed25519-and-x25519). |
 | ECDSA and Ed25519 key encodings | See [ECDSA and Ed25519 key encodings](#ecdsa-and-ed25519-key-encodings). |
 | ML-DSA private work | See [ML-DSA](#ml-dsa). |
 | Composite ML-DSA private work | See [Composite ML-DSA](#composite-ml-dsa). |
@@ -167,8 +184,7 @@ Output selection reads both encoded and alternative messages in full and moves
 the chosen suffix through a fixed sequence of shifts. It clears the remainder
 of `out[..k - 11]`; bytes beyond that window remain untouched on success.
 The caller owns the returned message. Public-input or private-operation errors
-clear the entire output. These source-level cleanup boundaries do not establish
-erasure of every compiler-created copy, register, or spill.
+clear the entire output.
 
 ### ML-KEM
 
@@ -184,6 +200,8 @@ erasure of every compiler-created copy, register, or spill.
   In the measured RV32 and Cortex-M runs, `generate_keypair_in`, `try_from_slice_in`, and
   `from_pkcs8_der_in` leave no copies. Residue of `try_generate_keypair_in`, `prepare_in`,
   `generate_prepared_keypair_in`, and `Seed::keypair_in` is not measured.
+- **Not claimed:** the stack that the ML-KEM arithmetic used. After X-Wing HPKE sender setup, it holds NTT values of
+  the noise polynomials of the encapsulation.
 - The pairwise check of PKCS #8 expanded-key import encapsulates with public coins and
   decapsulates under data-independent timing. It clears both shared secrets before it returns.
   A rejected import clears every owner it built.
@@ -230,7 +248,7 @@ erasure of every compiler-created copy, register, or spill.
   allocated. A failed `setup_in` returns before the allocation. `setup` and `derive_keypair` return
   the context or the key by value, which leaves moved-from copies in the caller's frame, as the
   by-value ML-KEM and X-Wing constructors do. See [the residue results](#optimized-evidence).
-- The 12-byte base nonce is not a residue needle: the scanner matches 16-byte windows.
+- An AEAD nonce is no secret, so the residue checks do not search for the base nonce.
 - A rejected small-order X25519 part returns before the key schedule. Each owner that the call
   built clears on drop. A failed `open` leaves the context unchanged.
 
@@ -246,24 +264,18 @@ erasure of every compiler-created copy, register, or spill.
 
 ### P-384 ECDH
 
-- P-384 ECDH has no register-clearing assembly.
+- P-384 ECDH has no assembly that clears registers.
 - Each intermediate overwrites the Jacobian accumulator owner in place.
   The owner is cleared on return.
 - The scalar limbs, the recoded window digits,
   and the affine shared x-coordinate are cleared before return.
-- **Not claimed:** field-arithmetic and table-selection temporaries outside those owners.
-  This includes the general-purpose and vector registers that the AArch64 inline assembly uses,
-  and the stack frames and registers of the x86-64 fused point doubling and addition.
 
 ### Ed25519 and X25519
 
 - Ed25519 clears its expanded secret and signing scalar/digest staging.
   X25519 clears its secret-key and clamped-scalar owners.
-- **Not claimed:** recoded digits, cached selections,
-  and field/point arithmetic temporaries in the Rust Edwards fixed-base workers.
-  This includes the AVX2 and IFMA selectors' stack frames and register-save slots.
-- The separate AVX2 selector boundary supports binary constant-time analysis.
-  It does not establish whole-operation stack or register cleanup.
+- An Ed25519 public key that a secret key derives keeps affine coordinates only. Projective coordinates can
+  leak bits of the scalar ([Naccache, Smart, and Stern](https://eprint.iacr.org/2003/191)).
 
 ### ECDSA signing
 
@@ -281,7 +293,6 @@ erasure of every compiler-created copy, register, or spill.
 - PKCS #8 export writes into a fixed-size buffer that the caller owns and clears.
   ECDSA export and ECDSA import of a carried public key derive the public key
   through the existing public-key path.
-- **Not measured:** moved-copy residue of the by-value copy out of the input.
 
 ### ML-DSA
 
@@ -364,12 +375,10 @@ erasure of every compiler-created copy, register, or spill.
   import leave no WOTS+ chain value.
   The failure paths leave no secret byte, and no call allocates.
   See [the residue results](#optimized-evidence).
-- The per-call clearing above is the whole cleanup boundary. No dead-stack scrub follows the
-  operation: the measured runs found no residue to clear, and a scrub would add stack on every target.
-- **Not claimed:** registers, a native Windows run, and the other parameter sets on native targets.
 
 ### Argon2 and scrypt
 
+- Each lane of a parallel Argon2 fill has its own data-independent timing scope and dead-stack scrub.
 - Every block that an operation uses is cleared before the operation returns, also on error paths.
   This applies when `rscrypto` allocates the work memory,
   and when the caller supplies it to an Argon2 or scrypt `*_with_memory` method.
@@ -425,15 +434,7 @@ caller owns the derived output. Non-consuming finalization preserves the buffere
 A(i) prefix while the PRF computes A(i+1), then appends the label and seed for the current
 output term. This avoids a second state reset without adding another secret owner.
 Caller-output HMAC finalization writes the outer digest directly into the destination.
-HMAC-SHA256 and HMAC-SHA384 initialize a clearing outer-padding workspace before
-filling its digest prefix directly from inner finalization. The keyed outer
-state is copied only after that fill returns. The SHA-256 workspace owns 32 bytes
-of state and a 64-byte block; SHA-384 uses SHA-512's 64-byte state and 128-byte
-block owner type.
-Compression and serialization borrow the workspace, and Drop clears it on return
-or ordinary unwind. This removes the separate inner-digest array and outer
-hasher. Existing secret SHA-384/SHA-512 finalizers fill that owner type from their
-complete buffered block and retain the same clearing boundary.
+It copies the hash state once. The copy holds the inner digest and clears on drop.
 The HMAC adapter clears its fixed output block after rustls copies the tag.
 Compiler-created copies and saved registers require artifact-specific review;
 source-level clearing owners alone do not establish all-copy cleanup.
@@ -573,17 +574,15 @@ ECDSA import, every signing family, and recovery through the same signer.
 
 ### ChaCha20 generator
 
-Seeding through `try_generate_with`, or through `rand_core`'s `try_from_rng`,
-clears a partial seed on failure; `from_rng` writes its seed straight into the
-key. Returned output bytes are cleared from the generator as they are read, and
+Seeding through `try_generate_with`, which `rand_core`'s `from_rng` and `try_from_rng` use,
+clears its seed buffer, also on failure. Returned output bytes are cleared from the generator as they are read, and
 each refill replaces the key with fresh keystream before clearing that copy, so
 a later state capture does not reveal returned output. The branch key is set
 once from the seed and never changes, so a state capture reveals the seed of
 every child, earlier or later, but not the seed or returned output. Drop clears
 the key, the branch key, and the chunk. The generator never reseeds; replacing
 it is the only recovery from a compromised state. Unit tests check the
-cleared-state invariant after every read; they do not qualify compiler-made
-copies or linked-code erasure.
+cleared state after every read.
 
 ### rustls session tickets
 
@@ -691,10 +690,10 @@ The x86 IFMA powers have compile-only evidence.
 for the secrets of the call. It boots an RV32 and a Cortex-M3 board in QEMU, with the native and the portable backend.
 [`scripts/README.md`](../scripts/README.md#residue-measurement) describes the method and its controls.
 
-The run of 2026-12-24, with `nightly-2026-10-24` and QEMU 11.2.0, found no 16 consecutive bytes of a secret
-after these calls, on both boards and with both backends. The harness fails if it finds them.
+The run of 2026-12-25, with `nightly-2026-10-24` and QEMU 11.2.0, found no 4-byte word of a secret
+after these calls, on both boards and with both backends. The harness fails if it finds one.
 
-| Family | Calls that leave no 16 consecutive secret bytes |
+| Family | Calls that leave no word of a secret |
 | --- | --- |
 | ML-KEM, all sets | `generate_keypair_in`, `try_from_slice_in`, `from_pkcs8_der_in` |
 | ML-DSA, all sets | `keypair_from_seed_in`, `from_pkcs8_der_in` |
@@ -710,11 +709,11 @@ Use an `*_in` form to avoid the copies.
 
 ### Native results
 
-`--native-aes`, `--native-slhdsa`, and `--native-mldsa` run native code on a private painted stack.
+`--native-secrets`, `--native-slhdsa`, and `--native-mldsa` run native code on a private painted stack.
 
-- **AES-GCM, AES-GCM-SIV, AES-SIV, AES header masks, and QUIC-LB**, on macOS AArch64, and on Linux x86-64 and AArch64
-  (2026-12-25): no message left a word of a key, a round key, a hash-key power, a CMAC subkey, the keystream, or the
-  plaintext. The runs cover both dispatch configurations, and AES-NI without AVX-512.
+- **Each family under [Dead-stack scrub](#dead-stack-scrub)**, apart from ML-KEM, ML-DSA, and X-Wing, on macOS AArch64,
+  and on Linux x86-64 and AArch64 (2026-12-26): 1,979 calls left no 4-byte word that depends on a secret, also after
+  a rejected input. The runs cover both dispatch configurations, and x86-64 without AVX-512, AVX2, and SHA.
 - **SLH-DSA-SHA2-128s**, on macOS AArch64 (2026-12-23) and on Linux x86-64 and AArch64 (2026-11-28):
   signing, the `*_in` constructors, and each failure path leave no SK.seed, SK.prf, or `addrnd`,
   and no unrevealed WOTS+ chain value or FORS leaf secret. No call allocates from the global allocator.
@@ -727,14 +726,9 @@ Use an `*_in` form to avoid the copies.
 
 - A clean scan is an observation of one build. It does not prove that every slot is always overwritten.
 - The scans read the dead stack and the freed allocations, not registers.
-- The board harness does not find words that the compiler spills in another order. A search of the same snapshots
-  for single 32-bit words found such spills after BLAKE3 calls, after HMAC, HKDF, and PBKDF2 key setup,
-  after X-Wing HPKE setup, and after key generation and import of ML-DSA-65 with P-256.
 - No native run covers Windows.
-- Prepared ML-KEM state is not measured. An earlier harness found 4.2 to 6.4 KiB of it on the stack
-  after by-value import, preparation, and decapsulation.
-- ML-KEM encapsulation and decapsulation, and the X25519, Ed25519, and ECDSA owners outside
-  X-Wing, HPKE, and composite keys, are not measured.
+- The native survey leaves out ML-KEM, ML-DSA, X-Wing, and the composites. Their arithmetic leaves words that
+  depend on the secret key. The board harness searches only for the secrets themselves.
 
 ## Redaction
 

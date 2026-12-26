@@ -1633,7 +1633,7 @@ only reviewed public conditions:
 - Linux x86-64 and Windows: the ten CPUID decoder branches and the hybrid-model test of `detect_uncached`
   (Poly1305 and SLH-DSA).
 - Linux IBM Z and RISC-V: the SHA-256 kernel selection in its `OnceCache` initializer (SLH-DSA).
-- Linux RISC-V: the SHA-256 `update_with_fn` buffering bound (SLH-DSA).
+- Linux RISC-V: the SHA-256 buffering bound (SLH-DSA).
 - Linux IBM Z: the MGF1-SHA-256 output bound (SLH-DSA).
 
 Each such waiver now names `signature.slhdsa.sha2_128s`, and its slice is unchanged.

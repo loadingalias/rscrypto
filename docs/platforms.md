@@ -121,11 +121,12 @@ A restored virtual-machine snapshot or another copied memory image is not detect
 - **BLAKE3** has one kernel for each CPU, which serves every input length. A kernel takes groups of chunks,
   of parent nodes, and of extendable-output blocks in vector lanes.
   - x86-64 selects AVX-512 with sixteen lanes, AVX2 with eight, or SSE4.1 with four. A single block uses row vectors.
-  - AArch64 uses four NEON lanes, and SVE2 for groups of four chunks on Linux.
+  - AArch64 uses four NEON lanes, and SVE2 for groups of four chunks on Linux. A single block runs in
+    assembly with general-purpose registers.
   - POWER, IBM Z, and RISC-V use four lanes when dispatch selects the vector backend.
   - wasm32 with `simd128` uses four lanes through `core::arch::wasm32`, and the artifact requires a
     SIMD128-capable engine.
-  - Outside x86-64, a single block takes the portable compression. Builds with `portable-only`, or for wasm32
+  - On other targets, a single block takes the portable compression. Builds with `portable-only`, or for wasm32
     without `simd128`, use the portable backend.
 - **P-256 ECDH** is a standalone leaf feature with a safe Rust reference implementation on every
   supported target.

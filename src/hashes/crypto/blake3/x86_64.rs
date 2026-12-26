@@ -21,9 +21,8 @@ pub(crate) mod sse41;
 
 use super::{
   BLOCK_LEN, BLOCK_LEN_U32, CHUNK_LEN, CHUNK_START, IV, OUT_LEN, PARENT,
-  kernels::{counter_after, first_flags, last_flags, secret},
+  kernels::{counter_after, first_flags, last_flags},
 };
-use crate::traits::ct;
 
 /// Inputs shared by the x86 intrinsic hash-many kernels.
 pub(crate) struct HashManyRequest<'a, const DEGREE: usize> {
@@ -222,6 +221,7 @@ unsafe fn parent_cv(left: &[u32; 8], right: &mut [u32; 8], key: &[u32; 8], flags
 ///
 /// The current CPU must support SSE4.1 and SSSE3, and `block` must be readable for `BLOCK_LEN` bytes.
 #[target_feature(enable = "sse4.1,ssse3")]
+#[inline(never)]
 pub(crate) unsafe fn compress_in_place_sse41_bytes(
   cv: &mut [u32; 8],
   block: *const u8,
@@ -243,6 +243,7 @@ pub(crate) unsafe fn compress_in_place_sse41_bytes(
 /// The current CPU must support AVX2, SSE4.1, and SSSE3, and `block` must be readable for `BLOCK_LEN`
 /// bytes.
 #[target_feature(enable = "avx2,sse4.1,ssse3")]
+#[inline(never)]
 pub(crate) unsafe fn compress_in_place_avx2_bytes(
   cv: &mut [u32; 8],
   block: *const u8,
@@ -263,6 +264,7 @@ pub(crate) unsafe fn compress_in_place_avx2_bytes(
 /// The current CPU must support the enabled features, and `block` must be readable for `BLOCK_LEN` bytes.
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 #[target_feature(enable = "avx512f,avx512vl,avx2,sse4.1,ssse3")]
+#[inline(never)]
 pub(crate) unsafe fn compress_in_place_avx512_bytes(
   cv: &mut [u32; 8],
   block: *const u8,
@@ -280,6 +282,7 @@ pub(crate) unsafe fn compress_in_place_avx512_bytes(
 ///
 /// The current CPU must support SSE4.1 and SSSE3.
 #[target_feature(enable = "sse4.1,ssse3")]
+#[inline(never)]
 pub(crate) unsafe fn chunk_compress_blocks_sse41(
   cv: &mut [u32; 8],
   counter: u64,
@@ -297,6 +300,7 @@ pub(crate) unsafe fn chunk_compress_blocks_sse41(
 ///
 /// The current CPU must support AVX2, SSE4.1, and SSSE3.
 #[target_feature(enable = "avx2,sse4.1,ssse3")]
+#[inline(never)]
 pub(crate) unsafe fn chunk_compress_blocks_avx2(
   cv: &mut [u32; 8],
   counter: u64,
@@ -314,6 +318,7 @@ pub(crate) unsafe fn chunk_compress_blocks_avx2(
 ///
 /// The current CPU must support the enabled features.
 #[target_feature(enable = "avx512f,avx512vl,avx2,sse4.1,ssse3")]
+#[inline(never)]
 pub(crate) unsafe fn chunk_compress_blocks_avx512(
   cv: &mut [u32; 8],
   counter: u64,
@@ -342,6 +347,7 @@ pub(crate) unsafe fn chunk_compress_blocks_avx512(
 ///
 /// The current CPU must support SSE4.1 and SSSE3.
 #[target_feature(enable = "sse4.1,ssse3")]
+#[inline(never)]
 pub(crate) unsafe fn parent_cv_sse41(left: &[u32; 8], right: &mut [u32; 8], key: &[u32; 8], flags: u32) {
   // SAFETY: this function enables SSE4.1.
   unsafe { parent_cv(left, right, key, flags) }
@@ -353,6 +359,7 @@ pub(crate) unsafe fn parent_cv_sse41(left: &[u32; 8], right: &mut [u32; 8], key:
 ///
 /// The current CPU must support AVX2, SSE4.1, and SSSE3.
 #[target_feature(enable = "avx2,sse4.1,ssse3")]
+#[inline(never)]
 pub(crate) unsafe fn parent_cv_avx2(left: &[u32; 8], right: &mut [u32; 8], key: &[u32; 8], flags: u32) {
   // SAFETY: this function enables SSE4.1.
   unsafe { parent_cv(left, right, key, flags) }
@@ -364,46 +371,38 @@ pub(crate) unsafe fn parent_cv_avx2(left: &[u32; 8], right: &mut [u32; 8], key: 
 ///
 /// The current CPU must support the enabled features.
 #[target_feature(enable = "avx512f,avx512vl,avx2,sse4.1,ssse3")]
+#[inline(never)]
 pub(crate) unsafe fn parent_cv_avx512(left: &[u32; 8], right: &mut [u32; 8], key: &[u32; 8], flags: u32) {
   // SAFETY: this function enables SSE4.1.
   unsafe { parent_cv(left, right, key, flags) }
 }
 
-/// Hashes the first `blocks` of a chunk with one AVX-512 lane. `last` is the added flags of the last block.
+/// Compresses the first `blocks` of a chunk with one AVX-512 lane. `last` is the added flags of the last block.
 ///
 /// # Safety
 ///
-/// The current CPU must support the features that dispatch requires for the AVX-512 kernel.
+/// The current CPU must support the features that dispatch requires for the AVX-512 kernel, and `blocks` must
+/// not be empty.
 #[target_feature(enable = "avx512f,avx512vl,avx2,sse4.1,ssse3")]
+#[inline(never)]
 pub(crate) unsafe fn hash_blocks_avx512(
+  cv: &mut [u32; 8],
   blocks: &[[u8; BLOCK_LEN]],
-  key: &[u32; 8],
   counter: u64,
   flags: u32,
   last: u32,
-  out: &mut [u32; 8],
 ) {
-  cfg_select! {
-    any(target_os = "linux", target_os = "macos", target_os = "windows") => {
-      let request = HashManyRequest {
-        inputs: &[blocks.as_ptr().cast()],
-        blocks: blocks.len(),
-        key,
-        counter,
-        increment_counter: false,
-        flags,
-        flags_start: CHUNK_START,
-        flags_end: last,
-        out: out.as_mut_ptr().cast(),
-      };
-      // SAFETY: the caller provides the features of the kernel. The one lane references complete blocks,
-      // and `out` is a separate borrow of one chaining value.
-      unsafe { asm::hash_many_avx512(request, 1) };
+  // SAFETY: the caller provides the features of the kernel and at least one block, and `cv` holds 32 bytes.
+  unsafe {
+    cfg_select! {
+      any(target_os = "linux", target_os = "macos", target_os = "windows") => {
+        asm::hash_blocks_avx512(cv, blocks, counter, flags, last);
+      }
+      _ => {
+        let rows = compress_blocks(load_cv(cv), blocks, counter, flags, CHUNK_START, last);
+        store_cv(rows, cv.as_mut_ptr().cast());
+      }
     }
-    _ => {unsafe {
-      let rows = compress_blocks(load_cv(key), blocks, counter, flags, CHUNK_START, last);
-      store_cv(rows, out.as_mut_ptr().cast());
-    }}
   }
 }
 
@@ -418,20 +417,6 @@ fn point_lanes<const LEN: usize>(lanes: &mut [*const u8], inputs: &[[u8; LEN]]) 
   lanes.fill(last.as_ptr());
   for (lane, input) in lanes.iter_mut().zip(inputs) {
     *lane = input.as_ptr();
-  }
-}
-
-/// Moves the first `count` chaining values of a full-width pass to `out`.
-///
-/// # Safety
-///
-/// `count` must be at most `DEGREE`, and `out` must be writable for `count` chaining values.
-#[inline(always)]
-unsafe fn take_lanes<const DEGREE: usize>(cvs: &mut [[u8; OUT_LEN]; DEGREE], count: usize, flags: u32, out: *mut u8) {
-  // SAFETY: the caller provides `count` writable chaining values, and `cvs` is a separate local buffer.
-  unsafe { core::ptr::copy_nonoverlapping(cvs.as_ptr(), out.cast(), count) };
-  if secret(flags) {
-    ct::zeroize(cvs.as_flattened_mut());
   }
 }
 
@@ -473,7 +458,7 @@ pub(crate) unsafe fn hash_many_sse41<const LEN: usize>(
         flags,
         cvs.as_mut_ptr().cast(),
       ));
-      take_lanes(&mut cvs, rest.len(), flags, out);
+      core::ptr::copy_nonoverlapping(cvs.as_ptr(), out.cast(), rest.len());
     }
   }
 }
@@ -539,7 +524,7 @@ pub(crate) unsafe fn hash_many_avx2<const LEN: usize>(
           flags,
           cvs.as_mut_ptr().cast(),
         ));
-        take_lanes(&mut cvs, rest.len(), flags, out);
+        core::ptr::copy_nonoverlapping(cvs.as_ptr(), out.cast(), rest.len());
       }
     }
   }
@@ -599,7 +584,7 @@ pub(crate) unsafe fn hash_many_avx512<const LEN: usize>(
         flags,
         cvs.as_mut_ptr().cast(),
       ));
-      take_lanes(&mut cvs, rest.len(), flags, out);
+      core::ptr::copy_nonoverlapping(cvs.as_ptr(), out.cast(), rest.len());
     } else {
       cfg_select! {
         any(target_os = "linux", target_os = "macos", target_os = "windows") => {
@@ -616,38 +601,67 @@ pub(crate) unsafe fn hash_many_avx512<const LEN: usize>(
 
 // Root output: consecutive blocks of the output stream. The first block has `counter`.
 
-/// Writes root-output blocks with four lanes, then with one lane.
+/// Writes one root-output block.
+///
+/// # Safety
+///
+/// The current CPU must support SSE4.1.
+#[inline(always)]
+unsafe fn root_output_block(
+  cv: &[u32; 8],
+  block: &[u8; BLOCK_LEN],
+  counter: u64,
+  block_len: u32,
+  flags: u32,
+  out: &mut [u8; BLOCK_LEN],
+) {
+  // SAFETY: the caller provides SSE4.1. `block` and `out` each hold four rows.
+  unsafe {
+    let [a, b, c, d] = compress(load_cv(cv), load_block(block.as_ptr()), counter, block_len, flags);
+    store_cv([a, b], out.as_mut_ptr());
+    store_cv([c, d], out.as_mut_ptr().add(OUT_LEN));
+  }
+}
+
+/// Writes one root-output block with SSE4.1.
 ///
 /// # Safety
 ///
 /// The current CPU must support SSE4.1 and SSSE3.
-#[inline(always)]
-unsafe fn root_output_blocks(
+#[target_feature(enable = "sse4.1,ssse3")]
+#[inline(never)]
+pub(crate) unsafe fn root_output_block_sse41(
   cv: &[u32; 8],
   block: &[u8; BLOCK_LEN],
-  mut counter: u64,
+  counter: u64,
   block_len: u32,
   flags: u32,
-  out: &mut [[u8; BLOCK_LEN]],
+  out: &mut [u8; BLOCK_LEN],
 ) {
-  let (groups, rest) = out.as_chunks_mut();
-  for group in groups {
-    // SAFETY: the caller provides SSE4.1 and SSSE3.
-    unsafe { sse41::root_output_blocks4(cv, block, counter, block_len, flags, group) };
-    counter = counter.wrapping_add(sse41::DEGREE as u64);
-  }
-  for out in rest {
-    // SAFETY: the caller provides SSE4.1. `block` and `out` each hold four rows.
-    unsafe {
-      let [a, b, c, d] = compress(load_cv(cv), load_block(block.as_ptr()), counter, block_len, flags);
-      store_cv([a, b], out.as_mut_ptr());
-      store_cv([c, d], out.as_mut_ptr().add(OUT_LEN));
-    }
-    counter = counter.wrapping_add(1);
-  }
+  // SAFETY: this function enables SSE4.1.
+  unsafe { root_output_block(cv, block, counter, block_len, flags, out) }
 }
 
-/// Writes root-output blocks with SSE4.1.
+/// Writes one root-output block with AVX2.
+///
+/// # Safety
+///
+/// The current CPU must support AVX2, SSE4.1, and SSSE3.
+#[target_feature(enable = "avx2,sse4.1,ssse3")]
+#[inline(never)]
+pub(crate) unsafe fn root_output_block_avx2(
+  cv: &[u32; 8],
+  block: &[u8; BLOCK_LEN],
+  counter: u64,
+  block_len: u32,
+  flags: u32,
+  out: &mut [u8; BLOCK_LEN],
+) {
+  // SAFETY: this function enables SSE4.1.
+  unsafe { root_output_block(cv, block, counter, block_len, flags, out) }
+}
+
+/// Writes groups of four root-output blocks with SSE4.1.
 ///
 /// # Safety
 ///
@@ -656,16 +670,19 @@ unsafe fn root_output_blocks(
 pub(crate) unsafe fn root_output_blocks_sse41(
   cv: &[u32; 8],
   block: &[u8; BLOCK_LEN],
-  counter: u64,
+  mut counter: u64,
   block_len: u32,
   flags: u32,
   out: &mut [[u8; BLOCK_LEN]],
 ) {
-  // SAFETY: this function enables SSE4.1 and SSSE3.
-  unsafe { root_output_blocks(cv, block, counter, block_len, flags, out) }
+  for group in out.as_chunks_mut().0 {
+    // SAFETY: this function enables SSE4.1 and SSSE3.
+    unsafe { sse41::root_output_blocks4(cv, block, counter, block_len, flags, group) };
+    counter = counter.wrapping_add(sse41::DEGREE as u64);
+  }
 }
 
-/// Writes root-output blocks with AVX2.
+/// Writes groups of four root-output blocks with AVX2, which takes two groups in one pass.
 ///
 /// # Safety
 ///
@@ -686,7 +703,7 @@ pub(crate) unsafe fn root_output_blocks_avx2(
     counter = counter.wrapping_add(avx2::DEGREE as u64);
   }
   // SAFETY: this function enables SSE4.1 and SSSE3.
-  unsafe { root_output_blocks(cv, block, counter, block_len, flags, rest) }
+  unsafe { root_output_blocks_sse41(cv, block, counter, block_len, flags, rest) }
 }
 
 /// Writes root-output blocks with AVX-512.

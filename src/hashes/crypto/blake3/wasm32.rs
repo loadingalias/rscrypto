@@ -13,11 +13,10 @@ use core::arch::wasm32::{
 
 use super::{
   BLOCK_LEN, CHUNK_END, CHUNK_LEN, CHUNK_START, IV, OUT_LEN, ROOT,
-  four_lanes::{InputFlags, clear_vectors, hash_groups, root_output_groups},
-  kernels::{first_flags, last_flags, secret},
+  four_lanes::{hash_groups, root_output_groups},
+  kernels::{InputFlags, compress_blocks_portable, secret},
   portable::{MSG_SCHEDULE, block_words},
 };
-use crate::traits::ct;
 
 /// The low and the high counter words of four lanes. The counter of each lane is `counter` plus its index.
 #[inline(always)]
@@ -146,7 +145,6 @@ unsafe fn hash4(
   for (word, &key_word) in state.iter_mut().zip(key) {
     *word = u32x4_splat(key_word);
   }
-  let mut message = [u32x4_splat(0); 16];
   let blocks = input_len.div_ceil(BLOCK_LEN);
   let mut block_flags = flags.each | flags.first;
   for block in 0..blocks {
@@ -157,7 +155,7 @@ unsafe fn hash4(
     }
     // SAFETY: each input has `block_len` readable bytes from `offset`. A partial block is read through its
     // padded copy, which is public: only an unkeyed input ends in a partial block.
-    message = unsafe {
+    let message = unsafe {
       if block_len == BLOCK_LEN {
         load_transposed(inputs, offset)
       } else {
@@ -183,11 +181,6 @@ unsafe fn hash4(
       // SAFETY: the caller provides four writable chaining values, and each has two halves of 16 bytes.
       unsafe { v128_store(out.add(offset).cast(), row) };
     }
-  }
-  if secret(flags.each) {
-    clear_vectors(&mut state, u32x4_splat(0));
-    clear_vectors(&mut message, u32x4_splat(0));
-    ct::zeroize_fence();
   }
 }
 
@@ -232,11 +225,7 @@ unsafe fn hash4_inputs<const LEN: usize>(
   } else {
     [u32x4_splat(0); 2]
   };
-  let flags = InputFlags {
-    each: flags,
-    first: first_flags::<LEN>(),
-    last: last_flags::<LEN>(),
-  };
+  let flags = InputFlags::new::<LEN>(flags);
   // SAFETY: each input holds `LEN` bytes, and the caller provides the output.
   unsafe { hash4(inputs.map(|input| input.as_ptr()), LEN, key, counter, flags, out) }
 }
@@ -254,7 +243,7 @@ pub(super) unsafe fn hash_many<const LEN: usize>(
   out: *mut u8,
 ) {
   // SAFETY: the caller provides one writable chaining value for each input.
-  unsafe { hash_groups(hash4_inputs, inputs, key, counter, flags, out) }
+  unsafe { hash_groups(hash4_inputs, compress_blocks_portable, inputs, key, counter, flags, out) }
 }
 
 /// Writes four root-output blocks. The block of each lane has `counter` plus the lane index.
@@ -270,7 +259,7 @@ fn root_output_blocks4(
   for (word, &cv) in state.iter_mut().zip(cv) {
     *word = u32x4_splat(cv);
   }
-  let mut message = block_words(block).map(|word| u32x4_splat(word));
+  let message = block_words(block).map(|word| u32x4_splat(word));
   rounds(&mut state, &message, counter_lanes(counter), block_len, flags);
   let (low, high) = state.split_at_mut(8);
   for ((low, high), &cv) in low.iter_mut().zip(high).zip(cv) {
@@ -284,14 +273,9 @@ fn root_output_blocks4(
       unsafe { v128_store(out.as_mut_ptr().add(quarter.strict_mul(16)).cast(), row) };
     }
   }
-  if secret(flags) {
-    clear_vectors(&mut state, u32x4_splat(0));
-    clear_vectors(&mut message, u32x4_splat(0));
-    ct::zeroize_fence();
-  }
 }
 
-/// Writes consecutive root-output blocks of one node. The first block has `counter`.
+/// Writes groups of four consecutive root-output blocks. The first block has `counter`.
 pub(super) fn root_output_blocks(
   cv: &[u32; 8],
   block: &[u8; BLOCK_LEN],

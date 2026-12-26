@@ -11,7 +11,7 @@ use core::simd::{Simd, ToBytes, u32x4};
 use super::{
   BLOCK_LEN, BLOCK_LEN_U32, CHUNK_LEN, IV, OUT_LEN,
   four_lanes::{hash_groups, root_output_groups},
-  kernels::{first_flags, last_flags},
+  kernels::{compress_blocks_portable, first_flags, last_flags},
   portable::{MSG_SCHEDULE, block_words},
 };
 
@@ -192,7 +192,7 @@ pub(super) unsafe fn hash_many<const LEN: usize>(
 ) {
   // SAFETY: this function enables the vector feature, and the caller provides one writable chaining value
   // for each input.
-  unsafe { hash_groups(hash4, inputs, key, counter, flags, out) }
+  unsafe { hash_groups(hash4, compress_blocks_portable, inputs, key, counter, flags, out) }
 }
 
 /// Writes four root-output blocks. The block of each lane has `counter` plus the lane index.
@@ -200,8 +200,6 @@ pub(super) unsafe fn hash_many<const LEN: usize>(
 /// # Safety
 ///
 /// The CPU supports the vector feature of the target.
-// Inlined, its vector frame would slow the output of a single block.
-#[inline(never)]
 #[cfg_attr(target_arch = "s390x", target_feature(enable = "vector"))]
 #[cfg_attr(target_arch = "powerpc64", target_feature(enable = "vsx"))]
 #[cfg_attr(target_arch = "riscv64", target_feature(enable = "v"))]
@@ -229,7 +227,7 @@ unsafe fn root_output_blocks4(
   }
 }
 
-/// Writes consecutive root-output blocks of one node. The first block has `counter`.
+/// Writes groups of four consecutive root-output blocks. The first block has `counter`.
 ///
 /// # Safety
 ///

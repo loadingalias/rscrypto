@@ -13,7 +13,10 @@ use super::{
   point::ExtendedPoint,
   scalar::{Scalar, clamp_secret_scalar, decode_words_le},
 };
-use crate::{hashes::crypto::Sha512, traits::ct};
+use crate::{
+  hashes::crypto::{Sha512, sha512},
+  traits::ct,
+};
 
 /// Expanded secret-key material derived from SHA-512(secret_key).
 #[derive(Clone)]
@@ -41,7 +44,8 @@ impl ExpandedSecret {
 
   /// Expand `secret` into this owner in place, as [`Self::from_secret_key`] does.
   pub(crate) fn expand_into(&mut self, secret: &Ed25519SecretKey) {
-    let mut digest = Sha512::digest_secret(secret.as_bytes());
+    let mut digest = [0u8; 64];
+    Sha512::digest_secret(sha512::dispatch::compress_dispatch(), secret.as_bytes(), &mut digest);
     let (scalar_source, prefix_source) = digest.as_slice().split_at(SECRET_KEY_LENGTH);
 
     for (dst, src) in self.scalar_bytes.iter_mut().zip(scalar_source.iter().copied()) {

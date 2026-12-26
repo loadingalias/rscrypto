@@ -3,7 +3,7 @@
 use core::fmt;
 
 use super::{AeadBufferError, Nonce96, OpenError, SealError, poly1305, targets::AeadPrimitive};
-use crate::backend::chacha20;
+use crate::backend::{chacha20, stack::scrubbed};
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(feature = "portable-only")))]
 use crate::backend::{m128, nonce_block};
 use crate::traits::{Aead, AeadGather, ct};
@@ -15,6 +15,17 @@ const KEY_SIZE: usize = chacha20::KEY_SIZE;
 const TAG_SIZE: usize = 16;
 const NONCE_SIZE: usize = Nonce96::LENGTH;
 const MAX_PLAINTEXT_LEN: u64 = (u32::MAX as u64) * (chacha20::BLOCK_SIZE as u64);
+/// Eight-byte words that the composed kernels can use below their caller.
+const STACK_SCRUB_WORDS: usize = 256;
+/// The same for one portable ChaCha20 block and a short Poly1305 message.
+#[cfg(any(
+  all(target_arch = "x86_64", target_feature = "sse2"),
+  all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little")
+))]
+const SHORT_STACK_SCRUB_WORDS: usize = cfg_select! {
+  target_arch = "powerpc64" => 112,
+  _ => 80,
+};
 #[cfg(any(
   all(target_arch = "x86_64", target_feature = "sse2"),
   all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little")
@@ -152,38 +163,15 @@ impl ChaCha20Poly1305 {
     all(target_arch = "x86_64", target_feature = "sse2"),
     all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little")
   ))]
-  fn encrypt_empty_text_fast(&self, nonce: &Nonce96, aad: &[u8]) -> Option<Result<ChaCha20Poly1305Tag, SealError>> {
-    if aad.len() > SMALL_AAD_FAST_MAX {
-      return None;
-    }
-
-    let mut poly_key = chacha20::poly1305_key_gen(self.key.as_bytes(), nonce.as_bytes());
-    let tag = poly1305::authenticate_aead_empty_text_portable(aad, &poly_key);
-    ct::zeroize(&mut poly_key);
-    Some(Ok(ChaCha20Poly1305Tag::from_bytes(tag)))
-  }
-
-  #[cfg(any(
-    all(target_arch = "x86_64", target_feature = "sse2"),
-    all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little")
-  ))]
-  fn decrypt_empty_text_fast(
-    &self,
-    nonce: &Nonce96,
-    aad: &[u8],
-    tag: &ChaCha20Poly1305Tag,
-  ) -> Option<Result<(), OpenError>> {
-    if aad.len() > SMALL_AAD_FAST_MAX {
-      return None;
-    }
-
-    let mut poly_key = chacha20::poly1305_key_gen(self.key.as_bytes(), nonce.as_bytes());
-    let expected = poly1305::authenticate_aead_empty_text_portable(aad, &poly_key);
-    ct::zeroize(&mut poly_key);
-    if !ct::fixed_eq(&expected, tag.as_bytes()).declassify() {
-      return Some(Err(OpenError::verification()));
-    }
-    Some(Ok(()))
+  fn empty_text_tag(&self, nonce: &Nonce96, aad: &[u8]) -> Option<[u8; TAG_SIZE]> {
+    (aad.len() <= SMALL_AAD_FAST_MAX).then(|| {
+      scrubbed::<SHORT_STACK_SCRUB_WORDS, _>(true, || {
+        let mut poly_key = chacha20::poly1305_key_gen(self.key.as_bytes(), nonce.as_bytes());
+        let tag = poly1305::authenticate_aead_empty_text_portable(aad, &poly_key);
+        ct::zeroize(&mut poly_key);
+        tag
+      })
+    })
   }
 
   #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
@@ -192,16 +180,18 @@ impl ChaCha20Poly1305 {
     nonce: &Nonce96,
     aad: &[u8],
     buffer: &mut [u8],
-  ) -> Option<Result<ChaCha20Poly1305Tag, SealError>> {
+  ) -> Option<ChaCha20Poly1305Tag> {
     if buffer.is_empty() || buffer.len() > POWER_SHORT_FAST_MAX || aad.len() > SMALL_AAD_FAST_MAX {
       return None;
     }
 
-    let mut poly_key = chacha20::poly1305_key_gen(self.key.as_bytes(), nonce.as_bytes());
-    chacha20::xor_keystream_first_block_portable(self.key.as_bytes(), 1, nonce.as_bytes(), buffer);
-    let tag = poly1305::authenticate_aead_short_text_portable(aad, buffer, &poly_key);
-    ct::zeroize(&mut poly_key);
-    Some(Ok(ChaCha20Poly1305Tag::from_bytes(tag)))
+    Some(scrubbed::<SHORT_STACK_SCRUB_WORDS, _>(true, || {
+      let mut poly_key = chacha20::poly1305_key_gen(self.key.as_bytes(), nonce.as_bytes());
+      chacha20::xor_keystream_first_block_portable(self.key.as_bytes(), 1, nonce.as_bytes(), buffer);
+      let tag = poly1305::authenticate_aead_short_text_portable(aad, buffer, &poly_key);
+      ct::zeroize(&mut poly_key);
+      ChaCha20Poly1305Tag::from_bytes(tag)
+    }))
   }
 
   #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
@@ -216,16 +206,14 @@ impl ChaCha20Poly1305 {
       return None;
     }
 
-    let mut poly_key = chacha20::poly1305_key_gen(self.key.as_bytes(), nonce.as_bytes());
-    let expected = poly1305::authenticate_aead_short_text_portable(aad, buffer, &poly_key);
-    ct::zeroize(&mut poly_key);
-    if !ct::fixed_eq(&expected, tag.as_bytes()).declassify() {
-      ct::zeroize(buffer);
-      return Some(Err(OpenError::verification()));
-    }
-
-    chacha20::xor_keystream_first_block_portable(self.key.as_bytes(), 1, nonce.as_bytes(), buffer);
-    Some(Ok(()))
+    Some(scrubbed::<SHORT_STACK_SCRUB_WORDS, _>(true, || {
+      let mut poly_key = chacha20::poly1305_key_gen(self.key.as_bytes(), nonce.as_bytes());
+      let mut expected = poly1305::authenticate_aead_short_text_portable(aad, buffer, &poly_key);
+      ct::zeroize(&mut poly_key);
+      super::verify(&mut expected, tag.as_bytes(), buffer)?;
+      chacha20::xor_keystream_first_block_portable(self.key.as_bytes(), 1, nonce.as_bytes(), buffer);
+      Ok(())
+    }))
   }
 
   /// Whether the owned AVX-512 kernels may run: AVX512F, VL, BW, and DQ.
@@ -256,14 +244,12 @@ impl ChaCha20Poly1305 {
     segments: &mut [&mut [u8]],
     tag: &ChaCha20Poly1305Tag,
   ) -> Option<Result<(), OpenError>> {
-    let expected = super::segments::spans(segments, |spans| {
+    let mut expected = super::segments::spans(segments, |spans| {
       // SAFETY: The caller establishes the CPU and length requirements. The spans borrow disjoint segments.
       unsafe { x86_64_asm::open_scatter(self.key.as_bytes(), nonce.as_bytes(), aad, spans) }
-    })?;
-    Some(super::segments::verdict(
-      segments,
-      ct::fixed_eq(&expected, tag.as_bytes()).declassify(),
-    ))
+    });
+    let matched = super::verify(expected.as_mut()?, tag.as_bytes(), &mut []).is_ok();
+    Some(super::segments::verdict(segments, matched))
   }
 
   #[cfg(all(
@@ -381,12 +367,8 @@ impl ChaCha20Poly1305 {
 
     // SAFETY: the public AEAD entry validated the ChaCha20 length bound, and the recommendation gate proves a
     // nonempty buffer plus AVX2+BMI2 availability.
-    let expected = unsafe { x86_64_asm::open_in_place(self.key.as_bytes(), nonce.as_bytes(), aad, buffer) };
-    if !ct::fixed_eq(&expected, tag.as_bytes()).declassify() {
-      ct::zeroize(buffer);
-      return Some(Err(OpenError::verification()));
-    }
-    Some(Ok(()))
+    let mut expected = unsafe { x86_64_asm::open_in_place(self.key.as_bytes(), nonce.as_bytes(), aad, buffer) };
+    Some(super::verify(&mut expected, tag.as_bytes(), buffer))
   }
 
   #[cfg(all(
@@ -426,12 +408,8 @@ impl ChaCha20Poly1305 {
       return None;
     }
 
-    let expected = aarch64_asm::open_in_place(self.key.as_bytes(), nonce.as_bytes(), aad, buffer);
-    if !ct::fixed_eq(&expected, tag.as_bytes()).declassify() {
-      ct::zeroize(buffer);
-      return Some(Err(OpenError::verification()));
-    }
-    Some(Ok(()))
+    let mut expected = aarch64_asm::open_in_place(self.key.as_bytes(), nonce.as_bytes(), aad, buffer);
+    Some(super::verify(&mut expected, tag.as_bytes(), buffer))
   }
 
   #[cfg(target_arch = "aarch64")]
@@ -534,13 +512,9 @@ impl ChaCha20Poly1305 {
       unsafe { chacha20::xor_keystream_aarch64_neon(self.key.as_bytes(), counter, nonce.as_bytes(), remainder) };
     }
 
-    let expected = authenticator.finalize(lengths);
+    let mut expected = authenticator.finalize(lengths);
     ct::zeroize(&mut poly_key);
-    if !ct::fixed_eq(&expected, tag.as_bytes()).declassify() {
-      ct::zeroize(buffer);
-      return Some(Err(OpenError::verification()));
-    }
-    Some(Ok(()))
+    Some(super::verify(&mut expected, tag.as_bytes(), buffer))
   }
 
   fn encrypt_in_place_owned_unchecked(
@@ -549,22 +523,15 @@ impl ChaCha20Poly1305 {
     aad: &[u8],
     buffer: &mut [u8],
   ) -> Result<ChaCha20Poly1305Tag, SealError> {
-    #[cfg(target_arch = "aarch64")]
-    if let Some(tag) = self.encrypt_in_place_interleaved_aarch64(nonce, aad, buffer) {
-      return Ok(tag);
-    }
+    scrubbed::<STACK_SCRUB_WORDS, _>(true, || {
+      #[cfg(target_arch = "aarch64")]
+      if let Some(tag) = self.encrypt_in_place_interleaved_aarch64(nonce, aad, buffer) {
+        return Ok(tag);
+      }
 
-    chacha20::xor_keystream(self.key.as_bytes(), 1, nonce.as_bytes(), buffer).map_err(|_| SealError::too_large())?;
-
-    let mut poly_key = chacha20::poly1305_key_gen(self.key.as_bytes(), nonce.as_bytes());
-    let tag = ChaCha20Poly1305Tag::from_bytes(poly1305::authenticate_aead(
-      AeadPrimitive::ChaCha20Poly1305,
-      aad,
-      buffer,
-      &poly_key,
-    ));
-    ct::zeroize(&mut poly_key);
-    Ok(tag)
+      chacha20::xor_keystream(self.key.as_bytes(), 1, nonce.as_bytes(), buffer).map_err(|_| SealError::too_large())?;
+      Ok(ChaCha20Poly1305Tag::from_bytes(self.compute_tag(nonce, aad, buffer)))
+    })
   }
 
   fn decrypt_in_place_owned_unchecked(
@@ -574,19 +541,15 @@ impl ChaCha20Poly1305 {
     buffer: &mut [u8],
     tag: &ChaCha20Poly1305Tag,
   ) -> Result<(), OpenError> {
-    #[cfg(target_arch = "aarch64")]
-    if let Some(result) = self.decrypt_in_place_interleaved_aarch64(nonce, aad, buffer, tag) {
-      return result;
-    }
+    scrubbed::<STACK_SCRUB_WORDS, _>(true, || {
+      #[cfg(target_arch = "aarch64")]
+      if let Some(result) = self.decrypt_in_place_interleaved_aarch64(nonce, aad, buffer, tag) {
+        return result;
+      }
 
-    let expected = self.compute_tag(nonce, aad, buffer);
-    if !ct::fixed_eq(&expected, tag.as_bytes()).declassify() {
-      ct::zeroize(buffer);
-      return Err(OpenError::verification());
-    }
-
-    chacha20::xor_keystream(self.key.as_bytes(), 1, nonce.as_bytes(), buffer).map_err(|_| OpenError::too_large())?;
-    Ok(())
+      super::verify(&mut self.compute_tag(nonce, aad, buffer), tag.as_bytes(), buffer)?;
+      chacha20::xor_keystream(self.key.as_bytes(), 1, nonce.as_bytes(), buffer).map_err(|_| OpenError::too_large())
+    })
   }
 }
 
@@ -633,10 +596,10 @@ impl AeadGather for ChaCha20Poly1305 {
       not(debug_assertions),
       not(feature = "portable-only")
     ))]
-    if let Some(expected) = super::segments::spans(segments, |spans| {
+    if let Some(expected) = &mut super::segments::spans(segments, |spans| {
       aarch64_asm::open_scatter(self.key.as_bytes(), nonce.as_bytes(), aad, spans)
     }) {
-      let matched = ct::fixed_eq(&expected, tag.as_bytes()).declassify();
+      let matched = super::verify(expected, tag.as_bytes(), &mut []).is_ok();
       return super::segments::verdict(segments, matched);
     }
     let matched = self.open_segments_composed(nonce, aad, segments, len, tag);
@@ -727,7 +690,11 @@ impl AeadGather for ChaCha20Poly1305 {
         plaintext,
         out,
         1,
-        |counter, tail| chacha20::xor_keystream(self.key.as_bytes(), counter, nonce.as_bytes(), tail).ok(),
+        |counter, tail| {
+          scrubbed::<STACK_SCRUB_WORDS, _>(true, || {
+            chacha20::xor_keystream(self.key.as_bytes(), counter, nonce.as_bytes(), tail).ok()
+          })
+        },
         |head, output, tail| {
           // SAFETY: the recommendation gate proves AVX2 and BMI2. The driver
           // passes a nonempty head of `output.len()` bytes and the tail
@@ -859,26 +826,28 @@ impl ChaCha20Poly1305 {
     len: usize,
     tag: &ChaCha20Poly1305Tag,
   ) -> bool {
-    let mut poly_key = chacha20::poly1305_key_gen(self.key.as_bytes(), nonce.as_bytes());
-    let open = OpenSegments {
-      key: &self.key,
-      nonce,
-      segments,
-      len,
-      tag,
-    };
-    let matched = cfg_select! {
-      all(target_arch = "x86_64", target_feature = "sse2", not(feature = "portable-only")) => {
-        if Self::x86_64_avx512_available() {
-          x86_64_avx512::with_mac(&poly_key, aad, len, open)
-        } else {
-          poly1305::with_aead_mac(AeadPrimitive::ChaCha20Poly1305, &poly_key, aad, len, open)
+    scrubbed::<STACK_SCRUB_WORDS, _>(true, || {
+      let mut poly_key = chacha20::poly1305_key_gen(self.key.as_bytes(), nonce.as_bytes());
+      let open = OpenSegments {
+        key: &self.key,
+        nonce,
+        segments,
+        len,
+        tag,
+      };
+      let matched = cfg_select! {
+        all(target_arch = "x86_64", target_feature = "sse2", not(feature = "portable-only")) => {
+          if Self::x86_64_avx512_available() {
+            x86_64_avx512::with_mac(&poly_key, aad, len, open)
+          } else {
+            poly1305::with_aead_mac(AeadPrimitive::ChaCha20Poly1305, &poly_key, aad, len, open)
+          }
         }
-      }
-      _ => poly1305::with_aead_mac(AeadPrimitive::ChaCha20Poly1305, &poly_key, aad, len, open),
-    };
-    ct::zeroize(&mut poly_key);
-    matched
+        _ => poly1305::with_aead_mac(AeadPrimitive::ChaCha20Poly1305, &poly_key, aad, len, open),
+      };
+      ct::zeroize(&mut poly_key);
+      matched
+    })
   }
 }
 
@@ -921,14 +890,14 @@ impl Aead for ChaCha20Poly1305 {
       all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little")
     ))]
     if buffer.is_empty()
-      && let Some(result) = self.encrypt_empty_text_fast(nonce, aad)
+      && let Some(tag) = self.empty_text_tag(nonce, aad)
     {
-      return result;
+      return Ok(ChaCha20Poly1305Tag::from_bytes(tag));
     }
 
     #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
-    if let Some(result) = self.encrypt_short_text_power_fast(nonce, aad, buffer) {
-      return result;
+    if let Some(tag) = self.encrypt_short_text_power_fast(nonce, aad, buffer) {
+      return Ok(tag);
     }
 
     #[cfg(all(
@@ -992,9 +961,9 @@ impl Aead for ChaCha20Poly1305 {
       all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little")
     ))]
     if buffer.is_empty()
-      && let Some(result) = self.decrypt_empty_text_fast(nonce, aad, tag)
+      && let Some(expected) = &mut self.empty_text_tag(nonce, aad)
     {
-      return result;
+      return super::verify(expected, tag.as_bytes(), buffer);
     }
 
     #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
@@ -1152,7 +1121,7 @@ mod tests {
     all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little")
   ))]
   #[test]
-  fn empty_text_fast_decrypt_matches_owned_path() {
+  fn empty_text_tag_matches_owned_path() {
     let key = ChaCha20Poly1305Key::from_bytes([0x42; KEY_SIZE]);
     let nonce = Nonce96::from_bytes([0x24; NONCE_SIZE]);
     let cipher = ChaCha20Poly1305::new(&key);
@@ -1167,29 +1136,8 @@ mod tests {
       let expected_tag = cipher
         .encrypt_in_place_owned_unchecked(&nonce, &aad, &mut ciphertext)
         .expect("owned path must produce an empty-text tag");
-      let actual = cipher.decrypt_empty_text_fast(&nonce, &aad, &expected_tag);
-
-      if aad_len > SMALL_AAD_FAST_MAX {
-        assert!(
-          actual.is_none(),
-          "empty decrypt fast path applied outside its configured gate: aad_len={aad_len}"
-        );
-        continue;
-      }
-
-      assert_eq!(
-        actual.expect("empty decrypt fast path must apply inside its configured gate"),
-        Ok(())
-      );
-
-      let mut bad_tag = expected_tag.to_bytes();
-      bad_tag[0] ^= 0x80;
-      assert_eq!(
-        cipher
-          .decrypt_empty_text_fast(&nonce, &aad, &ChaCha20Poly1305Tag::from_bytes(bad_tag))
-          .expect("empty decrypt fast path must apply inside its configured gate"),
-        Err(OpenError::verification())
-      );
+      let expected = (aad_len <= SMALL_AAD_FAST_MAX).then(|| expected_tag.to_bytes());
+      assert_eq!(cipher.empty_text_tag(&nonce, &aad), expected, "aad_len={aad_len}");
     }
   }
 
@@ -1228,9 +1176,7 @@ mod tests {
         let expected_tag = cipher
           .encrypt_in_place_owned_unchecked(&nonce, &aad, &mut expected)
           .expect("bounded test input must encrypt through the owned path");
-        let actual_tag = actual_tag
-          .expect("Power short fast path must apply inside its configured gate")
-          .expect("bounded test input must encrypt through the Power fast path");
+        let actual_tag = actual_tag.expect("Power short fast path must apply inside its configured gate");
 
         assert_eq!(
           actual, expected,

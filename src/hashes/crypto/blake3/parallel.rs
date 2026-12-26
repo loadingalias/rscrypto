@@ -147,8 +147,6 @@ impl Blake3 {
     )
   }
 
-  #[cold]
-  #[inline(never)]
   fn commit_parallel_batch(&mut self, batch: ParallelBatchSpec<'_>, scratch: &mut ParallelBatchScratch) {
     let kernel = self.chunk_state.kernel;
     let batch_input = batch.input;
@@ -280,17 +278,20 @@ impl Blake3 {
     }
 
     let mut scratch = core::mem::take(&mut self.parallel_batch_scratch);
-    self.commit_parallel_batch(
-      ParallelBatchSpec {
-        input: &input[..bytes],
-        base_counter,
-        batch_chunks: batch,
-        commit_chunks: commit,
-        threads,
-        keep_last_full_chunk,
-      },
-      &mut scratch,
-    );
+    let flags = self.chunk_state.flags;
+    kernels::scrubbed(secret(flags), || {
+      self.commit_parallel_batch(
+        ParallelBatchSpec {
+          input: &input[..bytes],
+          base_counter,
+          batch_chunks: batch,
+          commit_chunks: commit,
+          threads,
+          keep_last_full_chunk,
+        },
+        &mut scratch,
+      );
+    });
     self.parallel_batch_scratch = scratch;
     Some(bytes)
   }
@@ -355,33 +356,34 @@ fn compress_subtree_wide_bytes<J: join::Join>(
   let simd_degree = kernel.simd_degree();
   let max_leaf_bytes = simd_degree.strict_mul(CHUNK_LEN);
   if input.len() <= max_leaf_bytes {
-    let (chunks, remainder) = input.as_chunks::<CHUNK_LEN>();
-    let full_chunks = chunks.len();
-    debug_assert!(full_chunks <= simd_degree);
-    debug_assert!(out.len() >= full_chunks.strict_add(usize::from(!remainder.is_empty())));
+    return kernels::scrubbed(secret(flags), || {
+      let (chunks, remainder) = input.as_chunks::<CHUNK_LEN>();
+      let full_chunks = chunks.len();
+      debug_assert!(full_chunks <= simd_degree);
+      debug_assert!(out.len() >= full_chunks.strict_add(usize::from(!remainder.is_empty())));
 
-    if full_chunks != 0 {
-      let out = &mut out[..full_chunks];
-      // SAFETY: `out` is a separate borrow with one chaining value for each chunk. Dispatch checked the CPU
-      // features of the kernel.
-      unsafe { kernels::hash_many(kernel, chunks, key_words, chunk_counter, flags, out.as_mut_ptr().cast()) };
-    }
+      if full_chunks != 0 {
+        let out = &mut out[..full_chunks];
+        // SAFETY: `out` is a separate borrow with one chaining value for each chunk. Dispatch checked the CPU
+        // features of the kernel.
+        unsafe { kernels::hash_many(kernel, chunks, key_words, chunk_counter, flags, out.as_mut_ptr().cast()) };
+      }
 
-    let mut out_len = full_chunks;
-    let rem = remainder;
-    if !rem.is_empty() {
-      let mut output = single_chunk_output(
-        kernel,
-        key_words,
-        chunk_counter.strict_add(u64::try_from(full_chunks).expect("a BLAKE3 chunk count fits in u64")),
-        flags,
-        rem,
-      );
-      out[out_len] = words8_to_le_bytes(output.chaining_value());
-      out_len = out_len.strict_add(1);
-    }
-
-    return out_len;
+      let mut out_len = full_chunks;
+      let rem = remainder;
+      if !rem.is_empty() {
+        let mut output = single_chunk_output(
+          kernel,
+          key_words,
+          chunk_counter.strict_add(u64::try_from(full_chunks).expect("a BLAKE3 chunk count fits in u64")),
+          flags,
+          rem,
+        );
+        out[out_len] = words8_to_le_bytes(output.chaining_value());
+        out_len = out_len.strict_add(1);
+      }
+      out_len
+    });
   }
 
   debug_assert!(out.len() >= simd_degree.max(2));
@@ -441,7 +443,9 @@ fn compress_subtree_wide_bytes<J: join::Join>(
     2
   } else {
     let num_children = left_n.strict_add(right_n);
-    compress_parents_parallel_bytes(kernel, &cv_array[..num_children], key_words, flags, out)
+    kernels::scrubbed(secret(flags), || {
+      compress_parents_parallel_bytes(kernel, &cv_array[..num_children], key_words, flags, out)
+    })
   };
   if secret(flags) {
     ct::zeroize(cv_array.as_flattened_mut());

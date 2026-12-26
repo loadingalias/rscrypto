@@ -68,7 +68,7 @@ macro_rules! define_cshake {
       /// Reset back to the initial cSHAKE prefix state.
       #[inline]
       pub fn reset(&mut self) {
-        self.core = self.initial_state.clone();
+        self.core.clone_from(&self.initial_state);
       }
 
       /// Fill `out` in one shot.

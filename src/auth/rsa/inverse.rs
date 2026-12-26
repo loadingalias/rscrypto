@@ -8,30 +8,28 @@ pub(super) fn private_modular_inverse_odd(
   out: &mut [u8],
   scratch: &mut RsaPrivateInverseScratch,
 ) -> Result<(), RsaPrivateOpError> {
-  crate::traits::ct::with_data_independent_timing(|| {
-    let bytes = modulus.bytes.len();
-    if input.len() != bytes || out.len() != bytes || modulus.limbs.first().copied().unwrap_or(0) & 1 == 0 {
-      ct::zeroize(out);
-      return Err(RsaPrivateOpError::InvalidLength);
-    }
-    if !private_valid_blinding_factor(input, &modulus.bytes) {
-      ct::zeroize(out);
-      return Err(RsaPrivateOpError::InvalidBlindingFactor);
-    }
+  let bytes = modulus.bytes.len();
+  if input.len() != bytes || out.len() != bytes || modulus.limbs.first().copied().unwrap_or(0) & 1 == 0 {
+    ct::zeroize(out);
+    return Err(RsaPrivateOpError::InvalidLength);
+  }
+  if !private_valid_blinding_factor(input, &modulus.bytes) {
+    ct::zeroize(out);
+    return Err(RsaPrivateOpError::InvalidBlindingFactor);
+  }
 
-    let result = cfg_select! {
-      any(target_arch = "riscv32", target_arch = "riscv64", target_arch = "s390x") => {
-        private_modular_inverse_odd_i31(modulus, input, out, scratch)
-      }
-      _ => private_modular_inverse_odd_s62(modulus, input, out, scratch),
-    };
-
-    scratch.clear();
-    if result.is_err() {
-      ct::zeroize(out);
+  let result = cfg_select! {
+    any(target_arch = "riscv32", target_arch = "riscv64", target_arch = "s390x") => {
+      private_modular_inverse_odd_i31(modulus, input, out, scratch)
     }
-    result
-  })
+    _ => private_modular_inverse_odd_s62(modulus, input, out, scratch),
+  };
+
+  scratch.clear();
+  if result.is_err() {
+    ct::zeroize(out);
+  }
+  result
 }
 
 /// Invert a valid blinding factor with the 31-bit batched extended binary GCD.

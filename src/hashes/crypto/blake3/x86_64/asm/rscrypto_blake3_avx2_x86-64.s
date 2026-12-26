@@ -1284,28 +1284,6 @@
         test    rsi, rsi
         jnz     3f
 4:
-        // Keyed hashing and key derivation clear the message words and the state row in this frame.
-        test    byte ptr [rbp+0x38], 0x50
-        jz      5f
-        vpxor   xmm0, xmm0, xmm0
-        vmovdqa ymmword ptr [rsp], ymm0
-        vmovdqa ymmword ptr [rsp+0x20], ymm0
-        vmovdqa ymmword ptr [rsp+0x40], ymm0
-        vmovdqa ymmword ptr [rsp+0x60], ymm0
-        vmovdqa ymmword ptr [rsp+0x80], ymm0
-        vmovdqa ymmword ptr [rsp+0xA0], ymm0
-        vmovdqa ymmword ptr [rsp+0xC0], ymm0
-        vmovdqa ymmword ptr [rsp+0xE0], ymm0
-        vmovdqa ymmword ptr [rsp+0x100], ymm0
-        vmovdqa ymmword ptr [rsp+0x120], ymm0
-        vmovdqa ymmword ptr [rsp+0x140], ymm0
-        vmovdqa ymmword ptr [rsp+0x160], ymm0
-        vmovdqa ymmword ptr [rsp+0x180], ymm0
-        vmovdqa ymmword ptr [rsp+0x1A0], ymm0
-        vmovdqa ymmword ptr [rsp+0x1C0], ymm0
-        vmovdqa ymmword ptr [rsp+0x1E0], ymm0
-        vmovdqa ymmword ptr [rsp+0x200], ymm0
-5:
         vzeroupper
         mov     rsp, rbp
         pop     rbp

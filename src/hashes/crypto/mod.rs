@@ -7,7 +7,7 @@ use core::fmt;
 pub mod ascon;
 #[cfg(any(feature = "blake2b", feature = "blake2s"))]
 #[macro_use]
-mod blake2_macros;
+pub(crate) mod blake2;
 #[cfg(feature = "blake2b")]
 pub mod blake2b;
 #[cfg(feature = "blake2s")]
@@ -92,6 +92,30 @@ pub use sha384::Sha384;
 pub use sha512::Sha512;
 #[cfg(feature = "sha2")]
 pub use sha512_256::Sha512_256;
+
+/// A state word of a SHA-2 hash.
+#[cfg(feature = "sha2")]
+pub(crate) trait Sha2Word: Copy {
+  /// Write the leading `N` bytes of `state`, as big-endian words, to `output`.
+  fn write_digest<const N: usize>(state: &[Self; 8], output: &mut [u8; N]);
+}
+
+#[cfg(feature = "sha2")]
+macro_rules! impl_sha2_word {
+  ($($word:ty),+) => {$(
+    impl Sha2Word for $word {
+      #[inline(always)]
+      fn write_digest<const N: usize>(state: &[Self; 8], output: &mut [u8; N]) {
+        const { assert!(N.is_multiple_of(size_of::<$word>()) && N <= size_of::<[$word; 8]>()) };
+        for (chunk, word) in output.as_chunks_mut::<{ size_of::<$word>() }>().0.iter_mut().zip(state) {
+          *chunk = word.to_be_bytes();
+        }
+      }
+    }
+  )+};
+}
+#[cfg(feature = "sha2")]
+impl_sha2_word!(u32, u64);
 
 /// An operation that uses one SHA-2 compression function.
 ///

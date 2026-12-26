@@ -264,9 +264,16 @@ impl ExtendedPoint {
   #[must_use]
   pub(crate) fn to_bytes(self) -> Option<[u8; 32]> {
     let (x, y) = self.to_affine()?;
+    Some(Self::encode_affine(x, y))
+  }
+
+  /// Encode the normalized affine coordinates `x` and `y`.
+  #[cfg(feature = "ed25519")]
+  #[must_use]
+  pub(crate) fn encode_affine(x: FieldElement, y: FieldElement) -> [u8; 32] {
     let mut bytes = y.to_bytes();
     bytes[31] |= u8::from(x.is_negative()) << 7;
-    Some(bytes)
+    bytes
   }
 
   /// Decode a compressed Ed25519 point.

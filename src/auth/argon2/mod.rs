@@ -70,6 +70,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use crate::{
+  backend::stack::private_operation,
   hashes::crypto::blake2b::{Blake2b, Blake2b512},
   traits::{Digest as _, VerificationError, ct},
 };
@@ -89,9 +90,7 @@ mod wasm;
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 mod x86_64;
 
-use dispatch::active_compress;
 pub use dispatch::{ALL_KERNELS, KernelId, active_kernel, required_caps};
-use kernels::CompressFn;
 
 // ─── Constants ──────────────────────────────────────────────────────────────
 
@@ -125,6 +124,13 @@ const ARGON2_VERSION: u32 = 0x13;
 /// i.e. on 16-u64 slabs.
 const P_LANE_WORDS: usize = 16;
 
+/// Eight-byte words of dead stack that each derivation and verification overwrites.
+const STACK_SCRUB_WORDS: usize = 1024;
+
+/// Eight-byte words of dead stack that a lane overwrites on its Rayon thread.
+#[cfg(feature = "parallel")]
+const SEGMENT_STACK_SCRUB_WORDS: usize = 1024;
+
 /// Minimum per-lane segment work before Rayon lane parallelism is worth its
 /// fixed scheduling cost.
 #[cfg(feature = "parallel")]
@@ -154,7 +160,8 @@ const MIN_PARALLEL_SEGMENT_BLOCKS: u32 = 32;
 /// assert!(Argon2id::verify_with_memory(&params, password, salt, &hash, &mut memory).is_ok());
 /// # Ok::<(), rscrypto::Argon2Error>(())
 /// ```
-#[repr(align(64))]
+// IBM Z cannot align a stack frame to 64 bytes, so each such block on the stack takes its own dynamic allocation.
+#[cfg_attr(not(target_arch = "s390x"), repr(align(64)))]
 #[derive(Clone)]
 pub struct Argon2Block([u64; BLOCK_WORDS]);
 
@@ -616,7 +623,7 @@ fn block_to_bytes(block: &[u64; BLOCK_WORDS]) -> [u8; BLOCK_SIZE] {
 
 #[derive(Clone, Copy)]
 struct SegmentConfig {
-  compress: CompressFn,
+  kernel: KernelId,
   pass: u32,
   slice: u32,
   lanes: u32,
@@ -655,12 +662,15 @@ impl AddressBlock {
 
     let zero = Argon2Block::zero();
     let mut intermediate = Argon2Block::zero();
-    // SAFETY: the CompressFn came from `active_compress()` (or
-    // `compress_fn_for` in per-kernel tests), which only returns a
-    // kernel whose `required_caps` are a subset of the host's caps.
+    // SAFETY: the kernel came from `active_kernel()`, so its `required_caps`
+    // are a subset of the host's caps.
     unsafe {
-      (config.compress)(&mut intermediate.0, &zero.0, &input.0, /* xor_into = */ false);
-      (config.compress)(&mut self.words.0, &zero.0, &intermediate.0, /* xor_into = */ false);
+      config
+        .kernel
+        .compress(&mut intermediate.0, &zero.0, &input.0, /* xor_into = */ false);
+      config
+        .kernel
+        .compress(&mut self.words.0, &zero.0, &intermediate.0, /* xor_into = */ false);
     }
   }
 }
@@ -931,7 +941,7 @@ fn reference_index(config: SegmentConfig, lane: u32, col: u32, j1: u32, j2: u32)
 /// safety contract trivially satisfied for single-threaded callers.
 fn fill_segment(
   matrix: &mut Matrix<'_>,
-  compress: CompressFn,
+  kernel: KernelId,
   pass: u32,
   lane: u32,
   slice: u32,
@@ -939,7 +949,7 @@ fn fill_segment(
   time_cost: u32,
 ) {
   let config = SegmentConfig {
-    compress,
+    kernel,
     pass,
     slice,
     lanes: matrix.lanes,
@@ -969,7 +979,7 @@ fn fill_segment(
 /// Callers must guarantee that, for the indices touched by this call:
 ///
 /// - The task has exclusive write access to the current lane and slice's segment range; same-task reads may target positions it has already written there.
-/// - Every immutable input remains stable for `compress`; previous and reference inputs may alias each other, but neither may alias the current mutable output.
+/// - Every immutable input remains stable for the kernel; previous and reference inputs may alias each other, but neither may alias the current mutable output.
 ///
 /// Both conditions are upheld by:
 ///
@@ -978,7 +988,7 @@ fn fill_segment(
 ///   see the doc-comment on [`MatrixView`] for the disjointness argument.
 unsafe fn fill_segment_inner(view: MatrixView, lane: u32, config: SegmentConfig) {
   let SegmentConfig {
-    compress,
+    kernel,
     pass,
     slice,
     lanes: _,
@@ -1062,13 +1072,12 @@ unsafe fn fill_segment_inner(view: MatrixView, lane: u32, config: SegmentConfig)
     //   `fill_segment_inner`'s safety contract.
     // - `prev_idx` and `cur_idx` differ by design. `ref_idx` also differs from `cur_idx`; it may equal
     //   `prev_idx`, which is valid because both are borrowed immutably.
-    // - `compress` was resolved by `active_compress`, so its `required_caps` are a subset of the host's
-    //   caps.
+    // - `kernel` came from `active_kernel`, so its `required_caps` are a subset of the host's caps.
     unsafe {
       let prev_block = view.block(prev_idx);
       let ref_block = view.block(ref_idx);
       let dst = view.block_mut(cur_idx);
-      compress(dst, prev_block, ref_block, xor_into);
+      kernel.compress(dst, prev_block, ref_block, xor_into);
     }
 
     prev_idx = cur_idx;
@@ -1083,7 +1092,7 @@ unsafe fn fill_segment_inner(view: MatrixView, lane: u32, config: SegmentConfig)
 #[inline]
 fn fill_slice_sequential(
   matrix: &mut Matrix<'_>,
-  compress: CompressFn,
+  kernel: KernelId,
   pass: u32,
   slice: u32,
   variant: Argon2Variant,
@@ -1091,7 +1100,7 @@ fn fill_slice_sequential(
 ) {
   let lanes = matrix.lanes;
   for lane in 0..lanes {
-    fill_segment(matrix, compress, pass, lane, slice, variant, time_cost);
+    fill_segment(matrix, kernel, pass, lane, slice, variant, time_cost);
   }
 }
 
@@ -1111,7 +1120,7 @@ fn fill_slice_sequential(
 #[cfg(feature = "parallel")]
 fn fill_slice_parallel(
   matrix: &mut Matrix<'_>,
-  compress: CompressFn,
+  kernel: KernelId,
   pass: u32,
   slice: u32,
   variant: Argon2Variant,
@@ -1123,7 +1132,7 @@ fn fill_slice_parallel(
   let total_blocks = u32::try_from(matrix.len()).expect("matrix length originates from the validated u32 block count");
   let view = MatrixView::from_blocks(&mut *matrix.blocks);
   let config = SegmentConfig {
-    compress,
+    kernel,
     pass,
     slice,
     lanes,
@@ -1156,9 +1165,7 @@ fn fill_slice_parallel(
         // No two tasks ever access the same block when at least one is
         // a writer. The Send/Sync impls on `MatrixView` are sound under
         // this discipline; see the `MatrixView` doc-comment.
-        unsafe {
-          fill_segment_inner(view, lane, config);
-        }
+        private_operation::<SEGMENT_STACK_SCRUB_WORDS, _>(|| unsafe { fill_segment_inner(view, lane, config) });
       });
     }
 
@@ -1178,7 +1185,7 @@ fn fill_slice_parallel(
 #[inline]
 fn fill_slice(
   matrix: &mut Matrix<'_>,
-  compress: CompressFn,
+  kernel: KernelId,
   pass: u32,
   slice: u32,
   variant: Argon2Variant,
@@ -1186,10 +1193,10 @@ fn fill_slice(
 ) {
   #[cfg(feature = "parallel")]
   if matrix.lanes > 1 && matrix.segment_len >= MIN_PARALLEL_SEGMENT_BLOCKS {
-    fill_slice_parallel(matrix, compress, pass, slice, variant, time_cost);
+    fill_slice_parallel(matrix, kernel, pass, slice, variant, time_cost);
     return;
   }
-  fill_slice_sequential(matrix, compress, pass, slice, variant, time_cost);
+  fill_slice_sequential(matrix, kernel, pass, slice, variant, time_cost);
 }
 
 // ─── Full Argon2 hash function ─────────────────────────────────────────────
@@ -1213,8 +1220,8 @@ fn argon2_hash_with_context(
   out: &mut [u8],
   memory: Option<&mut [Argon2Block]>,
 ) -> Result<(), Argon2Error> {
-  let compress = active_compress();
-  crate::traits::ct::with_data_independent_timing(|| {
+  let kernel = active_kernel();
+  private_operation::<STACK_SCRUB_WORDS, _>(|| {
     Argon2Params::check_inputs(password, salt, context)?;
     if out.len() < MIN_OUTPUT_LEN || out.len() as u64 > MAX_VAR_BYTES {
       return Err(Argon2Error::InvalidOutputLen);
@@ -1260,7 +1267,7 @@ fn argon2_hash_with_context(
     // skipped when `parallelism == 1` to avoid rayon overhead.
     for pass in 0..params.time_cost {
       for slice in 0..SYNC_POINTS {
-        fill_slice(&mut matrix, compress, pass, slice, variant, params.time_cost);
+        fill_slice(&mut matrix, kernel, pass, slice, variant, params.time_cost);
       }
     }
 
@@ -1621,7 +1628,7 @@ impl Argon2idPassword {
     encoded: &str,
     context: Argon2Context<'_>,
   ) -> Result<crate::auth::PasswordStatus, VerificationError> {
-    ct::with_data_independent_timing(|| self.verify_password_inner(password, encoded, context, None))
+    private_operation::<STACK_SCRUB_WORDS, _>(|| self.verify_password_inner(password, encoded, context, None))
   }
 
   /// Verify a PHC password record using caller-provided work memory.
@@ -1670,7 +1677,7 @@ impl Argon2idPassword {
     context: Argon2Context<'_>,
     memory: &mut [Argon2Block],
   ) -> Result<crate::auth::PasswordStatus, VerificationError> {
-    ct::with_data_independent_timing(|| self.verify_password_inner(password, encoded, context, Some(memory)))
+    private_operation::<STACK_SCRUB_WORDS, _>(|| self.verify_password_inner(password, encoded, context, Some(memory)))
   }
 
   fn verify_password_inner(
@@ -2379,8 +2386,7 @@ mod binsec {
     let x = unsafe { array_from_global(&raw const CT_BINSEC_ARGON2_X) };
     // SAFETY: These pointers reference fixed harness globals with static storage.
     let y = unsafe { array_from_global(&raw const CT_BINSEC_ARGON2_Y) };
-    // SAFETY: The portable compression kernel accepts every initialized block.
-    unsafe { kernels::compress_portable(&mut dst, &x, &y, true) };
+    kernels::compress_portable(&mut dst, &x, &y, true);
 
     let mut acc = 0u64;
     for word in dst {

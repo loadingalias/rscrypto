@@ -844,8 +844,8 @@ mod hpke {
 
   /// The key schedule outputs that both roles hold, and the HMAC inner and
   /// outer midstates of the exporter secret, which the context stores and
-  /// `sha2` derives independently. The 12-byte base nonce is shorter than the
-  /// scanner's 16-byte window, so it is not a needle.
+  /// `sha2` derives independently. An AEAD nonce is no secret, so the base
+  /// nonce is not a needle.
   fn schedule_needles(vector: &str) {
     for name in ["shared_secret", "key", "exporter_secret"] {
       needle(name, &decode(vector, name));

@@ -3,12 +3,16 @@
 use core::fmt;
 
 use crate::{
+  backend::stack::scrubbed,
   hashes::crypto::{
     keccak::KeccakCore,
     sp800185::{CSHAKE_PAD, RATE_128, RATE_256, absorb_bytepad, absorb_cshake_prefix, left_encode, right_encode},
   },
   traits::{VerificationError, ct},
 };
+
+/// Eight-byte words that one operation can use below its caller.
+const STACK_SCRUB_WORDS: usize = 200;
 
 macro_rules! define_kmac {
   ($name:ident, $rate:expr, $bits:literal, $min_auth_tag_size:literal) => {
@@ -40,10 +44,15 @@ macro_rules! define_kmac {
       /// `customization`.
       #[must_use]
       pub fn new(key: &[u8], customization: &[u8]) -> Self {
-        let mut state = KeccakCore::<$rate>::default();
-        Self::absorb_key(&mut state, key, customization);
-        let initial_state = state.clone();
-        Self { state, initial_state }
+        // The struct expression writes the caller's memory, and the worker's own copies go with its stack.
+        scrubbed::<STACK_SCRUB_WORDS, _>(true, || {
+          let mut initial_state = KeccakCore::default();
+          Self::absorb_key(&mut initial_state, key, customization);
+          Self {
+            state: initial_state.clone(),
+            initial_state,
+          }
+        })
       }
 
       /// Absorbs the `KMAC` cSHAKE prefix and the padded key into `state`, a
@@ -65,13 +74,15 @@ macro_rules! define_kmac {
         squeeze: impl FnOnce(&mut crate::hashes::crypto::keccak::KeccakXof<$rate>) -> R,
       ) -> R {
         let (suffix, suffix_len) = right_encode(crate::bytes_to_bits(output_len));
-        state.with_suffixed_xof(&suffix[..suffix_len], CSHAKE_PAD, squeeze)
+        scrubbed::<STACK_SCRUB_WORDS, _>(true, || {
+          state.with_suffixed_xof(&suffix[..suffix_len], CSHAKE_PAD, squeeze)
+        })
       }
 
       /// Absorb more message bytes.
       #[inline]
       pub fn update(&mut self, data: &[u8]) {
-        self.state.update(data);
+        scrubbed::<STACK_SCRUB_WORDS, _>(self.state.permutes(data.len()), || self.state.update(data));
       }
 
       /// Finalize into `out`.
@@ -83,22 +94,24 @@ macro_rules! define_kmac {
       /// Reset back to the keyed initial state.
       #[inline]
       pub fn reset(&mut self) {
-        self.state = self.initial_state.clone();
+        self.state.clone_from(&self.initial_state);
       }
 
       #[doc = concat!("Compute a one-shot KMAC", $bits, " output into `out`.")]
       #[inline]
       pub fn mac_into(key: &[u8], customization: &[u8], data: &[u8], out: &mut [u8]) {
         let (suffix, suffix_len) = right_encode(crate::bytes_to_bits(out.len()));
-        KeccakCore::<$rate>::oneshot_xof_into(
-          |state| {
-            Self::absorb_key(state, key, customization);
-            state.update(data);
-            CSHAKE_PAD
-          },
-          &suffix[..suffix_len],
-          out,
-        );
+        scrubbed::<STACK_SCRUB_WORDS, _>(true, || {
+          KeccakCore::<$rate>::oneshot_xof_into(
+            |state| {
+              Self::absorb_key(state, key, customization);
+              state.update(data);
+              CSHAKE_PAD
+            },
+            &suffix[..suffix_len],
+            out,
+          );
+        });
       }
 
       #[doc = concat!("Compute a one-shot KMAC", $bits, " output into a fixed-size array.")]

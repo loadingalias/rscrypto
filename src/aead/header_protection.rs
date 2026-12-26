@@ -9,13 +9,19 @@ use core::fmt;
 #[cfg(feature = "aes-gcm")]
 use super::aes;
 #[cfg(feature = "chacha20poly1305")]
-use crate::backend::chacha20;
+use crate::backend::{chacha20, stack::scrubbed};
 use crate::traits::ct;
 
 /// Header-protection sample length in bytes.
 const SAMPLE_SIZE: usize = 16;
 /// Header-protection mask length in bytes.
 const MASK_SIZE: usize = 5;
+/// Eight-byte words that one ChaCha20 block can use below its caller.
+#[cfg(feature = "chacha20poly1305")]
+const BLOCK_STACK_SCRUB_WORDS: usize = cfg_select! {
+  target_arch = "powerpc64" => 56,
+  _ => 40,
+};
 
 macro_rules! define_header_protection_key {
   ($name:ident, $len:expr, $doc:literal) => {
@@ -162,7 +168,7 @@ impl Aes256HeaderProtection {
 ///
 /// The sample's first four bytes are interpreted as a little-endian block counter and the
 /// remaining twelve bytes as the nonce. The full temporary ChaCha20 block is cleared after its
-/// first five bytes are copied into the returned mask.
+/// first five bytes are copied into the returned mask, and so is the stack that the block function used.
 ///
 /// The context owns key material and is intentionally neither `Clone` nor `Copy`.
 #[cfg(feature = "chacha20poly1305")]
@@ -194,11 +200,13 @@ impl ChaCha20HeaderProtection {
     let mut nonce = [0u8; chacha20::NONCE_SIZE];
     nonce.copy_from_slice(&sample[4..]);
 
-    let mut block = chacha20::block(&self.key, counter, &nonce);
-    let mut mask = [0u8; MASK_SIZE];
-    mask.copy_from_slice(&block[..MASK_SIZE]);
-    ct::zeroize(&mut block);
-    mask
+    scrubbed::<BLOCK_STACK_SCRUB_WORDS, _>(true, || {
+      let mut block = chacha20::block(&self.key, counter, &nonce);
+      let mut mask = [0u8; MASK_SIZE];
+      mask.copy_from_slice(&block[..MASK_SIZE]);
+      ct::zeroize(&mut block);
+      mask
+    })
   }
 }
 

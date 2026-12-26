@@ -13,7 +13,10 @@
 
 use core::arch::naked_asm;
 
-use super::{super::BLOCK_LEN, HashManyRequest};
+use super::{
+  super::{BLOCK_LEN, CHUNK_START},
+  HashManyRequest,
+};
 
 // On Windows, we intentionally call the upstream-derived assembly using the
 // SysV64 calling convention, to avoid the (very expensive) Windows x64 ABI
@@ -22,8 +25,6 @@ use super::{super::BLOCK_LEN, HashManyRequest};
 // SysV64 is also the C calling convention of Linux and macOS.
 
 /// AVX2 `hash_many` routine.
-///
-/// Keyed hashing and key derivation clear the message words that the routine keeps in its frame.
 ///
 /// # Safety
 ///
@@ -201,6 +202,42 @@ pub(crate) unsafe fn hash_many_avx512<const DEGREE: usize>(request: HashManyRequ
       abi_byte(request.flags_start),
       abi_byte(request.flags_end),
       request.out,
+    );
+  }
+}
+
+/// One lane of the AVX-512 `hash_many` assembly, which updates `cv` in place. `blocks` are the first blocks of
+/// a chunk, and `last` is the added flags of the last block.
+///
+/// # Safety
+///
+/// The caller must ensure:
+/// 1. AVX-512F and AVX-512VL are available on the current CPU.
+/// 2. `blocks` is not empty.
+/// 3. The number of blocks, `counter`, `flags`, and `last` are public values.
+#[inline(always)]
+pub(super) unsafe fn hash_blocks_avx512(
+  cv: &mut [u32; 8],
+  blocks: &[[u8; BLOCK_LEN]],
+  counter: u64,
+  flags: u32,
+  last: u32,
+) {
+  let cv = cv.as_mut_ptr();
+  // SAFETY: the caller provides the features, and the one lane references complete blocks. The assembly reads
+  // the key before its first block, and it writes the output after its last block, so both can be `cv`.
+  unsafe {
+    rscrypto_blake3_hash_many_avx512(
+      &blocks.as_ptr().cast(),
+      1,
+      blocks.len(),
+      cv,
+      counter,
+      false,
+      abi_byte(flags),
+      abi_byte(CHUNK_START),
+      abi_byte(last),
+      cv.cast(),
     );
   }
 }

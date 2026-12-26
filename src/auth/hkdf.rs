@@ -2,93 +2,144 @@
 
 use core::fmt;
 
-use super::hmac::{HmacSha256, HmacSha384, HmacSha512};
-use super::sha2_words::{write_u32x8_be, write_u64_be};
+use super::hmac::{HmacSha256, HmacSha384, HmacSha512, hmac_states};
 use crate::{
   hashes::crypto::{
+    Sha256, Sha384, Sha512,
     sha256::{H0 as SHA256_H0, dispatch as sha256_dispatch, kernels::Sha256KernelId},
     sha384::{H0 as SHA384_H0, dispatch as sha384_dispatch, kernels::Sha384KernelId},
     sha512::{H0 as SHA512_H0, dispatch as sha512_dispatch, kernels::Sha512KernelId},
   },
+  secret::ZeroizingBytes,
   traits::ct,
 };
 
 const SHA256_OUTPUT_SIZE: usize = 32;
 const SHA256_MAX_OUTPUT_SIZE: usize = 255 * SHA256_OUTPUT_SIZE;
-const SHA256_BLOCK_SIZE: usize = 64;
-
 const SHA384_OUTPUT_SIZE: usize = 48;
 const SHA384_MAX_OUTPUT_SIZE: usize = 255 * SHA384_OUTPUT_SIZE;
-const SHA384_BLOCK_SIZE: usize = 128;
-
 const SHA512_OUTPUT_SIZE: usize = 64;
 const SHA512_MAX_OUTPUT_SIZE: usize = 255 * SHA512_OUTPUT_SIZE;
-const SHA512_BLOCK_SIZE: usize = 128;
 
-cfg_select! {
-  all(
-    target_arch = "aarch64",
-    target_feature = "sha2",
-    not(feature = "portable-only"),
-    not(miri)
-  ) => {
-    #[inline(always)]
-    fn compress_hkdf_sha256_block(_compress: Sha256KernelId, state: &mut [u32; 8], block: &[u8; SHA256_BLOCK_SIZE]) {
-      // SAFETY: Direct Apple SHA2 single-block compression because:
-      // 1. This build enables `target_feature = "sha2"` at compile time.
-      // 2. HKDF passes exactly one initialized 64-byte SHA-256 block at each call site.
-      // 3. `state` is the initialized HKDF-owned SHA-256 chaining state.
-      unsafe {
-        crate::hashes::crypto::sha256::aarch64::compress_single_block_aarch64_sha2(state, block);
+/// Implement the parts that HKDF shares over the SHA-2 hashes.
+///
+/// Callers of the functions that take a kernel scrub what that kernel left on the stack.
+macro_rules! impl_hkdf {
+  ($hkdf:ident, $hash:ident, $hmac:ident, $kernel:ty, $h0:ident, $output_size:ident) => {
+    impl $hkdf {
+      /// An all-zero state that hashes with `kernel`. Its user fills it in place.
+      #[inline(always)]
+      fn zeroed(kernel: $kernel) -> Self {
+        Self {
+          prk: [0; $output_size],
+          inner_init: [0; 8],
+          outer_init: [0; 8],
+          compress: kernel,
+        }
+      }
+
+      /// Extract from the concatenation of `input_key_material` with `kernel`.
+      ///
+      /// HMAC pads a short key with zero bytes, so an empty salt is the all-zero salt of RFC 5869.
+      #[inline(always)]
+      fn extract_with(kernel: $kernel, salt: &[u8], input_key_material: &[&[u8]]) -> Self {
+        let mut hkdf = Self::zeroed(kernel);
+        $hmac::mac_with_kernel(kernel, salt, input_key_material, &mut hkdf.prk);
+        hkdf.schedule_prk();
+        hkdf.duplicate()
+      }
+
+      /// Run the HMAC key schedule of the stored pseudorandom key in place.
+      #[inline(always)]
+      fn schedule_prk(&mut self) {
+        let kernel = self.compress;
+        let mut block = [0u8; $hmac::BLOCK_SIZE];
+        block[..$output_size].copy_from_slice(&self.prk);
+        let compress = |state: &mut _, blocks: &[u8]| kernel.call(state, blocks);
+        hmac_states(&mut block, $h0, compress, &mut self.inner_init, &mut self.outer_init);
+        kernel.scrub();
+      }
+
+      /// Copy the state to the caller's memory.
+      ///
+      /// A constructor ends with this call, and its local state then clears itself. A returned local
+      /// state would leave its moved-from copy on the stack.
+      #[inline(always)]
+      fn duplicate(&self) -> Self {
+        Self {
+          prk: self.prk,
+          inner_init: self.inner_init,
+          outer_init: self.outer_init,
+          compress: self.compress,
+        }
+      }
+
+      /// Expand into `okm`, which is not longer than 255 digests.
+      fn expand_blocks(&self, info: &[&[u8]], okm: &mut [u8]) {
+        let mut mac = $hash::after_pad(self.compress, &self.inner_init);
+        for (number, start) in (1u8..=u8::MAX).zip((0..okm.len()).step_by($output_size)) {
+          let (done, rest) = okm.split_at_mut(start);
+          if let Some(previous) = done.last_chunk::<$output_size>() {
+            mac.restart(&self.inner_init);
+            mac.absorb(previous);
+          }
+          for part in info {
+            mac.absorb(part);
+          }
+          mac.absorb(&[number]);
+          if let Some(block) = rest.first_chunk_mut::<$output_size>() {
+            mac.finish_hmac(&self.outer_init, block);
+          } else {
+            let mut block = [0u8; $output_size];
+            mac.finish_hmac(&self.outer_init, &mut block);
+            rest.copy_from_slice(&block[..rest.len()]);
+            ct::zeroize(&mut block);
+          }
+        }
+        mac.scrub();
       }
     }
-  }
-  _ => {
-    #[inline(always)]
-    fn compress_hkdf_sha256_block(compress: Sha256KernelId, state: &mut [u32; 8], block: &[u8; SHA256_BLOCK_SIZE]) {
-      compress.call(state, block);
+
+    impl fmt::Debug for $hkdf {
+      fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct(stringify!($hkdf)).finish_non_exhaustive()
+      }
     }
-  }
+
+    impl Drop for $hkdf {
+      fn drop(&mut self) {
+        ct::zeroize_no_fence(&mut self.prk);
+        ct::zeroize_words_no_fence(&mut self.inner_init);
+        ct::zeroize_words(&mut self.outer_init);
+      }
+    }
+  };
 }
 
-const HMAC_IPAD: u8 = 0x36;
-const HMAC_OPAD: u8 = 0x5C;
-
-/// Build an owner from the HMAC inner and outer prefix states of a hash-length `key`.
-///
-/// One block holds the inner pad and then becomes the outer pad in place. Each
-/// state is the only memory that `compress` writes, and `build` copies both into
-/// the owner before the block and states are cleared. No prefix value has to
-/// live anywhere else, so none is left in uncleared spill slots.
-#[inline(always)]
-fn with_hmac_prefix_states<W: ct::WordZero, const KEY_SIZE: usize, const BLOCK_SIZE: usize, T>(
-  key: &[u8; KEY_SIZE],
-  h0: [W; 8],
-  compress: impl Fn(&mut [W; 8], &[u8]),
-  build: impl FnOnce(&[W; 8], &[W; 8]) -> T,
-) -> T {
-  const { assert!(KEY_SIZE <= BLOCK_SIZE, "an HKDF PRK fits in one HMAC block") };
-
-  let mut block = [HMAC_IPAD; BLOCK_SIZE];
-  for (pad, &byte) in block.iter_mut().zip(key) {
-    *pad ^= byte;
-  }
-  let mut inner = h0;
-  compress(&mut inner, &block);
-
-  for pad in &mut block {
-    *pad ^= HMAC_IPAD ^ HMAC_OPAD;
-  }
-  let mut outer = h0;
-  compress(&mut outer, &block);
-
-  let owner = build(&inner, &outer);
-  ct::zeroize_no_fence(&mut block);
-  ct::zeroize_words_no_fence(&mut inner);
-  ct::zeroize_words_no_fence(&mut outer);
-  core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-  owner
-}
+impl_hkdf!(
+  HkdfSha256,
+  Sha256,
+  HmacSha256,
+  Sha256KernelId,
+  SHA256_H0,
+  SHA256_OUTPUT_SIZE
+);
+impl_hkdf!(
+  HkdfSha384,
+  Sha384,
+  HmacSha384,
+  Sha384KernelId,
+  SHA384_H0,
+  SHA384_OUTPUT_SIZE
+);
+impl_hkdf!(
+  HkdfSha512,
+  Sha512,
+  HmacSha512,
+  Sha512KernelId,
+  SHA512_H0,
+  SHA512_OUTPUT_SIZE
+);
 
 define_unit_error! {
   /// HKDF requested more output than RFC 5869 allows for a single expansion.
@@ -122,12 +173,6 @@ pub struct HkdfSha256 {
   compress: Sha256KernelId,
 }
 
-impl fmt::Debug for HkdfSha256 {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    f.debug_struct("HkdfSha256").finish_non_exhaustive()
-  }
-}
-
 impl HkdfSha256 {
   /// HKDF-SHA256 pseudorandom key size in bytes.
   pub const OUTPUT_SIZE: usize = SHA256_OUTPUT_SIZE;
@@ -145,12 +190,7 @@ impl HkdfSha256 {
   /// Perform HKDF-Extract with `salt` and `input_key_material`.
   #[must_use]
   pub fn extract(salt: &[u8], input_key_material: &[u8]) -> Self {
-    Self::extract_with(
-      salt,
-      input_key_material,
-      sha256_dispatch::compress_dispatch(),
-      HmacSha256::mac_into,
-    )
+    Self::extract_with(sha256_dispatch::compress_dispatch(), salt, &[input_key_material])
   }
 
   /// HKDF-Extract over the concatenation of `input_key_material`, without
@@ -163,13 +203,7 @@ impl HkdfSha256 {
     )
   ))]
   pub(crate) fn extract_vectored(salt: &[u8], input_key_material: &[&[u8]]) -> Self {
-    Self::extract_with(salt, &[], sha256_dispatch::compress_dispatch(), |key, _, prk| {
-      let mut mac = <HmacSha256 as crate::traits::Mac>::new(key);
-      for part in input_key_material {
-        crate::traits::Mac::update(&mut mac, part);
-      }
-      mac.finalize_into(prk);
-    })
+    Self::extract_with(sha256_dispatch::compress_dispatch(), salt, input_key_material)
   }
 
   /// Build the expansion state from an existing pseudorandom key.
@@ -195,89 +229,39 @@ impl HkdfSha256 {
   /// ```
   #[must_use]
   pub fn from_prk(prk: &[u8; SHA256_OUTPUT_SIZE]) -> Self {
-    Self::from_prk_with(prk, sha256_dispatch::compress_dispatch())
+    let mut hkdf = Self::zeroed(sha256_dispatch::compress_dispatch());
+    hkdf.prk = *prk;
+    hkdf.schedule_prk();
+    hkdf.duplicate()
   }
 
   /// An all-zero state that [`Self::set_prk`] fills in place before any use.
   #[cfg(all(
     feature = "hpke",
-    feature = "alloc",
     any(
       all(feature = "x25519", feature = "aes-gcm"),
       all(feature = "x-wing", feature = "chacha20poly1305")
     )
   ))]
-  pub(crate) fn zeroed() -> Self {
-    Self {
-      prk: [0; SHA256_OUTPUT_SIZE],
-      inner_init: [0; 8],
-      outer_init: [0; 8],
-      compress: sha256_dispatch::compress_dispatch(),
-    }
+  pub(crate) fn unkeyed() -> Self {
+    Self::zeroed(sha256_dispatch::compress_dispatch())
   }
 
-  /// Replace the pseudorandom key and its HMAC prefix states in place, so that
-  /// no moved-from copy of the state remains.
+  /// Replace the pseudorandom key and its HMAC states in place, so that no
+  /// moved-from copy of the state remains.
   #[cfg(all(
     feature = "hpke",
-    feature = "alloc",
     any(
       all(feature = "x25519", feature = "aes-gcm"),
       all(feature = "x-wing", feature = "chacha20poly1305")
     )
   ))]
   pub(crate) fn set_prk(&mut self, prk: &[u8; SHA256_OUTPUT_SIZE]) {
-    let compress = self.compress;
-    with_hmac_prefix_states::<_, _, SHA256_BLOCK_SIZE, _>(
-      prk,
-      SHA256_H0,
-      |state, block| compress.call(state, block),
-      |inner_init, outer_init| {
-        self.prk = *prk;
-        self.inner_init = *inner_init;
-        self.outer_init = *outer_init;
-      },
-    );
-  }
-
-  /// Run HKDF-Extract with `mac`, then precompute the expand prefixes with `compress`.
-  #[inline(always)]
-  fn extract_with(
-    salt: &[u8],
-    input_key_material: &[u8],
-    compress: Sha256KernelId,
-    mac: impl FnOnce(&[u8], &[u8], &mut [u8; SHA256_OUTPUT_SIZE]),
-  ) -> Self {
-    let zero_salt = [0u8; SHA256_OUTPUT_SIZE];
-    let salt = if salt.is_empty() { &zero_salt[..] } else { salt };
-    let mut prk = [0u8; SHA256_OUTPUT_SIZE];
-    mac(salt, input_key_material, &mut prk);
-    let hkdf = Self::from_prk_with(&prk, compress);
-    ct::zeroize(&mut prk);
-    hkdf
-  }
-
-  /// Store `prk` and precompute its HMAC prefixes with `compress`.
-  #[inline(always)]
-  fn from_prk_with(prk: &[u8; SHA256_OUTPUT_SIZE], compress: Sha256KernelId) -> Self {
-    with_hmac_prefix_states::<_, _, SHA256_BLOCK_SIZE, _>(
-      prk,
-      SHA256_H0,
-      |state, block| compress.call(state, block),
-      |inner_init, outer_init| Self {
-        prk: *prk,
-        inner_init: *inner_init,
-        outer_init: *outer_init,
-        compress,
-      },
-    )
+    self.prk = *prk;
+    self.schedule_prk();
   }
 
   /// Expand the stored pseudorandom key into `okm`.
-  ///
-  /// Uses raw SHA-256 state arrays and a single cached compress function,
-  /// bypassing all `Sha256` struct creation, `Drop` zeroization, and dispatch
-  /// overhead in the inner loop.
   #[inline]
   pub fn expand(&self, info: &[u8], okm: &mut [u8]) -> Result<(), HkdfOutputLengthError> {
     self.expand_vectored(core::slice::from_ref(&info), okm)
@@ -311,90 +295,15 @@ impl HkdfSha256 {
     if okm.len() > SHA256_MAX_OUTPUT_SIZE {
       return Err(HkdfOutputLengthError::new());
     }
-
-    if okm.is_empty() {
-      return Ok(());
-    }
-
-    // Sum in u64, not usize: repeated parts can exceed usize on 32-bit targets. A total
-    // beyond SHA-256's message limit fails strict arithmetic, as in `Sha256::update`.
-    let info_len = info.iter().fold(0u64, |len, part| len.strict_add(part.len() as u64));
-
-    let compress = self.compress;
-
-    let mut inner_block = [0u8; SHA256_BLOCK_SIZE];
-    let mut outer_block = [0u8; SHA256_BLOCK_SIZE];
-    outer_block[SHA256_OUTPUT_SIZE] = 0x80;
-    outer_block[56..SHA256_BLOCK_SIZE].copy_from_slice(&768u64.to_be_bytes());
-
-    let mut inner_hash = [0u8; SHA256_OUTPUT_SIZE];
-    let mut state = self.inner_init;
-    let mut counter: u8 = 1;
-
-    let mut prev_tag = [0u8; SHA256_OUTPUT_SIZE];
-    let mut chunks = okm.chunks_mut(SHA256_OUTPUT_SIZE);
-    let Some(first) = chunks.next() else {
-      return Ok(());
-    };
-
-    expand_hmac_sha256_inner(
-      compress,
-      None,
-      (info, info_len),
-      counter,
-      &mut state,
-      &mut inner_hash,
-      &mut inner_block,
-    );
-    expand_hmac_sha256_outer(
-      compress,
-      &self.outer_init,
-      &inner_hash,
-      &mut state,
-      &mut outer_block,
-      &mut prev_tag,
-    );
-    first.copy_from_slice(&prev_tag[..first.len()]);
-    counter = counter.wrapping_add(1);
-
-    for chunk in chunks {
-      state = self.inner_init;
-      expand_hmac_sha256_inner(
-        compress,
-        Some(&prev_tag),
-        (info, info_len),
-        counter,
-        &mut state,
-        &mut inner_hash,
-        &mut inner_block,
-      );
-      expand_hmac_sha256_outer(
-        compress,
-        &self.outer_init,
-        &inner_hash,
-        &mut state,
-        &mut outer_block,
-        &mut prev_tag,
-      );
-      chunk.copy_from_slice(&prev_tag[..chunk.len()]);
-      counter = counter.wrapping_add(1);
-    }
-
-    ct::zeroize_no_fence(&mut prev_tag);
-    ct::zeroize_no_fence(&mut inner_hash);
-    ct::zeroize_no_fence(&mut inner_block);
-    ct::zeroize_no_fence(&mut outer_block);
-    ct::zeroize_words_no_fence(&mut state);
-    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-
+    self.expand_blocks(info, okm);
     Ok(())
   }
 
   /// Expand into a fixed-size array.
   pub fn expand_array<const N: usize>(&self, info: &[u8]) -> Result<[u8; N], HkdfOutputLengthError> {
-    let mut out = [0u8; N];
-    self.expand(info, &mut out)?;
-    Ok(out)
+    let mut out = ZeroizingBytes::<N>::zeroed();
+    self.expand(info, out.as_mut_array())?;
+    Ok(*out.as_array())
   }
 
   /// Perform HKDF-Extract and HKDF-Expand in one shot.
@@ -426,15 +335,6 @@ impl HkdfSha256 {
   }
 }
 
-impl Drop for HkdfSha256 {
-  fn drop(&mut self) {
-    ct::zeroize(&mut self.prk);
-    ct::zeroize_words_no_fence(&mut self.inner_init);
-    ct::zeroize_words_no_fence(&mut self.outer_init);
-    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-  }
-}
-
 /// HKDF-SHA384 pseudorandom key state.
 ///
 /// `new()` and `extract()` perform HKDF-Extract and store the pseudorandom key
@@ -461,12 +361,6 @@ pub struct HkdfSha384 {
   compress: Sha384KernelId,
 }
 
-impl fmt::Debug for HkdfSha384 {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    f.debug_struct("HkdfSha384").finish_non_exhaustive()
-  }
-}
-
 impl HkdfSha384 {
   /// HKDF-SHA384 pseudorandom key size in bytes.
   pub const OUTPUT_SIZE: usize = SHA384_OUTPUT_SIZE;
@@ -484,12 +378,7 @@ impl HkdfSha384 {
   /// Perform HKDF-Extract with `salt` and `input_key_material`.
   #[must_use]
   pub fn extract(salt: &[u8], input_key_material: &[u8]) -> Self {
-    Self::extract_with(
-      salt,
-      input_key_material,
-      sha384_dispatch::compress_dispatch(),
-      HmacSha384::mac_into,
-    )
+    Self::extract_with(sha384_dispatch::compress_dispatch(), salt, &[input_key_material])
   }
 
   /// Build the expansion state from an existing pseudorandom key.
@@ -515,47 +404,13 @@ impl HkdfSha384 {
   /// ```
   #[must_use]
   pub fn from_prk(prk: &[u8; SHA384_OUTPUT_SIZE]) -> Self {
-    Self::from_prk_with(prk, sha384_dispatch::compress_dispatch())
-  }
-
-  /// Run HKDF-Extract with `mac`, then precompute the expand prefixes with `compress`.
-  #[inline(always)]
-  fn extract_with(
-    salt: &[u8],
-    input_key_material: &[u8],
-    compress: Sha384KernelId,
-    mac: impl FnOnce(&[u8], &[u8], &mut [u8; SHA384_OUTPUT_SIZE]),
-  ) -> Self {
-    let zero_salt = [0u8; SHA384_OUTPUT_SIZE];
-    let salt = if salt.is_empty() { &zero_salt[..] } else { salt };
-    let mut prk = [0u8; SHA384_OUTPUT_SIZE];
-    mac(salt, input_key_material, &mut prk);
-    let hkdf = Self::from_prk_with(&prk, compress);
-    ct::zeroize(&mut prk);
-    hkdf
-  }
-
-  /// Store `prk` and precompute its HMAC prefixes with `compress`.
-  #[inline(always)]
-  fn from_prk_with(prk: &[u8; SHA384_OUTPUT_SIZE], compress: Sha384KernelId) -> Self {
-    with_hmac_prefix_states::<_, _, SHA384_BLOCK_SIZE, _>(
-      prk,
-      SHA384_H0,
-      |state, block| compress.call(state, block),
-      |inner_init, outer_init| Self {
-        prk: *prk,
-        inner_init: *inner_init,
-        outer_init: *outer_init,
-        compress,
-      },
-    )
+    let mut hkdf = Self::zeroed(sha384_dispatch::compress_dispatch());
+    hkdf.prk = *prk;
+    hkdf.schedule_prk();
+    hkdf.duplicate()
   }
 
   /// Expand the stored pseudorandom key into `okm`.
-  ///
-  /// Uses raw SHA-384 state arrays and a single cached compress function,
-  /// bypassing all `Sha384` struct creation, `Drop` zeroization, and dispatch
-  /// overhead in the inner loop.
   #[inline]
   pub fn expand(&self, info: &[u8], okm: &mut [u8]) -> Result<(), HkdfOutputLengthError> {
     self.expand_vectored(core::slice::from_ref(&info), okm)
@@ -589,72 +444,15 @@ impl HkdfSha384 {
     if okm.len() > SHA384_MAX_OUTPUT_SIZE {
       return Err(HkdfOutputLengthError::new());
     }
-
-    if okm.is_empty() {
-      return Ok(());
-    }
-
-    let info_len = info.iter().fold(0u128, |len, part| len.strict_add(part.len() as u128));
-
-    let compress = self.compress;
-
-    let mut inner_block = [0u8; SHA384_BLOCK_SIZE];
-    let mut outer_block = [0u8; SHA384_BLOCK_SIZE];
-    outer_block[SHA384_OUTPUT_SIZE] = 0x80;
-    outer_block[112..SHA384_BLOCK_SIZE].copy_from_slice(&1408u128.to_be_bytes());
-
-    let mut state = self.inner_init;
-    let mut counter: u8 = 1;
-
-    let mut prev_tag = [0u8; SHA384_OUTPUT_SIZE];
-    let mut chunks = okm.chunks_mut(SHA384_OUTPUT_SIZE);
-    let Some(first) = chunks.next() else {
-      return Ok(());
-    };
-
-    expand_hmac_sha384_inner(
-      compress,
-      None,
-      (info, info_len),
-      counter,
-      &mut state,
-      &mut outer_block,
-      &mut inner_block,
-    );
-    expand_hmac_sha384_outer(compress, &self.outer_init, &mut state, &mut outer_block, &mut prev_tag);
-    first.copy_from_slice(&prev_tag[..first.len()]);
-    counter = counter.wrapping_add(1);
-
-    for chunk in chunks {
-      state = self.inner_init;
-      expand_hmac_sha384_inner(
-        compress,
-        Some(&prev_tag),
-        (info, info_len),
-        counter,
-        &mut state,
-        &mut outer_block,
-        &mut inner_block,
-      );
-      expand_hmac_sha384_outer(compress, &self.outer_init, &mut state, &mut outer_block, &mut prev_tag);
-      chunk.copy_from_slice(&prev_tag[..chunk.len()]);
-      counter = counter.wrapping_add(1);
-    }
-
-    ct::zeroize_no_fence(&mut prev_tag);
-    ct::zeroize_no_fence(&mut inner_block);
-    ct::zeroize_no_fence(&mut outer_block);
-    ct::zeroize_words_no_fence(&mut state);
-    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-
+    self.expand_blocks(info, okm);
     Ok(())
   }
 
   /// Expand into a fixed-size array.
   pub fn expand_array<const N: usize>(&self, info: &[u8]) -> Result<[u8; N], HkdfOutputLengthError> {
-    let mut out = [0u8; N];
-    self.expand(info, &mut out)?;
-    Ok(out)
+    let mut out = ZeroizingBytes::<N>::zeroed();
+    self.expand(info, out.as_mut_array())?;
+    Ok(*out.as_array())
   }
 
   /// Perform HKDF-Extract and HKDF-Expand in one shot.
@@ -686,15 +484,6 @@ impl HkdfSha384 {
   }
 }
 
-impl Drop for HkdfSha384 {
-  fn drop(&mut self) {
-    ct::zeroize(&mut self.prk);
-    ct::zeroize_words_no_fence(&mut self.inner_init);
-    ct::zeroize_words_no_fence(&mut self.outer_init);
-    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-  }
-}
-
 /// HKDF-SHA512 pseudorandom key state.
 ///
 /// `new()` and `extract()` perform HKDF-Extract and store the pseudorandom key
@@ -704,12 +493,6 @@ pub struct HkdfSha512 {
   inner_init: [u64; 8],
   outer_init: [u64; 8],
   compress: Sha512KernelId,
-}
-
-impl fmt::Debug for HkdfSha512 {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    f.debug_struct("HkdfSha512").finish_non_exhaustive()
-  }
 }
 
 impl HkdfSha512 {
@@ -729,45 +512,7 @@ impl HkdfSha512 {
   /// Perform HKDF-Extract with `salt` and `input_key_material`.
   #[must_use]
   pub fn extract(salt: &[u8], input_key_material: &[u8]) -> Self {
-    Self::extract_with(
-      salt,
-      input_key_material,
-      sha512_dispatch::compress_dispatch(),
-      HmacSha512::mac_into,
-    )
-  }
-
-  /// Run HKDF-Extract with `mac`, then precompute the expand prefixes with `compress`.
-  #[inline(always)]
-  fn extract_with(
-    salt: &[u8],
-    input_key_material: &[u8],
-    compress: Sha512KernelId,
-    mac: impl FnOnce(&[u8], &[u8], &mut [u8; SHA512_OUTPUT_SIZE]),
-  ) -> Self {
-    let zero_salt = [0u8; SHA512_OUTPUT_SIZE];
-    let salt = if salt.is_empty() { &zero_salt[..] } else { salt };
-    let mut prk = [0u8; SHA512_OUTPUT_SIZE];
-    mac(salt, input_key_material, &mut prk);
-    let hkdf = Self::from_prk_with(&prk, compress);
-    ct::zeroize(&mut prk);
-    hkdf
-  }
-
-  /// Store `prk` and precompute its HMAC prefixes with `compress`.
-  #[inline(always)]
-  fn from_prk_with(prk: &[u8; SHA512_OUTPUT_SIZE], compress: Sha512KernelId) -> Self {
-    with_hmac_prefix_states::<_, _, SHA512_BLOCK_SIZE, _>(
-      prk,
-      SHA512_H0,
-      |state, block| compress.call(state, block),
-      |inner_init, outer_init| Self {
-        prk: *prk,
-        inner_init: *inner_init,
-        outer_init: *outer_init,
-        compress,
-      },
-    )
+    Self::extract_with(sha512_dispatch::compress_dispatch(), salt, &[input_key_material])
   }
 
   /// Expand the stored pseudorandom key into `okm`.
@@ -776,70 +521,15 @@ impl HkdfSha512 {
     if okm.len() > SHA512_MAX_OUTPUT_SIZE {
       return Err(HkdfOutputLengthError::new());
     }
-
-    if okm.is_empty() {
-      return Ok(());
-    }
-
-    let compress = self.compress;
-
-    let mut inner_block = [0u8; SHA512_BLOCK_SIZE];
-    let mut outer_block = [0u8; SHA512_BLOCK_SIZE];
-    outer_block[SHA512_OUTPUT_SIZE] = 0x80;
-    outer_block[112..SHA512_BLOCK_SIZE].copy_from_slice(&1536u128.to_be_bytes());
-
-    let mut state = self.inner_init;
-    let mut counter: u8 = 1;
-
-    let mut prev_tag = [0u8; SHA512_OUTPUT_SIZE];
-    let mut chunks = okm.chunks_mut(SHA512_OUTPUT_SIZE);
-    let Some(first) = chunks.next() else {
-      return Ok(());
-    };
-
-    expand_hmac_sha512_inner(
-      compress,
-      None,
-      info,
-      counter,
-      &mut state,
-      &mut outer_block,
-      &mut inner_block,
-    );
-    expand_hmac_sha512_outer(compress, &self.outer_init, &mut state, &mut outer_block, &mut prev_tag);
-    first.copy_from_slice(&prev_tag[..first.len()]);
-    counter = counter.wrapping_add(1);
-
-    for chunk in chunks {
-      state = self.inner_init;
-      expand_hmac_sha512_inner(
-        compress,
-        Some(&prev_tag),
-        info,
-        counter,
-        &mut state,
-        &mut outer_block,
-        &mut inner_block,
-      );
-      expand_hmac_sha512_outer(compress, &self.outer_init, &mut state, &mut outer_block, &mut prev_tag);
-      chunk.copy_from_slice(&prev_tag[..chunk.len()]);
-      counter = counter.wrapping_add(1);
-    }
-
-    ct::zeroize_no_fence(&mut prev_tag);
-    ct::zeroize_no_fence(&mut inner_block);
-    ct::zeroize_no_fence(&mut outer_block);
-    ct::zeroize_words_no_fence(&mut state);
-    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-
+    self.expand_blocks(&[info], okm);
     Ok(())
   }
 
   /// Expand into a fixed-size array.
   pub fn expand_array<const N: usize>(&self, info: &[u8]) -> Result<[u8; N], HkdfOutputLengthError> {
-    let mut out = [0u8; N];
-    self.expand(info, &mut out)?;
-    Ok(out)
+    let mut out = ZeroizingBytes::<N>::zeroed();
+    self.expand(info, out.as_mut_array())?;
+    Ok(*out.as_array())
   }
 
   /// Perform HKDF-Extract and HKDF-Expand in one shot.
@@ -871,235 +561,6 @@ impl HkdfSha512 {
   }
 }
 
-impl Drop for HkdfSha512 {
-  fn drop(&mut self) {
-    ct::zeroize(&mut self.prk);
-    ct::zeroize_words_no_fence(&mut self.inner_init);
-    ct::zeroize_words_no_fence(&mut self.outer_init);
-    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-  }
-}
-
-#[inline(always)]
-fn expand_hmac_sha256_inner(
-  compress: Sha256KernelId,
-  prev: Option<&[u8; SHA256_OUTPUT_SIZE]>,
-  (info, info_len): (&[&[u8]], u64),
-  counter: u8,
-  state: &mut [u32; 8],
-  out: &mut [u8; SHA256_OUTPUT_SIZE],
-  block: &mut [u8; SHA256_BLOCK_SIZE],
-) {
-  let prev_len = if prev.is_some() { SHA256_OUTPUT_SIZE } else { 0 };
-  let total_bytes = (SHA256_BLOCK_SIZE as u64)
-    .strict_add(prev_len as u64)
-    .strict_add(info_len)
-    .strict_add(1);
-
-  block.fill(0);
-  let mut pos = 0usize;
-
-  if let Some(prev) = prev {
-    block[..SHA256_OUTPUT_SIZE].copy_from_slice(prev);
-    pos = SHA256_OUTPUT_SIZE;
-  }
-
-  for part in info {
-    let mut part_off = 0usize;
-    while part_off < part.len() {
-      let space = SHA256_BLOCK_SIZE.strict_sub(pos);
-      let remaining = part.len().strict_sub(part_off);
-      let take = if space < remaining { space } else { remaining };
-      block[pos..pos.strict_add(take)].copy_from_slice(&part[part_off..part_off.strict_add(take)]);
-      pos = pos.strict_add(take);
-      part_off = part_off.strict_add(take);
-      if pos == SHA256_BLOCK_SIZE {
-        compress_hkdf_sha256_block(compress, state, block);
-        block.fill(0);
-        pos = 0;
-      }
-    }
-  }
-
-  block[pos] = counter;
-  pos = pos.strict_add(1);
-  if pos == SHA256_BLOCK_SIZE {
-    compress_hkdf_sha256_block(compress, state, block);
-    block.fill(0);
-    pos = 0;
-  }
-
-  block[pos] = 0x80;
-  if pos.strict_add(1) > 56 {
-    compress_hkdf_sha256_block(compress, state, block);
-    block.fill(0);
-  }
-  block[56..SHA256_BLOCK_SIZE].copy_from_slice(&total_bytes.strict_mul(8).to_be_bytes());
-  compress_hkdf_sha256_block(compress, state, block);
-
-  write_u32x8_be(out, state);
-}
-
-#[inline(always)]
-fn expand_hmac_sha256_outer(
-  compress: Sha256KernelId,
-  outer_init: &[u32; 8],
-  inner_hash: &[u8; SHA256_OUTPUT_SIZE],
-  state: &mut [u32; 8],
-  outer_block: &mut [u8; SHA256_BLOCK_SIZE],
-  out: &mut [u8; SHA256_OUTPUT_SIZE],
-) {
-  *state = *outer_init;
-  outer_block[..SHA256_OUTPUT_SIZE].copy_from_slice(inner_hash);
-  compress_hkdf_sha256_block(compress, state, outer_block);
-
-  write_u32x8_be(out, state);
-}
-
-#[inline(always)]
-fn expand_hmac_sha384_inner(
-  compress: Sha384KernelId,
-  prev: Option<&[u8; SHA384_OUTPUT_SIZE]>,
-  (info, info_len): (&[&[u8]], u128),
-  counter: u8,
-  state: &mut [u64; 8],
-  outer_block: &mut [u8; SHA384_BLOCK_SIZE],
-  block: &mut [u8; SHA384_BLOCK_SIZE],
-) {
-  let prev_len = if prev.is_some() { SHA384_OUTPUT_SIZE } else { 0 };
-  let total_bytes = (SHA384_BLOCK_SIZE as u128)
-    .strict_add(prev_len as u128)
-    .strict_add(info_len)
-    .strict_add(1);
-
-  block.fill(0);
-  let mut pos = 0usize;
-
-  if let Some(prev) = prev {
-    block[..SHA384_OUTPUT_SIZE].copy_from_slice(prev);
-    pos = SHA384_OUTPUT_SIZE;
-  }
-
-  for part in info {
-    let mut part_off = 0usize;
-    while part_off < part.len() {
-      let space = SHA384_BLOCK_SIZE.strict_sub(pos);
-      let remaining = part.len().strict_sub(part_off);
-      let take = if space < remaining { space } else { remaining };
-      block[pos..pos.strict_add(take)].copy_from_slice(&part[part_off..part_off.strict_add(take)]);
-      pos = pos.strict_add(take);
-      part_off = part_off.strict_add(take);
-      if pos == SHA384_BLOCK_SIZE {
-        compress.call(state, block);
-        block.fill(0);
-        pos = 0;
-      }
-    }
-  }
-
-  block[pos] = counter;
-  pos = pos.strict_add(1);
-  if pos == SHA384_BLOCK_SIZE {
-    compress.call(state, block);
-    block.fill(0);
-    pos = 0;
-  }
-
-  block[pos] = 0x80;
-  if pos.strict_add(1) > 112 {
-    compress.call(state, block);
-    block.fill(0);
-  }
-  block[112..SHA384_BLOCK_SIZE].copy_from_slice(&total_bytes.strict_mul(8).to_be_bytes());
-  compress.call(state, block);
-
-  write_u64_be::<6>(&mut outer_block[..SHA384_OUTPUT_SIZE], state);
-}
-
-#[inline(always)]
-fn expand_hmac_sha384_outer(
-  compress: Sha384KernelId,
-  outer_init: &[u64; 8],
-  state: &mut [u64; 8],
-  outer_block: &mut [u8; SHA384_BLOCK_SIZE],
-  out: &mut [u8; SHA384_OUTPUT_SIZE],
-) {
-  *state = *outer_init;
-  compress.call(state, outer_block);
-
-  write_u64_be::<6>(out, state);
-}
-
-#[inline(always)]
-fn expand_hmac_sha512_inner(
-  compress: Sha512KernelId,
-  prev: Option<&[u8; SHA512_OUTPUT_SIZE]>,
-  info: &[u8],
-  counter: u8,
-  state: &mut [u64; 8],
-  outer_block: &mut [u8; SHA512_BLOCK_SIZE],
-  block: &mut [u8; SHA512_BLOCK_SIZE],
-) {
-  let prev_len = if prev.is_some() { SHA512_OUTPUT_SIZE } else { 0 };
-  let msg_len = prev_len.strict_add(info.len()).strict_add(1);
-  let total_bytes = (SHA512_BLOCK_SIZE as u128).strict_add(msg_len as u128);
-
-  block.fill(0);
-  let mut pos = 0usize;
-
-  if let Some(prev) = prev {
-    block[..SHA512_OUTPUT_SIZE].copy_from_slice(prev);
-    pos = SHA512_OUTPUT_SIZE;
-  }
-
-  let mut info_off = 0usize;
-  while info_off < info.len() {
-    let space = SHA512_BLOCK_SIZE.strict_sub(pos);
-    let remaining = info.len().strict_sub(info_off);
-    let take = if space < remaining { space } else { remaining };
-    block[pos..pos.strict_add(take)].copy_from_slice(&info[info_off..info_off.strict_add(take)]);
-    pos = pos.strict_add(take);
-    info_off = info_off.strict_add(take);
-    if pos == SHA512_BLOCK_SIZE {
-      compress.call(state, block);
-      block.fill(0);
-      pos = 0;
-    }
-  }
-
-  block[pos] = counter;
-  pos = pos.strict_add(1);
-  if pos == SHA512_BLOCK_SIZE {
-    compress.call(state, block);
-    block.fill(0);
-    pos = 0;
-  }
-
-  block[pos] = 0x80;
-  if pos.strict_add(1) > 112 {
-    compress.call(state, block);
-    block.fill(0);
-  }
-  block[112..SHA512_BLOCK_SIZE].copy_from_slice(&total_bytes.strict_mul(8).to_be_bytes());
-  compress.call(state, block);
-
-  write_u64_be::<8>(&mut outer_block[..SHA512_OUTPUT_SIZE], state);
-}
-
-#[inline(always)]
-fn expand_hmac_sha512_outer(
-  compress: Sha512KernelId,
-  outer_init: &[u64; 8],
-  state: &mut [u64; 8],
-  outer_block: &mut [u8; SHA512_BLOCK_SIZE],
-  out: &mut [u8; SHA512_OUTPUT_SIZE],
-) {
-  *state = *outer_init;
-  compress.call(state, outer_block);
-
-  write_u64_be::<8>(out, state);
-}
-
 #[cfg(test)]
 mod tests {
   use alloc::{vec, vec::Vec};
@@ -1107,45 +568,10 @@ mod tests {
   use hkdf::Hkdf as RustCryptoHkdf;
 
   use super::*;
-
   use crate::hashes::crypto::{
-    Sha256,
-    sha256::kernel_test::ALL as SHA256_KERNELS,
-    sha256::kernels::{Sha256KernelId, required_caps as sha256_required_caps},
-    sha384::kernels::Sha384KernelId,
-    sha512::kernel_test::ALL as SHA384_KERNELS,
-    sha512::kernel_test::ALL as SHA512_KERNELS,
-    sha512::kernels::required_caps as sha384_required_caps,
-    sha512::kernels::{Sha512KernelId, required_caps as sha512_required_caps},
+    sha256::{kernel_test::ALL as SHA256_KERNELS, kernels::required_caps as sha256_required_caps},
+    sha512::{kernel_test::ALL as SHA512_KERNELS, kernels::required_caps as sha512_required_caps},
   };
-
-  impl HkdfSha256 {
-    fn extract_for_kernel(salt: &[u8], input_key_material: &[u8], compress: Sha256KernelId) -> Self {
-      Self::extract_with(salt, input_key_material, compress, |salt, input_key_material, prk| {
-        *prk = HmacSha256::mac_for_kernel(salt, input_key_material, compress);
-      })
-    }
-  }
-
-  impl HkdfSha384 {
-    fn extract_for_kernel(salt: &[u8], input_key_material: &[u8], compress: Sha384KernelId) -> Self {
-      Self::extract_with(salt, input_key_material, compress, |salt, input_key_material, prk| {
-        *prk = HmacSha384::mac_for_kernel(salt, input_key_material, compress);
-      })
-    }
-  }
-
-  impl HkdfSha512 {
-    fn extract_for_kernel(salt: &[u8], input_key_material: &[u8], compress: Sha512KernelId) -> Self {
-      Self::extract_with(salt, input_key_material, compress, |salt, input_key_material, prk| {
-        *prk = HmacSha512::mac_for_kernel(salt, input_key_material, compress);
-      })
-    }
-  }
-
-  type RustCryptoHkdfSha256 = RustCryptoHkdf<sha2::Sha256>;
-  type RustCryptoHkdfSha384 = RustCryptoHkdf<sha2::Sha384>;
-  type RustCryptoHkdfSha512 = RustCryptoHkdf<sha2::Sha512>;
 
   fn pattern(len: usize, mul: u8, add: u8) -> Vec<u8> {
     (0..len)
@@ -1157,311 +583,74 @@ mod tests {
       .collect()
   }
 
-  fn assert_hkdf_sha256_kernel(id: Sha256KernelId) {
-    let cases = [
-      (0usize, 0usize, 0usize, 0usize),
-      (13, 22, 10, 1),
-      (16, 32, 31, 32),
-      (32, 48, 32, 33),
-      (64, 56, 55, 64),
-      (96, 80, 56, 65),
-      (128, 96, 57, 256),
-      (160, 128, 128, 1024),
-    ];
+  /// Check each available kernel against RustCrypto. The info lengths surround each padding edge of
+  /// two blocks, with and without a previous output block. The key material and the info come in
+  /// parts, which must hash like their concatenation.
+  macro_rules! kernel_test {
+    ($name:ident, $hkdf:ident, $hmac:ident, $oracle:ty, $kernels:ident, $required_caps:ident) => {
+      #[test]
+      fn $name() {
+        let caps = crate::platform::caps();
+        for &kernel in $kernels
+          .iter()
+          .filter(|&&kernel| caps.has($required_caps(kernel)))
+        {
+          for (salt_len, ikm_len) in [(0, 0), (13, 22), ($hmac::BLOCK_SIZE + 1, 300)] {
+            let salt = pattern(salt_len, 11, 3);
+            let ikm = pattern(ikm_len, 17, 7);
+            let (head, tail) = ikm.split_at(ikm_len / 3);
+            let hkdf = $hkdf::extract_with(kernel, &salt, &[head, &[], tail]);
+            let (prk, oracle) = RustCryptoHkdf::<$oracle>::extract(Some(&salt), &ikm);
+            assert_eq!(
+              hkdf.prk()[..],
+              prk[..],
+              "prk {kernel:?} salt={salt_len} ikm={ikm_len}"
+            );
 
-    for &(salt_len, ikm_len, info_len, out_len) in &cases {
-      let salt = pattern(salt_len, 11, 3);
-      let ikm = pattern(ikm_len, 17, 7);
-      let info = pattern(info_len, 29, 13);
-      let mut expected = vec![0u8; out_len];
-      RustCryptoHkdfSha256::new(Some(&salt), &ikm)
-        .expand(&info, &mut expected)
-        .expect("test output length should be within the HKDF-SHA256 limit");
-
-      let public = HkdfSha256::new(&salt, &ikm);
-      let forced = HkdfSha256::extract_for_kernel(&salt, &ikm, id);
-
-      let mut public_out = vec![0u8; out_len];
-      public
-        .expand(&info, &mut public_out)
-        .expect("test output length should be within the HKDF-SHA256 limit");
-      assert_eq!(
-        public_out,
-        expected,
-        "hkdf-sha256 public mismatch kernel={} salt_len={} ikm_len={} info_len={} out_len={}",
-        id.as_str(),
-        salt_len,
-        ikm_len,
-        info_len,
-        out_len
-      );
-
-      let mut forced_out = vec![0u8; out_len];
-      forced
-        .expand(&info, &mut forced_out)
-        .expect("test output length should be within the HKDF-SHA256 limit");
-      assert_eq!(
-        forced_out,
-        expected,
-        "hkdf-sha256 forced mismatch kernel={} salt_len={} ikm_len={} info_len={} out_len={}",
-        id.as_str(),
-        salt_len,
-        ikm_len,
-        info_len,
-        out_len
-      );
-      assert_eq!(
-        forced.prk(),
-        public.prk(),
-        "hkdf-sha256 prk mismatch kernel={} salt_len={} ikm_len={}",
-        id.as_str(),
-        salt_len,
-        ikm_len
-      );
-    }
-  }
-
-  fn assert_hkdf_sha384_kernel(id: Sha384KernelId) {
-    let cases = [
-      (0usize, 0usize, 0usize, 0usize),
-      (16, 32, 8, 48),
-      (48, 48, 48, 96),
-      (96, 64, 80, 256),
-      (160, 96, 128, 1024),
-    ];
-
-    for &(salt_len, ikm_len, info_len, out_len) in &cases {
-      let salt = pattern(salt_len, 13, 5);
-      let ikm = pattern(ikm_len, 19, 9);
-      let info = pattern(info_len, 31, 17);
-      let mut expected = vec![0u8; out_len];
-      RustCryptoHkdfSha384::new(Some(&salt), &ikm)
-        .expand(&info, &mut expected)
-        .expect("test output length should be within the HKDF-SHA384 limit");
-
-      let public = HkdfSha384::new(&salt, &ikm);
-      let forced = HkdfSha384::extract_for_kernel(&salt, &ikm, id);
-
-      let mut public_out = vec![0u8; out_len];
-      public
-        .expand(&info, &mut public_out)
-        .expect("test output length should be within the HKDF-SHA384 limit");
-      assert_eq!(
-        public_out,
-        expected,
-        "hkdf-sha384 public mismatch kernel={} salt_len={} ikm_len={} info_len={} out_len={}",
-        id.as_str(),
-        salt_len,
-        ikm_len,
-        info_len,
-        out_len
-      );
-
-      let mut forced_out = vec![0u8; out_len];
-      forced
-        .expand(&info, &mut forced_out)
-        .expect("test output length should be within the HKDF-SHA384 limit");
-      assert_eq!(
-        forced_out,
-        expected,
-        "hkdf-sha384 forced mismatch kernel={} salt_len={} ikm_len={} info_len={} out_len={}",
-        id.as_str(),
-        salt_len,
-        ikm_len,
-        info_len,
-        out_len
-      );
-      assert_eq!(
-        forced.prk(),
-        public.prk(),
-        "hkdf-sha384 prk mismatch kernel={} salt_len={} ikm_len={}",
-        id.as_str(),
-        salt_len,
-        ikm_len
-      );
-    }
-  }
-
-  fn assert_hkdf_sha512_kernel(id: Sha512KernelId) {
-    let cases = [
-      (0usize, 0usize, 0usize, 0usize),
-      (16, 32, 8, 64),
-      (64, 64, 64, 128),
-      (128, 96, 96, 256),
-      (192, 128, 160, 1024),
-    ];
-
-    for &(salt_len, ikm_len, info_len, out_len) in &cases {
-      let salt = pattern(salt_len, 17, 7);
-      let ikm = pattern(ikm_len, 23, 11);
-      let info = pattern(info_len, 37, 19);
-      let mut expected = vec![0u8; out_len];
-      RustCryptoHkdfSha512::new(Some(&salt), &ikm)
-        .expand(&info, &mut expected)
-        .expect("test output length should be within the HKDF-SHA512 limit");
-
-      let public = HkdfSha512::new(&salt, &ikm);
-      let forced = HkdfSha512::extract_for_kernel(&salt, &ikm, id);
-
-      let mut public_out = vec![0u8; out_len];
-      public
-        .expand(&info, &mut public_out)
-        .expect("test output length should be within the HKDF-SHA512 limit");
-      assert_eq!(
-        public_out,
-        expected,
-        "hkdf-sha512 public mismatch kernel={} salt_len={} ikm_len={} info_len={} out_len={}",
-        id.as_str(),
-        salt_len,
-        ikm_len,
-        info_len,
-        out_len
-      );
-
-      let mut forced_out = vec![0u8; out_len];
-      forced
-        .expand(&info, &mut forced_out)
-        .expect("test output length should be within the HKDF-SHA512 limit");
-      assert_eq!(
-        forced_out,
-        expected,
-        "hkdf-sha512 forced mismatch kernel={} salt_len={} ikm_len={} info_len={} out_len={}",
-        id.as_str(),
-        salt_len,
-        ikm_len,
-        info_len,
-        out_len
-      );
-      assert_eq!(
-        forced.prk(),
-        public.prk(),
-        "hkdf-sha512 prk mismatch kernel={} salt_len={} ikm_len={}",
-        id.as_str(),
-        salt_len,
-        ikm_len
-      );
-    }
-  }
-
-  #[test]
-  fn hkdf_sha256_block_compression_matches_portable_compression() {
-    let blocks = [[0u8; SHA256_BLOCK_SIZE], [0xffu8; SHA256_BLOCK_SIZE], {
-      let mut block = [0u8; SHA256_BLOCK_SIZE];
-      block.copy_from_slice(&pattern(SHA256_BLOCK_SIZE, 37, 5));
-      block
-    }];
-    let states = [SHA256_H0, [0u32; 8], [u32::MAX; 8]];
-
-    for block in &blocks {
-      for initial in states {
-        let mut expected = initial;
-        Sha256::compress_blocks_portable(&mut expected, block);
-        let mut actual = initial;
-        compress_hkdf_sha256_block(sha256_dispatch::compress_dispatch(), &mut actual, block);
-        assert_eq!(actual, expected);
+            let info_lens = if salt_len == 0 {
+              0..=2 * $hmac::BLOCK_SIZE + 3
+            } else {
+              10..=10
+            };
+            for info_len in info_lens {
+              let info = pattern(info_len, 29, 13);
+              let mut expected = vec![0u8; 2 * $hkdf::OUTPUT_SIZE + 1];
+              oracle
+                .expand(&info, &mut expected)
+                .expect("test output length should be within the HKDF limit");
+              let (head, tail) = info.split_at(info_len / 3);
+              let mut okm = vec![0u8; expected.len()];
+              hkdf.expand_blocks(&[head, &[], tail], &mut okm);
+              assert_eq!(okm, expected, "okm {kernel:?} salt={salt_len} info={info_len}");
+            }
+          }
+        }
       }
-    }
+    };
   }
 
-  #[test]
-  fn hkdf_sha256_forced_kernels_match_oracle() {
-    let caps = crate::platform::caps();
-    for &id in SHA256_KERNELS {
-      if caps.has(sha256_required_caps(id)) {
-        assert_hkdf_sha256_kernel(id);
-      }
-    }
-  }
-
-  #[test]
-  fn hkdf_sha384_forced_kernels_match_oracle() {
-    let caps = crate::platform::caps();
-    for &id in SHA384_KERNELS {
-      if caps.has(sha384_required_caps(id)) {
-        assert_hkdf_sha384_kernel(id);
-      }
-    }
-  }
-
-  /// Splitting `info` into a head, an empty part, and a tail at every offset
-  /// must expand like the concatenation, on every available kernel. The info
-  /// spans two blocks and the output three HMAC iterations.
-  #[test]
-  fn hkdf_sha256_vectored_info_matches_oracle_at_every_split() {
-    const INFO_LEN: usize = 2 * SHA256_BLOCK_SIZE + 3;
-    const OKM_LEN: usize = 2 * SHA256_OUTPUT_SIZE + 1;
-    let salt = pattern(13, 11, 3);
-    let ikm = pattern(22, 17, 7);
-    let info = pattern(INFO_LEN, 29, 13);
-    let mut expected = [0u8; OKM_LEN];
-    RustCryptoHkdfSha256::new(Some(&salt), &ikm)
-      .expand(&info, &mut expected)
-      .expect("test output length should be within the HKDF-SHA256 limit");
-
-    let caps = crate::platform::caps();
-    for &id in SHA256_KERNELS {
-      if !caps.has(sha256_required_caps(id)) {
-        continue;
-      }
-      let hkdf = HkdfSha256::extract_for_kernel(&salt, &ikm, id);
-      for split in 0..=INFO_LEN {
-        let (head, tail) = info.split_at(split);
-        let mut okm = [0u8; OKM_LEN];
-        hkdf
-          .expand_vectored(&[head, &[], tail], &mut okm)
-          .expect("test output length should be within the HKDF-SHA256 limit");
-        assert_eq!(
-          okm,
-          expected,
-          "hkdf-sha256 vectored mismatch kernel={} split={split}",
-          id.as_str()
-        );
-      }
-    }
-  }
-
-  /// The SHA-384 counterpart of the every-split test above.
-  #[test]
-  fn hkdf_sha384_vectored_info_matches_oracle_at_every_split() {
-    const INFO_LEN: usize = 2 * SHA384_BLOCK_SIZE + 3;
-    const OKM_LEN: usize = 2 * SHA384_OUTPUT_SIZE + 1;
-    let salt = pattern(13, 13, 5);
-    let ikm = pattern(22, 19, 9);
-    let info = pattern(INFO_LEN, 31, 17);
-    let mut expected = [0u8; OKM_LEN];
-    RustCryptoHkdfSha384::new(Some(&salt), &ikm)
-      .expand(&info, &mut expected)
-      .expect("test output length should be within the HKDF-SHA384 limit");
-
-    let caps = crate::platform::caps();
-    for &id in SHA384_KERNELS {
-      if !caps.has(sha384_required_caps(id)) {
-        continue;
-      }
-      let hkdf = HkdfSha384::extract_for_kernel(&salt, &ikm, id);
-      for split in 0..=INFO_LEN {
-        let (head, tail) = info.split_at(split);
-        let mut okm = [0u8; OKM_LEN];
-        hkdf
-          .expand_vectored(&[head, &[], tail], &mut okm)
-          .expect("test output length should be within the HKDF-SHA384 limit");
-        assert_eq!(
-          okm,
-          expected,
-          "hkdf-sha384 vectored mismatch kernel={} split={split}",
-          id.as_str()
-        );
-      }
-    }
-  }
-
-  #[test]
-  fn hkdf_sha512_forced_kernels_match_oracle() {
-    let caps = crate::platform::caps();
-    for &id in SHA512_KERNELS {
-      if caps.has(sha512_required_caps(id)) {
-        assert_hkdf_sha512_kernel(id);
-      }
-    }
-  }
+  kernel_test!(
+    hkdf_sha256_kernels_match_oracle,
+    HkdfSha256,
+    HmacSha256,
+    sha2::Sha256,
+    SHA256_KERNELS,
+    sha256_required_caps
+  );
+  kernel_test!(
+    hkdf_sha384_kernels_match_oracle,
+    HkdfSha384,
+    HmacSha384,
+    sha2::Sha384,
+    SHA512_KERNELS,
+    sha512_required_caps
+  );
+  kernel_test!(
+    hkdf_sha512_kernels_match_oracle,
+    HkdfSha512,
+    HmacSha512,
+    sha2::Sha512,
+    SHA512_KERNELS,
+    sha512_required_caps
+  );
 }

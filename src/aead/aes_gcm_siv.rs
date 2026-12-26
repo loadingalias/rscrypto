@@ -144,16 +144,16 @@ where
     if self.backend == AeadBackend::X86VaesVpclmul {
       // SAFETY: backend resolution selected this variant only after CPUID and OS-state checks
       // confirmed AES-NI, VAES, PCLMULQDQ, VPCLMULQDQ, and the required AVX-512 features.
-      if let Some(expected) = unsafe { crypt_x86_vaes::<N, true>(&self.master_ek, nonce, aad, buffer, tag) } {
-        return verify(&expected, tag, buffer);
+      if let Some(expected) = &mut unsafe { crypt_x86_vaes::<N, true>(&self.master_ek, nonce, aad, buffer, tag) } {
+        return super::verify(expected, tag, buffer);
       }
     }
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     if self.backend == AeadBackend::X86AesniPclmul {
       // SAFETY: backend resolution selected this variant only after CPUID confirmed AES-NI, SSSE3, and
       // PCLMULQDQ.
-      if let Some(expected) = unsafe { crypt_x86_aesni::<N, true>(&self.master_ek, nonce, aad, buffer, tag) } {
-        return verify(&expected, tag, buffer);
+      if let Some(expected) = &mut unsafe { crypt_x86_aesni::<N, true>(&self.master_ek, nonce, aad, buffer, tag) } {
+        return super::verify(expected, tag, buffer);
       }
     }
 
@@ -163,8 +163,8 @@ where
       AeadBackend::Aarch64AesPmull | AeadBackend::Aarch64Sve2AesPmull
     ) {
       // SAFETY: backend resolution selected these variants only after it confirmed AES-CE and PMULL.
-      if let Some(expected) = unsafe { crypt_aarch64::<N, true>(&self.master_ek, nonce, aad, buffer, tag) } {
-        return verify(&expected, tag, buffer);
+      if let Some(expected) = &mut unsafe { crypt_aarch64::<N, true>(&self.master_ek, nonce, aad, buffer, tag) } {
+        return super::verify(expected, tag, buffer);
       }
     }
 
@@ -173,8 +173,8 @@ where
     if self.backend == AeadBackend::Power8Crypto {
       let _scrub = BlockStackScrub;
       // SAFETY: POWER8 crypto availability verified during backend resolution.
-      let expected = unsafe { crypt_ppc::<N, true>(&self.master_ek, nonce, aad, buffer, tag) };
-      return verify(&expected, tag, buffer);
+      let mut expected = unsafe { crypt_ppc::<N, true>(&self.master_ek, nonce, aad, buffer, tag) };
+      return super::verify(&mut expected, tag, buffer);
     }
 
     // Fused path: s390x z/Vector + MSA.
@@ -182,12 +182,12 @@ where
     if self.backend == AeadBackend::S390xMsa {
       let _scrub = BlockStackScrub;
       // SAFETY: z/Vector + MSA availability verified during backend resolution.
-      let expected = unsafe { crypt_s390x::<N, true>(&self.master_ek, nonce, aad, buffer, tag) };
-      return verify(&expected, tag, buffer);
+      let mut expected = unsafe { crypt_s390x::<N, true>(&self.master_ek, nonce, aad, buffer, tag) };
+      return super::verify(&mut expected, tag, buffer);
     }
 
-    let expected = crypt_generic::<N, true>(&self.master_ek, nonce, aad, buffer, tag);
-    verify(&expected, tag, buffer)
+    let mut expected = crypt_generic::<N, true>(&self.master_ek, nonce, aad, buffer, tag);
+    super::verify(&mut expected, tag, buffer)
   }
 }
 
@@ -200,16 +200,6 @@ fn counter_block(tag: &[u8; TAG_SIZE]) -> [u8; 16] {
   let mut block = *tag;
   block[15] |= 0x80;
   block
-}
-
-/// Check an expected tag against the received one; on a mismatch, clear `buffer`.
-#[inline(always)]
-fn verify(expected: &[u8; TAG_SIZE], tag: &[u8; TAG_SIZE], buffer: &mut [u8]) -> Result<(), OpenError> {
-  if !ct::fixed_eq(expected, tag).declassify() {
-    ct::zeroize(buffer);
-    return Err(OpenError::verification());
-  }
-  Ok(())
 }
 
 /// Turn the POLYVAL digest `acc` into the AES input of the tag: XOR the nonce into its first
@@ -238,7 +228,7 @@ fn absorb_padded(mut acc: u128, h: u128, data: &[u8], reduce: &impl Fn(u128, u12
     acc = reduce(acc ^ u128::from_le_bytes(*block), h);
   }
   if !tail.is_empty() {
-    acc = reduce(acc ^ super::aes::padded_block(tail).swap_bytes(), h);
+    acc = reduce(acc ^ super::padded_block(tail).swap_bytes(), h);
   }
   acc
 }

@@ -4,8 +4,8 @@
 //! handle equal-length unkeyed runs. Dispatch uses public lengths and preserves input order.
 
 use super::{
-  Blake3, Blake3DeriveContext, Blake3KeyedHash, IV, KEY_LEN, KEYED_HASH, OUT_LEN, SecretWords, digest_public_oneshot,
-  digest_with_borrowed_key,
+  Blake3, Blake3DeriveContext, Blake3KeyedHash, IV, KEY_LEN, KEYED_HASH, OUT_LEN, SecretWords, digest_oneshot,
+  digest_words, dispatch, words8_to_le_bytes,
 };
 
 impl Blake3 {
@@ -42,6 +42,8 @@ impl Blake3 {
     for (word, bytes) in key_words.0.iter_mut().zip(key.as_chunks::<4>().0) {
       *word = u32::from_le_bytes(*bytes);
     }
+    // SAFETY: a keyed hash is a transparent wrapper of its bytes, so the borrowed slice has the same layout.
+    let outputs = unsafe { core::slice::from_raw_parts_mut(outputs.as_mut_ptr().cast(), outputs.len()) };
     digest_secret_batch(&key_words.0, KEYED_HASH, inputs, outputs);
   }
 }
@@ -81,15 +83,21 @@ impl Blake3DeriveContext {
   }
 }
 
-fn digest_secret_batch<T: From<[u8; OUT_LEN]>>(key: &[u32; 8], flags: u32, inputs: &[&[u8]], outputs: &mut [T]) {
+fn digest_secret_batch(key: &[u32; 8], flags: u32, inputs: &[&[u8]], outputs: &mut [[u8; OUT_LEN]]) {
+  let kernel = dispatch::kernel();
   let mut i = 0;
   while i < inputs.len() {
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    if lanes::try_hash16(key, flags, &inputs[i..], &mut outputs[i..]) {
-      i = i.strict_add(super::x86_64::avx512::DEGREE);
-      continue;
+    match lanes::hash16_groups(kernel, key, flags, &inputs[i..], &mut outputs[i..]) {
+      0 => {}
+      hashed => {
+        i = i.strict_add(hashed);
+        continue;
+      }
     }
-    outputs[i] = digest_with_borrowed_key(key, flags, inputs[i]).into();
+    let mut cv = SecretWords(*key, flags);
+    digest_words(kernel, &mut cv.0, flags, inputs[i]);
+    outputs[i] = words8_to_le_bytes(&cv.0);
     i = i.strict_add(1);
   }
 }
@@ -102,15 +110,15 @@ pub(super) fn digest_batch(inputs: &[&[u8]], outputs: &mut [[u8; OUT_LEN]]) {
       all(target_arch = "x86_64", target_feature = "sse2"),
       target_arch = "aarch64",
       all(target_arch = "wasm32", target_feature = "simd128", not(feature = "portable-only"))
-    ) => lanes::digest_batch(super::dispatch::kernel(), inputs, outputs),
+    ) => lanes::digest_batch(dispatch::kernel(), inputs, outputs),
     _ => digest_serial(inputs, outputs),
   }
 }
 
 fn digest_serial(inputs: &[&[u8]], outputs: &mut [[u8; OUT_LEN]]) {
+  let kernel = dispatch::kernel();
   for (input, output) in inputs.iter().zip(outputs) {
-    let mut iv = IV;
-    *output = digest_public_oneshot(&mut iv, 0, input);
+    *output = digest_oneshot(kernel, &IV, 0, input);
   }
 }
 
@@ -123,36 +131,40 @@ mod lanes {
   #[cfg(any(test, all(target_arch = "x86_64", target_feature = "sse2")))]
   use super::super::IV;
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  use super::super::{BLOCK_LEN, CHUNK_END, CHUNK_START, ROOT, dispatch, x86_64};
+  use super::super::{BLOCK_LEN, CHUNK_END, CHUNK_START, ROOT, kernels, x86_64};
   use super::super::{CHUNK_LEN, OUT_LEN, kernels::Kernel};
   use super::digest_serial;
 
   /// The most inputs in one group of a kernel on this target.
   const MAX_DEGREE: usize = if cfg!(target_arch = "x86_64") { 16 } else { 4 };
 
+  /// Hash the leading groups of sixteen inputs that fit one chunk each. Return the number of hashed inputs.
+  ///
   /// A completed lane keeps its root through all later blocks of the group.
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  pub(super) fn try_hash16<T: From<[u8; OUT_LEN]>>(
+  pub(super) fn hash16_groups(
+    kernel: Kernel,
     key: &[u32; 8],
     flags: u32,
     inputs: &[&[u8]],
-    outputs: &mut [T],
-  ) -> bool {
-    use x86_64::avx512::DEGREE;
-    let Some(group) = inputs.first_chunk::<DEGREE>() else {
-      return false;
-    };
-    if group.iter().any(|input| input.len() > CHUNK_LEN) || dispatch::kernel() != Kernel::X86Avx512 {
-      return false;
+    outputs: &mut [[u8; OUT_LEN]],
+  ) -> usize {
+    const DEGREE: usize = x86_64::avx512::DEGREE;
+    if kernel != Kernel::X86Avx512 {
+      return 0;
     }
-    let mut roots = crate::secret::ZeroizingBytes::<{ DEGREE * OUT_LEN }>::zeroed();
-    // SAFETY: dispatch checked the CPU features of the kernel.
-    // Each input fits one chunk. The scratch holds sixteen outputs and aliases no input.
-    unsafe { x86_64::avx512::hash16_roots(group, key, flags, roots.as_mut_array()) };
-    for (output, root) in outputs.iter_mut().zip(roots.as_array().as_chunks::<OUT_LEN>().0) {
-      *output = (*root).into();
+    let (groups, _) = inputs.as_chunks::<DEGREE>();
+    let one_chunk = |group: &&[&[u8]; DEGREE]| group.iter().all(|input| input.len() <= CHUNK_LEN);
+    let count = groups.iter().take_while(one_chunk).count();
+    if count > 0 {
+      kernels::scrubbed(kernels::secret(flags), || {
+        for (group, out) in groups[..count].iter().zip(outputs.as_chunks_mut::<DEGREE>().0) {
+          // SAFETY: dispatch checked the CPU features of the kernel, and each input fits one chunk.
+          unsafe { x86_64::avx512::hash16_roots(group, key, flags, out) };
+        }
+      });
     }
-    true
+    count.strict_mul(DEGREE)
   }
 
   pub(super) fn digest_batch(kernel: Kernel, inputs: &[&[u8]], outputs: &mut [[u8; OUT_LEN]]) {
@@ -164,7 +176,10 @@ mod lanes {
       // The run of inputs that share this length, capped at one lane group.
       let group = rest.iter().take(degree).take_while(|input| input.len() == len).count();
       #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-      if kernel == Kernel::X86Avx512 && group < degree && try_hash16(&IV, 0, rest, rest_out) {
+      if group < degree
+        && let Some(inputs) = rest.get(..degree)
+        && hash16_groups(kernel, &IV, 0, inputs, rest_out) == degree
+      {
         rest = &rest[degree..];
         rest_out = &mut rest_out[degree..];
         continue;
@@ -228,7 +243,7 @@ mod lanes {
       #[cfg(target_arch = "aarch64")]
       // SAFETY: dispatch checked NEON. Each lane, also an unused one, addresses an input of `len` bytes, and
       // `len` is in `1..=CHUNK_LEN`. The output is a separate buffer.
-      Kernel::Aarch64Neon => unsafe { super::super::aarch64::hash4_roots(ptrs, len, &mut out) },
+      _ => unsafe { super::super::aarch64::hash4_roots(ptrs, len, &mut out) },
     }
 
     let (used, _) = out.split_at(outputs.len());
@@ -325,10 +340,9 @@ mod lanes {
             let mut outputs = alloc::vec![[0u8; OUT_LEN]; count];
             digest_batch(kernel, &inputs[..count], &mut outputs);
             for (input, output) in inputs.iter().zip(&outputs) {
-              let mut iv = IV;
               assert_eq!(
                 *output,
-                super::super::super::digest_public_oneshot(&mut iv, 0, input),
+                super::super::digest_oneshot(kernel, &IV, 0, input),
                 "{kernel:?} len={len} count={count}"
               );
             }

@@ -124,7 +124,9 @@ fn decode_pkcs1v15_with_implicit_rejection(
 /// accesses independent of the exponent's significant-byte count.
 pub(super) fn implicit_rejection_kdk(private_exponent: &[u8], ciphertext: &[u8]) -> [u8; HMAC_SHA256_OUT_BYTES] {
   debug_assert_eq!(private_exponent.len(), ciphertext.len());
-  let mut exponent_hash = Sha256::digest_secret(private_exponent);
+  let kernel = sha256::dispatch::compress_dispatch();
+  let mut exponent_hash = [0u8; HMAC_SHA256_OUT_BYTES];
+  Sha256::digest_secret(kernel, private_exponent, &mut exponent_hash);
   let kdk = hmac_sha256_parts(&exponent_hash, [ciphertext]);
   ct::zeroize(&mut exponent_hash);
   kdk

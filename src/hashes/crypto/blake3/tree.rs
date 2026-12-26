@@ -172,6 +172,18 @@ impl Blake3Tree {
   ) -> Result<Blake3ChainingValue, Blake3SubtreeError> {
     let len = self.check_merge(left, right)?;
     let mut words = right.words();
+    self.parent_cv(left, &mut words);
+    Ok(Blake3ChainingValue {
+      bytes: words8_to_le_bytes(&words.0),
+      input_offset: left.input_offset,
+      len,
+      flags: self.flags,
+    })
+  }
+
+  /// Replace the words of the right child of `left` with the chaining value of their parent.
+  #[inline]
+  fn parent_cv(&self, left: &Blake3ChainingValue, words: &mut SecretWords) {
     kernels::parent_cv(
       dispatch::kernel(),
       &left.words().0,
@@ -179,12 +191,6 @@ impl Blake3Tree {
       &self.key_words,
       self.flags,
     );
-    Ok(Blake3ChainingValue {
-      bytes: words8_to_le_bytes(&words.0),
-      input_offset: left.input_offset,
-      len,
-      flags: self.flags,
-    })
   }
 
   /// Merge adjacent pairs of child chaining values into non-root parents.
@@ -244,8 +250,16 @@ impl Blake3Tree {
       return Err(Blake3SubtreeError::OutputLengthMismatch);
     }
     if let [parent] = out {
-      // `merge` validates the only pair before the assignment.
-      *parent = self.merge(&children[0], &children[1])?;
+      // Each word goes to its place. An assigned value would leave a copy in this frame.
+      let (left, right) = (&children[0], &children[1]);
+      parent.len = self.check_merge(left, right)?;
+      parent.input_offset = left.input_offset;
+      parent.flags = self.flags;
+      let mut words = right.words();
+      self.parent_cv(left, &mut words);
+      for (bytes, word) in parent.bytes.as_chunks_mut::<4>().0.iter_mut().zip(&words.0) {
+        *bytes = word.to_le_bytes();
+      }
       return Ok(());
     }
     if out.is_empty() {
@@ -273,40 +287,42 @@ impl Blake3Tree {
       parents_len: 0,
       secret: secret(self.flags),
     };
-    for (children, out) in children
-      .chunks(MERGE_LEVEL_PARENTS * 2)
-      .zip(out.chunks_mut(MERGE_LEVEL_PARENTS))
-    {
-      for (child, slot) in children.iter().zip(&mut scratch.children) {
-        slot.write(words8_from_le_bytes_32(&child.bytes));
-      }
-      for slot in scratch
-        .parents
-        .get_mut(scratch.parents_len..out.len())
-        .unwrap_or_default()
+    // The scratch clears itself, so the scrub covers only the frames below it.
+    kernels::scrubbed(secret(self.flags), || {
+      for (children, out) in children
+        .chunks(MERGE_LEVEL_PARENTS * 2)
+        .zip(out.chunks_mut(MERGE_LEVEL_PARENTS))
       {
-        slot.write([0; 8]);
-      }
-      scratch.children_len = scratch.children_len.max(children.len());
-      scratch.parents_len = scratch.parents_len.max(out.len());
-      // SAFETY: this batch wrote its child slots above, and each parent slot below the length of a
-      // batch is initialized.
-      let (child_words, parents) = unsafe {
-        (
-          scratch.children[..children.len()].assume_init_ref(),
-          scratch.parents[..out.len()].assume_init_mut(),
-        )
-      };
-      kernels::parent_cvs_from_words(kernel, child_words, &self.key_words, self.flags, parents);
-      for ((pair, words), parent) in children.as_chunks::<2>().0.iter().zip(parents.iter()).zip(out) {
-        *parent = Blake3ChainingValue {
-          bytes: words8_to_le_bytes(words),
-          input_offset: pair[0].input_offset,
-          len: pair[0].len.strict_add(pair[1].len),
-          flags: self.flags,
+        for (child, slot) in children.iter().zip(&mut scratch.children) {
+          slot.write(words8_from_le_bytes_32(&child.bytes));
+        }
+        for slot in scratch
+          .parents
+          .get_mut(scratch.parents_len..out.len())
+          .unwrap_or_default()
+        {
+          slot.write([0; 8]);
+        }
+        scratch.children_len = scratch.children_len.max(children.len());
+        scratch.parents_len = scratch.parents_len.max(out.len());
+        // SAFETY: this batch wrote its child slots above, and each parent slot below the length of a
+        // batch is initialized.
+        let (child_words, parents) = unsafe {
+          (
+            scratch.children[..children.len()].assume_init_ref(),
+            scratch.parents[..out.len()].assume_init_mut(),
+          )
         };
+        kernels::parent_cvs_from_words(kernel, child_words, &self.key_words, self.flags, parents);
+        for ((pair, words), parent) in children.as_chunks::<2>().0.iter().zip(parents.iter()).zip(out) {
+          // Each write replaces the old value in place. A new value would leave a copy in this frame.
+          parent.bytes = words8_to_le_bytes(words);
+          parent.input_offset = pair[0].input_offset;
+          parent.len = pair[0].len.strict_add(pair[1].len);
+          parent.flags = self.flags;
+        }
       }
-    }
+    });
     Ok(())
   }
 
@@ -392,7 +408,9 @@ impl Blake3Tree {
     let mut words = SecretWords([0; 8], self.flags);
     if chunk.len() == CHUNK_LEN {
       let out = core::slice::from_mut(&mut words.0);
-      super::hash_full_chunks_cvs_serial(kernel, &self.key_words, self.flags, counter, chunk, out);
+      kernels::scrubbed(secret(self.flags), || {
+        super::hash_full_chunks_cvs_serial(kernel, &self.key_words, self.flags, counter, chunk, out);
+      });
     } else {
       words.0 = *super::single_chunk_output(kernel, &self.key_words, counter, self.flags, chunk).chaining_value();
     }

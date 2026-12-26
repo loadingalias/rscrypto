@@ -13,6 +13,28 @@ use crate::traits::ct;
 const R0_CLAMP: u64 = 0x0fff_fffc_0fff_ffff;
 const R1_CLAMP: u64 = 0x0fff_fffc_0fff_fffc;
 
+/// The clamped halves of `r`.
+#[inline(always)]
+fn clamped_r(key: &[u8; 32]) -> [u64; 2] {
+  // LLVM would pair the two words in a vector register, and move them out of it through the stack.
+  [
+    ct::opaque(load_u64_le(&key[0..8])) & R0_CLAMP,
+    load_u64_le(&key[8..16]) & R1_CLAMP,
+  ]
+}
+
+/// The additive pad.
+#[inline(always)]
+fn pad(key: &[u8; 32]) -> [u64; 2] {
+  [load_u64_le(&key[16..24]), load_u64_le(&key[24..32])]
+}
+
+/// `s1 = 5·r1/4`, exact because clamping clears the low two bits of `r1`.
+#[inline(always)]
+fn fold_multiplier(r1: u64) -> u64 {
+  r1.wrapping_add(r1 >> 2)
+}
+
 #[inline(always)]
 pub(super) fn load_u64_le(bytes: &[u8]) -> u64 {
   let mut word = [0u8; 8];
@@ -135,6 +157,65 @@ pub(super) fn absorb_block(acc: [u64; 3], m0: u64, m1: u64, hibit: u64, r0: u64,
   [low(d0), low(d1), high(d1).wrapping_add(d2)]
 }
 
+/// Absorbs full blocks, each with its 2^128 bit, one after another. The result is unreduced.
+#[inline(always)]
+fn chain(mut acc: [u64; 3], [r0, r1]: [u64; 2], blocks: &[[u8; 16]]) -> [u64; 3] {
+  let s1 = fold_multiplier(r1);
+  for block in blocks {
+    acc = absorb_block(
+      acc,
+      load_u64_le(&block[0..8]),
+      load_u64_le(&block[8..16]),
+      1,
+      r0,
+      r1,
+      s1,
+    );
+  }
+  acc
+}
+
+/// Absorbs the last 0 to 15 bytes of a message. A fragment takes a byte of one and zeros, and no
+/// 2^128 bit; without a fragment there is no block. The result is unreduced.
+#[cfg(feature = "poly1305")]
+#[inline(always)]
+fn absorb_fragment(acc: [u64; 3], [r0, r1]: [u64; 2], fragment: &[u8]) -> [u64; 3] {
+  if fragment.is_empty() {
+    return acc;
+  }
+  let (m0, m1) = fragment_words(fragment);
+  absorb_block(acc, m0, m1, 0, r0, r1, fold_multiplier(r1))
+}
+
+/// `(acc mod (2^130 - 5) + pad) mod 2^128` for an unreduced accumulator.
+#[inline(always)]
+fn tag(acc: [u64; 3], pad: [u64; 2]) -> [u8; 16] {
+  let [h0, h1, h2] = normalize(acc);
+  debug_assert!(h2 <= 4);
+  // h < 5·2^128 < 2·p, so one conditional subtraction of p is a full reduction. With
+  // g = h + 5, g >= 2^130 exactly when h >= p, and then g - 2^130 = h - p.
+  let (g0, carry) = h0.overflowing_add(5);
+  let (g1, carry) = h1.overflowing_add(u64::from(carry));
+  // g2 <= 5, so g2 >> 2 is zero or one.
+  let g2 = h2.wrapping_add(u64::from(carry));
+  let take_g = (g2 >> 2).wrapping_neg();
+  let f0 = (h0 & !take_g) | (g0 & take_g);
+  let f1 = (h1 & !take_g) | (g1 & take_g);
+
+  let (t0, carry) = f0.overflowing_add(pad[0]);
+  let t1 = f1.wrapping_add(pad[1]).wrapping_add(u64::from(carry));
+  (u128::from(t0) | (u128::from(t1) << 64)).to_le_bytes()
+}
+
+/// The tag of `blocks` and a final `fragment` of 0 to 15 bytes, on one chain that keeps its state in
+/// registers.
+#[cfg(feature = "poly1305")]
+#[inline(always)]
+pub(super) fn one_chain_tag(key: &[u8; 32], blocks: &[[u8; 16]], fragment: &[u8]) -> [u8; 16] {
+  let r = clamped_r(key);
+  tag(absorb_fragment(chain([0; 3], r, blocks), r, fragment), pad(key))
+}
+
 /// Independent Horner chains in [`State::absorb_blocks_wide`].
 const CHAINS: usize = 4;
 
@@ -193,15 +274,15 @@ impl State {
   pub(crate) fn new(key: &[u8; 32]) -> Self {
     Self {
       h: [0; 3],
-      r: [load_u64_le(&key[0..8]) & R0_CLAMP, load_u64_le(&key[8..16]) & R1_CLAMP],
-      pad: [load_u64_le(&key[16..24]), load_u64_le(&key[24..32])],
+      r: clamped_r(key),
+      pad: pad(key),
     }
   }
 
-  /// `s1 = 5·r1/4`, exact because clamping clears the low two bits of `r1`.
+  /// See [`fold_multiplier`].
   #[inline(always)]
   pub(super) fn s1(&self) -> u64 {
-    self.r[1].wrapping_add(self.r[1] >> 2)
+    fold_multiplier(self.r[1])
   }
 
   /// `value·r` for a value with a top word <= 4, normalized; used to derive key powers.
@@ -219,21 +300,7 @@ impl State {
   /// Absorbs full blocks, each with its 2^128 bit, one after another.
   #[inline(always)]
   pub(crate) fn absorb_blocks(&mut self, blocks: &[[u8; 16]]) {
-    let [r0, r1] = self.r;
-    let s1 = self.s1();
-    let mut acc = self.h;
-    for block in blocks {
-      acc = absorb_block(
-        acc,
-        load_u64_le(&block[0..8]),
-        load_u64_le(&block[8..16]),
-        1,
-        r0,
-        r1,
-        s1,
-      );
-    }
-    self.h = normalize(acc);
+    self.h = normalize(chain(self.h, self.r, blocks));
   }
 
   /// Absorbs a fragment of 1 to 15 bytes zero-padded to a full block, with
@@ -304,53 +371,18 @@ impl State {
     core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
   }
 
-  /// Absorbs a final fragment of 1 to 15 message bytes, framed with a byte of one and zeros and
-  /// without the 2^128 bit.
+  /// The tag after a final `fragment` of 0 to 15 bytes, without consuming the owner.
   #[cfg(feature = "poly1305")]
   #[inline(always)]
-  pub(crate) fn absorb_final_bytes(&mut self, fragment: &[u8]) {
-    let [r0, r1] = self.r;
-    let (m0, m1) = fragment_words(fragment);
-    self.h = normalize(absorb_block(self.h, m0, m1, 0, r0, r1, self.s1()));
+  pub(super) fn finish(&self, fragment: &[u8]) -> [u8; 16] {
+    tag(absorb_fragment(self.h, self.r, fragment), self.pad)
   }
 
-  /// Absorbs a caller-framed final fragment: its bytes, a byte of one, then zeros, without the 2^128 bit.
-  #[cfg(feature = "poly1305")]
-  #[inline(always)]
-  pub(crate) fn absorb_final_fragment(&mut self, block: &[u8; 16]) {
-    let [r0, r1] = self.r;
-    self.h = normalize(absorb_block(
-      self.h,
-      load_u64_le(&block[0..8]),
-      load_u64_le(&block[8..16]),
-      0,
-      r0,
-      r1,
-      self.s1(),
-    ));
-  }
-
-  /// `(h mod (2^130 - 5) + pad) mod 2^128`, without consuming the owner.
+  /// The tag, without consuming the owner.
+  #[cfg(all(feature = "chacha20poly1305", target_arch = "x86_64", target_feature = "sse2"))]
   #[inline(always)]
   pub(crate) fn tag(&self) -> [u8; 16] {
-    let [h0, h1, h2] = self.h;
-    debug_assert!(h2 <= 4);
-    // h < 5·2^128 < 2·p, so one conditional subtraction of p is a full reduction. With
-    // g = h + 5, g >= 2^130 exactly when h >= p, and then g - 2^130 = h - p.
-    let (g0, carry) = h0.overflowing_add(5);
-    let (g1, carry) = h1.overflowing_add(u64::from(carry));
-    // g2 <= 5, so g2 >> 2 is zero or one.
-    let g2 = h2.wrapping_add(u64::from(carry));
-    let take_g = (g2 >> 2).wrapping_neg();
-    let f0 = (h0 & !take_g) | (g0 & take_g);
-    let f1 = (h1 & !take_g) | (g1 & take_g);
-
-    let (t0, carry) = f0.overflowing_add(self.pad[0]);
-    let t1 = f1.wrapping_add(self.pad[1]).wrapping_add(u64::from(carry));
-    let mut tag = [0u8; 16];
-    tag[0..8].copy_from_slice(&t0.to_le_bytes());
-    tag[8..16].copy_from_slice(&t1.to_le_bytes());
-    tag
+    tag(self.h, self.pad)
   }
 }
 

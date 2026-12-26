@@ -4,7 +4,7 @@
 //! output truncation (28 bytes / 7 words). The compression function is shared.
 
 use self::kernels::Sha256KernelId;
-use crate::traits::Digest;
+use crate::{hashes::crypto::Sha2Word, traits::Digest};
 
 #[doc(hidden)]
 pub(crate) mod dispatch;
@@ -163,9 +163,7 @@ impl Sha224 {
     compress_blocks.call(&mut state, &block);
 
     let mut out = [0u8; 28];
-    for (chunk, &word) in out.as_chunks_mut::<4>().0.iter_mut().zip(state.iter()) {
-      chunk.copy_from_slice(&word.to_be_bytes());
-    }
+    Sha2Word::write_digest(&state, &mut out);
     out
   }
 }

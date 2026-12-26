@@ -313,7 +313,8 @@ impl Debug for DirectBuffers<'_, '_> {
 /// deinitialize any byte, including on unwind. It must authenticate the same payload it transforms.
 pub unsafe trait DirectKernel: Aead {
   fn valid_direct_lengths(aad_len: usize, text_len: usize) -> bool;
-  fn direct_tags_equal(computed: &Self::Tag, supplied: &Self::Tag) -> super::ct::CtDecision;
+  /// Compares the computed tag with the supplied one, and clears it on a mismatch.
+  fn verify_direct(computed: &mut Self::Tag, supplied: &Self::Tag) -> Result<(), OpenError>;
   fn transform_direct<const OPEN: bool>(
     &self,
     nonce: &Self::Nonce,
@@ -388,7 +389,7 @@ pub trait AeadDirect: Aead + DirectKernel {
       return Err(OpenError::too_large());
     }
     let mut guard = DropGuard::new(out, super::ct::zeroize_uninit);
-    let expected = self.transform_direct::<true>(
+    let mut computed = self.transform_direct::<true>(
       nonce,
       aad,
       DirectBuffers {
@@ -396,9 +397,7 @@ pub trait AeadDirect: Aead + DirectKernel {
         out: &mut guard,
       },
     );
-    if !Self::direct_tags_equal(&expected, tag).declassify() {
-      return Err(OpenError::verification());
-    }
+    Self::verify_direct(&mut computed, tag)?;
     // SAFETY: DirectKernel initialized the entire destination and its tag matched.
     Ok(unsafe { DropGuard::dismiss(guard).assume_init_mut() })
   }

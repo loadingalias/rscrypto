@@ -560,7 +560,11 @@ mod native {
         match boxed {
           Some(key) => {
             assert!(mode != "pkcs8-in-reject" && key.public_key() == &public, "{mode} key");
-            assert_eq!(core::ptr::from_ref(&*key).addr(), arena.start(), "{mode} key in the arena");
+            assert_eq!(
+              core::ptr::from_ref(&*key).addr(),
+              arena.start(),
+              "{mode} key in the arena"
+            );
           }
           None => assert_eq!(mode, "pkcs8-in-reject", "{mode} rejected the key"),
         }

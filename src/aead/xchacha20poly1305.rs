@@ -8,12 +8,17 @@ use crate::traits::{
   aead::{DirectBuffers, DirectKernel},
   ct,
 };
-use crate::{backend::chacha20, secret::ZeroizingBytes};
+use crate::{
+  backend::{chacha20, stack::scrubbed},
+  secret::ZeroizingBytes,
+};
 
 const KEY_SIZE: usize = chacha20::KEY_SIZE;
 const TAG_SIZE: usize = 16;
 const NONCE_SIZE: usize = Nonce192::LENGTH;
 const MAX_PLAINTEXT_LEN: u64 = (u32::MAX as u64) * (chacha20::BLOCK_SIZE as u64);
+/// Eight-byte words that one operation can use below its caller.
+const STACK_SCRUB_WORDS: usize = 256;
 
 define_aead_key_type!(XChaCha20Poly1305Key, KEY_SIZE, "XChaCha20-Poly1305 secret key bytes.");
 
@@ -189,8 +194,8 @@ unsafe impl DirectKernel for XChaCha20Poly1305 {
     super::try_length_as_u64(aad_len).is_ok() && super::try_bounded_length_as_u64(text_len, MAX_PLAINTEXT_LEN).is_ok()
   }
 
-  fn direct_tags_equal(computed: &Self::Tag, supplied: &Self::Tag) -> ct::CtDecision {
-    computed.ct_eq(supplied)
+  fn verify_direct(computed: &mut Self::Tag, supplied: &Self::Tag) -> Result<(), OpenError> {
+    super::verify(&mut computed.0, supplied.as_bytes(), &mut [])
   }
 
   fn transform_direct<const OPEN: bool>(
@@ -199,21 +204,23 @@ unsafe impl DirectKernel for XChaCha20Poly1305 {
     aad: &[u8],
     buffers: DirectBuffers<'_, '_>,
   ) -> Self::Tag {
-    let mut subkey = ZeroizingBytes::<KEY_SIZE>::zeroed();
-    let ietf_nonce = self.derive_subkey_and_nonce(nonce, subkey.as_mut_array());
-    let mut poly_key = chacha20::poly1305_key_gen(subkey.as_array(), &ietf_nonce);
-    let poly_key = DropGuard::new(&mut poly_key, |key| ct::zeroize(key));
-    poly1305::with_aead_mac(
-      AeadPrimitive::XChaCha20Poly1305,
-      &poly_key,
-      aad,
-      buffers.input.len(),
-      DirectText::<OPEN> {
-        key: subkey.as_array(),
-        nonce: &ietf_nonce,
-        buffers,
-      },
-    )
+    scrubbed::<STACK_SCRUB_WORDS, _>(true, || {
+      let mut subkey = ZeroizingBytes::<KEY_SIZE>::zeroed();
+      let ietf_nonce = self.derive_subkey_and_nonce(nonce, subkey.as_mut_array());
+      let mut poly_key = chacha20::poly1305_key_gen(subkey.as_array(), &ietf_nonce);
+      let poly_key = DropGuard::new(&mut poly_key, |key| ct::zeroize(key));
+      poly1305::with_aead_mac(
+        AeadPrimitive::XChaCha20Poly1305,
+        &poly_key,
+        aad,
+        buffers.input.len(),
+        DirectText::<OPEN> {
+          key: subkey.as_array(),
+          nonce: &ietf_nonce,
+          buffers,
+        },
+      )
+    })
   }
 }
 
@@ -253,17 +260,15 @@ impl Aead for XChaCha20Poly1305 {
   ) -> Result<Self::Tag, SealError> {
     super::seal_bounded_length_as_u64(buffer.len(), MAX_PLAINTEXT_LEN)?;
 
-    let mut subkey = [0u8; KEY_SIZE];
-    let ietf_nonce = self.derive_subkey_and_nonce(nonce, &mut subkey);
-    // Every exit clears the subkey, the error exit included.
-    let sealed = chacha20::xor_keystream(&subkey, 1, &ietf_nonce, buffer).map(|()| {
-      let mut poly_key = chacha20::poly1305_key_gen(&subkey, &ietf_nonce);
+    scrubbed::<STACK_SCRUB_WORDS, _>(true, || {
+      let mut subkey = ZeroizingBytes::<KEY_SIZE>::zeroed();
+      let ietf_nonce = self.derive_subkey_and_nonce(nonce, subkey.as_mut_array());
+      chacha20::xor_keystream(subkey.as_array(), 1, &ietf_nonce, buffer).map_err(|_| SealError::too_large())?;
+      let mut poly_key = chacha20::poly1305_key_gen(subkey.as_array(), &ietf_nonce);
       let tag = poly1305::authenticate_aead(AeadPrimitive::XChaCha20Poly1305, aad, buffer, &poly_key);
       ct::zeroize(&mut poly_key);
-      XChaCha20Poly1305Tag::from_bytes(tag)
-    });
-    ct::zeroize(&mut subkey);
-    sealed.map_err(|_| SealError::too_large())
+      Ok(XChaCha20Poly1305Tag::from_bytes(tag))
+    })
   }
 
   fn decrypt_in_place(
@@ -275,22 +280,16 @@ impl Aead for XChaCha20Poly1305 {
   ) -> Result<(), OpenError> {
     super::open_bounded_length_as_u64(buffer.len(), MAX_PLAINTEXT_LEN)?;
 
-    // Derive subkey once and reuse for both tag verification and decryption.
-    let mut subkey = [0u8; KEY_SIZE];
-    let ietf_nonce = self.derive_subkey_and_nonce(nonce, &mut subkey);
-    let mut poly_key = chacha20::poly1305_key_gen(&subkey, &ietf_nonce);
-    let expected = poly1305::authenticate_aead(AeadPrimitive::XChaCha20Poly1305, aad, buffer, &poly_key);
-    ct::zeroize(&mut poly_key);
-
-    if !ct::fixed_eq(&expected, tag.as_bytes()).declassify() {
-      ct::zeroize(buffer);
-      ct::zeroize(&mut subkey);
-      return Err(OpenError::verification());
-    }
-
-    let opened = chacha20::xor_keystream(&subkey, 1, &ietf_nonce, buffer);
-    ct::zeroize(&mut subkey);
-    opened.map_err(|_| OpenError::too_large())
+    scrubbed::<STACK_SCRUB_WORDS, _>(true, || {
+      // One subkey serves the tag and the text.
+      let mut subkey = ZeroizingBytes::<KEY_SIZE>::zeroed();
+      let ietf_nonce = self.derive_subkey_and_nonce(nonce, subkey.as_mut_array());
+      let mut poly_key = chacha20::poly1305_key_gen(subkey.as_array(), &ietf_nonce);
+      let mut expected = poly1305::authenticate_aead(AeadPrimitive::XChaCha20Poly1305, aad, buffer, &poly_key);
+      ct::zeroize(&mut poly_key);
+      super::verify(&mut expected, tag.as_bytes(), buffer)?;
+      chacha20::xor_keystream(subkey.as_array(), 1, &ietf_nonce, buffer).map_err(|_| OpenError::too_large())
+    })
   }
 }
 

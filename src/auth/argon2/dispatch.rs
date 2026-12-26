@@ -3,12 +3,11 @@
 //! Exposes the [`KernelId`] enum and the runtime selector that picks the
 //! first configured kernel whose required caps are present on the host.
 //!
-//! The dispatcher is invoked once per [`super::argon2_hash`] call and the
-//! resulting [`kernels::CompressFn`] pointer is threaded down through the
-//! fill engine. A single function-pointer call per 1 KiB block keeps the
-//! hot path branch-free across the 2·p·t × segment iterations.
+//! The dispatcher is invoked once per [`super::argon2_hash`] call. The fill
+//! engine then calls [`KernelId::compress`] for each 1 KiB block. Its direct
+//! calls let `just stack-frames` bound the stack of each kernel.
 
-use super::kernels::{self, CompressFn};
+use super::{BLOCK_WORDS, kernels};
 use crate::{
   backend::cache::OnceCache,
   platform::{Caps, caps},
@@ -83,6 +82,52 @@ impl KernelId {
       Self::WasmSimd128 => "wasm-simd128",
     }
   }
+
+  /// Compute `dst = G(x, y)`, or `dst ^= G(x, y)` with `xor_into` (RFC 9106
+  /// v1.3, pass > 0).
+  ///
+  /// # Safety
+  ///
+  /// The host has the [`required_caps`] of this kernel.
+  #[inline]
+  pub(super) unsafe fn compress(
+    self,
+    dst: &mut [u64; BLOCK_WORDS],
+    x: &[u64; BLOCK_WORDS],
+    y: &[u64; BLOCK_WORDS],
+    xor_into: bool,
+  ) {
+    match self {
+      Self::Portable => kernels::compress_portable(dst, x, y, xor_into),
+      // SAFETY: the caller guarantees the capabilities of this kernel.
+      #[cfg(target_arch = "aarch64")]
+      Self::Aarch64Neon => unsafe { super::aarch64::compress_neon(dst, x, y, xor_into) },
+      // SAFETY: the caller guarantees the capabilities of this kernel.
+      #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+      Self::X86Avx2 => unsafe { super::x86_64::compress_avx2(dst, x, y, xor_into) },
+      // SAFETY: the caller guarantees the capabilities of this kernel.
+      #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+      Self::X86Avx512 => unsafe { super::x86_64::compress_avx512(dst, x, y, xor_into) },
+      // SAFETY: the caller guarantees the capabilities of this kernel.
+      #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+      Self::PowerVsx => unsafe { super::power::compress_vsx(dst, x, y, xor_into) },
+      // SAFETY: the caller guarantees the capabilities of this kernel.
+      #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+      Self::S390xVector => unsafe { super::s390x::compress_vector(dst, x, y, xor_into) },
+      // SAFETY: the caller guarantees the capabilities of this kernel.
+      #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+      Self::Riscv64V => unsafe { super::riscv64::compress_rvv(dst, x, y, xor_into) },
+      // SAFETY: the caller guarantees the capabilities of this kernel.
+      #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+      Self::WasmSimd128 => unsafe { super::wasm::compress_simd128(dst, x, y, xor_into) },
+      // These kernels are not in a portable-only build.
+      #[cfg(all(
+        feature = "portable-only",
+        any(target_arch = "powerpc64", target_arch = "s390x", target_arch = "riscv64")
+      ))]
+      _ => kernels::compress_portable(dst, x, y, xor_into),
+    }
+  }
 }
 
 /// All compiled-in kernels, ordered best-first.
@@ -149,39 +194,6 @@ pub const fn required_caps(kernel: KernelId) -> Caps {
   }
 }
 
-/// Return the compression function for `kernel`.
-///
-/// Does **not** check `required_caps`; the caller must have verified the
-/// host supports the kernel (the dispatcher does this, and the forced-
-/// kernel tests do it explicitly). Returns `None` for an uncompiled backend.
-#[inline]
-#[must_use]
-pub(super) fn compress_fn_for(kernel: KernelId) -> Option<CompressFn> {
-  Some(match kernel {
-    KernelId::Portable => kernels::compress_portable,
-    #[cfg(target_arch = "aarch64")]
-    KernelId::Aarch64Neon => super::aarch64::compress_neon,
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    KernelId::X86Avx2 => super::x86_64::compress_avx2,
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    KernelId::X86Avx512 => super::x86_64::compress_avx512,
-    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
-    KernelId::PowerVsx => super::power::compress_vsx,
-    #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
-    KernelId::S390xVector => super::s390x::compress_vector,
-    #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-    KernelId::Riscv64V => super::riscv64::compress_rvv,
-    #[cfg(all(target_arch = "powerpc64", feature = "portable-only"))]
-    KernelId::PowerVsx => return None,
-    #[cfg(all(target_arch = "s390x", feature = "portable-only"))]
-    KernelId::S390xVector => return None,
-    #[cfg(all(target_arch = "riscv64", feature = "portable-only"))]
-    KernelId::Riscv64V => return None,
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    KernelId::WasmSimd128 => super::wasm::compress_simd128,
-  })
-}
-
 /// Cached active kernel id. The first call to [`active_kernel`] walks
 /// `ALL_KERNELS` against [`crate::platform::caps()`]; every subsequent call
 /// returns the cached result directly. Mirrors the CRC64 / Blake2 / Keccak
@@ -220,15 +232,6 @@ pub fn active_kernel() -> KernelId {
     }
     KernelId::Portable
   })
-}
-
-/// Resolve the active [`CompressFn`] for this host. Threaded through the
-/// fill engine and called per Argon2 hash; backed by [`ACTIVE_KERNEL`] so the
-/// per-call cost after the first resolve is one cache load + one match arm
-/// (no linear walk over `ALL_KERNELS`, no caps-bitset comparison).
-#[inline]
-pub(super) fn active_compress() -> CompressFn {
-  compress_fn_for(active_kernel()).expect("Argon2 dispatch selects a compiled kernel")
 }
 
 #[cfg(test)]
@@ -374,32 +377,28 @@ mod tests {
     // produce the same output. The full RFC 9106 Appendix A vectors run
     // in tests/argon2_vectors.rs against the active kernel; this test is
     // the per-kernel differential.
-    let x: [u64; super::super::BLOCK_WORDS] = core::array::from_fn(|i| i as u64 * 0x0101_0101_0101_0101);
-    let y: [u64; super::super::BLOCK_WORDS] = core::array::from_fn(|i| (i as u64).wrapping_mul(0xdead_beef_feed_face));
-    let mut expected = [0u64; super::super::BLOCK_WORDS];
-    // SAFETY: portable kernel has no preconditions.
-    unsafe { kernels::compress_portable(&mut expected, &x, &y, false) };
+    let x: [u64; BLOCK_WORDS] = core::array::from_fn(|i| i as u64 * 0x0101_0101_0101_0101);
+    let y: [u64; BLOCK_WORDS] = core::array::from_fn(|i| (i as u64).wrapping_mul(0xdead_beef_feed_face));
+    let mut expected = [0u64; BLOCK_WORDS];
+    kernels::compress_portable(&mut expected, &x, &y, false);
 
     for &id in ALL_KERNELS {
       let host = crate::platform::caps();
       if !host.has(required_caps(id)) {
         continue;
       }
-      let kernel = compress_fn_for(id).expect("ALL_KERNELS contains only compiled kernels");
-      let mut got = [0u64; super::super::BLOCK_WORDS];
+      let mut got = [0u64; BLOCK_WORDS];
       // SAFETY: cap check above confirms the kernel's required_caps
       // are present on the host.
-      unsafe { kernel(&mut got, &x, &y, false) };
+      unsafe { id.compress(&mut got, &x, &y, false) };
       assert_eq!(got, expected, "kernel {} diverged from portable", id.as_str());
 
       // XOR-into variant.
-      let mut acc = [0xa5a5_a5a5_a5a5_a5a5u64; super::super::BLOCK_WORDS];
+      let mut acc = [0xa5a5_a5a5_a5a5_a5a5u64; BLOCK_WORDS];
       let mut expected_xor = acc;
-      // SAFETY: kernel caps already validated; portable has no preconditions.
-      unsafe {
-        kernels::compress_portable(&mut expected_xor, &x, &y, true);
-        kernel(&mut acc, &x, &y, true);
-      }
+      kernels::compress_portable(&mut expected_xor, &x, &y, true);
+      // SAFETY: kernel caps already validated.
+      unsafe { id.compress(&mut acc, &x, &y, true) };
       assert_eq!(
         acc,
         expected_xor,

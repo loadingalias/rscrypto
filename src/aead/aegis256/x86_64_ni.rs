@@ -1,63 +1,63 @@
 use core::arch::x86_64::*;
 
-use super::{BLOCK_SIZE, C0, C1, KEY_SIZE, NONCE_SIZE, TAG_SIZE};
+use super::{Backend, Block, KEY_SIZE, NONCE_SIZE, Payload};
 
-#[inline]
-fn load(bytes: &[u8; BLOCK_SIZE]) -> __m128i {
-  // SAFETY: SSE2 is an x86_64 baseline feature; `bytes` provides 16 readable bytes, and the load is unaligned.
-  unsafe { _mm_loadu_si128(bytes.as_ptr().cast()) }
-}
-
-#[inline]
-fn store(value: __m128i, out: &mut [u8; BLOCK_SIZE]) {
-  // SAFETY: SSE2 is an x86_64 baseline feature; `out` provides 16 writable bytes, and the store is unaligned.
-  unsafe { _mm_storeu_si128(out.as_mut_ptr().cast(), value) };
-}
-
-type StateMut<'a> = (
-  &'a mut __m128i,
-  &'a mut __m128i,
-  &'a mut __m128i,
-  &'a mut __m128i,
-  &'a mut __m128i,
-  &'a mut __m128i,
-);
-
-#[derive(Clone, Copy)]
+/// AES-NI and AVX.
 struct AesNi {
-  _private: (),
+  /// Whether the CPU also has AVX-512F and AVX-512VL.
+  avx512vl: bool,
 }
 
-impl AesNi {
-  /// Creates an AES-NI capability token.
-  ///
-  /// # Safety
-  ///
-  /// The current CPU must support AES-NI and AVX for the token's entire lifetime.
-  #[inline]
-  unsafe fn new() -> Self {
-    Self { _private: () }
+impl Backend for AesNi {
+  type Vector = __m128i;
+
+  #[inline(always)]
+  fn load(&self, block: &Block) -> __m128i {
+    // SAFETY: `block` provides 16 readable bytes for this unaligned SSE2 load.
+    unsafe { _mm_loadu_si128(block.as_ptr().cast()) }
   }
 
   #[inline(always)]
-  fn update(self, (s0, s1, s2, s3, s4, s5): StateMut<'_>, message: __m128i) {
-    let old_s5 = *s5;
-    // SAFETY: this module constructs `AesNi` only through `new`, whose caller guarantees AES-NI and AVX support.
+  fn store(&self, vector: __m128i) -> Block {
+    let mut block = [0; 16];
+    // SAFETY: `block` provides 16 writable bytes for this unaligned SSE2 store.
+    unsafe { _mm_storeu_si128(block.as_mut_ptr().cast(), vector) };
+    block
+  }
+
+  #[inline(always)]
+  fn xor(&self, a: __m128i, b: __m128i) -> __m128i {
+    // SAFETY: SSE2 is a target feature of this build.
+    unsafe { _mm_xor_si128(a, b) }
+  }
+
+  #[inline(always)]
+  fn transform(&self, &[_, s1, s2, s3, s4, s5]: &[__m128i; 6], data: __m128i) -> __m128i {
+    // SAFETY: SSE2 is a target feature of this build, and `avx512vl` proves AVX-512F and AVX-512VL.
     unsafe {
-      *s5 = _mm_aesenc_si128(*s4, *s5);
-      *s4 = _mm_aesenc_si128(*s3, *s4);
-      *s3 = _mm_aesenc_si128(*s2, *s3);
-      *s2 = _mm_aesenc_si128(*s1, *s2);
-      *s1 = _mm_aesenc_si128(*s0, *s1);
-      *s0 = _mm_xor_si128(_mm_aesenc_si128(old_s5, *s0), message);
+      if self.avx512vl {
+        return xor_keystream_avx512vl(data, s1, s2, s3, s4, s5);
+      }
+      let keystream = _mm_xor_si128(_mm_xor_si128(s1, s4), _mm_xor_si128(s5, _mm_and_si128(s2, s3)));
+      _mm_xor_si128(data, keystream)
     }
   }
-}
 
-#[inline]
-fn keystream(s1: __m128i, s2: __m128i, s3: __m128i, s4: __m128i, s5: __m128i) -> __m128i {
-  // SAFETY: SSE2 is part of the x86_64 baseline.
-  unsafe { _mm_xor_si128(_mm_xor_si128(s1, s4), _mm_xor_si128(s5, _mm_and_si128(s2, s3))) }
+  #[inline(always)]
+  fn update(&self, state: &mut [__m128i; 6], message: __m128i) {
+    let [s0, s1, s2, s3, s4, s5] = *state;
+    // SAFETY: `AesNi` proves AES-NI and AVX.
+    *state = unsafe {
+      [
+        _mm_xor_si128(_mm_aesenc_si128(s5, s0), message),
+        _mm_aesenc_si128(s0, s1),
+        _mm_aesenc_si128(s1, s2),
+        _mm_aesenc_si128(s2, s3),
+        _mm_aesenc_si128(s3, s4),
+        _mm_aesenc_si128(s4, s5),
+      ]
+    };
+  }
 }
 
 /// `data ^ keystream` in three instructions, with `s1` and `s4` in the last step.
@@ -99,103 +99,17 @@ unsafe fn xor_keystream_avx512vl(
   }
 }
 
-/// Whether the cached CPU capabilities include AVX-512F and AVX-512VL.
-#[inline(always)]
-fn has_avx512vl() -> bool {
-  use crate::platform::caps::x86;
-  cfg!(not(miri)) && crate::platform::caps().has(x86::AVX512F.union(x86::AVX512VL))
-}
-
-#[target_feature(enable = "aes,avx")]
 /// # Safety
 ///
-/// Caller must ensure the CPU supports `aes` and `avx`.
-pub(super) unsafe fn crypt_fused<const OPEN: bool>(
+/// The CPU must support `aes` and `avx`.
+#[target_feature(enable = "aes,avx")]
+pub(super) unsafe fn crypt<const OPEN: bool>(
   key: &[u8; KEY_SIZE],
   nonce: &[u8; NONCE_SIZE],
   aad: &[u8],
-  payload: super::Payload<'_>,
-) -> [u8; TAG_SIZE] {
-  // SAFETY: this function's caller guarantees AES-NI and AVX support.
-  let aesni = unsafe { AesNi::new() };
-  let (kh0, kh1) = super::split_halves(key);
-  let (nh0, nh1) = super::split_halves(nonce);
-  let k0 = load(kh0);
-  let k1 = load(kh1);
-  let n0 = load(nh0);
-  let n1 = load(nh1);
-  let c0 = load(&C0);
-  let c1 = load(&C1);
-  let k0_xor_n0 = _mm_xor_si128(k0, n0);
-  let k1_xor_n1 = _mm_xor_si128(k1, n1);
-  let (mut s0, mut s1, mut s2, mut s3, mut s4, mut s5) = (
-    k0_xor_n0,
-    k1_xor_n1,
-    c1,
-    c0,
-    _mm_xor_si128(k0, c0),
-    _mm_xor_si128(k1, c1),
-  );
-  for _ in 0..4 {
-    aesni.update((&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5), k0);
-    aesni.update((&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5), k1);
-    aesni.update((&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5), k0_xor_n0);
-    aesni.update((&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5), k1_xor_n1);
-  }
-
-  let (aad_blocks, aad_tail) = aad.as_chunks::<BLOCK_SIZE>();
-  for block in aad_blocks {
-    aesni.update((&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5), load(block));
-  }
-  if !aad_tail.is_empty() {
-    let mut pad = [0u8; BLOCK_SIZE];
-    let (pad_tail, _) = pad.split_at_mut(aad_tail.len());
-    pad_tail.copy_from_slice(aad_tail);
-    aesni.update((&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5), load(&pad));
-  }
-
-  let msg_len = payload.len();
-  let three_input = has_avx512vl();
-  payload.transform_blocks(
-    #[inline(always)]
-    |input, used| {
-      let data = load(&input);
-      let transformed = if three_input {
-        // SAFETY: `three_input` holds only on a CPU with AVX-512F and AVX-512VL.
-        unsafe { xor_keystream_avx512vl(data, s1, s2, s3, s4, s5) }
-      } else {
-        _mm_xor_si128(data, keystream(s1, s2, s3, s4, s5))
-      };
-      let mut output = [0; BLOCK_SIZE];
-      store(transformed, &mut output);
-      let plain = if OPEN && used != BLOCK_SIZE {
-        output[used..].fill(0);
-        load(&output)
-      } else if OPEN {
-        transformed
-      } else {
-        data
-      };
-      aesni.update((&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5), plain);
-      output
-    },
-  );
-
-  let ad_bits = (aad.len() as u64).strict_mul(8);
-  let msg_bits = (msg_len as u64).strict_mul(8);
-  let len_block = _mm_set_epi64x(
-    i64::from_ne_bytes(msg_bits.to_ne_bytes()),
-    i64::from_ne_bytes(ad_bits.to_ne_bytes()),
-  );
-  let t = _mm_xor_si128(s3, len_block);
-  for _ in 0..7 {
-    aesni.update((&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5), t);
-  }
-  let tag_vec = _mm_xor_si128(
-    _mm_xor_si128(_mm_xor_si128(s0, s1), _mm_xor_si128(s2, s3)),
-    _mm_xor_si128(s4, s5),
-  );
-  let mut tag = [0u8; TAG_SIZE];
-  store(tag_vec, &mut tag);
-  tag
+  payload: Payload<'_>,
+) -> Block {
+  use crate::platform::caps::x86;
+  let avx512vl = cfg!(not(miri)) && crate::platform::caps().has(x86::AVX512F.union(x86::AVX512VL));
+  super::crypt::<_, OPEN>(&AesNi { avx512vl }, key, nonce, aad, payload)
 }

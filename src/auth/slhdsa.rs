@@ -53,16 +53,27 @@ use self::params::Params;
 use crate::backend::{
   der::MalformedDer,
   pkix::{self, KeyError},
+  stack::private_operation,
 };
 use crate::hashes::crypto::{Sha256, Sha512, Shake128, Shake256};
 use crate::secret::ZeroizingBytes;
-use crate::traits::ct::{self, with_data_independent_timing};
+use crate::traits::ct;
 use crate::{SecretBytes, VerificationError, Verifier};
 #[cfg(feature = "alloc")]
 use alloc::boxed::Box;
 #[cfg(feature = "alloc")]
 use core::alloc::Allocator;
 use core::fmt;
+
+/// Eight-byte words of dead stack that a signature with the security parameter `n` overwrites.
+const fn signing_scrub_words(n: usize) -> usize {
+  n.strict_mul(18).strict_add(488)
+}
+
+/// The same for a generation and an import, which hash one subtree.
+const fn subtree_scrub_words(n: usize) -> usize {
+  n.strict_mul(12).strict_add(272)
+}
 
 /// SLH-DSA key generation or signing failure.
 ///
@@ -188,7 +199,7 @@ fn halves<const N: usize>(public: &[u8]) -> (&[u8; N], &[u8; N]) {
 ///
 /// The context is checked before `randomize` runs. Any failure zero-fills
 /// `signature`; none can occur once signing starts.
-fn sign_message<S: Suite<N>, const N: usize>(
+fn sign_message<S: Suite<N>, const N: usize, const SCRUB_WORDS: usize>(
   p: &Params,
   key: &scheme::PrivateKey<'_, N>,
   separator: u8,
@@ -197,7 +208,7 @@ fn sign_message<S: Suite<N>, const N: usize>(
   randomize: impl FnOnce(&mut [u8; N]) -> Result<(), SlhDsaError>,
   signature: &mut [u8],
 ) -> Result<(), SlhDsaError> {
-  with_data_independent_timing(|| {
+  private_operation::<SCRUB_WORDS, _>(|| {
     let result = domain(separator, context)
       .ok_or(SlhDsaError::ContextTooLong)
       .and_then(|prefix| {
@@ -261,7 +272,7 @@ macro_rules! pure_signing {
       signature: &mut [u8; $sig],
     ) -> Result<(), SlhDsaError> {
       let pk_seed = self.public.halves().0;
-      sign_message::<$suite, $n>(
+      sign_message::<$suite, $n, { signing_scrub_words($n) }>(
         &$p,
         &self.parts(),
         PURE_SEPARATOR,
@@ -288,7 +299,7 @@ macro_rules! pure_signing {
       mut fill_random: impl FnMut(&mut [u8]) -> Result<(), SlhDsaError>,
       signature: &mut [u8; $sig],
     ) -> Result<(), SlhDsaError> {
-      sign_message::<$suite, $n>(
+      sign_message::<$suite, $n, { signing_scrub_words($n) }>(
         &$p,
         &self.parts(),
         PURE_SEPARATOR,
@@ -388,7 +399,7 @@ macro_rules! prehash_signing {
       signature: &mut [u8; $sig],
     ) -> Result<(), SlhDsaError> {
       let pk_seed = self.public.halves().0;
-      sign_message::<$suite, $n>(
+      sign_message::<$suite, $n, { signing_scrub_words($n) }>(
         &$p,
         &self.parts(),
         PREHASH_SEPARATOR,
@@ -411,7 +422,7 @@ macro_rules! prehash_signing {
       mut fill_random: impl FnMut(&mut [u8]) -> Result<(), SlhDsaError>,
       signature: &mut [u8; $sig],
     ) -> Result<(), SlhDsaError> {
-      sign_message::<$suite, $n>(
+      sign_message::<$suite, $n, { signing_scrub_words($n) }>(
         &$p,
         &self.parts(),
         PREHASH_SEPARATOR,
@@ -743,7 +754,7 @@ macro_rules! profile {
         &mut self,
         mut fill_random: impl FnMut(&mut [u8]) -> Result<(), SlhDsaError>,
       ) -> Result<(), SlhDsaError> {
-        with_data_independent_timing(|| {
+        private_operation::<{ subtree_scrub_words($n) }, _>(|| {
           let mut seeds = ZeroizingBytes::<$seeds>::zeroed();
           fill_random(seeds.as_mut_array())?;
           let (fields, _) = seeds.as_array().as_chunks::<$n>();
@@ -763,7 +774,7 @@ macro_rules! profile {
       /// only the result, not where a rejected root differs from the
       /// regenerated one.
       fn import_into(&mut self, input: &[u8]) -> Result<(), SlhDsaKeyError> {
-        with_data_independent_timing(|| {
+        private_operation::<{ subtree_scrub_words($n) }, _>(|| {
           if input.len() != $sk {
             return Err(SlhDsaKeyError::InvalidSecretKey);
           }
@@ -784,7 +795,7 @@ macro_rules! profile {
       /// Import the PKCS #8 key `der` into this zeroed owner, as
       /// [`Self::import_into`] does for a raw key.
       fn pkcs8_into(&mut self, der: &[u8]) -> Result<(), SlhDsaKeyError> {
-        with_data_independent_timing(|| {
+        private_operation::<{ subtree_scrub_words($n) }, _>(|| {
           let (key, public) = pkix::decode_pkcs8_raw::<SlhDsaKeyError, $sk, $pk>(der, $profile::ALGORITHM)?;
           self.import_into(key)?;
           if public.is_some_and(|public| *public != self.public.0) {

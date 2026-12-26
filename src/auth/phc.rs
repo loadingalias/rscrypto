@@ -82,6 +82,7 @@ pub(crate) const fn base64_decoded_len(encoded_len: usize) -> usize {
 /// - a `tail == 1` group (impossible output),
 /// - trailing bits that are not zero (strict mode — prevents canonicalisation mismatches on
 ///   round-trip).
+#[inline(never)]
 pub(crate) fn base64_decode_into(s: &str, out: &mut [u8]) -> Result<usize, PhcError> {
   let bytes = s.as_bytes();
   let (groups, tail) = bytes.as_chunks::<4>();

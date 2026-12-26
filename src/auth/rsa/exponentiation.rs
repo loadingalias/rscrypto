@@ -103,82 +103,80 @@ fn private_exponentiate_crt_pair_ifma(
   shape: (usize, usize),
   scratch: &mut RsaPrivateExponentScratch,
 ) -> Result<(), RsaPrivateOpError> {
-  crate::traits::ct::with_data_independent_timing(|| {
-    let (modulus_p, exponent_p, input_p, out_p) = first;
-    let (modulus_q, exponent_q, input_q, out_q) = second;
-    let bytes = modulus_p.bytes.len();
-    let limbs = modulus_p.limbs.len();
-    if input_p.len() != bytes || out_p.len() != bytes || exponent_p.len() != bytes {
-      return Err(RsaPrivateOpError::InvalidLength);
-    }
-    let r2_p = modulus_p
-      .montgomery_r2()
-      .ok_or(RsaPrivateOpError::RepresentativeOutOfRange)?;
-    let RsaPrivateExponentWorkspace {
-      representative: base_p,
-      reduced: r2_ifma_p,
-      acc: result_p,
-      base: base_q,
-      squared: r2_ifma_q,
-      multiplied: result_q,
-      ifma,
-      ..
-    } = scratch.workspace(limbs)?;
-    limbs_from_be_into(input_p, base_p);
-    if !ct_limbs_lt(base_p, &modulus_p.limbs) {
-      return Err(RsaPrivateOpError::RepresentativeOutOfRange);
-    }
-    if input_q.len() != bytes || out_q.len() != bytes || exponent_q.len() != bytes {
-      return Err(RsaPrivateOpError::InvalidLength);
-    }
-    let r2_q = modulus_q
-      .montgomery_r2()
-      .ok_or(RsaPrivateOpError::RepresentativeOutOfRange)?;
-    limbs_from_be_into(input_q, base_q);
-    if !ct_limbs_lt(base_q, &modulus_q.limbs) {
-      return Err(RsaPrivateOpError::RepresentativeOutOfRange);
-    }
+  let (modulus_p, exponent_p, input_p, out_p) = first;
+  let (modulus_q, exponent_q, input_q, out_q) = second;
+  let bytes = modulus_p.bytes.len();
+  let limbs = modulus_p.limbs.len();
+  if input_p.len() != bytes || out_p.len() != bytes || exponent_p.len() != bytes {
+    return Err(RsaPrivateOpError::InvalidLength);
+  }
+  let r2_p = modulus_p
+    .montgomery_r2()
+    .ok_or(RsaPrivateOpError::RepresentativeOutOfRange)?;
+  let RsaPrivateExponentWorkspace {
+    representative: base_p,
+    reduced: r2_ifma_p,
+    acc: result_p,
+    base: base_q,
+    squared: r2_ifma_q,
+    multiplied: result_q,
+    ifma,
+    ..
+  } = scratch.workspace(limbs)?;
+  limbs_from_be_into(input_p, base_p);
+  if !ct_limbs_lt(base_p, &modulus_p.limbs) {
+    return Err(RsaPrivateOpError::RepresentativeOutOfRange);
+  }
+  if input_q.len() != bytes || out_q.len() != bytes || exponent_q.len() != bytes {
+    return Err(RsaPrivateOpError::InvalidLength);
+  }
+  let r2_q = modulus_q
+    .montgomery_r2()
+    .ok_or(RsaPrivateOpError::RepresentativeOutOfRange)?;
+  limbs_from_be_into(input_q, base_q);
+  if !ct_limbs_lt(base_q, &modulus_q.limbs) {
+    return Err(RsaPrivateOpError::RepresentativeOutOfRange);
+  }
 
-    // R = 2^(52·digits) for the radix-2^52 kernel: R² mod m is the cached 2^(128·limbs) mod m
-    // doubled 2·(52·digits - 64·limbs) times.
-    let doublings = shape.0.strict_mul(52).strict_sub(limbs.strict_mul(64)).strict_mul(2);
-    for (r2_ifma, r2, modulus) in [(&mut *r2_ifma_p, r2_p, modulus_p), (&mut *r2_ifma_q, r2_q, modulus_q)] {
-      r2_ifma.copy_from_slice(r2);
-      for _ in 0..doublings {
-        double_mod_in_place(r2_ifma, &modulus.limbs);
-      }
+  // R = 2^(52·digits) for the radix-2^52 kernel: R² mod m is the cached 2^(128·limbs) mod m
+  // doubled 2·(52·digits - 64·limbs) times.
+  let doublings = shape.0.strict_mul(52).strict_sub(limbs.strict_mul(64)).strict_mul(2);
+  for (r2_ifma, r2, modulus) in [(&mut *r2_ifma_p, r2_p, modulus_p), (&mut *r2_ifma_q, r2_q, modulus_q)] {
+    r2_ifma.copy_from_slice(r2);
+    for _ in 0..doublings {
+      double_mod_in_place(r2_ifma, &modulus.limbs);
     }
-    // SAFETY: `shape` returned Some for the shared limb count, so AVX-512F and AVX-512 IFMA are
-    // present and the width has a kernel. Every limb slice has `limbs` limbs, both exponents have
-    // `bytes` bytes, and the caller checked that the workspace has `workspace_words(limbs)` words.
-    unsafe {
-      rsa_x86_64_ifma::exponentiate_pair(
-        [
-          rsa_x86_64_ifma::Operands {
-            out: &mut *result_p,
-            base: base_p,
-            exponent: exponent_p,
-            m: &modulus_p.limbs,
-            r2: r2_ifma_p,
-            k0: modulus_p.n0 & (u64::MAX >> 12),
-          },
-          rsa_x86_64_ifma::Operands {
-            out: &mut *result_q,
-            base: base_q,
-            exponent: exponent_q,
-            m: &modulus_q.limbs,
-            r2: r2_ifma_q,
-            k0: modulus_q.n0 & (u64::MAX >> 12),
-          },
-        ],
-        shape,
-        ifma,
-      );
-    }
-    limbs_to_be(result_p, out_p);
-    limbs_to_be(result_q, out_q);
-    Ok(())
-  })
+  }
+  // SAFETY: `shape` returned Some for the shared limb count, so AVX-512F and AVX-512 IFMA are
+  // present and the width has a kernel. Every limb slice has `limbs` limbs, both exponents have
+  // `bytes` bytes, and the caller checked that the workspace has `workspace_words(limbs)` words.
+  unsafe {
+    rsa_x86_64_ifma::exponentiate_pair(
+      [
+        rsa_x86_64_ifma::Operands {
+          out: &mut *result_p,
+          base: base_p,
+          exponent: exponent_p,
+          m: &modulus_p.limbs,
+          r2: r2_ifma_p,
+          k0: modulus_p.n0 & (u64::MAX >> 12),
+        },
+        rsa_x86_64_ifma::Operands {
+          out: &mut *result_q,
+          base: base_q,
+          exponent: exponent_q,
+          m: &modulus_q.limbs,
+          r2: r2_ifma_q,
+          k0: modulus_q.n0 & (u64::MAX >> 12),
+        },
+      ],
+      shape,
+      ifma,
+    );
+  }
+  limbs_to_be(result_p, out_p);
+  limbs_to_be(result_q, out_q);
+  Ok(())
 }
 
 /// The paired NEON digit count for a CRT pair, when both primes have one width that the engine
@@ -215,77 +213,75 @@ fn private_exponentiate_crt_pair_neon(
   digits: usize,
   scratch: &mut RsaPrivateExponentScratch,
 ) -> Result<(), RsaPrivateOpError> {
-  crate::traits::ct::with_data_independent_timing(|| {
-    let (modulus_p, exponent_p, input_p, out_p) = first;
-    let (modulus_q, exponent_q, input_q, out_q) = second;
-    let bytes = modulus_p.bytes.len();
-    let limbs = modulus_p.limbs.len();
-    if input_p.len() != bytes || out_p.len() != bytes || exponent_p.len() != bytes {
-      return Err(RsaPrivateOpError::InvalidLength);
-    }
-    let r2_p = modulus_p
-      .montgomery_r2()
-      .ok_or(RsaPrivateOpError::RepresentativeOutOfRange)?;
-    let RsaPrivateExponentWorkspace {
-      representative: base_p,
-      reduced: r2_pair_p,
-      acc: result_p,
-      base: base_q,
-      squared: r2_pair_q,
-      multiplied: result_q,
-      pair,
-      ..
-    } = scratch.workspace(limbs)?;
-    limbs_from_be_into(input_p, base_p);
-    if !ct_limbs_lt(base_p, &modulus_p.limbs) {
-      return Err(RsaPrivateOpError::RepresentativeOutOfRange);
-    }
-    if input_q.len() != bytes || out_q.len() != bytes || exponent_q.len() != bytes {
-      return Err(RsaPrivateOpError::InvalidLength);
-    }
-    let r2_q = modulus_q
-      .montgomery_r2()
-      .ok_or(RsaPrivateOpError::RepresentativeOutOfRange)?;
-    limbs_from_be_into(input_q, base_q);
-    if !ct_limbs_lt(base_q, &modulus_q.limbs) {
-      return Err(RsaPrivateOpError::RepresentativeOutOfRange);
-    }
+  let (modulus_p, exponent_p, input_p, out_p) = first;
+  let (modulus_q, exponent_q, input_q, out_q) = second;
+  let bytes = modulus_p.bytes.len();
+  let limbs = modulus_p.limbs.len();
+  if input_p.len() != bytes || out_p.len() != bytes || exponent_p.len() != bytes {
+    return Err(RsaPrivateOpError::InvalidLength);
+  }
+  let r2_p = modulus_p
+    .montgomery_r2()
+    .ok_or(RsaPrivateOpError::RepresentativeOutOfRange)?;
+  let RsaPrivateExponentWorkspace {
+    representative: base_p,
+    reduced: r2_pair_p,
+    acc: result_p,
+    base: base_q,
+    squared: r2_pair_q,
+    multiplied: result_q,
+    pair,
+    ..
+  } = scratch.workspace(limbs)?;
+  limbs_from_be_into(input_p, base_p);
+  if !ct_limbs_lt(base_p, &modulus_p.limbs) {
+    return Err(RsaPrivateOpError::RepresentativeOutOfRange);
+  }
+  if input_q.len() != bytes || out_q.len() != bytes || exponent_q.len() != bytes {
+    return Err(RsaPrivateOpError::InvalidLength);
+  }
+  let r2_q = modulus_q
+    .montgomery_r2()
+    .ok_or(RsaPrivateOpError::RepresentativeOutOfRange)?;
+  limbs_from_be_into(input_q, base_q);
+  if !ct_limbs_lt(base_q, &modulus_q.limbs) {
+    return Err(RsaPrivateOpError::RepresentativeOutOfRange);
+  }
 
-    // R = 2^(28·digits) for the paired engine: R² mod m is the cached 2^(128·limbs) mod m doubled
-    // 2·(28·digits - 64·limbs) times.
-    let doublings = digits.strict_mul(28).strict_sub(limbs.strict_mul(64)).strict_mul(2);
-    for (r2_pair, r2, modulus) in [(&mut *r2_pair_p, r2_p, modulus_p), (&mut *r2_pair_q, r2_q, modulus_q)] {
-      r2_pair.copy_from_slice(r2);
-      for _ in 0..doublings {
-        double_mod_in_place(r2_pair, &modulus.limbs);
-      }
+  // R = 2^(28·digits) for the paired engine: R² mod m is the cached 2^(128·limbs) mod m doubled
+  // 2·(28·digits - 64·limbs) times.
+  let doublings = digits.strict_mul(28).strict_sub(limbs.strict_mul(64)).strict_mul(2);
+  for (r2_pair, r2, modulus) in [(&mut *r2_pair_p, r2_p, modulus_p), (&mut *r2_pair_q, r2_q, modulus_q)] {
+    r2_pair.copy_from_slice(r2);
+    for _ in 0..doublings {
+      double_mod_in_place(r2_pair, &modulus.limbs);
     }
-    rsa_aarch64_pair::exponentiate_pair(
-      [
-        rsa_aarch64_pair::Operands {
-          out: &mut *result_p,
-          base: base_p,
-          exponent: exponent_p,
-          m: &modulus_p.limbs,
-          r2: r2_pair_p,
-          n0: modulus_p.n0,
-        },
-        rsa_aarch64_pair::Operands {
-          out: &mut *result_q,
-          base: base_q,
-          exponent: exponent_q,
-          m: &modulus_q.limbs,
-          r2: r2_pair_q,
-          n0: modulus_q.n0,
-        },
-      ],
-      digits,
-      pair,
-    );
-    limbs_to_be(result_p, out_p);
-    limbs_to_be(result_q, out_q);
-    Ok(())
-  })
+  }
+  rsa_aarch64_pair::exponentiate_pair(
+    [
+      rsa_aarch64_pair::Operands {
+        out: &mut *result_p,
+        base: base_p,
+        exponent: exponent_p,
+        m: &modulus_p.limbs,
+        r2: r2_pair_p,
+        n0: modulus_p.n0,
+      },
+      rsa_aarch64_pair::Operands {
+        out: &mut *result_q,
+        base: base_q,
+        exponent: exponent_q,
+        m: &modulus_q.limbs,
+        r2: r2_pair_q,
+        n0: modulus_q.n0,
+      },
+    ],
+    digits,
+    pair,
+  );
+  limbs_to_be(result_p, out_p);
+  limbs_to_be(result_q, out_q);
+  Ok(())
 }
 
 pub(super) fn private_exponentiate_representative_with_scratch(
@@ -295,165 +291,163 @@ pub(super) fn private_exponentiate_representative_with_scratch(
   out: &mut [u8],
   scratch: &mut RsaPrivateExponentScratch,
 ) -> Result<(), RsaPrivateOpError> {
-  crate::traits::ct::with_data_independent_timing(|| {
-    let bytes = modulus.bytes.len();
-    let limbs = modulus.limbs.len();
-    if input.len() != bytes || out.len() != bytes || exponent.len() != bytes {
-      return Err(RsaPrivateOpError::InvalidLength);
-    }
-    let r2 = modulus
-      .montgomery_r2()
-      .ok_or(RsaPrivateOpError::RepresentativeOutOfRange)?;
-    // A balanced CRT prime's 32-entry table fits the existing allocation. Check actual capacity
-    // so direct exponentiation and wider components retain the 16-entry fallback when necessary.
-    let five_bit_supported = cfg_select! {
-      all(
-        target_arch = "aarch64",
-        target_os = "linux",
-        not(feature = "portable-only"),
-        not(miri)
-      ) => rsa_aarch64_mont::supports(limbs),
-      _ => {
-        cfg!(any(
-          target_arch = "powerpc64",
-          target_arch = "s390x",
-          target_arch = "riscv64"
-        ))
-      }
-    };
-    let use_five_bit = five_bit_supported && scratch.table.as_slice().len() >= limbs.strict_mul(32);
-    let RsaPrivateExponentWorkspace {
-      t,
-      representative,
-      one,
-      base,
-      acc,
-      squared,
-      multiplied,
-      selected,
-      reduced,
-      table,
-      ifma: scratch_ifma,
-      #[cfg(all(
-        target_arch = "aarch64",
-        target_vendor = "apple",
-        not(feature = "portable-only"),
-        not(miri)
-      ))]
-        pair: _,
-    } = if use_five_bit {
-      scratch.workspace_with_table_entries::<32>(limbs)?
-    } else {
-      scratch.workspace(limbs)?
-    };
-    #[cfg(not(all(
-      target_arch = "x86_64",
-      target_feature = "sse2",
+  let bytes = modulus.bytes.len();
+  let limbs = modulus.limbs.len();
+  if input.len() != bytes || out.len() != bytes || exponent.len() != bytes {
+    return Err(RsaPrivateOpError::InvalidLength);
+  }
+  let r2 = modulus
+    .montgomery_r2()
+    .ok_or(RsaPrivateOpError::RepresentativeOutOfRange)?;
+  // A balanced CRT prime's 32-entry table fits the existing allocation. Check actual capacity
+  // so direct exponentiation and wider components retain the 16-entry fallback when necessary.
+  let five_bit_supported = cfg_select! {
+    all(
+      target_arch = "aarch64",
+      target_os = "linux",
       not(feature = "portable-only"),
       not(miri)
-    )))]
-    let _ = scratch_ifma;
-
-    limbs_from_be_into(input, representative);
-    if !ct_limbs_lt(representative, &modulus.limbs) {
-      return Err(RsaPrivateOpError::RepresentativeOutOfRange);
+    ) => rsa_aarch64_mont::supports(limbs),
+    _ => {
+      cfg!(any(
+        target_arch = "powerpc64",
+        target_arch = "s390x",
+        target_arch = "riscv64"
+      ))
     }
-
+  };
+  let use_five_bit = five_bit_supported && scratch.table.as_slice().len() >= limbs.strict_mul(32);
+  let RsaPrivateExponentWorkspace {
+    t,
+    representative,
+    one,
+    base,
+    acc,
+    squared,
+    multiplied,
+    selected,
+    reduced,
+    table,
+    ifma: scratch_ifma,
     #[cfg(all(
-      target_arch = "x86_64",
-      target_feature = "sse2",
+      target_arch = "aarch64",
+      target_vendor = "apple",
       not(feature = "portable-only"),
       not(miri)
     ))]
-    if let Some(shape) = rsa_x86_64_ifma::shape(limbs)
-      && scratch_ifma.len() >= rsa_x86_64_ifma::workspace_words(limbs)
-    {
-      // R = 2^(52·digits) for the radix-2^52 kernel: R² mod m is the cached 2^(128·limbs) mod m
-      // doubled 2·(52·digits - 64·limbs) times.
-      reduced.copy_from_slice(r2);
-      for _ in 0..shape.0.strict_mul(52).strict_sub(limbs.strict_mul(64)).strict_mul(2) {
-        double_mod_in_place(reduced, &modulus.limbs);
-      }
-      // SAFETY: `shape` returned Some, so AVX-512F and AVX-512 IFMA are present and the limb count
-      // has a kernel. Every slice has `limbs` limbs, the exponent has `bytes` bytes, and the
-      // workspace has at least `workspace_words(limbs)` words.
-      unsafe {
-        rsa_x86_64_ifma::exponentiate(
-          rsa_x86_64_ifma::Operands {
-            out: &mut *acc,
-            base: representative,
-            exponent,
-            m: &modulus.limbs,
-            r2: reduced,
-            k0: modulus.n0 & (u64::MAX >> 12),
-          },
-          shape,
-          scratch_ifma,
-        );
-      }
-      limbs_to_be(acc, out);
-      return Ok(());
+      pair: _,
+  } = if use_five_bit {
+    scratch.workspace_with_table_entries::<32>(limbs)?
+  } else {
+    scratch.workspace(limbs)?
+  };
+  #[cfg(not(all(
+    target_arch = "x86_64",
+    target_feature = "sse2",
+    not(feature = "portable-only"),
+    not(miri)
+  )))]
+  let _ = scratch_ifma;
+
+  limbs_from_be_into(input, representative);
+  if !ct_limbs_lt(representative, &modulus.limbs) {
+    return Err(RsaPrivateOpError::RepresentativeOutOfRange);
+  }
+
+  #[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "sse2",
+    not(feature = "portable-only"),
+    not(miri)
+  ))]
+  if let Some(shape) = rsa_x86_64_ifma::shape(limbs)
+    && scratch_ifma.len() >= rsa_x86_64_ifma::workspace_words(limbs)
+  {
+    // R = 2^(52·digits) for the radix-2^52 kernel: R² mod m is the cached 2^(128·limbs) mod m
+    // doubled 2·(52·digits - 64·limbs) times.
+    reduced.copy_from_slice(r2);
+    for _ in 0..shape.0.strict_mul(52).strict_sub(limbs.strict_mul(64)).strict_mul(2) {
+      double_mod_in_place(reduced, &modulus.limbs);
     }
-
-    one.fill(0);
-    one[0] = 1;
-    private_mont_mul(base, representative, r2, modulus, t);
-    private_mont_mul(acc, one, r2, modulus, t);
-
-    if use_five_bit {
-      private_fixed_window_table_into::<32>(table, base, acc, modulus, t);
-      private_exponentiate_five_bit(
-        table,
-        exponent,
-        modulus,
-        RsaPrivateWindowWorkspace {
-          t: &mut *t,
-          acc: &mut *acc,
-          squared: &mut *squared,
-          multiplied: &mut *multiplied,
-          selected: &mut *selected,
+    // SAFETY: `shape` returned Some, so AVX-512F and AVX-512 IFMA are present and the limb count
+    // has a kernel. Every slice has `limbs` limbs, the exponent has `bytes` bytes, and the
+    // workspace has at least `workspace_words(limbs)` words.
+    unsafe {
+      rsa_x86_64_ifma::exponentiate(
+        rsa_x86_64_ifma::Operands {
+          out: &mut *acc,
+          base: representative,
+          exponent,
+          m: &modulus.limbs,
+          r2: reduced,
+          k0: modulus.n0 & (u64::MAX >> 12),
         },
+        shape,
+        scratch_ifma,
       );
-      private_mont_reduce(reduced, acc, modulus, t);
-      limbs_to_be(reduced, out);
-      return Ok(());
     }
+    limbs_to_be(acc, out);
+    return Ok(());
+  }
 
-    private_fixed_window_table_into::<PRIVATE_FIXED_WINDOW_TABLE_ENTRIES>(table, base, acc, modulus, t);
-    let mut index = 0;
-    while index < bytes {
-      let exponent_byte = exponent[index];
-      private_exponentiate_window(
-        table,
-        exponent_byte >> 4,
-        modulus,
-        RsaPrivateWindowWorkspace {
-          t: &mut *t,
-          acc: &mut *acc,
-          squared: &mut *squared,
-          multiplied: &mut *multiplied,
-          selected: &mut *selected,
-        },
-      );
-      private_exponentiate_window(
-        table,
-        exponent_byte & 0x0f,
-        modulus,
-        RsaPrivateWindowWorkspace {
-          t: &mut *t,
-          acc: &mut *acc,
-          squared: &mut *squared,
-          multiplied: &mut *multiplied,
-          selected: &mut *selected,
-        },
-      );
-      index = index.strict_add(1);
-    }
+  one.fill(0);
+  one[0] = 1;
+  private_mont_mul(base, representative, r2, modulus, t);
+  private_mont_mul(acc, one, r2, modulus, t);
 
+  if use_five_bit {
+    private_fixed_window_table_into::<32>(table, base, acc, modulus, t);
+    private_exponentiate_five_bit(
+      table,
+      exponent,
+      modulus,
+      RsaPrivateWindowWorkspace {
+        t: &mut *t,
+        acc: &mut *acc,
+        squared: &mut *squared,
+        multiplied: &mut *multiplied,
+        selected: &mut *selected,
+      },
+    );
     private_mont_reduce(reduced, acc, modulus, t);
     limbs_to_be(reduced, out);
-    Ok(())
-  })
+    return Ok(());
+  }
+
+  private_fixed_window_table_into::<PRIVATE_FIXED_WINDOW_TABLE_ENTRIES>(table, base, acc, modulus, t);
+  let mut index = 0;
+  while index < bytes {
+    let exponent_byte = exponent[index];
+    private_exponentiate_window(
+      table,
+      exponent_byte >> 4,
+      modulus,
+      RsaPrivateWindowWorkspace {
+        t: &mut *t,
+        acc: &mut *acc,
+        squared: &mut *squared,
+        multiplied: &mut *multiplied,
+        selected: &mut *selected,
+      },
+    );
+    private_exponentiate_window(
+      table,
+      exponent_byte & 0x0f,
+      modulus,
+      RsaPrivateWindowWorkspace {
+        t: &mut *t,
+        acc: &mut *acc,
+        squared: &mut *squared,
+        multiplied: &mut *multiplied,
+        selected: &mut *selected,
+      },
+    );
+    index = index.strict_add(1);
+  }
+
+  private_mont_reduce(reduced, acc, modulus, t);
+  limbs_to_be(reduced, out);
+  Ok(())
 }
 
 fn private_fixed_window_table_into<const ENTRIES: usize>(

@@ -9,7 +9,10 @@ use core::fmt;
 
 use super::{AeadBufferError, Nonce128, OpenError, SealError};
 use crate::{
-  backend::ascon::{permute_8_portable, permute_12_portable},
+  backend::{
+    ascon::{permute_8_portable, permute_12_portable},
+    stack::scrubbed,
+  },
   traits::{Aead, ct},
 };
 
@@ -17,6 +20,11 @@ const KEY_SIZE: usize = 16;
 const NONCE_SIZE: usize = Nonce128::LENGTH;
 const TAG_SIZE: usize = 16;
 const RATE: usize = 16;
+/// Eight-byte words that one operation can use below its caller.
+const STACK_SCRUB_WORDS: usize = cfg_select! {
+  target_arch = "powerpc64" => 96,
+  _ => 72,
+};
 
 /// Ascon-AEAD128 IV (SP 800-232): k=128, r=128, a=12, b=8.
 const IV: u64 = 0x0000_1000_808c_0001;
@@ -287,35 +295,37 @@ impl Aead for AsconAead128 {
     buffer: &mut [u8],
     _token: crate::traits::aead::SealToken,
   ) -> Result<Self::Tag, SealError> {
-    let mut s = self.initialize(nonce);
-    Self::process_aad(&mut s, aad);
+    scrubbed::<STACK_SCRUB_WORDS, _>(true, || {
+      let mut s = self.initialize(nonce);
+      Self::process_aad(&mut s, aad);
 
-    let (blocks, mut tail) = buffer.as_chunks_mut::<RATE>();
-    for block in blocks {
-      s[0] ^= load_bytes(&block[..8]);
-      block[..8].copy_from_slice(&s[0].to_le_bytes());
-      s[1] ^= load_bytes(&block[8..]);
-      block[8..].copy_from_slice(&s[1].to_le_bytes());
-      permute_8_portable(&mut s);
-    }
+      let (blocks, mut tail) = buffer.as_chunks_mut::<RATE>();
+      for block in blocks {
+        s[0] ^= load_bytes(&block[..8]);
+        block[..8].copy_from_slice(&s[0].to_le_bytes());
+        s[1] ^= load_bytes(&block[8..]);
+        block[8..].copy_from_slice(&s[1].to_le_bytes());
+        permute_8_portable(&mut s);
+      }
 
-    let sidx = if tail.len() >= 8 {
-      s[0] ^= load_bytes(&tail[..8]);
-      tail[..8].copy_from_slice(&s[0].to_le_bytes());
-      tail = &mut tail[8..];
-      1
-    } else {
-      0
-    };
-    s[sidx] ^= pad(tail.len());
-    if !tail.is_empty() {
-      s[sidx] ^= load_bytes(tail);
-      tail.copy_from_slice(&s[sidx].to_le_bytes()[..tail.len()]);
-    }
+      let sidx = if tail.len() >= 8 {
+        s[0] ^= load_bytes(&tail[..8]);
+        tail[..8].copy_from_slice(&s[0].to_le_bytes());
+        tail = &mut tail[8..];
+        1
+      } else {
+        0
+      };
+      s[sidx] ^= pad(tail.len());
+      if !tail.is_empty() {
+        s[sidx] ^= load_bytes(tail);
+        tail.copy_from_slice(&s[sidx].to_le_bytes()[..tail.len()]);
+      }
 
-    let tag = self.finalize(&mut s);
-    ct::zeroize_words(&mut s);
-    Ok(AsconAead128Tag::from_bytes(tag))
+      let tag = self.finalize(&mut s);
+      ct::zeroize_words(&mut s);
+      Ok(AsconAead128Tag::from_bytes(tag))
+    })
   }
 
   fn decrypt_in_place(
@@ -325,45 +335,42 @@ impl Aead for AsconAead128 {
     buffer: &mut [u8],
     tag: &Self::Tag,
   ) -> Result<(), OpenError> {
-    let mut s = self.initialize(nonce);
-    Self::process_aad(&mut s, aad);
+    scrubbed::<STACK_SCRUB_WORDS, _>(true, || {
+      let mut s = self.initialize(nonce);
+      Self::process_aad(&mut s, aad);
 
-    let (blocks, mut tail) = buffer.as_chunks_mut::<RATE>();
-    for block in blocks {
-      let c0 = load_bytes(&block[..8]);
-      block[..8].copy_from_slice(&(s[0] ^ c0).to_le_bytes());
-      s[0] = c0;
-      let c1 = load_bytes(&block[8..]);
-      block[8..].copy_from_slice(&(s[1] ^ c1).to_le_bytes());
-      s[1] = c1;
-      permute_8_portable(&mut s);
-    }
+      let (blocks, mut tail) = buffer.as_chunks_mut::<RATE>();
+      for block in blocks {
+        let c0 = load_bytes(&block[..8]);
+        block[..8].copy_from_slice(&(s[0] ^ c0).to_le_bytes());
+        s[0] = c0;
+        let c1 = load_bytes(&block[8..]);
+        block[8..].copy_from_slice(&(s[1] ^ c1).to_le_bytes());
+        s[1] = c1;
+        permute_8_portable(&mut s);
+      }
 
-    let sidx = if tail.len() >= 8 {
-      let c0 = load_bytes(&tail[..8]);
-      tail[..8].copy_from_slice(&(s[0] ^ c0).to_le_bytes());
-      s[0] = c0;
-      tail = &mut tail[8..];
-      1
-    } else {
-      0
-    };
-    s[sidx] ^= pad(tail.len());
-    if !tail.is_empty() {
-      let c = load_bytes(tail);
-      s[sidx] ^= c;
-      tail.copy_from_slice(&s[sidx].to_le_bytes()[..tail.len()]);
-      s[sidx] = clear(s[sidx], tail.len()) ^ c;
-    }
+      let sidx = if tail.len() >= 8 {
+        let c0 = load_bytes(&tail[..8]);
+        tail[..8].copy_from_slice(&(s[0] ^ c0).to_le_bytes());
+        s[0] = c0;
+        tail = &mut tail[8..];
+        1
+      } else {
+        0
+      };
+      s[sidx] ^= pad(tail.len());
+      if !tail.is_empty() {
+        let c = load_bytes(tail);
+        s[sidx] ^= c;
+        tail.copy_from_slice(&s[sidx].to_le_bytes()[..tail.len()]);
+        s[sidx] = clear(s[sidx], tail.len()) ^ c;
+      }
 
-    let expected = self.finalize(&mut s);
-    ct::zeroize_words(&mut s);
-    if !ct::fixed_eq(&expected, tag.as_bytes()).declassify() {
-      ct::zeroize(buffer);
-      return Err(OpenError::verification());
-    }
-
-    Ok(())
+      let mut expected = self.finalize(&mut s);
+      ct::zeroize_words(&mut s);
+      super::verify(&mut expected, tag.as_bytes(), buffer)
+    })
   }
 }
 

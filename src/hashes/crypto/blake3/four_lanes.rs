@@ -2,28 +2,8 @@
 
 use super::{
   BLOCK_LEN, OUT_LEN,
-  kernels::{counter_after, hash_many_portable, root_output_blocks_portable, secret},
+  kernels::{CompressBlocks, counter_after, hash_each},
 };
-use crate::traits::ct;
-
-/// Clears vectors that held secret words. The caller fences once after the last clear.
-#[cfg(all(any(target_arch = "aarch64", target_arch = "wasm32"), not(feature = "portable-only")))]
-#[inline(always)]
-pub(super) fn clear_vectors<V: Copy>(vectors: &mut [V], zero: V) {
-  for vector in vectors {
-    // SAFETY: the exclusive reference is aligned and writable for one vector.
-    unsafe { core::ptr::write_volatile(vector, zero) };
-  }
-}
-
-/// The flags of each block of an input, and the added flags of its first and its last block.
-#[cfg(any(target_arch = "aarch64", target_arch = "wasm32"))]
-#[derive(Clone, Copy)]
-pub(super) struct InputFlags {
-  pub each: u32,
-  pub first: u32,
-  pub last: u32,
-}
 
 /// A kernel for four inputs of one length. It has the contract of
 /// [`hash_many`](super::kernels::hash_many).
@@ -32,7 +12,7 @@ pub(super) type Hash4<const LEN: usize> = unsafe fn([&[u8; LEN]; 4], &[u32; 8], 
 /// Hashes the inputs in groups of four.
 ///
 /// Three last inputs also take a group, which costs less than three single inputs. One or two inputs cost
-/// less in the portable code.
+/// less in the one-lane code.
 ///
 /// # Safety
 ///
@@ -40,6 +20,7 @@ pub(super) type Hash4<const LEN: usize> = unsafe fn([&[u8; LEN]; 4], &[u32; 8], 
 #[inline(always)]
 pub(super) unsafe fn hash_groups<const LEN: usize>(
   hash4: Hash4<LEN>,
+  one_lane: CompressBlocks,
   inputs: &[[u8; LEN]],
   key: &[u32; 8],
   mut counter: u64,
@@ -67,11 +48,8 @@ pub(super) unsafe fn hash_groups<const LEN: usize>(
         cvs.as_mut_ptr().cast(),
       );
       core::ptr::copy_nonoverlapping(cvs.as_ptr(), out.cast(), 3);
-      if secret(flags) {
-        ct::zeroize(cvs.as_flattened_mut());
-      }
     } else {
-      hash_many_portable(rest, key, counter, flags, out);
+      hash_each(one_lane, rest, key, counter, flags, out);
     }
   }
 }
@@ -80,7 +58,7 @@ pub(super) unsafe fn hash_groups<const LEN: usize>(
 /// of the first output block, the block length, the flags, and the output.
 pub(super) type RootOutput4 = unsafe fn(&[u32; 8], &[u8; BLOCK_LEN], u64, u32, u32, &mut [[u8; BLOCK_LEN]; 4]);
 
-/// Writes consecutive root-output blocks in groups of four. The portable code writes the last blocks.
+/// Writes groups of four consecutive root-output blocks.
 ///
 /// # Safety
 ///
@@ -95,13 +73,9 @@ pub(super) unsafe fn root_output_groups(
   flags: u32,
   out: &mut [[u8; BLOCK_LEN]],
 ) {
-  let (groups, rest) = out.as_chunks_mut();
-  for group in groups {
+  for group in out.as_chunks_mut().0 {
     // SAFETY: the caller provides the CPU features.
     unsafe { output4(cv, block, counter, block_len, flags, group) };
     counter = counter.wrapping_add(4);
-  }
-  if !rest.is_empty() {
-    root_output_blocks_portable(cv, block, counter, block_len, flags, rest);
   }
 }

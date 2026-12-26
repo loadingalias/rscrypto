@@ -23,10 +23,8 @@ impl core::fmt::Debug for DiagEd25519SignInputs {
 #[must_use]
 pub(crate) fn diag_ed25519_sign_inputs(secret: &Ed25519SecretKey, message: &[u8]) -> DiagEd25519SignInputs {
   let expanded = hash::ExpandedSecret::from_secret_key(secret);
-  let mut nonce_hasher = Sha512::new();
-  nonce_hasher.update(expanded.nonce_prefix());
-  nonce_hasher.update(message);
-  let nonce_digest = nonce_hasher.finalize_secret();
+  let mut nonce_digest = [0u8; 64];
+  hash_nonce(&expanded, message, &mut nonce_digest);
   let nonce = scalar::to_bytes(&scalar::reduce_64_bytes_mod_order_secret(&nonce_digest));
   let r_encoded = basepoint_mul_encoded_dispatch(&nonce);
   let challenge_digest = hash_challenge(&r_encoded, &expanded.public_key_bytes(), message);

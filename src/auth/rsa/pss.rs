@@ -167,10 +167,12 @@ impl RsaPrivateKey {
     blinding: RsaBlindingPair<'_>,
     out: &mut [u8],
   ) -> Result<(), RsaPrivateOpError> {
-    let result = self
-      .components
-      .sign_pss_with_salt_and_blinding_factor(profile, message, salt, blinding, out);
-    clear_output_on_error(result, out)
+    private_operation::<STACK_SCRUB_WORDS, _>(|| {
+      let result = self
+        .components
+        .sign_pss_with_salt_and_blinding_factor(profile, message, salt, blinding, out);
+      clear_output_on_error(result, out)
+    })
   }
 
   /// Sign using RSASSA-PSS with explicit salt, caller blinding, and scratch.
@@ -195,10 +197,12 @@ impl RsaPrivateKey {
     out: &mut [u8],
     scratch: &mut RsaPrivateScratch,
   ) -> Result<(), RsaPrivateOpError> {
-    let result = self
-      .components
-      .sign_pss_with_salt_and_blinding_factor_and_scratch(profile, message, salt, blinding, out, scratch);
-    clear_output_on_error(result, out)
+    private_operation::<STACK_SCRUB_WORDS, _>(|| {
+      let result = self
+        .components
+        .sign_pss_with_salt_and_blinding_factor_and_scratch(profile, message, salt, blinding, out, scratch);
+      clear_output_on_error(result, out)
+    })
   }
 }
 

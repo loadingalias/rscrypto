@@ -12,11 +12,16 @@ use core::{
 };
 
 use super::p256_portable::{self, PublicPoint};
-use crate::{SecretBytes, traits::ct};
+use crate::{SecretBytes, backend::stack::private_operation, traits::ct};
 
 const FIELD_BYTES: usize = 32;
 const SEC1_BYTES: usize = 65;
 const SCALAR_SAMPLING_ATTEMPTS: usize = 32;
+/// Eight-byte words of dead stack that each private-key operation overwrites.
+const STACK_SCRUB_WORDS: usize = cfg_select! {
+  target_arch = "s390x" => 832,
+  _ => 512,
+};
 
 #[cfg(all(
   not(feature = "portable-only"),
@@ -122,8 +127,8 @@ impl P256EphemeralSecret {
     let mut candidate = Self([0u8; FIELD_BYTES]);
     for _ in 0..SCALAR_SAMPLING_ATTEMPTS {
       fill(&mut candidate.0).map_err(P256KeyGenerationError::Random)?;
-      if p256_portable::scalar_is_canonical_nonzero(&candidate.0) {
-        return Ok(candidate);
+      if private_operation::<STACK_SCRUB_WORDS, _>(|| p256_portable::scalar_is_canonical_nonzero(&candidate.0)) {
+        return Ok(Self(candidate.0));
       }
       ct::zeroize(&mut candidate.0);
     }
@@ -140,7 +145,7 @@ impl P256EphemeralSecret {
   /// Derive the matching canonical uncompressed public key.
   #[must_use]
   pub fn public_key(&self) -> P256PublicKey {
-    crate::traits::ct::with_data_independent_timing(|| {
+    private_operation::<STACK_SCRUB_WORDS, _>(|| {
       #[cfg(all(target_arch = "s390x", not(feature = "portable-only"), not(miri)))]
       {
         let mut bytes = [0; SEC1_BYTES];
@@ -177,7 +182,7 @@ impl P256EphemeralSecret {
   /// application keys with a protocol-specific KDF.
   #[must_use]
   pub fn diffie_hellman(self, public: &P256PublicKey) -> P256SharedSecret {
-    crate::traits::ct::with_data_independent_timing(|| {
+    private_operation::<STACK_SCRUB_WORDS, _>(|| {
       #[cfg(all(target_arch = "s390x", not(feature = "portable-only"), not(miri)))]
       {
         let mut shared = P256SharedSecret([0; FIELD_BYTES]);

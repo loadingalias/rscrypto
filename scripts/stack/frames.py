@@ -2,7 +2,9 @@
 
 A secret worker runs below a public frame, and the scrub that follows it
 overwrites a fixed region of that dead stack. This review proves, for one
-linked binary, that every worker path fits inside the scrub region.
+linked binary, that every worker path fits inside the scrub region. `BOUNDARIES`
+names the workers with a hand-written scrub; `review_scrubbed` finds each worker
+of the source's `scrubbed` helper.
 
 Frames come from the compiler's `.stack_sizes` records (`-Z emit-stack-sizes`).
 On x86-64 and AArch64, code without a record, such as hand-written assembly,
@@ -73,19 +75,28 @@ ARCHES = {
 }
 
 
+RUST_ARCH = {"powerpc64le-unknown-linux-gnu": "powerpc64", "riscv64gc-unknown-linux-gnu": "riscv64"}
+
+
 @dataclass(frozen=True)
 class Boundary:
   """One scrubbed secret-worker boundary in the source."""
 
   name: str
   workers: re.Pattern[str]
-  scrub: re.Pattern[str]
+  # The `source` constant that holds the words of the scrub.
   source: Path
   constant: str
+  scrub: str = "rscrypto::backend::stack::scrub_dead_stack"
   # Targets whose artifact links the workers; None means every reviewed target.
   targets: frozenset[str] | None = None
   # Whether a portable-only build links the workers.
   portable: bool = True
+  # Whether the workers also process public data. Then a caller needs no scrub, and the review starts from
+  # each function that has one: whatever it calls on a path to a worker must fit in that scrub.
+  shared: bool = False
+  # Workers without a scrub, because they keep each secret word in registers. They must not use the stack.
+  registers: re.Pattern[str] | None = None
 
 
 SECRET_HASHING = ROOT / "src" / "hashes" / "crypto" / "keccak" / "secret.rs"
@@ -96,14 +107,12 @@ BOUNDARIES = [
       r"^rscrypto::hashes::crypto::keccak::secret::"
       r"(absorb_and_squeeze::<\d+>|squeeze_seeded|squeeze_seeded_pair|squeeze_seeded64_pair)$"
     ),
-    scrub=re.compile(r"^rscrypto::backend::stack::scrub_dead_stack::<256>$"),
     source=SECRET_HASHING,
     constant="STACK_SCRUB_WORDS",
   ),
   Boundary(
     name="secret four-state SHAKE256 (ML-KEM PRF)",
     workers=re.compile(r"^rscrypto::hashes::crypto::keccak::secret::squeeze_seeded_quad$"),
-    scrub=re.compile(r"^rscrypto::backend::stack::scrub_dead_stack::<512>$"),
     source=SECRET_HASHING,
     constant="QUAD_STACK_SCRUB_WORDS",
   ),
@@ -118,36 +127,67 @@ BOUNDARIES = [
       r"|^rscrypto::aead::aes_gcm_siv::(?:crypt_generic_worker|crypt_ppc|crypt_s390x)::<(?:11|15), (?:true|false)>$"
       r"|^<rscrypto::aead::aes_siv_cmac256::AesSivCmac256>::ctr_xor_batches::<8>$"
     ),
-    scrub=re.compile(r"^rscrypto::backend::stack::scrub_dead_stack::<384>$"),
     source=ROOT / "src" / "aead" / "aes.rs",
     constant="BLOCK_STACK_SCRUB_WORDS",
   ),
   Boundary(
     name="AES-GCM x86-64 VAES message tails",
     workers=re.compile(r"^rscrypto::aead::aes::x86_short::(?:seal|open)_worker::<(?:11|15)>$"),
-    scrub=re.compile(r"^rscrypto::backend::stack::scrub_dead_stack_avx512::<40>$"),
+    scrub="rscrypto::backend::stack::scrub_dead_stack_avx512",
     source=ROOT / "src" / "aead" / "aes" / "x86_64_short.rs",
     constant="STACK_SCRUB_WORDS",
     targets=frozenset({"x86_64-unknown-linux-gnu"}),
     portable=False,
   ),
   Boundary(
-    name="ChaCha20 x86-64 AVX-512 column batches",
-    workers=re.compile(r"^rscrypto::backend::chacha20::x86_avx512::columns$"),
-    scrub=re.compile(r"^rscrypto::backend::stack::scrub_dead_stack_avx512::<160>$"),
-    source=ROOT / "src" / "backend" / "chacha20" / "x86_64_avx512.rs",
-    constant="COLUMN_STACK_SCRUB_WORDS",
+    name="ChaCha20-Poly1305 x86-64 AVX-512 beyond one pass",
+    workers=re.compile(r"^rscrypto::backend::chacha20::x86_avx512::columns$|^rscrypto::aead::poly1305::run::<"),
+    scrub="rscrypto::backend::stack::scrub_dead_stack_avx512",
+    source=ROOT / "src" / "aead" / "chacha20poly1305" / "x86_64_avx512.rs",
+    constant="STACK_SCRUB_WORDS",
     targets=frozenset({"x86_64-unknown-linux-gnu"}),
     portable=False,
+    shared=True,
   ),
   Boundary(
     name="ChaCha20-Poly1305 x86-64 AVX-512 one-pass open",
     workers=re.compile(r"^rscrypto::aead::chacha20poly1305::x86_64_avx512::open_one_pass::<[12]>$"),
-    scrub=re.compile(r"^rscrypto::backend::stack::scrub_dead_stack_avx512::<40>$"),
+    scrub="rscrypto::backend::stack::scrub_dead_stack_avx512",
     source=ROOT / "src" / "aead" / "chacha20poly1305" / "x86_64_avx512.rs",
     constant="ONE_PASS_STACK_SCRUB_WORDS",
     targets=frozenset({"x86_64-unknown-linux-gnu"}),
     portable=False,
+  ),
+  Boundary(
+    name="SHA-256 kernels under HMAC",
+    workers=re.compile(r"^<rscrypto::hashes::crypto::sha256::Sha256>::compress_blocks_portable$|^rscrypto::hashes::crypto::sha256::riscv64::compress_blocks_zknh$"),
+    source=ROOT / "src" / "hashes" / "crypto" / "sha256" / "kernels.rs",
+    constant="STACK_SCRUB_WORDS",
+    shared=True,
+    registers=re.compile(r"^rscrypto::hashes::crypto::sha256::(?:kernels|x86_64|aarch64)::compress_blocks_(?:x86_sha|sha_ni|aarch64_sha2|s390x_kimd)$"),
+  ),
+  Boundary(
+    name="SHA-512 kernels under HMAC",
+    workers=re.compile(
+      r"^<rscrypto::hashes::crypto::sha512::Sha512>::compress_blocks_portable$"
+      r"|^rscrypto::hashes::crypto::sha512::(?:x86_64_avx2|x86_64_avx512vl|riscv64)::compress_blocks_(?:avx2_decoupled|avx512vl_decoupled|zknh)$"
+    ),
+    source=ROOT / "src" / "hashes" / "crypto" / "sha512" / "kernels.rs",
+    constant="STACK_SCRUB_WORDS",
+    shared=True,
+    registers=re.compile(r"^rscrypto::hashes::crypto::sha512::(?:kernels|x86_64|aarch64)::compress_blocks_(?:x86_sha512|sha512_ni|aarch64_sha512|s390x_kimd)$"),
+  ),
+  Boundary(
+    name="keyed BLAKE3 kernels for one lane",
+    workers=re.compile(
+      r"^rscrypto::hashes::crypto::blake3::kernels::(?:compress_blocks|compress_in_place|parent_cv|root_output_block)_portable$"
+      r"|^rscrypto::hashes::crypto::blake3::x86_64::(?:chunk_compress_blocks|parent_cv|root_output_block)_(?:sse41|avx2)$"
+      r"|^rscrypto::hashes::crypto::blake3::x86_64::compress_in_place_(?:sse41|avx2)_bytes$"
+    ),
+    source=ROOT / "src" / "hashes" / "crypto" / "blake3" / "kernels.rs",
+    constant="LANE_SCRUB_WORDS",
+    shared=True,
+    registers=re.compile(r"^rscrypto::hashes::crypto::blake3::(?:aarch64::compress(?:_blocks)?|x86_64::(?:parent_cv_avx512|asm::rscrypto_blake3_compress_in_place_avx512))$"),
   ),
 ]
 
@@ -158,7 +198,7 @@ DETECTION = re.compile(
 PANIC_EXIT = re.compile(
   r"^(core::panicking::|core::slice::index::|core::str::slice_error_fail|"
   r"core::option::(unwrap|expect)_failed|core::result::unwrap_failed|"
-  r"alloc::alloc::handle_alloc_error|alloc::raw_vec::handle_error|"
+  r"alloc::alloc::handle_alloc_error|alloc::raw_vec::handle_error|core::num::imp::overflow_panic::|"
   r"std::process::abort|std::sys::pal::.*::abort_internal|core::cell::panic_already_)"
 )
 # Historical scrub reviews assume these libc routines are leaves. Whole-call
@@ -173,9 +213,36 @@ EXTERNAL_LEAVES = {"memcpy", "memmove", "memset", "memcmp", "bcmp"}
 # RISC-V hwprobe. `getpid`, `mmap`, and `madvise` are the process-origin calls of
 # `src/platform/process.rs`, system-call wrappers in glibc 2.39
 # (`sysdeps/unix/sysv/linux/syscalls.list`, `sysdeps/unix/syscalls.list`, and
-# `sysdeps/unix/sysv/linux/mmap64.c`). Any other import, including IFUNC
-# relocations, remains unresolved.
-DECLARED_LIBC = {"calloc", "malloc", "free", "memcpy", "memmove", "memset", "memcmp", "bcmp", "getauxval", "getpid", "mmap", "madvise"}
+# `sysdeps/unix/sysv/linux/mmap64.c`). `getrandom` and `__errno_location` are the
+# operating-system entropy calls of `getrandom`. Any other import, including
+# IFUNC relocations, remains unresolved.
+DECLARED_LIBC = {
+  "calloc",
+  "malloc",
+  "realloc",
+  "posix_memalign",
+  "free",
+  "memcpy",
+  "memmove",
+  "memset",
+  "memcmp",
+  "bcmp",
+  "getauxval",
+  "getpid",
+  "mmap",
+  "madvise",
+  "getrandom",
+  "__errno_location",
+}
+# The caller of each `scrubbed` worker overwrites as many eight-byte words as the worker's name says.
+SCRUBBED_WORKER = re.compile(r"^rscrypto::backend::stack::scrubbed::worker::<(\d+), ")
+SCRUB = re.compile(r"^rscrypto::backend::stack::scrub_dead_stack(?:_avx512)?::<(\d+)>$")
+# A libc routine gets no secret from a scrubbed worker, but its first frames save the registers of the worker.
+SAVED_REGISTERS = 512
+# These routines save no register.
+STACKLESS_LIBC = EXTERNAL_LEAVES | {"getauxval", "__errno_location"}
+# A worker without a scrub may store only its return address and frame pointer (AArch64).
+FRAME_RECORD = 16
 
 HEADER = re.compile(r"^([0-9a-f]+) <(.+)>:$")
 INSTRUCTION = re.compile(r"^\s*([0-9a-f]+):\s+(\S+)(?:\s+(.*))?$")
@@ -359,8 +426,8 @@ GOT_LOAD = re.compile(r"^-?0x[0-9a-f]+\(%rip\),\s*(%\w+)\s+#\s+0x([0-9a-f]+)")
 X86_PRESERVED_IMPORTS = {"%rbx", "%rbp", "%r12", "%r13", "%r14", "%r15"}
 X86_CALL_CLOBBERED = {"%rax", "%rcx", "%rdx", "%rsi", "%rdi", "%r8", "%r9", "%r10", "%r11"}
 # Instructions whose only general-register write is their explicit last operand.
-# Any other instruction may write a caller-saved register implicitly (`mul`,
-# `cqto`, string operations, `syscall`, ...), so it ends every caller-saved proof.
+# Any other instruction may write a caller-saved register implicitly (`cqto`, string
+# operations, `syscall`, ...), so it ends every caller-saved proof. `mulq` writes `%rax` and `%rdx`.
 X86_EXPLICIT_WRITES = mnemonics("""
 movq movl movw movb movabsq movzbl movzwl movzbq movzwq movsbl movswl movsbq movswq movslq leaq leal xorl xorq addl
 addq subl subq andl andq orl orq cmpb cmpw cmpl cmpq testb testw testl testq incl incq decl decq negl negq notl
@@ -423,7 +490,8 @@ def x86_import_calls(rows, imports: dict[int, str | int]) -> dict[int, str | int
           state = {key: value for key, value in state.items() if key not in X86_CALL_CLOBBERED}
       else:
         if mnemonic not in X86_EXPLICIT_WRITES:
-          state = {key: value for key, value in state.items() if key not in X86_CALL_CLOBBERED}
+          clobbered = {"%rax", "%rdx"} if mnemonic == "mulq" else X86_CALL_CLOBBERED
+          state = {key: value for key, value in state.items() if key not in clobbered}
         destination = x86_destination(operands)
         copied = state.get(operands.split(",", 1)[0].strip()) if mnemonic == "movq" else None
         if destination:
@@ -547,8 +615,8 @@ def x86_stack_effect(mnemonic: str, operands: str, red_zone: int) -> tuple[str, 
   """Classify one x86-64 instruction's effect on `rsp`; None when it cannot be bounded.
 
   Kinds: `grow` (a decrement of N bytes), `align` (`and $-N, %rsp`), `restore`
-  (`movq N(%rsp), %rsp`), `copy` (the stack address escapes into another
-  register), and `none`.
+  (`movq N(%rsp), %rsp`), `unwind` (`movq %rbp, %rsp`), `copy` (the stack address
+  escapes into another register), and `none`.
   """
   parts = x86_operands(operands)
   text = ", ".join(parts)
@@ -584,6 +652,8 @@ def x86_stack_effect(mnemonic: str, operands: str, red_zone: int) -> tuple[str, 
       return ("grow", -displacement) if displacement < 0 else ("none", 0)
     if mnemonic == "movq" and memory is not None:
       return ("restore", int(memory.group(1) or "0", 0))
+    if mnemonic == "movq" and source == "%rbp":
+      return ("unwind", 0)
     return None
   if mnemonic.startswith("lea") or any(part in X86_STACK_POINTER_NAMES for part in parts):
     return ("copy", 0)
@@ -595,8 +665,8 @@ def aarch64_stack_effect(mnemonic: str, operands: str) -> tuple[str, int] | None
 
   Decrements are an immediate `sub sp, sp, #N`, a pre-indexed `[sp, #-N]!`
   access, or a negative post-index. Any other write to `sp` (other than
-  `add sp, sp, #N`), and any access below `sp`, makes the frame unknown:
-  Linux AArch64 has no red zone.
+  `add sp, sp, #N`, which prints as `mov sp, sp` for zero), and any access
+  below `sp`, makes the frame unknown: Linux AArch64 has no red zone.
   """
   text = ANNOTATION.sub("", operands).split("//", 1)[0].strip()
   if mnemonic == "sub" and text.startswith("sp,"):
@@ -612,7 +682,7 @@ def aarch64_stack_effect(mnemonic: str, operands: str) -> tuple[str, int] | None
     return ("grow", -change) if change < 0 else ("none", 0)
   if "[sp, #-" in text:
     return None  # access below sp without a recorded stack adjustment
-  if text.startswith("sp,") and not (mnemonic == "add" and AARCH64_SP_SUB.fullmatch(text)):
+  if text.startswith("sp,") and not (mnemonic == "add" and AARCH64_SP_SUB.fullmatch(text)) and (mnemonic, text) != ("mov", "sp, sp"):
     return None
   return ("none", 0)
 
@@ -675,6 +745,16 @@ def x86_restore_is_verified(program: Program, rows: list[tuple[int, str, str]], 
   return save
 
 
+def x86_frame_pointer_is_stable(rows: list[tuple[int, str, str]]) -> bool:
+  """Whether `%rbp` holds a former `%rsp`: one `movq %rsp, %rbp`, and no other write but the epilogue's `popq`."""
+  writes = [
+    (mnemonic, x86_operands(operands))
+    for _, mnemonic, operands in rows
+    if mnemonic not in {"pushq", "popq"} and (register := x86_destination(operands)) is not None and x86_parent_register(register) == "%rbp"
+  ]
+  return writes == [("movq", ["%rsp", "%rbp"])]
+
+
 def s390x_leaf(program: Program, function: Function) -> AssemblyRegion | None:
   """Prove that a function without a record, such as the runtime's `__lshrti3`, never uses the stack.
 
@@ -702,8 +782,9 @@ def assembly_region(program: Program, function: Function) -> AssemblyRegion | No
   because the ABI keeps `rsp` 8-byte aligned. The sum bounds the region only
   when no decrement can repeat: a backward branch that spans a decrement, an
   unresolved jump, an unmodeled stack-pointer write, an access below the
-  stack pointer beyond the red zone, or an unverified `rsp` reload makes the
-  frame unknown. Supported on x86-64 and AArch64; IBM Z accepts only `s390x_leaf`.
+  stack pointer beyond the red zone, or an unverified reload of `rsp` from a
+  save slot or from `rbp` makes the frame unknown. Supported on x86-64 and
+  AArch64; IBM Z accepts only `s390x_leaf`.
   """
   arch = program.target.split("-", 1)[0]
   if arch not in {"x86_64", "aarch64", "s390x"} or not frameless_assembly(program, function):
@@ -734,7 +815,7 @@ def assembly_region(program: Program, function: Function) -> AssemblyRegion | No
       pending.append(successor)
   rows = sorted(row for address in members for row in instruction_rows(program.functions[address]))
   sources: dict[int, set[int]] = {}
-  frame, decrements, branches, alignments, restores, copies, multiple_of_eight = 0, [], [], [], [], [], True
+  frame, decrements, branches, alignments, restores, copies, multiple_of_eight, unwinds = 0, [], [], [], [], [], True, False
   for index, (address, mnemonic, operands) in enumerate(rows):
     kind = classify(program.target, mnemonic, operands)
     if kind == "indirect-jump":
@@ -761,6 +842,10 @@ def assembly_region(program: Program, function: Function) -> AssemblyRegion | No
       restores.append((index, effect[1]))
     elif effect[0] == "copy":
       copies.append(index)
+    elif effect[0] == "unwind":
+      unwinds = True
+  if unwinds and not x86_frame_pointer_is_stable(rows):
+    return None
   if any(destination <= decrement <= source for source, destination in branches for decrement in decrements):
     return None  # a loop can repeat a stack decrement; static sum is not a bound
   if restores:
@@ -789,6 +874,8 @@ def assembly_region(program: Program, function: Function) -> AssemblyRegion | No
       details.append("rsp 8-byte aligned at entry")
     if restores:
       details.append("rsp reloaded from a verified save slot")
+    if unwinds:
+      details.append("rsp reloaded from rbp")
     note = f"{name}: assembly frame {frame} B ({', '.join(details)})"
   return AssemblyRegion(frame, frozenset(members), note)
 
@@ -877,7 +964,7 @@ def x86_jump_table_step(state: dict, mnemonic: str, operands: str) -> bool:
 def s390x_jump_table_step(state: dict, mnemonic: str, operands: str) -> bool:
   """Apply one IBM Z instruction of a jump-table sequence; False if it is not one."""
   parts = [part.strip() for part in ANNOTATION.sub("", operands).split(",")]
-  if mnemonic in {"stg", "st", "sty", "stc", "sth", "std", "ste", "stmg"}:
+  if mnemonic in {"stg", "st", "sty", "stc", "sth", "std", "ste", "stmg", "xc"}:
     return True
   if mnemonic == "sllg" and len(parts) == 3 and re.fullmatch(r"\d+", parts[2]):
     source = state.get(parts[1])
@@ -901,7 +988,7 @@ def s390x_jump_table_step(state: dict, mnemonic: str, operands: str) -> bool:
       return False
     state[destination] = ("target", origin[1], ("entry", consts[0][1], indexes[0][1], indexes[0][2]))
     return True
-  if mnemonic in S390X_LOADS and len(parts) == 2 and "(" in parts[1]:
+  if mnemonic == "risbgz" or (mnemonic in S390X_LOADS and len(parts) == 2 and "(" in parts[1]):
     state[parts[0]] = ("unknown",)
     return True
   return False
@@ -1073,6 +1160,38 @@ def jump_table_targets(program: Program, image: ElfImage, function: Function, so
   return targets, check is not None
 
 
+def recorded_tables(program: Program, image: ElfImage) -> dict[int, set[int]]:
+  """The recorded jump tables of each function: every entry leads to an instruction of that function."""
+  tables: dict[int, set[int]] = {}
+  for table, count in image.jump_tables.items():
+    entries = [image.int32(table + 4 * index) for index in range(count)]
+    owner = program.containing(table + entries[0]) if entries and entries[0] is not None else None
+    if owner is not None and all(entry is not None and table + entry in owner.instruction_addresses for entry in entries):
+      tables.setdefault(owner.address, set()).add(table)
+  return tables
+
+
+def adds_table_entry(program: Program, rows: list[tuple[int, str, str]], position: int, tables: set[int]) -> bool:
+  """Whether the x86-64 jump at `rows[position]` goes to the sum of a table's address and an entry of that table.
+
+  `tables` are the recorded tables of the function that owns `rows`. The compiler forms this sum only to jump
+  through one of them. So the index may come from memory, and a loop may keep the table's address in a register
+  that code before the loop loads. No branch may enter inside the sum.
+  """
+  register = rows[position][2].strip().removeprefix("*")
+  window = range(max(position - JUMP_TABLE_STEPS, 1), position)
+  written = next((index for index in reversed(window) if x86_parent_register(x86_destination(rows[index][2]) or "") == register), None)
+  if not program.target.startswith("x86_64") or written is None or (rows[written - 1][1], rows[written][1]) != ("movslq", "addq"):
+    return False
+  base = x86_operands(rows[written][2])[0]
+  loads = [operands for _, mnemonic, operands in rows if mnemonic == "leaq" and x86_operands(operands)[1:] == [base]]
+  return (
+    re.fullmatch(rf"\({base},%\w+,4\), {register}", ", ".join(x86_operands(rows[written - 1][2]))) is not None
+    and any(int(match.group(1), 16) in tables for operands in loads if (match := re.search(r"#\s+0x([0-9a-f]+)", operands)))
+    and not any(rows[index][0] in program.branch_targets for index in range(written, position + 1))
+  )
+
+
 def resolve_jump_tables(program: Program, image: ElfImage) -> None:
   """Replace register jumps through jump tables that stay inside their function.
 
@@ -1080,12 +1199,17 @@ def resolve_jump_tables(program: Program, image: ElfImage) -> None:
   calls the review already counts, so it is no longer an unresolved transfer.
   Every other register jump stays indirect.
   """
+  recorded = recorded_tables(program, image)
   for function in program.functions.values():
     for position, edge in enumerate(function.edges):
       if edge.kind != "indirect" or function.frame is None:
         continue
       resolved = jump_table_targets(program, image, function, edge.source)
       if resolved is None or not all(target in function.instruction_addresses for target in resolved[0]):
+        rows = instruction_rows(function)
+        source = next(index for index, row in enumerate(rows) if row[0] == edge.source)
+        if adds_table_entry(program, rows, source, recorded.get(function.address, set())):
+          function.edges[position] = Edge("jump-table", edge.source, name=f"jump at {edge.source:#x} through a recorded table of the function")
         continue
       targets, checked = resolved
       name = (
@@ -1294,8 +1418,12 @@ def declared_callee(program: Program, callee: Function) -> tuple[str, str] | Non
   return None
 
 
-def depth_of(program: Program, root: Function, *, assume_memory_leaves: bool = True, declared_edges: bool = False) -> Depth:
+def depth_of(
+  program: Program, root: Function, *, assume_memory_leaves: bool = True, declared_edges: bool = False, covered: frozenset[int] = frozenset()
+) -> Depth:
   """Return the deepest stack use below `root`'s entry and every unresolved path.
+
+  Traversal does not enter the `covered` functions: each scrubs what it leaves below itself.
 
   With `declared_edges`, traversal stops at each declared libc import. Such an
   edge charges only its caller's frame and call slot, and its entry depth is
@@ -1380,6 +1508,8 @@ def depth_of(program: Program, root: Function, *, assume_memory_leaves: bool = T
         if PANIC_EXIT.search(callee.demangled):
           result.panic_exits.add(callee.demangled)
           continue
+        if callee.address in covered:
+          continue
         child = visit(callee)
         base = known_frame + arch.call_slot if edge.kind == "call" else tail_base
         result.unbounded.extend({**item, "path": [name, *item["path"]]} for item in child.unbounded)
@@ -1411,11 +1541,46 @@ def depth_of(program: Program, root: Function, *, assume_memory_leaves: bool = T
   return visit(root)
 
 
-def scrub_bound(boundary: Boundary) -> int:
-  match = re.search(rf"const {boundary.constant}: usize = (\d+);", boundary.source.read_text())
-  if match is None:
+def scrub_words(boundary: Boundary, target: str) -> int:
+  """The words of the scrub on `target`: a number, or the first arm of a `cfg_select!` that names the CPU."""
+  constant = re.search(rf"const {boundary.constant}: usize = (?:(\d+)|cfg_select! {{(.*?)\n}});", boundary.source.read_text(), re.DOTALL)
+  if constant is None:
     raise ValueError(f"{boundary.constant} is missing from {boundary.source}")
-  return int(match.group(1)) * 8
+  if constant.group(1):
+    return int(constant.group(1))
+  cpu = f'target_arch = "{RUST_ARCH.get(target, target.split("-", 1)[0])}"'
+  return next(int(words) for condition, words in re.findall(r"(.+) => (\d+),", constant.group(2)) if condition.strip() == "_" or cpu in condition)
+
+
+STACK_POINTER = {"x86_64": re.compile(r"%[er]?spl?\b"), "aarch64": re.compile(r"\bw?sp\b"), "s390x": re.compile(r"%r15\b")}
+
+
+def uses_stack(program: Program, function: Function) -> bool:
+  """Whether a function owns a frame or names the stack pointer. Assembly has no frame record."""
+  pointer = STACK_POINTER[program.target.split("-", 1)[0]]
+  return bool(function.frame) or any(pointer.search(ANNOTATION.sub("", operands)) for _, operands in function.instructions)
+
+
+def shared_workers(program: Program, workers: list[Function], scrubbing: frozenset[int]) -> list[Function]:
+  """Return what the scrubbing functions call on a path to `workers`.
+
+  A path does not cross another function that scrubs, or a `scrubbed` worker, whose own scrub covers it.
+  It ends at the public calls of the review crate.
+  """
+  operations = {function.address for function in program.functions.values() if SCRUBBED_WORKER.match(function.demangled)}
+  callers: dict[int, set[int]] = {}
+  for function in program.functions.values():
+    for edge in function.edges:
+      if edge.kind in {"call", "tail"} and edge.target is not None:
+        callers.setdefault(edge.target, set()).add(function.address)
+  reaching = {worker.address for worker in workers}
+  pending = list(reaching)
+  while pending:
+    found = callers.get(pending.pop(), set()) - reaching - scrubbing - operations
+    reaching |= found
+    pending.extend(found)
+  called = [program.functions[address] for address in sorted(reaching) if callers.get(address, set()) & (scrubbing - operations)]
+  return [function for function in called if not function.demangled.startswith(ROOT_PREFIX)]
 
 
 class Report(TypedDict, total=False):
@@ -1445,87 +1610,139 @@ class Report(TypedDict, total=False):
   build_provenance: str
 
 
-def review(program: Program, boundaries: list[Boundary] = BOUNDARIES, portable: bool = False) -> Report:
+def review_boundary(
+  program: Program, name: str, bound: int, scrubs: list[Function], workers: list[Function], covered: frozenset[int], problems: list[str], *, shared: bool = False, operation: bool = False
+) -> dict:
+  """Review `workers` against the scrub of `bound` bytes that follows each of them.
+
+  An `operation` runs a whole public call. So it may call the declared libc routines and detect the CPU.
+  A function of a `shared` boundary may also detect it: the depth counts that path.
+  """
   arch = ARCHES[program.target]
+  if bound and len(scrubs) != 1:
+    problems.append(f"expected one linked scrub, found {len(scrubs)}")
+  scrub = scrubs[0] if len(scrubs) == 1 else None
+  worker_addresses = {worker.address for worker in workers}
+  if not workers:
+    problems.append("no linked worker")
+  # A leaf scrub may keep part of its buffer in the red zone, so compare the
+  # buffer with the scrub's full extent rather than its recorded frame.
+  scrub_extent = depth_of(program, scrub) if scrub is not None else None
+  if scrub_extent is not None and (scrub_extent.unbounded or scrub_extent.bytes < bound):
+    problems.append(f"scrub extent {scrub_extent.bytes} B cannot hold its {bound}-byte buffer")
+  worker_reports = []
+  for worker in workers:
+    depth = depth_of(program, worker, assume_memory_leaves=not operation, declared_edges=operation, covered=covered)
+    libc = {label: arch.red_zone if label in STACKLESS_LIBC else SAVED_REGISTERS for label in depth.declared}
+    total = max([depth.bytes, *(depth.declared[label].entry + allowance for label, allowance in libc.items())]) + arch.call_slot
+    caller_functions = [function for function in program.functions.values() if any(edge.kind == "call" and edge.target == worker.address for edge in function.edges)]
+    callers = sorted(function.demangled for function in caller_functions)
+    unscrubbed = []
+    tail_scrubbed = []
+    worker_problems = []
+    for function in caller_functions:
+      if scrub is not None and any(edge.kind == "call" and edge.target == scrub.address for edge in function.edges):
+        continue
+      # LLVM merges workers with the same code. Then a caller of the second one scrubs the size of that worker.
+      sizes = [int(match.group(1)) for edge in function.edges if edge.kind == "call" and edge.target in program.functions and (match := SCRUB.match(program.functions[edge.target].demangled))]
+      if operation and sizes and total <= 8 * min(sizes):
+        continue
+      # The depth of a worker includes each worker that it calls, and the scrub of its own caller
+      # overwrites both.
+      if function.address in worker_addresses and not operation:
+        continue
+      if scrub is not None and any(edge.kind == "tail" and edge.target == scrub.address for edge in function.edges):
+        # A tail branch runs the scrub after this caller releases its frame, so the scrub's
+        # buffer starts at the caller's entry: the caller frame and the worker must both fit.
+        if function.frame is None:
+          worker_problems.append(f"tail-scrubbed caller without a frame record: {function.demangled}")
+        elif function.frame + total > bound:
+          worker_problems.append(f"tail-scrubbed caller {function.demangled}: frame {function.frame} + depth {total} exceeds the {bound}-byte scrub")
+        else:
+          tail_scrubbed.append(function.demangled)
+        continue
+      unscrubbed.append(function.demangled)
+    unscrubbed.sort()
+    tail_scrubbed.sort()
+    if depth.unbounded:
+      worker_problems.append(f"{len(depth.unbounded)} unbounded path(s)")
+    if depth.detection and not (operation or shared):
+      worker_problems.append(f"{len(depth.detection)} capability-detection path(s)")
+    if total > (bound or FRAME_RECORD):
+      worker_problems.append(f"depth {total} exceeds the {bound}-byte scrub")
+    if not callers:
+      worker_problems.append("no direct caller")
+    if unscrubbed and bound and not shared:
+      worker_problems.append(f"callers without the scrub: {', '.join(unscrubbed)}")
+    worker_reports.append(
+      {
+        "worker": worker.demangled,
+        "frame": worker.frame,
+        "depth": total,
+        "deepest_path": depth.path,
+        "callers": callers,
+        "tail_scrubbed_callers": tail_scrubbed,
+        "unbounded": depth.unbounded,
+        "detection": depth.detection if not (operation or shared) else [],
+        "panic_exits": sorted(depth.panic_exits),
+        "assumptions": sorted([*depth.assumptions, *(f"{label}: {allowance} B below its entry" for label, allowance in libc.items())]),
+        "problems": worker_problems,
+      }
+    )
+  passed = not problems and all(not report["problems"] for report in worker_reports)
+  return {"boundary": name, "bound": bound, "scrub_frame": scrub.frame if scrub is not None else None, "workers": worker_reports, "problems": problems, "passed": passed}
+
+
+def scrubbed_modules() -> list[str]:
+  """The primitives whose source runs work through the `scrubbed` helper: `auth::rsa`, `hashes::crypto::blake3`."""
+  source = ROOT / "src"
+  helpers = {source / "backend" / "stack.rs", source / "hashes" / "crypto" / "blake2.rs"}
+  call = re.compile(r"\b(?:scrubbed|scrub_if_keyed|private_operation)(?:::<[^>]*>)?\(")
+  modules = [path.relative_to(source).with_suffix("").parts for path in source.rglob("*.rs") if path not in helpers and call.search(path.read_text())]
+  return sorted({"::".join(module[: 3 if module[0] == "hashes" else 2]) for module in modules})
+
+
+def review_scrubbed(program: Program, boundaries: list[Boundary], modules: list[str]) -> list[dict]:
+  """Review each linked worker of the `scrubbed` helper, and require one from each of the `modules`.
+
+  The depth stops at each nested worker with its own scrub: it leaves nothing behind when it returns.
+  """
+  nested = [SCRUBBED_WORKER, SCRUB, *(boundary.workers for boundary in boundaries if not boundary.shared)]
+  covered = frozenset(function.address for function in program.functions.values() if any(pattern.search(function.demangled) for pattern in nested))
+  workers: dict[int, list[Function]] = {}
+  for function in program.functions.values():
+    if match := SCRUBBED_WORKER.match(function.demangled):
+      workers.setdefault(int(match.group(1)), []).append(function)
+  results = []
+  for words, group in sorted(workers.items()):
+    scrubs = program.named(re.compile(rf"^rscrypto::backend::stack::scrub_dead_stack::<{words}>$"))
+    results.append(review_boundary(program, f"`scrubbed` workers with {words} words", 8 * words, scrubs, group, covered, [], operation=True))
+  linked = "\n".join(worker.demangled for group in workers.values() for worker in group)
+  if missing := [module for module in modules if f"rscrypto::{module}::" not in linked]:
+    problem = f"no linked worker of {', '.join(missing)}; call it in tools/frame-review"
+    results.append({"boundary": "`scrubbed` modules", "bound": 0, "scrub_frame": None, "workers": [], "problems": [problem], "passed": False})
+  return results
+
+
+def review(program: Program, boundaries: list[Boundary] = BOUNDARIES, portable: bool = False, modules: list[str] | None = None) -> Report:
   results = []
   for boundary in boundaries:
     if boundary.targets is not None and program.target not in boundary.targets:
       continue
     if portable and not boundary.portable:
       continue
-    bound = scrub_bound(boundary)
     problems: list[str] = []
-    scrubs = program.named(boundary.scrub)
+    words = scrub_words(boundary, program.target)
+    scrubs = program.named(re.compile(rf"^{re.escape(boundary.scrub)}::<{words}>$"))
     workers = program.named(boundary.workers)
-    worker_addresses = {worker.address for worker in workers}
-    if len(scrubs) != 1:
-      problems.append(f"expected one linked scrub, found {len(scrubs)}")
-    if not workers:
-      problems.append("no linked worker")
-    scrub = scrubs[0] if len(scrubs) == 1 else None
-    # A leaf scrub may keep part of its buffer in the red zone, so compare the
-    # buffer with the scrub's full extent rather than its recorded frame.
-    scrub_extent = depth_of(program, scrub) if scrub is not None else None
-    if scrub_extent is not None and (scrub_extent.unbounded or scrub_extent.bytes < bound):
-      problems.append(f"scrub extent {scrub_extent.bytes} B cannot hold its {bound}-byte buffer")
-    worker_reports = []
-    for worker in workers:
-      depth = depth_of(program, worker)
-      total = depth.bytes + arch.call_slot
-      caller_functions = [function for function in program.functions.values() if any(edge.kind == "call" and edge.target == worker.address for edge in function.edges)]
-      callers = sorted(function.demangled for function in caller_functions)
-      unscrubbed = []
-      tail_scrubbed = []
-      worker_problems = []
-      for function in caller_functions:
-        if scrub is not None and any(edge.kind == "call" and edge.target == scrub.address for edge in function.edges):
-          continue
-        # The depth of a worker includes each worker that it calls, and the scrub of its own caller
-        # overwrites both.
-        if function.address in worker_addresses:
-          continue
-        if scrub is not None and any(edge.kind == "tail" and edge.target == scrub.address for edge in function.edges):
-          # A tail branch runs the scrub after this caller releases its frame, so the scrub's
-          # buffer starts at the caller's entry: the caller frame and the worker must both fit.
-          if function.frame is None:
-            worker_problems.append(f"tail-scrubbed caller without a frame record: {function.demangled}")
-          elif function.frame + total > bound:
-            worker_problems.append(f"tail-scrubbed caller {function.demangled}: frame {function.frame} + depth {total} exceeds the {bound}-byte scrub")
-          else:
-            tail_scrubbed.append(function.demangled)
-          continue
-        unscrubbed.append(function.demangled)
-      unscrubbed.sort()
-      tail_scrubbed.sort()
-      if depth.unbounded:
-        worker_problems.append(f"{len(depth.unbounded)} unbounded path(s)")
-      if depth.detection:
-        worker_problems.append(f"{len(depth.detection)} capability-detection path(s)")
-      if total > bound:
-        worker_problems.append(f"depth {total} exceeds the {bound}-byte scrub")
-      if not callers:
-        worker_problems.append("no direct caller")
-      if unscrubbed:
-        worker_problems.append(f"callers without the scrub: {', '.join(unscrubbed)}")
-      worker_reports.append(
-        {
-          "worker": worker.demangled,
-          "frame": worker.frame,
-          "depth": total,
-          "deepest_path": depth.path,
-          "callers": callers,
-          "tail_scrubbed_callers": tail_scrubbed,
-          "unbounded": depth.unbounded,
-          "detection": depth.detection,
-          "panic_exits": sorted(depth.panic_exits),
-          "assumptions": sorted(depth.assumptions),
-          "problems": worker_problems,
-        }
-      )
-    passed = not problems and all(not report["problems"] for report in worker_reports)
-    results.append(
-      {"boundary": boundary.name, "bound": bound, "scrub_frame": scrub.frame if scrub is not None else None, "workers": worker_reports, "problems": problems, "passed": passed}
-    )
+    covered: frozenset[int] = frozenset()
+    if boundary.shared and len(scrubs) == 1:
+      covered = frozenset(function.address for function in program.functions.values() if any(edge.kind in {"call", "tail"} and edge.target == scrubs[0].address for edge in function.edges))
+      workers = shared_workers(program, workers, covered)
+    if boundary.registers is not None:
+      problems.extend(f"{function.demangled} has no scrub and uses the stack" for function in program.named(boundary.registers) if uses_stack(program, function))
+    results.append(review_boundary(program, boundary.name, 8 * words, scrubs, workers, covered, problems, shared=boundary.shared))
+  results.extend(review_scrubbed(program, boundaries, modules or []))
   return {"target": program.target, "boundaries": results, "passed": all(item["passed"] for item in results)}
 
 
@@ -1979,7 +2196,7 @@ def main(argv: list[str] | None = None) -> int:
       if evidence is not None and args.allowances is not None:
         shutil.copy2(args.allowances, evidence / "allowances.json")
     else:
-      report = review(program, portable=portable)
+      report = review(program, portable=portable, modules=scrubbed_modules())
     if budgets is not None:
       apply_budgets(report, budgets, configuration, complete=groups == "all", whole_calls=args.allowances is not None)
     report["binary"] = str(binary)

@@ -22,16 +22,20 @@ use super::targets::AeadBackend;
 ))]
 use super::targets::{AeadPrimitive, select_backend};
 use super::{AeadBufferError, Nonce256, OpenError, SealError};
-use crate::traits::{
-  Aead,
-  aead::{DirectBuffers, DirectKernel},
-  ct,
+use crate::{
+  backend::stack::scrubbed,
+  traits::{
+    Aead,
+    aead::{DirectBuffers, DirectKernel},
+  },
 };
 
 const KEY_SIZE: usize = 32;
 const NONCE_SIZE: usize = Nonce256::LENGTH;
 const TAG_SIZE: usize = 16;
 const BLOCK_SIZE: usize = 16;
+/// Eight-byte words that a kernel with secrets in memory can use below its caller.
+const STACK_SCRUB_WORDS: usize = 144;
 
 /// Fibonacci-derived constant C0.
 const C0: [u8; 16] = [
@@ -45,139 +49,119 @@ const C1: [u8; 16] = [
 
 type Block = [u8; BLOCK_SIZE];
 
-/// Split a 32-byte array into two 16-byte halves.
-#[inline(always)]
-fn split_halves(bytes: &[u8; 32]) -> (&[u8; 16], &[u8; 16]) {
-  // Infallible: split_first_chunk on [u8; 32] always yields a [u8; 16] prefix.
-  let (lo, hi) = bytes.split_first_chunk::<16>().unwrap_or((&[0; 16], &[]));
-  // `hi` is &[u8; 16] since 32 - 16 = 16. Use first_chunk for the second half.
-  let hi: &[u8; 16] = hi.first_chunk().unwrap_or(&[0; 16]);
-  (lo, hi)
-}
-
-#[inline(always)]
-fn xor_block(a: &Block, b: &Block) -> Block {
-  let mut out = [0u8; BLOCK_SIZE];
-  for i in 0..BLOCK_SIZE {
-    out[i] = a[i] ^ b[i];
-  }
-  out
-}
-
-#[inline(always)]
-fn and_block(a: &Block, b: &Block) -> Block {
-  let mut out = [0u8; BLOCK_SIZE];
-  for i in 0..BLOCK_SIZE {
-    out[i] = a[i] & b[i];
-  }
-  out
-}
-
-#[inline(always)]
-fn zero_block() -> Block {
-  [0u8; BLOCK_SIZE]
-}
-
-type State = [Block; 6];
-
-/// AEGIS-256 Update function: absorb one 128-bit message block into the state.
+/// The block operations of one backend. A value of the backend proves that the CPU has its instructions.
 ///
-/// Each block passes through one AES round keyed by the next block, with the bitsliced steps of
-/// the portable AES. The message block is XORed into S0 after the round.
-#[inline]
-fn update(s: &mut State, m: &Block) {
-  super::aes_fixslice_round::aegis256_update(s, m);
+/// Each method is `#[inline(always)]`, so that [`crypt`] runs in the target-feature scope of the backend.
+trait Backend {
+  /// One block, in a register where the backend has one.
+  type Vector: Copy;
+
+  fn load(&self, block: &Block) -> Self::Vector;
+  fn store(&self, vector: Self::Vector) -> Block;
+  fn xor(&self, a: Self::Vector, b: Self::Vector) -> Self::Vector;
+  /// `data` with the keystream block `S1 ^ S4 ^ S5 ^ (S2 & S3)`.
+  fn transform(&self, state: &[Self::Vector; 6], data: Self::Vector) -> Self::Vector;
+  /// The Update function. Each word becomes one AES round of the word before it, with its own old
+  /// value as the round key. S0 also takes `message`.
+  fn update(&self, state: &mut [Self::Vector; 6], message: Self::Vector);
 }
 
-/// Initialize AEGIS-256 state from key and nonce.
+/// The bitsliced steps of the portable AES.
+struct Portable;
+
+impl Backend for Portable {
+  type Vector = Block;
+
+  #[inline(always)]
+  fn load(&self, block: &Block) -> Block {
+    *block
+  }
+
+  #[inline(always)]
+  fn store(&self, vector: Block) -> Block {
+    vector
+  }
+
+  #[inline(always)]
+  fn xor(&self, a: Block, b: Block) -> Block {
+    (u128::from_ne_bytes(a) ^ u128::from_ne_bytes(b)).to_ne_bytes()
+  }
+
+  #[inline(always)]
+  fn transform(&self, state: &[Block; 6], data: Block) -> Block {
+    let [_, s1, s2, s3, s4, s5] = state.map(u128::from_ne_bytes);
+    (u128::from_ne_bytes(data) ^ s1 ^ s4 ^ s5 ^ (s2 & s3)).to_ne_bytes()
+  }
+
+  #[inline(always)]
+  fn update(&self, state: &mut [Block; 6], message: Block) {
+    super::aes_fixslice_round::aegis256_update(state, &message);
+  }
+}
+
+/// Seals or opens one message, and returns the tag over its plaintext.
 ///
-/// Splits key and nonce into 128-bit halves, seeds the 6-block state,
-/// then runs 16 Update calls (4 iterations of 4 Updates).
-fn init(key: &[u8; KEY_SIZE], nonce: &[u8; NONCE_SIZE]) -> State {
-  let (k0_ref, k1_ref) = split_halves(key);
-  let (n0_ref, n1_ref) = split_halves(nonce);
-  let k0 = *k0_ref;
-  let k1 = *k1_ref;
-  let n0 = *n0_ref;
-  let n1 = *n1_ref;
-
-  let k0_xor_n0 = xor_block(&k0, &n0);
-  let k1_xor_n1 = xor_block(&k1, &n1);
-
-  let mut s: State = [k0_xor_n0, k1_xor_n1, C1, C0, xor_block(&k0, &C0), xor_block(&k1, &C1)];
-
+/// No block goes through a library call such as `memcpy`: a call could save the registers that hold the
+/// state on the stack.
+#[inline(always)]
+fn crypt<B: Backend, const OPEN: bool>(
+  backend: &B,
+  key: &[u8; KEY_SIZE],
+  nonce: &[u8; NONCE_SIZE],
+  aad: &[u8],
+  payload: Payload<'_>,
+) -> Block {
+  let [key, nonce] = [key, nonce].map(|bytes| bytes.as_chunks::<BLOCK_SIZE>().0);
+  let (k0, k1) = (backend.load(&key[0]), backend.load(&key[1]));
+  let (c0, c1) = (backend.load(&C0), backend.load(&C1));
+  let k0_n0 = backend.xor(k0, backend.load(&nonce[0]));
+  let k1_n1 = backend.xor(k1, backend.load(&nonce[1]));
+  let mut state = [k0_n0, k1_n1, c1, c0, backend.xor(k0, c0), backend.xor(k1, c1)];
   for _ in 0..4 {
-    update(&mut s, &k0);
-    update(&mut s, &k1);
-    update(&mut s, &k0_xor_n0);
-    update(&mut s, &k1_xor_n1);
+    backend.update(&mut state, k0);
+    backend.update(&mut state, k1);
+    backend.update(&mut state, k0_n0);
+    backend.update(&mut state, k1_n1);
   }
 
-  s
-}
-
-/// Absorb associated data into the state.
-fn process_aad(s: &mut State, aad: &[u8]) {
-  let mut offset = 0usize;
-
-  // Full 16-byte blocks.
-  while offset.strict_add(BLOCK_SIZE) <= aad.len() {
-    let mut block = [0u8; BLOCK_SIZE];
-    block.copy_from_slice(&aad[offset..offset.strict_add(BLOCK_SIZE)]);
-    update(s, &block);
-    offset = offset.strict_add(BLOCK_SIZE);
+  let (blocks, tail) = aad.as_chunks::<BLOCK_SIZE>();
+  let (fours, rest) = blocks.as_chunks::<4>();
+  for four in fours {
+    for block in four {
+      backend.update(&mut state, backend.load(block));
+    }
+  }
+  for block in rest {
+    backend.update(&mut state, backend.load(block));
+  }
+  if !tail.is_empty() {
+    backend.update(&mut state, backend.load(&super::padded_block(tail).to_be_bytes()));
   }
 
-  // Last partial block (zero-padded).
-  if offset < aad.len() {
-    let mut block = zero_block();
-    block[..aad.len().strict_sub(offset)].copy_from_slice(&aad[offset..]);
-    update(s, &block);
-  }
-}
+  let lengths = super::AeadByteLengths::from_usize(aad.len(), payload.len()).to_le_bits_block();
+  payload.transform_blocks(
+    #[inline(always)]
+    |input, used| {
+      let data = backend.load(&input);
+      let mut output = backend.transform(&state, data);
+      if OPEN && used != BLOCK_SIZE {
+        // Zero bytes pad the last plaintext block.
+        let keep = u128::MAX >> 128usize.strict_sub(used.strict_mul(8));
+        output = backend.load(&(u128::from_le_bytes(backend.store(output)) & keep).to_le_bytes());
+      }
+      backend.update(&mut state, if OPEN { output } else { data });
+      backend.store(output)
+    },
+  );
 
-/// Compute the AEGIS-256 keystream word from the current state.
-#[inline(always)]
-fn keystream(s: &State) -> Block {
-  // z = S1 ^ S4 ^ S5 ^ (S2 & S3)
-  let s2_and_s3 = and_block(&s[2], &s[3]);
-  let mut z = xor_block(&s[1], &s[4]);
-  z = xor_block(&z, &s[5]);
-  z = xor_block(&z, &s2_and_s3);
-  z
-}
-
-/// Finalize the state and extract the 128-bit authentication tag.
-///
-/// XORs the bit-lengths of AAD and message into S3, then runs 7 Update
-/// rounds and XORs all six state blocks together.
-fn finalize(s: &mut State, ad_len: usize, msg_len: usize) -> [u8; TAG_SIZE] {
-  // t = S3 ^ (LE64(ad_len_bits) || LE64(msg_len_bits))
-  let ad_bits = (ad_len as u64).strict_mul(8);
-  let msg_bits = (msg_len as u64).strict_mul(8);
-  let mut t = s[3];
-  let ad_bytes = ad_bits.to_le_bytes();
-  let msg_bytes = msg_bits.to_le_bytes();
-  for i in 0..8 {
-    t[i] ^= ad_bytes[i];
-    t[i.strict_add(8)] ^= msg_bytes[i];
-  }
-
+  let message = backend.xor(state[3], backend.load(&lengths));
   for _ in 0..7 {
-    update(s, &t);
+    backend.update(&mut state, message);
   }
-
-  // tag = S0 ^ S1 ^ S2 ^ S3 ^ S4 ^ S5
-  let mut tag = xor_block(&s[0], &s[1]);
-  tag = xor_block(&tag, &s[2]);
-  tag = xor_block(&tag, &s[3]);
-  tag = xor_block(&tag, &s[4]);
-  tag = xor_block(&tag, &s[5]);
-  ct::zeroize(&mut t);
-  tag
+  let [s0, s1, s2, s3, s4, s5] = state;
+  let first = backend.xor(backend.xor(s0, s1), backend.xor(s2, s3));
+  backend.store(backend.xor(first, backend.xor(s4, s5)))
 }
-
-// riscv64 scalar AES backend (Zkne)
 
 #[cfg(target_arch = "aarch64")]
 #[path = "aegis256/aarch64_ce.rs"]
@@ -188,10 +172,6 @@ mod ni;
 #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
 #[path = "aegis256/powerpc64_ppc.rs"]
 mod ppc;
-#[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-#[macro_use]
-#[path = "aegis256/riscv64.rs"]
-mod riscv64;
 #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
 #[path = "aegis256/riscv64_zkne.rs"]
 mod rv_zkne;
@@ -347,6 +327,23 @@ impl Aegis256 {
   }
 }
 
+/// Calls `block` with each index below `count`, in order, four for each pass of the loop.
+///
+/// Each block moves the state words by one place. One pass for each block copies them back between
+/// registers, and on Arm64 the copies cost up to 40% of the bulk speed.
+#[inline(always)]
+fn in_fours(count: usize, mut block: impl FnMut(usize)) {
+  let single = count % 4;
+  for i in 0..single {
+    block(i);
+  }
+  for first in (single..count).step_by(4) {
+    for i in first..first.strict_add(4) {
+      block(i);
+    }
+  }
+}
+
 /// Both forms permit one forward transform. In-place input is read before its output is written.
 enum Payload<'a> {
   InPlace(&'a mut [u8]),
@@ -380,93 +377,66 @@ impl Payload<'_> {
   fn transform_blocks(mut self, mut transform: impl FnMut(Block, usize) -> Block) {
     let len = self.len();
     let (src, dst) = self.pointers();
-    let whole = len / BLOCK_SIZE;
-    for i in 0..whole {
-      // SAFETY: both spans contain this entire block. Block has byte alignment.
-      // The value load finishes before the store, including when the pointers are equal.
-      unsafe {
-        let block = src.cast::<Block>().add(i).read();
-        dst.cast::<Block>().add(i).write(transform(block, BLOCK_SIZE));
-      }
-    }
+    in_fours(
+      len / BLOCK_SIZE,
+      #[inline(always)]
+      |i| {
+        // SAFETY: both spans contain this entire block. Block has byte alignment.
+        // The value load finishes before the store, including when the pointers are equal.
+        unsafe {
+          let block = src.cast::<Block>().add(i).read();
+          dst.cast::<Block>().add(i).write(transform(block, BLOCK_SIZE));
+        }
+      },
+    );
     let tail = len % BLOCK_SIZE;
     if tail != 0 {
       let offset = len.strict_sub(tail);
-      let mut block = [0; BLOCK_SIZE];
-      // SAFETY: both spans have exactly tail bytes left. The local block is disjoint from both.
+      // SAFETY: both spans have exactly `tail` bytes left. The input is read before the output is written.
       unsafe {
-        core::ptr::copy_nonoverlapping(src.add(offset), block.as_mut_ptr(), tail);
-        let output = transform(block, tail);
-        core::ptr::copy_nonoverlapping(output.as_ptr(), dst.add(offset), tail);
+        let block = super::padded_block(core::slice::from_raw_parts(src.add(offset), tail));
+        super::write_head(&transform(block.to_be_bytes(), tail), dst.add(offset), tail);
       }
     }
   }
-}
-
-fn crypt_portable<const OPEN: bool>(
-  key: &[u8; KEY_SIZE],
-  nonce: &[u8; NONCE_SIZE],
-  aad: &[u8],
-  payload: Payload<'_>,
-) -> Block {
-  let mut state = init(key, nonce);
-  process_aad(&mut state, aad);
-  let len = payload.len();
-  payload.transform_blocks(
-    #[inline(always)]
-    |input, used| {
-      let mut output = xor_block(&input, &keystream(&state));
-      if OPEN {
-        output[used..].fill(0);
-      }
-      update(&mut state, if OPEN { &output } else { &input });
-      output
-    },
-  );
-  let tag = finalize(&mut state, aad.len(), len);
-  ct::zeroize(state.as_flattened_mut());
-  tag
 }
 
 impl Aegis256 {
   fn crypt<const OPEN: bool>(&self, nonce: &Nonce256, aad: &[u8], payload: Payload<'_>) -> Block {
     let key = self.key.as_bytes();
     let nonce = nonce.as_bytes();
+    // The next two kernels keep each secret in a register.
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     if self.backend == AeadBackend::X86Aesni {
       // SAFETY: backend resolution established AES-NI and AVX.
-      return unsafe { ni::crypt_fused::<OPEN>(key, nonce, aad, payload) };
+      return unsafe { ni::crypt::<OPEN>(key, nonce, aad, payload) };
     }
     #[cfg(target_arch = "aarch64")]
     if self.backend == AeadBackend::Aarch64Aes {
       // SAFETY: backend resolution established AES-CE and NEON.
-      return unsafe {
-        if OPEN {
-          ce::decrypt_fused(key, nonce, aad, payload)
-        } else {
-          ce::encrypt_fused(key, nonce, aad, payload)
-        }
-      };
+      return unsafe { ce::crypt::<OPEN>(key, nonce, aad, payload) };
     }
-    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
-    if self.backend == AeadBackend::Power8Crypto {
-      // SAFETY: backend resolution established POWER8 vector crypto.
-      return unsafe { ppc::crypt_fused::<OPEN>(key, nonce, aad, payload) };
-    }
-    #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-    if self.backend == AeadBackend::Riscv64VectorCrypto {
-      // SAFETY: backend resolution established vector AES.
-      return unsafe { rv_zvkned::crypt_fused::<OPEN>(key, nonce, aad, payload) };
-    } else if self.backend == AeadBackend::Riscv64ScalarCrypto {
-      // SAFETY: backend resolution established scalar AES.
-      return unsafe { rv_zkne::crypt_fused::<OPEN>(key, nonce, aad, payload) };
-    }
-    #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
-    if self.backend == AeadBackend::S390xVperm {
-      // SAFETY: backend resolution established the vector facility.
-      return unsafe { s390x_vperm::crypt_fused::<OPEN>(key, nonce, aad, payload) };
-    }
-    crypt_portable::<OPEN>(key, nonce, aad, payload)
+    scrubbed::<STACK_SCRUB_WORDS, _>(true, || {
+      #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
+      if self.backend == AeadBackend::Power8Crypto {
+        // SAFETY: backend resolution established POWER8 vector crypto.
+        return unsafe { ppc::crypt::<OPEN>(key, nonce, aad, payload) };
+      }
+      #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+      if self.backend == AeadBackend::Riscv64VectorCrypto {
+        // SAFETY: backend resolution established vector AES.
+        return unsafe { rv_zvkned::crypt::<OPEN>(key, nonce, aad, payload) };
+      } else if self.backend == AeadBackend::Riscv64ScalarCrypto {
+        // SAFETY: backend resolution established scalar AES.
+        return unsafe { rv_zkne::crypt::<OPEN>(key, nonce, aad, payload) };
+      }
+      #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+      if self.backend == AeadBackend::S390xVperm {
+        // SAFETY: backend resolution established the vector facility.
+        return unsafe { s390x_vperm::crypt::<OPEN>(key, nonce, aad, payload) };
+      }
+      crypt::<_, OPEN>(&Portable, key, nonce, aad, payload)
+    })
   }
 }
 
@@ -477,8 +447,8 @@ unsafe impl DirectKernel for Aegis256 {
     super::AeadByteLengths::try_new_bit_lengths(aad_len, text_len).is_ok()
   }
 
-  fn direct_tags_equal(computed: &Self::Tag, supplied: &Self::Tag) -> ct::CtDecision {
-    computed.ct_eq(supplied)
+  fn verify_direct(computed: &mut Self::Tag, supplied: &Self::Tag) -> Result<(), OpenError> {
+    super::verify(&mut computed.0, supplied.as_bytes(), &mut [])
   }
 
   fn transform_direct<const OPEN: bool>(
@@ -550,13 +520,8 @@ impl Aead for Aegis256 {
   ) -> Result<(), OpenError> {
     super::open_bit_lengths(aad.len(), buffer.len())?;
 
-    let computed = self.crypt::<true>(nonce, aad, Payload::InPlace(buffer));
-    if !ct::fixed_eq(&computed, tag.as_bytes()).declassify() {
-      ct::zeroize(buffer);
-      return Err(OpenError::verification());
-    }
-
-    Ok(())
+    let mut computed = self.crypt::<true>(nonce, aad, Payload::InPlace(buffer));
+    super::verify(&mut computed, tag.as_bytes(), buffer)
   }
 }
 
@@ -578,7 +543,7 @@ mod tests {
     add_sbox_constant(&mut state);
     shift_rows::<1>(&mut state);
     mix_columns::<0>(&mut state);
-    xor_block(&unpack(&state)[0], round_key)
+    Portable.xor(unpack(&state)[0], *round_key)
   }
 
   fn hex_block(s: &str) -> [u8; 16] {
@@ -600,7 +565,7 @@ mod tests {
 
   #[test]
   fn update_matches_spec_vector() {
-    let mut s: State = [
+    let mut s = [
       hex_block("1fa1207ed76c86f2c4bb40e8b395b43e"),
       hex_block("b44c375e6c1e1978db64bcd12e9e332f"),
       hex_block("0dab84bfa9f0226432ff630f233d4e5b"),
@@ -610,7 +575,7 @@ mod tests {
     ];
     let m = hex_block("b165617ed04ab738afb2612c6d18a1ec");
 
-    update(&mut s, &m);
+    Portable.update(&mut s, m);
 
     assert_eq!(s[0], hex_block("e6bc643bae82dfa3d991b1b323839dcd"));
     assert_eq!(s[1], hex_block("648578232ba0f2f0a3677f617dc052c3"));

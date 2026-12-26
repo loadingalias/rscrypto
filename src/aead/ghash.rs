@@ -12,7 +12,7 @@
 //! multiplication and Montgomery reduction used by POLYVAL apply unchanged
 //! because the reflected GHASH polynomial equals POLYVAL's polynomial.
 
-use super::{aes::padded_block, polyval::Clmul};
+use super::{padded_block, polyval::Clmul};
 use crate::traits::ct;
 
 /// GHASH key size in bytes.

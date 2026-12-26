@@ -558,7 +558,7 @@ Release callers, and manual runs with no diagnostic input, keep the full require
 | Script             | Caller |
 | ------------------ | ------ |
 | `stack/frames.py`  | `just stack-frames [--target TARGET]... [--portable \| --all-configurations] [--rustflags FLAGS] [--json PATH] [--evidence DIR] [--whole-calls GROUPS \| --mldsa-preparation] [--allowances FILE] [--budgets FILE] [--write-budgets FILE]`, `just stack-budgets` |
-| `stack/residue.py` | `just stack-residue [--board BOARD]... [--backend native\|portable]... [--output DIR]`, or `--native-aes`, or `--native-mldsa` or `--native-slhdsa` with `--output DIR` |
+| `stack/residue.py` | `just stack-residue [--board BOARD]... [--backend native\|portable]... [--output DIR]`, or `--native-secrets`, or `--native-mldsa` or `--native-slhdsa` with `--output DIR` |
 | `stack/painted.py` | `just stack-allowances [--check [FILE]] [--output DIR]`, `just stack-worker [--all-configurations \| --portable] [--debug] [--check [FILE]] [--output DIR]`, `just stack-debug-frames [--target TARGET] [--portable \| --all-configurations]` (also the CI `debug frames` job), `scripts/test/cross.py`, `painted.py judge REPORT... --expect TARGET...` (the CI `stack` job) |
 
 ### Frame review
@@ -581,10 +581,19 @@ source hashes, compiler identity, and reports in a new directory.
 - It builds `tools/frame-review` with the shipping release profile, `-Z emit-stack-sizes`, and
   `-C llvm-args=-emit-jump-table-sizes-section`. Each flag adds only a non-allocated ELF section
   of compiler records: frame sizes, and the address and entry count of each jump table.
-  The binary runs every ML-DSA, ML-KEM, X-Wing, HPKE, and composite ML-DSA public operation once, and
+  The binary runs every ML-DSA, ML-KEM, X-Wing, HPKE, and composite ML-DSA public operation once, each public
+  operation that uses the `scrubbed` helper once, and
   AES-GCM and ChaCha20-Poly1305 seal and open at lengths that reach each length-selected worker.
-- A boundary can name the targets whose artifact links its workers, and whether a
+- The review finds each linked worker of the `scrubbed` helper in `src/backend/stack.rs`. The name of a worker
+  carries the size of its scrub. The review fails when a primitive uses the helper and the binary links no
+  worker of it. `BOUNDARIES` in `frames.py` names the workers with a scrub of their own.
+- A named boundary can state the targets whose artifact links its workers, and whether a
   `--portable` build does; elsewhere it is skipped rather than failed.
+- The SHA-2 and BLAKE3 kernels also process public data. For them, the review starts from each function that
+  calls the scrub: what this function calls on a path to a kernel must fit. A kernel without a scrub must
+  not use the stack.
+- The depth of a `scrubbed` worker stops at another worker with its own scrub, and at a libc call. For that
+  call it adds 512 bytes, because the first frames of a libc routine save the registers of the worker.
 - Linux targets other than the host link through `ct/zig-cc.sh`, with the pinned Zig on the Mac.
   POWER links against glibc 2.32,
   the first release with the IEEE-128 `printf` entry points that Zig's ppc64le libunwind calls.
@@ -636,7 +645,7 @@ source hashes, compiler identity, and reports in a new directory.
 The review fails when:
 
 - a worker's depth below its caller is larger than the scrub buffer;
-- a worker reaches capability detection;
+- a worker of a named boundary reaches capability detection;
 - a caller of a worker does not also call the scrub. A worker of the same boundary can call another
   one: its depth includes the other's, and its own callers must call the scrub;
 - a path cannot be bounded: a function without a frame record or derivable frame, an indirect transfer,
@@ -817,10 +826,8 @@ or every input. They do not cover signal handlers or caller frames outside the m
    with loops that make no calls.
    Only then does it derive the scenario's secret byte strings again.
    HKDF scenarios derive the HMAC prefix states with the independent `sha2` crate.
-1. The host reports how many bytes of each secret occur in 16-byte windows in each region,
-   and how many whole copies remain. It searches each region in byte order,
-   and with each aligned 4-byte and 8-byte word reversed:
-   SHA-256 and SHA-512 keep big-endian words in little-endian memory.
+1. The host searches the aligned 4-byte words of each region for each 4-byte word of each secret, in both
+   byte orders. So it also finds one spilled register, and the big-endian words of SHA-256 and SHA-512.
 
 Pass and fail rules:
 
@@ -835,19 +842,16 @@ QEMU runs show what the compiled code leaves in memory under emulation.
 They are not device timing evidence or device stack evidence.
 `stack/residue_test.py` (part of `just test-scripts`) checks the parsing and the judgement on synthetic logs.
 
-`just stack-residue --native-aes` checks the dead stack after each AES call on macOS and Linux,
-on AArch64 and x86-64. It covers AES-GCM, AES-GCM-SIV, AES-SIV, the AES header masks, and QUIC-LB.
-It runs both dispatch configurations. On x86-64 it also runs the native one without AVX-512.
+`just stack-residue --native-secrets` surveys the dead stack after each call that takes a secret, apart from ML-KEM
+and ML-DSA. It runs on macOS and Linux, on AArch64 and x86-64, with both backends. It repeats the native
+run without some CPU capabilities, so that each kernel runs.
 
-- Each call runs on the same private painted stack as the other native checks.
-- An independent oracle derives the secrets of the call from their definitions in FIPS 197, RFC 8452, and SP 800-38B:
-  round keys, message keys, hash-key powers, CMAC subkeys, the tag mask, plaintext, and keystream.
-  The oracle must also give the tag of each AES-GCM and AES-GCM-SIV message.
-- The search compares single 32-bit words, so it finds a spilled part of a round key.
-  A word counts only when two runs with different inputs leave the same secret after the same operation.
-- Without AES hardware, the search also covers the 64-bit words of the bitsliced schedule.
-- A find after a message, a mask, or a block fails the run. A constructor returns its context by value,
-  so the rows of the constructors are reports.
+- Each row runs its calls on the same private painted stack as the other native checks,
+  two times with each of two input sets.
+- A 4-byte word is a find when each set leaves the same word both times, and the two sets leave different words.
+  So the survey needs no list of secrets, and it also finds intermediate values.
+- Bytes that a call makes public and heap addresses do not count. A find fails the run.
+- `rscrypto-secrets-residue-native NAME` runs only the rows whose names contain `NAME`.
 
 It does not cover registers or the heap.
 

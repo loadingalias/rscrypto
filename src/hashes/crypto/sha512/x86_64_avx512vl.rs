@@ -1,26 +1,15 @@
-//! SHA-512 x86_64 AVX-512VL + BMI2 kernels.
+//! SHA-512 x86_64 AVX-512VL + BMI2 kernel.
 //!
 //! Uses the Gueron-Krasnov two-block parallel technique with **VPRORQ** native
-//! 64-bit vector rotates for message schedule sigma functions.
-//!
-//! Two kernel variants:
-//! - **Stitched** ([`compress_blocks_avx512vl`]): ring-buffer schedule with
-//!   `_mm256_permute2x128_si256`, deferred-Σ0 round.
-//! - **Decoupled** ([`compress_blocks_avx512vl_decoupled`]): rotation-based schedule
-//!   (`_mm256_alignr_epi8`, no cross-lane permute) + schedule one-ahead of rounds.
-//!
-//! Architecture (stitched):
-//! - **Dual-block** (≥ 2 blocks): 256-bit schedule (`__m256i` ring buffer, VPRORQ) stitched with
-//!   scalar rounds. Block 2's `W[t]+K[t]` stored during block 1's pass.
-//! - **Single-block** (odd trailing): 128-bit schedule (`__m128i` ring buffer, VPRORQ) stitched
-//!   with scalar rounds. No portable fallback — fully self-contained.
+//! 64-bit vector rotates for message schedule sigma functions. The schedule
+//! rotates its registers (`_mm256_alignr_epi8`, no cross-lane permute) and runs
+//! one group ahead of the rounds.
 //!
 //! VPRORQ (`_mm256_ror_epi64` / `_mm_ror_epi64`) provides native 64-bit
 //! rotates instead of shift/shift/or emulation.
 //! 256-bit register width avoids frequency throttling on Intel.
 //!
 //! BMI2 (`bmi2` target feature) enables `RORX` for scalar rotations.
-//! Deferred-Σ0 shortens the critical dependency chain (e → Σ1 → Ch → T1 → e').
 //!
 //! Available on Intel Ice Lake+ (2019+) and AMD Zen 4+ (2022+).
 //!
@@ -31,7 +20,7 @@
 #[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
 
-use super::{BLOCK_LEN, K, big_sigma0, big_sigma1, ch, maj};
+use super::{BLOCK_LEN, K, big_sigma0, big_sigma1, ch};
 
 // 256-bit SIMD sigma with VPRORQ (dual-block schedule)
 
@@ -98,77 +87,6 @@ unsafe fn small_sigma1_128(x: __m128i) -> __m128i {
       _mm_xor_si128(_mm_ror_epi64(x, 19), _mm_ror_epi64(x, 61)),
       _mm_srli_epi64(x, 6),
     )
-  }
-}
-
-// Dual-block message schedule helpers (256-bit)
-
-/// Cross-register extraction (256-bit): [a[1], a[2], a[3], b[0]].
-///
-/// # Safety
-/// Caller must execute this helper only from this module's AVX-512VL target-feature scope.
-#[cfg(target_arch = "x86_64")]
-#[inline(always)]
-unsafe fn cross_lanes_256(a: __m256i, b: __m256i) -> __m256i {
-  // SAFETY: AVX2 intrinsics are available via the caller's #[target_feature] attribute.
-  unsafe {
-    let t = _mm256_permute2x128_si256(a, b, 0x21);
-    _mm256_alignr_epi8(t, a, 8)
-  }
-}
-
-/// Compute 2 schedule words for both blocks (256-bit ring buffer, VPRORQ).
-///
-/// # Safety
-/// Caller must execute this helper only from this module's AVX-512VL target-feature scope.
-#[cfg(target_arch = "x86_64")]
-#[inline(always)]
-unsafe fn schedule_pair_256(w: &mut [__m256i; 8], i: usize) {
-  // SAFETY: AVX-512VL intrinsics are available via the caller's #[target_feature] attribute.
-  unsafe {
-    let s1_in = w[i.wrapping_sub(1) & 7];
-    let w_tm7 = cross_lanes_256(w[i.wrapping_sub(4) & 7], w[i.wrapping_sub(3) & 7]);
-    let s0_in = cross_lanes_256(w[i.wrapping_sub(8) & 7], w[i.wrapping_sub(7) & 7]);
-    let w_tm16 = w[i.wrapping_sub(8) & 7];
-
-    w[i & 7] = _mm256_add_epi64(
-      _mm256_add_epi64(small_sigma1_256(s1_in), w_tm7),
-      _mm256_add_epi64(small_sigma0_256(s0_in), w_tm16),
-    );
-  }
-}
-
-// Single-block message schedule helpers (128-bit)
-
-/// Cross-register extraction (128-bit): [a[1], b[0]].
-///
-/// # Safety
-/// Caller must execute this helper only from this module's AVX-512VL target-feature scope.
-#[cfg(target_arch = "x86_64")]
-#[inline(always)]
-unsafe fn cross_lanes_128(a: __m128i, b: __m128i) -> __m128i {
-  // SAFETY: SSSE3 intrinsics are available via the caller's #[target_feature] attribute.
-  unsafe { _mm_alignr_epi8(b, a, 8) }
-}
-
-/// Compute 2 schedule words for a single block (128-bit ring buffer, VPRORQ).
-///
-/// # Safety
-/// Caller must execute this helper only from this module's AVX-512VL target-feature scope.
-#[cfg(target_arch = "x86_64")]
-#[inline(always)]
-unsafe fn schedule_pair_128(w: &mut [__m128i; 8], i: usize) {
-  // SAFETY: AVX-512VL intrinsics are available via the caller's #[target_feature] attribute.
-  unsafe {
-    let s1_in = w[i.wrapping_sub(1) & 7];
-    let w_tm7 = cross_lanes_128(w[i.wrapping_sub(4) & 7], w[i.wrapping_sub(3) & 7]);
-    let s0_in = cross_lanes_128(w[i.wrapping_sub(8) & 7], w[i.wrapping_sub(7) & 7]);
-    let w_tm16 = w[i.wrapping_sub(8) & 7];
-
-    w[i & 7] = _mm_add_epi64(
-      _mm_add_epi64(small_sigma1_128(s1_in), w_tm7),
-      _mm_add_epi64(small_sigma0_128(s0_in), w_tm16),
-    );
   }
 }
 
@@ -244,218 +162,6 @@ unsafe fn extract_128(v: __m128i) -> (u64, u64) {
   }
 }
 
-// Entry point
-
-/// SHA-512 multi-block compression using AVX-512VL + BMI2.
-///
-/// - **≥ 2 blocks**: stitched dual-block (256-bit VPRORQ schedule + scalar rounds).
-/// - **1 block**: stitched single-block (128-bit VPRORQ schedule + scalar rounds).
-/// - **No portable fallback** — fully self-contained.
-///
-/// # Safety
-///
-/// Caller must ensure `avx512f`, `avx512vl`, and `bmi2` CPU features are available.
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx512f,avx512vl,bmi2")]
-pub(crate) unsafe fn compress_blocks_avx512vl(state: &mut [u64; 8], blocks: &[u8]) {
-  debug_assert_eq!(blocks.len() % BLOCK_LEN, 0);
-  let num_blocks = blocks.len() / BLOCK_LEN;
-  if num_blocks == 0 {
-    return;
-  }
-
-  // SAFETY: AVX-512VL/BMI2 intrinsics and target-feature-gated calls are available via this
-  // function's #[target_feature] attribute. Pointer arithmetic is bounded by blocks.len().
-  unsafe {
-    let mut ptr = blocks.as_ptr();
-    let mut remaining = num_blocks;
-
-    let bswap = _mm_loadu_si128(BSWAP64_128.as_ptr().cast());
-
-    // Pre-allocate the block-2 round-value buffer outside the loop.
-    // All 80 entries are written (rounds 0-15 + 16-79) before block 2 reads them,
-    // so the initial value is irrelevant.
-    let mut t2_buf = [0u64; 80];
-
-    // ── Dual-block loop ──────────────────────────────────────────────────
-    while remaining >= 2 {
-      let blk1 = ptr;
-      let blk2 = ptr.add(BLOCK_LEN);
-
-      let mut w: [__m256i; 8] = [
-        load_two_blocks(blk1, blk2, 0, bswap),
-        load_two_blocks(blk1, blk2, 16, bswap),
-        load_two_blocks(blk1, blk2, 32, bswap),
-        load_two_blocks(blk1, blk2, 48, bswap),
-        load_two_blocks(blk1, blk2, 64, bswap),
-        load_two_blocks(blk1, blk2, 80, bswap),
-        load_two_blocks(blk1, blk2, 96, bswap),
-        load_two_blocks(blk1, blk2, 112, bswap),
-      ];
-
-      let mut a = state[0];
-      let mut b = state[1];
-      let mut c = state[2];
-      let mut d = state[3];
-      let mut e = state[4];
-      let mut f = state[5];
-      let mut g = state[6];
-      let mut h = state[7];
-      let mut t2_deferred: u64 = 0;
-
-      macro_rules! round {
-        ($wk:expr) => {{
-          a = a.wrapping_add(t2_deferred);
-          let t1 = h
-            .wrapping_add(big_sigma1(e))
-            .wrapping_add(ch(e, f, g))
-            .wrapping_add($wk);
-          t2_deferred = big_sigma0(a).wrapping_add(maj(a, b, c));
-          h = g;
-          g = f;
-          f = e;
-          e = d.wrapping_add(t1);
-          d = c;
-          c = b;
-          b = a;
-          a = t1;
-        }};
-      }
-
-      // Rounds 0-15: loaded words.
-      for (pair, &wv) in w.iter().enumerate() {
-        let (lo0, lo1) = extract_lo(wv);
-        let (hi0, hi1) = extract_hi(wv);
-        let r = pair.strict_mul(2);
-        t2_buf[r] = hi0.wrapping_add(K[r]);
-        t2_buf[r.strict_add(1)] = hi1.wrapping_add(K[r.strict_add(1)]);
-        round!(lo0.wrapping_add(K[r]));
-        round!(lo1.wrapping_add(K[r.strict_add(1)]));
-      }
-
-      // Rounds 16-79: interleaved VPRORQ schedule + scalar rounds.
-      for pair in 8..40usize {
-        schedule_pair_256(&mut w, pair);
-        let (lo0, lo1) = extract_lo(w[pair & 7]);
-        let (hi0, hi1) = extract_hi(w[pair & 7]);
-        let r = pair.strict_mul(2);
-        t2_buf[r] = hi0.wrapping_add(K[r]);
-        t2_buf[r.strict_add(1)] = hi1.wrapping_add(K[r.strict_add(1)]);
-        round!(lo0.wrapping_add(K[r]));
-        round!(lo1.wrapping_add(K[r.strict_add(1)]));
-      }
-
-      a = a.wrapping_add(t2_deferred);
-      state[0] = state[0].wrapping_add(a);
-      state[1] = state[1].wrapping_add(b);
-      state[2] = state[2].wrapping_add(c);
-      state[3] = state[3].wrapping_add(d);
-      state[4] = state[4].wrapping_add(e);
-      state[5] = state[5].wrapping_add(f);
-      state[6] = state[6].wrapping_add(g);
-      state[7] = state[7].wrapping_add(h);
-
-      // Block 2: pure scalar from pre-computed buffer.
-      a = state[0];
-      b = state[1];
-      c = state[2];
-      d = state[3];
-      e = state[4];
-      f = state[5];
-      g = state[6];
-      h = state[7];
-      t2_deferred = 0;
-
-      for &wk in &t2_buf {
-        round!(wk);
-      }
-
-      a = a.wrapping_add(t2_deferred);
-      state[0] = state[0].wrapping_add(a);
-      state[1] = state[1].wrapping_add(b);
-      state[2] = state[2].wrapping_add(c);
-      state[3] = state[3].wrapping_add(d);
-      state[4] = state[4].wrapping_add(e);
-      state[5] = state[5].wrapping_add(f);
-      state[6] = state[6].wrapping_add(g);
-      state[7] = state[7].wrapping_add(h);
-
-      ptr = ptr.add(BLOCK_LEN.strict_mul(2));
-      remaining = remaining.strict_sub(2);
-    }
-
-    // ── Single-block (odd trailing) ──────────────────────────────────────
-    if remaining == 1 {
-      let mut wv: [__m128i; 8] = [
-        _mm_shuffle_epi8(_mm_loadu_si128(ptr.cast()), bswap),
-        _mm_shuffle_epi8(_mm_loadu_si128(ptr.add(16).cast()), bswap),
-        _mm_shuffle_epi8(_mm_loadu_si128(ptr.add(32).cast()), bswap),
-        _mm_shuffle_epi8(_mm_loadu_si128(ptr.add(48).cast()), bswap),
-        _mm_shuffle_epi8(_mm_loadu_si128(ptr.add(64).cast()), bswap),
-        _mm_shuffle_epi8(_mm_loadu_si128(ptr.add(80).cast()), bswap),
-        _mm_shuffle_epi8(_mm_loadu_si128(ptr.add(96).cast()), bswap),
-        _mm_shuffle_epi8(_mm_loadu_si128(ptr.add(112).cast()), bswap),
-      ];
-
-      let mut a = state[0];
-      let mut b = state[1];
-      let mut c = state[2];
-      let mut d = state[3];
-      let mut e = state[4];
-      let mut f = state[5];
-      let mut g = state[6];
-      let mut h = state[7];
-      let mut t2_deferred: u64 = 0;
-
-      macro_rules! round1 {
-        ($wk:expr) => {{
-          a = a.wrapping_add(t2_deferred);
-          let t1 = h
-            .wrapping_add(big_sigma1(e))
-            .wrapping_add(ch(e, f, g))
-            .wrapping_add($wk);
-          t2_deferred = big_sigma0(a).wrapping_add(maj(a, b, c));
-          h = g;
-          g = f;
-          f = e;
-          e = d.wrapping_add(t1);
-          d = c;
-          c = b;
-          b = a;
-          a = t1;
-        }};
-      }
-
-      // Rounds 0-15: loaded words.
-      for (pair, &v) in wv.iter().enumerate() {
-        let (w0, w1) = extract_128(v);
-        let r = pair.strict_mul(2);
-        round1!(w0.wrapping_add(K[r]));
-        round1!(w1.wrapping_add(K[r.strict_add(1)]));
-      }
-
-      // Rounds 16-79: interleaved VPRORQ schedule + scalar rounds.
-      for pair in 8..40usize {
-        schedule_pair_128(&mut wv, pair);
-        let (w0, w1) = extract_128(wv[pair & 7]);
-        let r = pair.strict_mul(2);
-        round1!(w0.wrapping_add(K[r]));
-        round1!(w1.wrapping_add(K[r.strict_add(1)]));
-      }
-
-      a = a.wrapping_add(t2_deferred);
-      state[0] = state[0].wrapping_add(a);
-      state[1] = state[1].wrapping_add(b);
-      state[2] = state[2].wrapping_add(c);
-      state[3] = state[3].wrapping_add(d);
-      state[4] = state[4].wrapping_add(e);
-      state[5] = state[5].wrapping_add(f);
-      state[6] = state[6].wrapping_add(g);
-      state[7] = state[7].wrapping_add(h);
-    }
-  } // unsafe
-}
-
 // Rotation-based schedule (eliminates cross-lane permute)
 
 /// Compute one schedule pair using **array rotation** (128-bit, single-block, VPRORQ).
@@ -499,8 +205,7 @@ unsafe fn schedule_rotate_128(x: &mut [__m128i; 8], k: __m128i) -> __m128i {
 ///
 /// Uses VPRORQ native rotates for sigma functions, eliminating the 3-op
 /// shift-shift-or of the AVX2 path. Combined with array rotation, this also
-/// eliminates `_mm256_permute2x128_si256`, which the ring-buffer schedule uses
-/// for cross-lane extraction.
+/// needs no `_mm256_permute2x128_si256` for cross-lane extraction.
 ///
 /// # Safety
 /// Caller must execute this helper only from this module's AVX-512VL target-feature scope.
@@ -540,7 +245,7 @@ unsafe fn schedule_rotate_256(x: &mut [__m256i; 8], k: __m256i) -> __m256i {
 /// SHA-512 multi-block compression using AVX-512VL + BMI2, **decoupled schedule
 /// with rotation-based message expansion and VPRORQ native rotates**.
 ///
-/// Three key optimisations over the stitched AVX-512VL kernel:
+/// Three key optimisations:
 ///
 /// 1. **Decoupled schedule/rounds** — rounds consume W+K values from the *previous* 16-round group
 ///    while the SIMD schedule computes the *next* group. Gives the OOO engine 16 independent scalar

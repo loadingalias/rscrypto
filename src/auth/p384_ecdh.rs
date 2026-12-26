@@ -12,9 +12,14 @@ use core::{
 };
 
 use super::p384_portable::{self, FIELD_BYTES, PublicPoint, SEC1_BYTES};
-use crate::{SecretBytes, traits::ct};
+use crate::{SecretBytes, backend::stack::private_operation, traits::ct};
 
 const SCALAR_SAMPLING_ATTEMPTS: usize = 32;
+/// Eight-byte words of dead stack that each private-key operation overwrites.
+const STACK_SCRUB_WORDS: usize = cfg_select! {
+  target_arch = "s390x" => 1664,
+  _ => 1088,
+};
 
 /// Error returned by bounded ephemeral P-384 key generation.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -77,8 +82,8 @@ impl P384EphemeralSecret {
     let mut candidate = Self([0u8; FIELD_BYTES]);
     for _ in 0..SCALAR_SAMPLING_ATTEMPTS {
       fill(&mut candidate.0).map_err(P384KeyGenerationError::Random)?;
-      if p384_portable::scalar_is_canonical_nonzero(&candidate.0) {
-        return Ok(candidate);
+      if private_operation::<STACK_SCRUB_WORDS, _>(|| p384_portable::scalar_is_canonical_nonzero(&candidate.0)) {
+        return Ok(Self(candidate.0));
       }
       ct::zeroize(&mut candidate.0);
     }
@@ -95,7 +100,7 @@ impl P384EphemeralSecret {
   /// Derive the matching canonical uncompressed public key.
   #[must_use]
   pub fn public_key(&self) -> P384PublicKey {
-    crate::traits::ct::with_data_independent_timing(|| {
+    private_operation::<STACK_SCRUB_WORDS, _>(|| {
       #[cfg(all(target_arch = "s390x", not(feature = "portable-only"), not(miri)))]
       {
         let mut bytes = [0; SEC1_BYTES];
@@ -118,7 +123,7 @@ impl P384EphemeralSecret {
   /// application keys with a protocol-specific KDF.
   #[must_use]
   pub fn diffie_hellman(self, public: &P384PublicKey) -> P384SharedSecret {
-    crate::traits::ct::with_data_independent_timing(|| {
+    private_operation::<STACK_SCRUB_WORDS, _>(|| {
       let mut shared = P384SharedSecret([0u8; FIELD_BYTES]);
       #[cfg(all(target_arch = "s390x", not(feature = "portable-only"), not(miri)))]
       {

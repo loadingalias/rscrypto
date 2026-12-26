@@ -6,11 +6,16 @@
 use core::fmt;
 
 use super::{AeadBufferError, OpenError, SealError, aes};
-use crate::traits::ct;
+use crate::{backend::stack::scrubbed, traits::ct};
 
 const BLOCK_SIZE: usize = 16;
 const KEY_SIZE: usize = 32;
 const TAG_SIZE: usize = 16;
+/// Eight-byte words of dead stack that [`AesSivCmac256::new`] overwrites.
+const NEW_SCRUB_WORDS: usize = cfg_select! {
+  any(target_arch = "x86_64", target_arch = "aarch64") => 256,
+  _ => 384,
+};
 
 define_aead_key_type!(AesSivCmac256Key, KEY_SIZE, "AES-SIV-CMAC-256 secret key (32 bytes).");
 
@@ -128,14 +133,17 @@ impl AesSivCmac256 {
     let ctr_key_bytes = ctr_key_bytes
       .first_chunk::<16>()
       .expect("AES-SIV-CMAC-256 key has two fixed 16-byte halves");
-    let mut cipher = Self {
-      cmac_key: aes::Aes128EncKey::expand(cmac_key_bytes),
-      ctr_key: aes::Aes128EncKey::expand(ctr_key_bytes),
-      subkeys: [[0; BLOCK_SIZE]; 2],
-      zero_mac: [0; BLOCK_SIZE],
-    };
-    cipher.init();
-    cipher
+    // The parts move into the result, and leave a copy below the scrub.
+    scrubbed::<NEW_SCRUB_WORDS, _>(true, || {
+      let mut cipher = Self {
+        cmac_key: aes::Aes128EncKey::expand(cmac_key_bytes),
+        ctr_key: aes::Aes128EncKey::expand(ctr_key_bytes),
+        subkeys: [[0; BLOCK_SIZE]; 2],
+        zero_mac: [0; BLOCK_SIZE],
+      };
+      cipher.init();
+      cipher
+    })
   }
 
   /// Compute the values that depend only on the CMAC key.
@@ -182,16 +190,7 @@ impl AesSivCmac256 {
   ) -> Result<(), OpenError> {
     let _scrub = self.cmac_key.scrub();
     self.ctr_xor(tag.as_bytes(), buffer);
-    let mut computed = self.s2v(&[aad, nonce.as_bytes()], buffer);
-    let accepted = ct::fixed_eq(&computed, tag.as_bytes());
-    ct::zeroize(&mut computed);
-
-    if accepted.declassify() {
-      Ok(())
-    } else {
-      ct::zeroize(buffer);
-      Err(OpenError::verification())
-    }
+    super::verify(&mut self.s2v(&[aad, nonce.as_bytes()], buffer), tag.as_bytes(), buffer)
   }
 
   /// Encrypt `plaintext` into `out` as `synthetic_iv || ciphertext`.
@@ -331,7 +330,7 @@ impl aes::Aes128Serial for S2v<'_> {
     if self.plaintext.len() >= BLOCK_SIZE {
       cmac(self.subkeys, self.plaintext, d, &mut encrypt)
     } else {
-      let last = aes::padded_block(self.plaintext) ^ padding(self.plaintext.len());
+      let last = super::padded_block(self.plaintext) ^ padding(self.plaintext.len());
       encrypt((double(d) ^ last).to_be_bytes(), self.subkeys[0])
     }
   }
@@ -365,7 +364,7 @@ fn cmac(
   } else {
     (subkeys[1], padding(last.len()))
   };
-  let input = aes::padded_block(last) ^ padding ^ end ^ u128::from_be_bytes(subkey);
+  let input = super::padded_block(last) ^ padding ^ end ^ u128::from_be_bytes(subkey);
   encrypt(state, input.to_be_bytes())
 }
 

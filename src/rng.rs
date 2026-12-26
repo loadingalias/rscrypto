@@ -41,7 +41,12 @@
 
 use core::fmt;
 
-use crate::{backend::chacha20, platform::ProcessOrigin, traits::ct};
+use crate::{
+  backend::{chacha20, stack::scrubbed},
+  platform::ProcessOrigin,
+  secret::SecretBytes,
+  traits::ct,
+};
 
 const SEED_SIZE: usize = chacha20::KEY_SIZE;
 /// Nonce of the block that derives the branch key from the seed.
@@ -50,6 +55,10 @@ const BRANCH_NONCE: &[u8; chacha20::NONCE_SIZE] = b"rscrypto-rng";
 const CHUNK_SIZE: usize = 512;
 /// Output bytes per refill. The final 32 keystream bytes become the next key.
 const OUTPUT_SIZE: usize = CHUNK_SIZE - SEED_SIZE;
+/// Eight-byte words that a refill can use below its caller.
+const REFILL_STACK_SCRUB_WORDS: usize = 200;
+/// The same for the construction of a generator.
+const SEED_STACK_SCRUB_WORDS: usize = 144;
 
 /// ChaCha20 deterministic random generator with fast key erasure.
 ///
@@ -132,7 +141,7 @@ const OUTPUT_SIZE: usize = CHUNK_SIZE - SEED_SIZE;
 /// `TryRng` (with `Error = Infallible`, so `Rng` too), `TryCryptoRng` (so
 /// `CryptoRng` too), and `SeedableRng` with a 32-byte seed. The trait methods
 /// return the same stream as the inherent methods. `SeedableRng::from_rng` and
-/// `try_from_rng` write the seed directly into the new generator, so `fork`
+/// `try_from_rng` read the seed from the given generator, so `fork`
 /// creates an independent generator from this one's output. Unlike a child, a
 /// forked generator depends on how much output this one returned before.
 /// `SeedableRng::seed_from_u64` panics: a 64-bit value is not a 256-bit secret.
@@ -158,27 +167,32 @@ impl ChaCha20Rng {
   /// clear, its own copy.
   #[inline]
   #[must_use]
-  pub fn from_seed(seed: [u8; SEED_SIZE]) -> Self {
-    Self::from_seed_in(seed, ProcessOrigin::current())
+  pub fn from_seed(mut seed: [u8; SEED_SIZE]) -> Self {
+    let origin = ProcessOrigin::current();
+    scrubbed::<SEED_STACK_SCRUB_WORDS, _>(true, || {
+      let rng = Self::new(&seed, origin);
+      ct::zeroize(&mut seed);
+      rng
+    })
   }
 
-  /// [`from_seed`](Self::from_seed) with the origin of a root that this process did not
-  /// necessarily seed.
-  #[inline]
-  fn from_seed_in(mut seed: [u8; SEED_SIZE], origin: ProcessOrigin) -> Self {
-    let Ok(rng) = Self::generate_in(origin, |key| {
-      key.copy_from_slice(&seed);
-      Ok::<(), !>(())
-    });
-    ct::zeroize(&mut seed);
-    rng
+  /// Builds the generator of `seed`. Its callers run it below a scrub, which clears the copies of
+  /// the seed and of the new generator that this leaves.
+  #[inline(always)]
+  fn new(seed: &[u8; SEED_SIZE], origin: ProcessOrigin) -> Self {
+    Self {
+      key: *seed,
+      branch: block_key(seed, 0, BRANCH_NONCE),
+      chunk: [0; CHUNK_SIZE],
+      position: OUTPUT_SIZE,
+      origin,
+    }
   }
 
   /// Try to create a generator from a seed written by `fill`.
   ///
   /// `fill` is called once with a 32-byte buffer and must fill all of it or
-  /// return an error. The seed is written directly into the generator. On an
-  /// error, any partial seed is cleared and the error is returned.
+  /// return an error. The buffer is cleared on success and on an error.
   ///
   /// A caller on a target with no `os-entropy` source, such as a WASM host or a
   /// system with its own entropy interface, passes its own operating-system read
@@ -189,24 +203,12 @@ impl ChaCha20Rng {
   ///
   /// Returns the error from `fill`.
   #[inline]
-  pub fn try_generate_with<E>(fill: impl FnMut(&mut [u8]) -> Result<(), E>) -> Result<Self, E> {
-    Self::generate_in(ProcessOrigin::current(), fill)
-  }
-
-  /// [`try_generate_with`](Self::try_generate_with) with a given origin.
-  #[inline]
-  fn generate_in<E>(origin: ProcessOrigin, mut fill: impl FnMut(&mut [u8]) -> Result<(), E>) -> Result<Self, E> {
-    let mut rng = Self {
-      key: [0; SEED_SIZE],
-      branch: [0; SEED_SIZE],
-      chunk: [0; CHUNK_SIZE],
-      position: OUTPUT_SIZE,
-      origin,
-    };
-    // On an error, dropping `rng` clears the partial seed.
-    fill(&mut rng.key)?;
-    rng.branch = block_key(&rng.key, 0, BRANCH_NONCE);
-    Ok(rng)
+  pub fn try_generate_with<E>(mut fill: impl FnMut(&mut [u8]) -> Result<(), E>) -> Result<Self, E> {
+    let origin = ProcessOrigin::current();
+    scrubbed::<SEED_STACK_SCRUB_WORDS, _>(true, || {
+      let seed = SecretBytes::try_fill_with(|seed| fill(seed))?;
+      Ok(Self::new(seed.as_bytes(), origin))
+    })
   }
 
   /// Try to create a generator seeded from operating-system entropy, through [`crate::entropy::fill`].
@@ -251,10 +253,10 @@ impl ChaCha20Rng {
     let [c0, c1, c2, c3, l4, l5, l6, l7] = *label;
     let [i0, i1, i2, i3, i4, i5, i6, i7] = index.to_le_bytes();
     let nonce = [l4, l5, l6, l7, i0, i1, i2, i3, i4, i5, i6, i7];
-    Self::from_seed_in(
-      block_key(&self.branch, u32::from_le_bytes([c0, c1, c2, c3]), &nonce),
-      self.origin,
-    )
+    scrubbed::<SEED_STACK_SCRUB_WORDS, _>(true, || {
+      let seed = block_key(&self.branch, u32::from_le_bytes([c0, c1, c2, c3]), &nonce);
+      Self::new(&seed, self.origin)
+    })
   }
 
   /// The process that seeded the root of this generator.
@@ -324,7 +326,7 @@ impl ChaCha20Rng {
     debug_assert_eq!(self.position, OUTPUT_SIZE);
     // Every output byte was cleared as it was read, so the chunk is zero and
     // XOR leaves the keystream itself.
-    chacha20::xor_keystream_chunk(&self.key, &mut self.chunk);
+    scrubbed::<REFILL_STACK_SCRUB_WORDS, _>(true, || chacha20::xor_keystream_chunk(&self.key, &mut self.chunk));
     let (_, next_key) = self.chunk.split_at_mut(OUTPUT_SIZE);
     self.key.copy_from_slice(next_key);
     ct::zeroize(next_key);
@@ -334,12 +336,12 @@ impl ChaCha20Rng {
 
 /// `first32(block(key, counter, nonce))`: the first 32 bytes of one RFC 8439
 /// block, as RFC 8439 section 2.6 derives a Poly1305 key.
+///
+/// Its callers scrub the stack that it uses.
 fn block_key(key: &[u8; SEED_SIZE], counter: u32, nonce: &[u8; chacha20::NONCE_SIZE]) -> [u8; SEED_SIZE] {
-  let mut block = chacha20::block(key, counter, nonce);
-  let mut derived = [0; SEED_SIZE];
-  derived.copy_from_slice(&block[..SEED_SIZE]);
-  ct::zeroize(&mut block);
-  derived
+  let block = chacha20::block(key, counter, nonce);
+  let (derived, _) = block.split_first_chunk().expect("a block holds two keys");
+  *derived
 }
 
 #[cfg(feature = "rand_core")]
@@ -396,8 +398,6 @@ impl rand_core::SeedableRng for ChaCha20Rng {
   }
 
   /// Create a generator seeded with the next 32 bytes of `rng`.
-  ///
-  /// The seed is written directly into the new generator.
   #[inline]
   fn from_rng<R: rand_core::Rng + ?Sized>(rng: &mut R) -> Self {
     let Ok(new) = Self::try_from_rng(rng);
@@ -406,8 +406,7 @@ impl rand_core::SeedableRng for ChaCha20Rng {
 
   /// Try to create a generator seeded with the next 32 bytes of `rng`.
   ///
-  /// The seed is written directly into the new generator. On an error, any
-  /// partial seed is cleared and the error is returned.
+  /// On an error, any partial seed is cleared and the error is returned.
   #[inline]
   fn try_from_rng<R: rand_core::TryRng + ?Sized>(rng: &mut R) -> Result<Self, R::Error> {
     Self::try_generate_with(|seed| rng.try_fill_bytes(seed))

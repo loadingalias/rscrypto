@@ -130,22 +130,22 @@ impl_hash_kernel_introspect!(
 impl_hash_kernel_introspect!(
   "blake2b",
   crate::hashes::crypto::Blake2b256,
-  crate::hashes::crypto::blake2b::kernel_name_for_len
+  crate::hashes::crypto::blake2::kernel_name_for_len
 );
 impl_hash_kernel_introspect!(
   "blake2b",
   crate::hashes::crypto::Blake2b512,
-  crate::hashes::crypto::blake2b::kernel_name_for_len
+  crate::hashes::crypto::blake2::kernel_name_for_len
 );
 impl_hash_kernel_introspect!(
   "blake2s",
   crate::hashes::crypto::Blake2s128,
-  crate::hashes::crypto::blake2s::kernel_name_for_len
+  crate::hashes::crypto::blake2::kernel_name_for_len
 );
 impl_hash_kernel_introspect!(
   "blake2s",
   crate::hashes::crypto::Blake2s256,
-  crate::hashes::crypto::blake2s::kernel_name_for_len
+  crate::hashes::crypto::blake2::kernel_name_for_len
 );
 
 impl_hash_kernel_introspect!(

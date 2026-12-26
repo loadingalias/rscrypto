@@ -9,7 +9,7 @@ use std::thread;
 
 #[cfg(feature = "parallel")]
 use super::parallel_policy::ParallelPolicy;
-use super::{DERIVE_KEY_CONTEXT, DERIVE_KEY_MATERIAL, IV, KEYED_HASH, digest_oneshot_words, dispatch};
+use super::{DERIVE_KEY_CONTEXT, DERIVE_KEY_MATERIAL, IV, KEYED_HASH, digest_words, dispatch};
 
 #[cfg(feature = "std")]
 thread_local! {
@@ -18,7 +18,9 @@ thread_local! {
 
 #[inline]
 pub(super) fn derive_context_key_words(context: &str) -> [u32; 8] {
-  digest_oneshot_words(dispatch::kernel(), &IV, DERIVE_KEY_CONTEXT, context.as_bytes())
+  let mut words = IV;
+  digest_words(dispatch::kernel(), &mut words, DERIVE_KEY_CONTEXT, context.as_bytes());
+  words
 }
 
 #[cfg(feature = "std")]

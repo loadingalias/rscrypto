@@ -214,16 +214,6 @@ where
     mask
   }
 
-  /// Check an expected tag against the received one; on a mismatch, clear `buffer`.
-  #[inline(always)]
-  fn verify(expected: &[u8; TAG_SIZE], tag: &[u8; TAG_SIZE], buffer: &mut [u8]) -> Result<(), OpenError> {
-    if !ct::fixed_eq(expected, tag).declassify() {
-      ct::zeroize(buffer);
-      return Err(OpenError::verification());
-    }
-    Ok(())
-  }
-
   // Inline, so that the wrapper's `Aead` method holds this body.
   #[inline(always)]
   fn seal(&self, nonce: &Nonce96, aad: &[u8], buffer: &mut [u8]) -> Result<[u8; TAG_SIZE], SealError> {
@@ -236,7 +226,7 @@ where
     if self.backend == AeadBackend::X86VaesVpclmul {
       let tables = self.x86_gcm_tables();
       // SAFETY: the selected backend establishes VPCLMULQDQ and its AVX-512 prerequisites.
-      let acc = GhashAccumulator(unsafe { ghash_update_padded_wide_x86(0, tables.h_powers_rev, aad) });
+      let mut acc = GhashAccumulator(unsafe { ghash_update_padded_wide_x86(0, tables.h_powers_rev, aad) });
       let data = buffer.as_mut_ptr();
       // SAFETY: X86VaesVpclmul establishes AES, SSE2, SSSE3, AVX-512F/VL/BW/DQ,
       // VAES, VPCLMULQDQ, and PCLMULQDQ. `buffer` is readable and writable for
@@ -245,7 +235,7 @@ where
         self.ek.gcm_seal_x86(
           m128(nonce_block(nonce.as_bytes(), 1u32.swap_bytes())),
           2,
-          acc.0,
+          &mut acc.0,
           data,
           buffer.len(),
           &[],
@@ -289,14 +279,14 @@ where
     if self.backend == AeadBackend::X86VaesVpclmul {
       let tables = self.x86_gcm_tables();
       // SAFETY: the selected backend establishes VPCLMULQDQ and its AVX-512 prerequisites.
-      let acc = GhashAccumulator(unsafe { ghash_update_padded_wide_x86(0, tables.h_powers_rev, aad) });
+      let mut acc = GhashAccumulator(unsafe { ghash_update_padded_wide_x86(0, tables.h_powers_rev, aad) });
       // SAFETY: X86VaesVpclmul establishes every kernel feature. `buffer` is
       // readable and writable for its validated length.
       if let Some(matched) = unsafe {
         self.ek.gcm_open_x86(
           m128(nonce_block(nonce.as_bytes(), 1u32.swap_bytes())),
           2,
-          acc.0,
+          &mut acc.0,
           buffer.as_mut_ptr(),
           buffer.len(),
           m128(u128::from_le_bytes(length_block)),
@@ -321,7 +311,7 @@ where
     if let Some(keys) = self.pass_keys() {
       let mut state = MessageState::new(0);
       keys.crypt::<true>(nonce, &mut state, aad, buffer, Some(&length_block));
-      return Self::verify(&state.acc.0.to_be_bytes(), tag, buffer);
+      return super::verify(&mut state.acc.0.to_be_bytes(), tag, buffer);
     }
 
     // Authenticate, then decrypt.
@@ -329,7 +319,7 @@ where
     let _scrub = BlockStackScrub;
     let mut acc = GhashAccumulator(0);
     self.hash(clmul, nonce, &mut acc, aad, buffer, Some(&length_block));
-    Self::verify(&acc.0.to_be_bytes(), tag, buffer)?;
+    super::verify(&mut acc.0.to_be_bytes(), tag, buffer)?;
     self.ek.ctr32_encrypt_be(&counter_block(nonce, 2), buffer);
     Ok(())
   }
@@ -359,11 +349,11 @@ where
       let j0 = m128(nonce_block(nonce.as_bytes(), 1u32.swap_bytes()));
       let tables = self.x86_gcm_tables();
       // SAFETY: the selected backend establishes VPCLMULQDQ and its AVX-512 prerequisites.
-      let state = MessageState::new(unsafe { ghash_update_padded_wide_x86(0, tables.h_powers_rev, aad) });
+      let mut state = MessageState::new(unsafe { ghash_update_padded_wide_x86(0, tables.h_powers_rev, aad) });
       let matched = super::segments::open::<16, _>(
         segments,
         len,
-        state,
+        &mut state,
         |state, data| {
           cfg_select! {
             any(target_os = "linux", target_os = "windows") => {
@@ -397,7 +387,7 @@ where
             self.ek.gcm_open_x86(
               j0,
               state.counter,
-              state.acc.0,
+              &mut state.acc.0,
               rest.as_mut_ptr(),
               rest.len(),
               m128(u128::from_le_bytes(length_block)),
@@ -422,11 +412,11 @@ where
       let matched = super::segments::open::<16, _>(
         segments,
         len,
-        state,
+        &mut state,
         |state, data| keys.crypt::<true>(nonce, state, &[], data, None),
-        |mut state, rest| {
-          keys.crypt::<true>(nonce, &mut state, &[], rest, Some(&length_block));
-          ct::fixed_eq(&state.acc.0.to_be_bytes(), tag).declassify()
+        |state, rest| {
+          keys.crypt::<true>(nonce, state, &[], rest, Some(&length_block));
+          super::verify(&mut state.acc.0.to_be_bytes(), tag, &mut []).is_ok()
         },
       );
       return super::segments::verdict(segments, matched);
@@ -440,16 +430,16 @@ where
     let matched = super::segments::open::<16, _>(
       segments,
       len,
-      state,
+      &mut state,
       |state, data| {
         self.hash(clmul, nonce, &mut state.acc, &[], data, None);
         self.ek.ctr32_encrypt_be(&counter_block(nonce, state.counter), data);
         state.advance(data.len());
       },
-      |mut state, rest| {
+      |state, rest| {
         self.hash(clmul, nonce, &mut state.acc, &[], rest, Some(&length_block));
         self.ek.ctr32_encrypt_be(&counter_block(nonce, state.counter), rest);
-        ct::fixed_eq(&state.acc.0.to_be_bytes(), tag).declassify()
+        super::verify(&mut state.acc.0.to_be_bytes(), tag, &mut []).is_ok()
       },
     );
     super::segments::verdict(segments, matched)
@@ -478,11 +468,11 @@ where
         return super::gather::seal::<128, _, _>(
           plaintext,
           out,
-          state,
+          &mut state,
           // SAFETY: the driver passes ranges that are valid for `len` bytes and equal or disjoint.
           |state, input, output, len| unsafe { keys.batches::<false>(nonce, state, input, output, len) },
-          |mut state, rest| {
-            keys.crypt::<false>(nonce, &mut state, &[], rest, Some(&length_block));
+          |state, rest| {
+            keys.crypt::<false>(nonce, state, &[], rest, Some(&length_block));
             Some(state.acc.0.to_be_bytes())
           },
         );
@@ -514,7 +504,7 @@ where
             self.ek.gcm_seal_x86(
               j0,
               2,
-              start().acc.0,
+              &mut start().acc.0,
               head.as_ptr(),
               head.len(),
               tail,
@@ -525,7 +515,7 @@ where
           }
         },
         |rest, out| {
-          let finish = |state: MessageState, rest: &mut [u8]| {
+          let finish = |state: &mut MessageState, rest: &mut [u8]| {
             let data = rest.as_mut_ptr();
             // SAFETY: X86VaesVpclmul establishes every kernel feature. `rest` is the exclusive
             // rest of the validated message, and `acc` covers everything before it.
@@ -533,7 +523,7 @@ where
               self.ek.gcm_seal_x86(
                 j0,
                 state.counter,
-                state.acc.0,
+                &mut state.acc.0,
                 data,
                 rest.len(),
                 &[],
@@ -548,7 +538,7 @@ where
             return super::gather::seal::<256, _, _>(
               rest,
               out,
-              start(),
+              &mut start(),
               |state, input, output, len| {
                 // SAFETY: X86VaesVpclmul establishes every kernel feature. The driver passes
                 // ranges that are valid for `len` bytes and equal or disjoint, and the
@@ -566,7 +556,7 @@ where
             );
           }
           // The AAD hash follows the copies. Before them, it adds 7% to a 1 KiB message.
-          super::gather::seal_copied(rest, out, |message| finish(start(), message))
+          super::gather::seal_copied(rest, out, |message| finish(&mut start(), message))
         },
       );
     }

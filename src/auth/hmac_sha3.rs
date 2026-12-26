@@ -1,7 +1,8 @@
 //! HMAC-SHA3 family (RFC 2104, FIPS 198-1, FIPS 202).
 
-use super::hmac_tag::define_hmac_tag_type;
+use super::{hmac_tag::define_hmac_tag_type, verify_computed};
 use crate::{
+  backend::stack::scrubbed,
   hashes::crypto::keccak::KeccakCore,
   traits::{Mac, VerificationError, ct},
 };
@@ -15,50 +16,58 @@ const SHA3_384_TAG_SIZE: usize = 48;
 const SHA3_512_RATE: usize = 72;
 const SHA3_512_TAG_SIZE: usize = 64;
 const SHA3_PAD: u8 = 0x06;
+const IPAD: u8 = 0x36;
+const OPAD: u8 = 0x5c;
+/// Eight-byte words that one operation can use below its caller.
+const STACK_SCRUB_WORDS: usize = cfg_select! {
+  any(target_arch = "x86_64", target_arch = "powerpc64") => 256,
+  _ => 200,
+};
 
 define_hmac_tag_type!(HmacSha3_224Tag, SHA3_224_TAG_SIZE, "HMAC-SHA3-224 authentication tag.");
 define_hmac_tag_type!(HmacSha3_256Tag, SHA3_256_TAG_SIZE, "HMAC-SHA3-256 authentication tag.");
 define_hmac_tag_type!(HmacSha3_384Tag, SHA3_384_TAG_SIZE, "HMAC-SHA3-384 authentication tag.");
 define_hmac_tag_type!(HmacSha3_512Tag, SHA3_512_TAG_SIZE, "HMAC-SHA3-512 authentication tag.");
 
-#[inline]
-fn sha3_digest<const RATE: usize, const OUT: usize>(data: &[u8]) -> [u8; OUT] {
-  let mut state = KeccakCore::<RATE>::default();
-  state.update(data);
-  sha3_finalize(&state)
-}
-
-#[inline]
-fn sha3_finalize<const RATE: usize, const OUT: usize>(state: &KeccakCore<RATE>) -> [u8; OUT] {
-  let mut out = [0u8; OUT];
-  state.finalize_into_fixed(SHA3_PAD, &mut out);
-  out
-}
-
-#[inline]
-fn hmac_sha3_prefix_state<const RATE: usize>(
-  key_block: &mut [u8; RATE],
-) -> (KeccakCore<RATE>, KeccakCore<RATE>, KeccakCore<RATE>) {
-  let mut ipad = [0x36u8; RATE];
-  let mut opad = [0x5cu8; RATE];
-  for ((ipad_byte, opad_byte), key_byte) in ipad.iter_mut().zip(opad.iter_mut()).zip(key_block.iter().copied()) {
-    *ipad_byte ^= key_byte;
-    *opad_byte ^= key_byte;
+/// Absorb the inner pad of `key` into `inner` and the outer pad into `outer`, which are empty.
+#[inline(always)]
+fn absorb_pads<const RATE: usize, const TAG: usize>(
+  key: &[u8],
+  inner: &mut KeccakCore<RATE>,
+  outer: &mut KeccakCore<RATE>,
+) {
+  let mut block = [0u8; RATE];
+  if key.len() > RATE {
+    let digest = block
+      .first_chunk_mut::<TAG>()
+      .expect("a SHA-3 digest is shorter than its block");
+    let mut hash = KeccakCore::<RATE>::default();
+    hash.update(key);
+    hash.finalize_into_fixed(SHA3_PAD, digest);
+  } else {
+    block[..key.len()].copy_from_slice(key);
   }
+  for byte in &mut block {
+    *byte ^= IPAD;
+  }
+  inner.update(&block);
+  for byte in &mut block {
+    *byte ^= IPAD ^ OPAD;
+  }
+  outer.update(&block);
+  ct::zeroize(&mut block);
+}
 
-  let mut inner = KeccakCore::<RATE>::default();
-  inner.update(&ipad);
-  let inner_init = inner.clone();
-
-  let mut outer_init = KeccakCore::<RATE>::default();
-  outer_init.update(&opad);
-
-  ct::zeroize_no_fence(key_block);
-  ct::zeroize_no_fence(&mut ipad);
-  ct::zeroize_no_fence(&mut opad);
-  core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-
-  (inner, inner_init, outer_init)
+/// Write the tag to `tag` from the inner and the outer sponge. `tag` holds the inner hash in between.
+#[inline(always)]
+fn finish<const RATE: usize, const TAG: usize>(
+  inner: &KeccakCore<RATE>,
+  outer: &mut KeccakCore<RATE>,
+  tag: &mut [u8; TAG],
+) {
+  inner.finalize_into_fixed(SHA3_PAD, tag);
+  outer.update(tag);
+  outer.finalize_into_fixed(SHA3_PAD, tag);
 }
 
 macro_rules! define_hmac_sha3 {
@@ -99,6 +108,24 @@ macro_rules! define_hmac_sha3 {
       pub fn verify_tag(key: &[u8], data: &[u8], expected: &$tag) -> Result<(), VerificationError> {
         <Self as Mac>::verify_tag(key, data, expected)
       }
+
+      /// Write the current tag to `tag`.
+      #[inline]
+      fn write_tag(&self, tag: &mut [u8; $tag_size]) {
+        scrubbed::<STACK_SCRUB_WORDS, _>(true, || finish(&self.inner, &mut self.outer_init.clone(), tag));
+      }
+
+      /// Write the one-shot tag of `data` to `tag`.
+      #[inline]
+      fn mac_into(key: &[u8], data: &[u8], tag: &mut [u8; $tag_size]) {
+        scrubbed::<STACK_SCRUB_WORDS, _>(true, || {
+          let mut inner = KeccakCore::default();
+          let mut outer = KeccakCore::default();
+          absorb_pads::<$rate, $tag_size>(key, &mut inner, &mut outer);
+          inner.update(data);
+          finish(&inner, &mut outer, tag);
+        });
+      }
     }
 
     impl Mac for $name {
@@ -106,50 +133,51 @@ macro_rules! define_hmac_sha3 {
       type Tag = $tag;
 
       fn new(key: &[u8]) -> Self {
-        let mut key_block = [0u8; $rate];
-        if key.len() > $rate {
-          let mut digest = sha3_digest::<$rate, $tag_size>(key);
-          key_block[..$tag_size].copy_from_slice(&digest);
-          ct::zeroize(&mut digest);
-        } else {
-          key_block[..key.len()].copy_from_slice(key);
-        }
-
-        let (inner, inner_init, outer_init) = hmac_sha3_prefix_state(&mut key_block);
-
-        Self {
-          inner,
-          inner_init,
-          outer_init,
-        }
+        // The struct expression writes the caller's memory, and the worker's own copies go with its stack.
+        scrubbed::<STACK_SCRUB_WORDS, _>(true, || {
+          let mut inner_init = KeccakCore::default();
+          let mut outer_init = KeccakCore::default();
+          absorb_pads::<$rate, $tag_size>(key, &mut inner_init, &mut outer_init);
+          Self {
+            inner: inner_init.clone(),
+            inner_init,
+            outer_init,
+          }
+        })
       }
 
       #[inline]
       fn update(&mut self, data: &[u8]) {
-        self.inner.update(data);
+        scrubbed::<STACK_SCRUB_WORDS, _>(self.inner.permutes(data.len()), || self.inner.update(data));
       }
 
       #[inline]
       fn finalize(&self) -> Self::Tag {
-        let mut inner_hash = sha3_finalize::<$rate, $tag_size>(&self.inner);
-        let mut outer = self.outer_init.clone();
-        outer.update(&inner_hash);
-        ct::zeroize(&mut inner_hash);
-        $tag::from_bytes(sha3_finalize::<$rate, $tag_size>(&outer))
+        let mut tag = $tag::default();
+        self.write_tag(&mut tag.0);
+        tag
       }
 
       #[inline]
       fn reset(&mut self) {
-        self.inner = self.inner_init.clone();
+        self.inner.clone_from(&self.inner_init);
+      }
+
+      #[inline]
+      fn mac(key: &[u8], data: &[u8]) -> Self::Tag {
+        let mut tag = $tag::default();
+        Self::mac_into(key, data, &mut tag.0);
+        tag
       }
 
       #[inline]
       fn verify(&self, expected: &Self::Tag) -> Result<(), VerificationError> {
-        if self.finalize().ct_eq(expected).declassify() {
-          Ok(())
-        } else {
-          Err(VerificationError::new())
-        }
+        verify_computed(&expected.0, |tag| self.write_tag(tag))
+      }
+
+      #[inline]
+      fn verify_tag(key: &[u8], data: &[u8], expected: &Self::Tag) -> Result<(), VerificationError> {
+        verify_computed(&expected.0, |tag| Self::mac_into(key, data, tag))
       }
     }
   };

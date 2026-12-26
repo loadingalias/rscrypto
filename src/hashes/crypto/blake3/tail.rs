@@ -1,49 +1,84 @@
 //! One vector pass for the last complete chunks of an input and the partial chunk after them.
 
-use super::{BLOCK_LEN, CHUNK_LEN, kernels::Kernel};
-use crate::{backend::cache::OnceCache, platform};
+use super::{BLOCK_LEN, CHUNK_LEN, dispatch, kernels::Kernel};
+use crate::platform::Caps;
 
-/// Hash complete chunks and one following partial chunk's leading blocks.
+/// Hashes complete chunks, and the leading blocks of the partial chunk after them, in one pass of `lanes` lanes.
 ///
-/// Fills the complete chunks' CVs, then the partial chunk's CV before its last
-/// buffered block, and returns that chunk's compressed-block count.
-pub(super) type PartialLanes = unsafe fn(&[u8], &[u32; 8], u64, u32, &mut [[u32; 8]]) -> u8;
+/// Fills the complete chunks' CVs, then the partial chunk's CV before its last buffered block, and returns that
+/// chunk's compressed-block count. This function stays out of line, so that a scrub covers it.
+///
+/// # Safety
+///
+/// [`has_passes`] accepts the kernel of this CPU, and `lanes` is a width in the table of [`passes`]. `input` holds
+/// at least one complete chunk, but fewer than `lanes`, and then 1 to 1,023 bytes. `out` holds a chaining value
+/// for each of them, and `counter` permits that many successors.
+#[inline(never)]
+pub(super) unsafe fn hash_lanes(
+  lanes: u8,
+  input: &[u8],
+  key: &[u32; 8],
+  counter: u64,
+  flags: u32,
+  out: &mut [[u32; 8]],
+) -> u8 {
+  // SAFETY: the caller provides the CPU features of the kernel, and the contract of each pass.
+  unsafe {
+    cfg_select! {
+      target_arch = "x86_64" => {
+        use super::x86_64::avx512;
+        match lanes {
+          4 => avx512::hash_chunks_and_partial4_avx512vl(input, key, counter, flags, out),
+          8 => avx512::hash_chunks_and_partial8_avx512vl(input, key, counter, flags, out),
+          _ => avx512::hash_chunks_and_partial16(input, key, counter, flags, out),
+        }
+      }
+      _ => {
+        debug_assert_eq!(lanes, 4);
+        super::aarch64::hash_chunks_and_partial_neon(input, key, counter, flags, out)
+      }
+    }
+  }
+}
 
 /// One pass that hashes the trailing complete chunks of a final group with its partial chunk.
 #[derive(Clone, Copy)]
-struct TailPass {
-  lanes: PartialLanes,
+pub(super) struct TailPass {
+  lanes: u8,
   /// Trailing complete chunks that share the pass with the partial chunk.
   whole: u8,
   /// The fewest blocks in the partial chunk for which the pass costs less than serial work.
   min_blocks: u8,
 }
 
-/// The dispatched kernel that the pass table serves.
-pub(super) const TAIL_KERNEL: Kernel = cfg_select! {
-  target_arch = "x86_64" => Kernel::X86Avx512,
-  _ => Kernel::Aarch64Neon,
-};
-
 /// The pass for each count of complete chunks before a final partial chunk.
-static TAIL_PASSES: OnceCache<[Option<TailPass>; 16]> = OnceCache::new();
+pub(super) type TailPasses = [Option<TailPass>; 16];
+
+/// Whether `kernel` has passes for a last partial chunk.
+#[inline]
+pub(super) fn has_passes(kernel: Kernel) -> bool {
+  cfg_select! {
+    target_arch = "x86_64" => kernel == Kernel::X86Avx512,
+    _ => kernel != Kernel::Portable,
+  }
+}
 
 /// Chooses how a one-shot input hashes its final group: `full` complete chunks, then a partial chunk
 /// of `partial_len` bytes.
 ///
-/// Returns a pass kernel and the number of trailing complete chunks that share its pass with the
+/// Returns the lanes of a pass and the number of trailing complete chunks that share it with the
 /// partial chunk, or `None` when serial work costs less. The remaining chunks take
 /// [`hash_many`](super::kernels::hash_many).
 #[inline]
-pub(super) fn tail_lanes(kernel: Kernel, full: usize, partial_len: usize) -> Option<(PartialLanes, usize)> {
-  if kernel != TAIL_KERNEL {
+pub(super) fn tail_lanes(kernel: Kernel, full: usize, partial_len: usize) -> Option<(u8, usize)> {
+  if !has_passes(kernel) {
     return None;
   }
-  let pass = TAIL_PASSES.get_or_init(tail_passes)[full]?;
+  let pass = dispatch::tail_passes()?[full]?;
   (partial_len.div_ceil(BLOCK_LEN) >= usize::from(pass.min_blocks)).then_some((pass.lanes, usize::from(pass.whole)))
 }
 
-/// Builds the pass table of this CPU from the cost of each route.
+/// Builds the pass table of a CPU from the cost of each route.
 ///
 /// Costs count one-lane block compressions; a lone chunk costs 16. Benches 49217829512 and
 /// 49226717760 give each figure. On Intel, the four-, eight- and sixteen-lane passes cost 29, 32
@@ -51,12 +86,13 @@ pub(super) fn tail_lanes(kernel: Kernel, full: usize, partial_len: usize) -> Opt
 /// eight. On Zen 5, the passes cost 18, 20 and 22, and an eight-lane group 20. On AArch64, a NEON
 /// pass costs 35, and a group of four chunks 23 with SVE2. A pass leaves the last block of the
 /// partial chunk, and the serial route compresses each of its blocks alone.
-#[cold]
-fn tail_passes() -> [Option<TailPass>; 16] {
-  let caps = platform::caps();
+pub(super) fn passes(kernel: Kernel, caps: Caps) -> TailPasses {
+  if !has_passes(kernel) {
+    return [None; 16];
+  }
   cfg_select! {
     target_arch = "x86_64" => {
-      let (four, eight, sixteen, group8) = if caps.has(platform::caps::x86::AMD_ZEN5) {
+      let (four, eight, sixteen, group8) = if caps.has(crate::platform::caps::x86::AMD_ZEN5) {
         (18, 20, 22, 20)
       } else {
         (29, 32, 56, 33)
@@ -72,14 +108,10 @@ fn tail_passes() -> [Option<TailPass>; 16] {
           .filter(|&(lanes, _)| chunks & lanes != 0)
           .fold(0usize, |total, (_, cost)| total.strict_add(cost))
       };
-      let passes: [(PartialLanes, usize, usize); 3] = [
-        (super::x86_64::avx512::hash_chunks_and_partial4_avx512vl, 4, four),
-        (super::x86_64::avx512::hash_chunks_and_partial8_avx512vl, 8, eight),
-        (super::x86_64::avx512::hash_chunks_and_partial16, 16, sixteen),
-      ];
+      let passes: [(u8, usize); 3] = [(4, four), (8, eight), (16, sixteen)];
     }
     _ => {
-      let group = if cfg!(target_os = "linux") && caps.has(platform::caps::aarch64::SVE2) {
+      let group = if cfg!(target_os = "linux") && caps.has(crate::platform::caps::aarch64::SVE2) {
         23
       } else {
         35
@@ -91,12 +123,13 @@ fn tail_passes() -> [Option<TailPass>; 16] {
           .strict_mul(group)
           .strict_add([0, 16, 32, 35][chunks.strict_rem(4)])
       };
-      let passes: [(PartialLanes, usize, usize); 1] = [(super::aarch64::hash_chunks_and_partial_neon, 4, 35)];
+      let passes: [(u8, usize); 1] = [(4, 35)];
     }
   }
   core::array::from_fn(|full| {
-    let mut best: Option<(usize, PartialLanes, usize)> = None;
-    for (lanes, width, cost) in passes {
+    let mut best: Option<(usize, u8, usize)> = None;
+    for (lanes, cost) in passes {
+      let width = usize::from(lanes);
       for whole in [full.strict_rem(width), full.min(width.strict_sub(1))] {
         let total = hash_many(full.strict_sub(whole)).strict_add(cost).strict_add(1);
         if whole != 0 && best.is_none_or(|(least, ..)| total < least) {

@@ -2,7 +2,10 @@
 
 use self::kernels::Sha512KernelId;
 use crate::{
-  hashes::util::{Aligned64, rotr64},
+  hashes::{
+    crypto::Sha2Word,
+    util::{Aligned64, rotr64},
+  },
   traits::Digest,
 };
 
@@ -197,30 +200,6 @@ pub struct Sha512 {
   dispatch_initialized: bool,
 }
 
-#[derive(Clone, Copy)]
-#[cfg(feature = "hmac")]
-pub(crate) struct Sha512Prefix {
-  state: [u64; 8],
-  bytes_hashed: u128,
-  compress_blocks: Sha512KernelId,
-  // True also preserves an explicitly supplied compression backend.
-  dispatch_initialized: bool,
-}
-
-#[cfg(feature = "hmac")]
-impl Sha512Prefix {
-  /// Volatile-zero key-derived state to prevent lingering in memory.
-  pub(crate) fn zeroize(&mut self) {
-    for word in self.state.iter_mut() {
-      // SAFETY: word is a valid, aligned, dereferenceable pointer to initialized memory.
-      unsafe { core::ptr::write_volatile(word, 0) };
-    }
-    // SAFETY: bytes_hashed is a valid, aligned, dereferenceable pointer to initialized memory.
-    unsafe { core::ptr::write_volatile(&raw mut self.bytes_hashed, 0) };
-    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-  }
-}
-
 impl core::fmt::Debug for Sha512 {
   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
     f.debug_struct("Sha512").finish_non_exhaustive()
@@ -241,20 +220,6 @@ impl Default for Sha512 {
   }
 }
 
-// Initialize this owner before borrowing keyed words into it. Finalization
-// never returns the working compression state by value.
-struct SecretFinalization {
-  state: [u64; 8],
-  block: [u8; BLOCK_LEN],
-}
-
-impl Drop for SecretFinalization {
-  fn drop(&mut self) {
-    crate::traits::ct::zeroize_words(&mut self.state);
-    crate::traits::ct::zeroize(&mut self.block);
-  }
-}
-
 macro_rules! impl_sha512_update {
   () => {
     #[inline]
@@ -262,6 +227,7 @@ macro_rules! impl_sha512_update {
       if data.is_empty() {
         return;
       }
+      let _ = Sha512::checked_total_len(self.bytes_hashed, self.block_len, data.len());
 
       if self.block_len != 0 {
         let take = core::cmp::min(BLOCK_LEN.strict_sub(self.block_len), data.len());
@@ -328,7 +294,8 @@ impl Sha512 {
     Self::digest_64_byte_prefix_with(prefix, data, compress)
   }
 
-  #[inline]
+  /// One out-of-line function, as the wrappers of the other kernels are.
+  #[inline(never)]
   pub(crate) fn compress_blocks_portable(state: &mut [u64; 8], blocks: &[u8]) {
     let (chunks, remainder) = blocks.as_chunks::<BLOCK_LEN>();
     for block in chunks {
@@ -347,6 +314,9 @@ impl Sha512 {
   }
 
   impl_sha512_update!();
+
+  #[cfg(any(feature = "hmac", feature = "ed25519"))]
+  impl_sha2_secret!(Sha512, u64, u128, Sha512KernelId, 64, |state| state.compress_blocks);
 
   #[inline(always)]
   fn compress_block(state: &mut [u64; 8], block: &[u8; BLOCK_LEN]) {
@@ -410,29 +380,7 @@ impl Sha512 {
   }
 
   #[inline(always)]
-  pub(crate) fn finalize_state_words_secret<const N: usize>(
-    initial_state: &[u64; 8],
-    fill_block: impl FnOnce(&mut [u8; BLOCK_LEN]),
-    block_len: usize,
-    total_len: u128,
-    compress_blocks: Sha512KernelId,
-    output: &mut [u8; N],
-  ) {
-    const { assert!(N == 48 || N == 64) };
-    let mut work = SecretFinalization {
-      state: [0; 8],
-      block: [0; BLOCK_LEN],
-    };
-    fill_block(&mut work.block);
-    work.state.copy_from_slice(initial_state);
-    Self::finalize_state_words_in_place(&mut work.state, &mut work.block, block_len, total_len, compress_blocks);
-    for (chunk, word) in output.as_chunks_mut::<8>().0.iter_mut().zip(work.state.iter()) {
-      chunk.copy_from_slice(&word.to_be_bytes());
-    }
-  }
-
-  #[inline(always)]
-  fn finalize_state_words_in_place(
+  pub(crate) fn finalize_state_words_in_place(
     state: &mut [u64; 8],
     block: &mut [u8; BLOCK_LEN],
     mut block_len: usize,
@@ -457,78 +405,10 @@ impl Sha512 {
   }
 
   #[inline(always)]
-  fn finalize_inner_with<const ZEROIZE: bool>(&self, compress_blocks: Sha512KernelId) -> [u8; 64] {
-    let total_len = self.bytes_hashed.strict_add(self.block_len as u128);
-    if ZEROIZE {
-      let mut output = [0u8; 64];
-      Self::finalize_state_words_secret(
-        &self.state,
-        |block| block.copy_from_slice(&self.block),
-        self.block_len,
-        total_len,
-        compress_blocks,
-        &mut output,
-      );
-      return output;
-    }
-    let state = Self::finalize_state_words(self.state, self.block, self.block_len, total_len, compress_blocks);
-    Self::state_to_digest(&state)
-  }
-
-  #[inline]
-  #[cfg(any(feature = "hmac", feature = "ed25519"))]
-  pub(crate) fn finalize_secret(&self) -> [u8; 64] {
-    self.finalize_inner_with::<true>(self.compress_blocks)
-  }
-
-  #[inline(always)]
   fn state_to_digest(state: &[u64; 8]) -> [u8; 64] {
     let mut out = [0u8; 64];
-    for (chunk, &word) in out.as_chunks_mut::<8>().0.iter_mut().zip(state.iter()) {
-      chunk.copy_from_slice(&word.to_be_bytes());
-    }
+    Sha2Word::write_digest(state, &mut out);
     out
-  }
-
-  #[inline]
-  #[must_use]
-  #[cfg(feature = "hmac")]
-  pub(crate) fn aligned_prefix(&self) -> Sha512Prefix {
-    debug_assert_eq!(self.block_len, 0);
-    Sha512Prefix {
-      state: self.state,
-      bytes_hashed: self.bytes_hashed,
-      compress_blocks: self.compress_blocks,
-      dispatch_initialized: self.dispatch_initialized,
-    }
-  }
-
-  #[inline]
-  #[cfg(feature = "hmac")]
-  pub(crate) fn reset_to_aligned_prefix(&mut self, prefix: &Sha512Prefix) {
-    self.state.copy_from_slice(&prefix.state);
-    self.block_len = 0;
-    self.bytes_hashed = prefix.bytes_hashed;
-    self.compress_blocks = prefix.compress_blocks;
-    self.dispatch_initialized = prefix.dispatch_initialized;
-  }
-
-  #[inline]
-  #[cfg(any(feature = "hmac", feature = "ed25519"))]
-  pub(crate) fn zeroize_secret_state(&mut self) {
-    crate::traits::ct::zeroize_words_no_fence(&mut self.state);
-    crate::traits::ct::zeroize_no_fence(&mut self.block);
-    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-  }
-
-  #[inline]
-  #[cfg(any(feature = "hmac", feature = "ed25519"))]
-  pub(crate) fn digest_secret(data: &[u8]) -> [u8; 64] {
-    let mut state = Self::new();
-    state.update(data);
-    let digest = state.finalize_secret();
-    state.zeroize_secret_state();
-    digest
   }
 }
 
@@ -824,14 +704,15 @@ impl Digest for Sha512 {
     if data.is_empty() {
       return;
     }
-    let _ = Self::checked_total_len(self.bytes_hashed, self.block_len, data.len());
     let compress = self.select_compress();
     self.update_with(data, compress);
   }
 
   #[inline]
   fn finalize(&self) -> Self::Output {
-    self.finalize_inner_with::<false>(self.compress_blocks)
+    let total_len = self.bytes_hashed.strict_add(self.block_len as u128);
+    let state = Self::finalize_state_words(self.state, self.block, self.block_len, total_len, self.compress_blocks);
+    Self::state_to_digest(&state)
   }
 
   #[inline]

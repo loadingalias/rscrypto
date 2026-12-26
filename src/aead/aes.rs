@@ -290,7 +290,7 @@ impl<const N: usize> AesEncKey<N> {
     &self,
     j0: core::arch::x86_64::__m128i,
     counter: u32,
-    acc: u128,
+    acc: &mut u128,
     src: *const u8,
     src_len: usize,
     tail: &[u8],
@@ -303,7 +303,7 @@ impl<const N: usize> AesEncKey<N> {
     };
     cfg_select! {
       any(target_os = "linux", target_os = "windows") => {
-        let (mut acc, mut done) = (acc, 0usize);
+        let mut done = 0usize;
       }
       _ => {
         let done = 0usize;
@@ -313,7 +313,7 @@ impl<const N: usize> AesEncKey<N> {
     if src_len.strict_add(tail.len()) > X86_GCM_BATCH_MIN {
       // SAFETY: the caller's contract covers the features and both ranges;
       // the batches cover only `src`, never the tail.
-      done = unsafe { self.gcm_seal_bulk_x86(j0, counter, src, dst, src_len, &mut acc, tables) }?;
+      done = unsafe { self.gcm_seal_bulk_x86(j0, counter, src, dst, src_len, acc, tables) }?;
     }
     let first = u32::try_from(done.strict_div(BLOCK_SIZE)).ok()?.checked_add(counter)?;
     // SAFETY: the rest starts `done` bytes into both ranges.
@@ -322,7 +322,7 @@ impl<const N: usize> AesEncKey<N> {
         rk.round_keys(),
         j0,
         first,
-        acc,
+        *acc,
         src.add(done),
         src_len.strict_sub(done),
         tail,
@@ -355,7 +355,7 @@ impl<const N: usize> AesEncKey<N> {
     &self,
     j0: core::arch::x86_64::__m128i,
     counter: u32,
-    acc: u128,
+    acc: &mut u128,
     data: *mut u8,
     len: usize,
     length_block: core::arch::x86_64::__m128i,
@@ -367,7 +367,7 @@ impl<const N: usize> AesEncKey<N> {
     };
     cfg_select! {
       any(target_os = "linux", target_os = "windows") => {
-        let (mut acc, mut done) = (acc, 0usize);
+        let mut done = 0usize;
       }
       _ => {
         let done = 0usize;
@@ -376,7 +376,7 @@ impl<const N: usize> AesEncKey<N> {
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     if len > X86_GCM_BATCH_MIN {
       // SAFETY: the caller's contract covers the features and the range.
-      done = unsafe { self.gcm_open_bulk_x86(j0, counter, data, len, &mut acc, tables) }?;
+      done = unsafe { self.gcm_open_bulk_x86(j0, counter, data, len, acc, tables) }?;
     }
     let first = u32::try_from(done.strict_div(BLOCK_SIZE)).ok()?.checked_add(counter)?;
     // SAFETY: the rest starts `done` bytes into `data`.
@@ -385,7 +385,7 @@ impl<const N: usize> AesEncKey<N> {
         rk.round_keys(),
         j0,
         first,
-        acc,
+        *acc,
         data.add(done),
         len.strict_sub(done),
         length_block,
@@ -499,29 +499,6 @@ pub(crate) struct X86GcmTables<'a> {
   /// The key's table, which computes each batch kernel's window on first use.
   #[cfg(any(target_os = "linux", target_os = "windows"))]
   pub(crate) powers: &'a super::polyval::GcmPowers,
-}
-
-/// The block of at most 16 `bytes` and zero padding, as a big-endian number.
-///
-/// The two loads of each case overlap, and equal bits do not change an OR. A call of `memcpy` could
-/// save secret registers of the caller.
-#[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv", feature = "aes-siv"))]
-#[inline(always)]
-pub(super) fn padded_block(bytes: &[u8]) -> u128 {
-  let bits = bytes.len().strict_mul(8);
-  let (high, low) = if bytes.len() > 8
-    && let (Some(first), Some(last)) = (bytes.first_chunk(), bytes.last_chunk())
-  {
-    let low = u64::from_be_bytes(*last) << 128usize.strict_sub(bits);
-    (u64::from_be_bytes(*first), low)
-  } else if let (Some(first), Some(last)) = (bytes.first_chunk(), bytes.last_chunk()) {
-    let [first, last] = [first, last].map(|bytes| u64::from(u32::from_be_bytes(*bytes)));
-    ((first << 32) | (last << 64usize.strict_sub(bits)), 0)
-  } else {
-    let high = |word, byte: &u8| (word >> 8) | (u64::from(*byte) << 56);
-    (bytes.iter().rev().fold(0, high), 0)
-  };
-  (u128::from(high) << 64) | u128::from(low)
 }
 
 // AesEncKey: enum-dispatched key storage
@@ -1094,7 +1071,7 @@ pub(super) unsafe fn ppc_gcm_pass<const N: usize, const OPEN: bool>(
     let mut transcript = [0u128; 4];
     let mut absorb = |part: &[u8], at: usize| {
       for (slot, block) in transcript[at..].iter_mut().zip(part.chunks(BLOCK_SIZE)) {
-        *slot = padded_block(block);
+        *slot = super::padded_block(block);
       }
     };
     absorb(aad, unused);
@@ -1887,7 +1864,7 @@ mod tests {
             // SAFETY: runtime caps confirmed every kernel feature; `src`, the
             // tail, and `dst` cover the whole message and are disjoint or equal.
             unsafe {
-              ek.gcm_seal_x86(j0, 2, seed_acc, src.as_ptr(), src.len(), tail, dst, length_block, tables(),
+              ek.gcm_seal_x86(j0, 2, &mut { seed_acc }, src.as_ptr(), src.len(), tail, dst, length_block, tables(),
               )
             }
             .expect("AES-NI schedule")
@@ -1896,7 +1873,7 @@ mod tests {
           let pointer = in_place.as_mut_ptr();
           // SAFETY: `in_place` is readable and writable for `len` bytes and sealed in place.
           let tag = unsafe {
-            ek.gcm_seal_x86(j0, 2, seed_acc, pointer, len, &[], pointer, length_block, tables(),
+            ek.gcm_seal_x86(j0, 2, &mut { seed_acc }, pointer, len, &[], pointer, length_block, tables(),
             )
           }
           .expect("AES-NI schedule");
@@ -1919,7 +1896,7 @@ mod tests {
             }
             // SAFETY: `opened` is readable and writable for `len` bytes.
             let matched = unsafe {
-              ek.gcm_open_x86(j0, 2, seed_acc, opened.as_mut_ptr(), len, length_block, tables(), &tag,
+              ek.gcm_open_x86(j0, 2, &mut { seed_acc }, opened.as_mut_ptr(), len, length_block, tables(), &tag,
               )
             }
             .expect("AES-NI schedule");

@@ -35,6 +35,10 @@ const VECTOR_POLY_MIN: usize = 1024;
 /// keystream on the reviewed targets and must fit within this bound.
 const ONE_PASS_STACK_SCRUB_WORDS: usize = 40;
 
+/// The same for a longer message: the ChaCha20 column batches and the Poly1305 chains and vector
+/// kernels spill.
+const STACK_SCRUB_WORDS: usize = 208;
+
 /// RFC 8439 Poly1305 over `aad` and `ciphertext` with the one-time `poly_key`.
 #[inline]
 fn tag(poly_key: &[u8; 32], aad: &[u8], ciphertext: &[u8]) -> [u8; 16] {
@@ -78,6 +82,10 @@ pub(super) unsafe fn seal(
   let ciphertext = unsafe { core::slice::from_raw_parts(dst, len) };
   let tag = tag(&poly_key, aad, ciphertext);
   ct::zeroize(&mut poly_key);
+  if len > ONE_PASS_MAX {
+    // SAFETY: the caller establishes AVX512F.
+    unsafe { scrub_dead_stack_avx512::<STACK_SCRUB_WORDS>() };
+  }
   tag
 }
 
@@ -129,17 +137,19 @@ pub(super) unsafe fn open(
     x86_xor_from(key, nonce, 1, empty, data, 0, Some(&mut poly_key));
   }
   // SAFETY: `data` is valid for `len` reads and no mutable borrow is live.
-  let computed = tag(&poly_key, aad, unsafe { core::slice::from_raw_parts(data, len) });
+  let mut computed = tag(&poly_key, aad, unsafe { core::slice::from_raw_parts(data, len) });
   ct::zeroize(&mut poly_key);
-  if !ct::fixed_eq(&computed, expected).declassify() {
-    // SAFETY: `data` is valid for `len` writes and no other borrow is live.
-    ct::zeroize(unsafe { core::slice::from_raw_parts_mut(data, len) });
-    return false;
+  // SAFETY: `data` is valid for `len` writes and no other borrow is live.
+  let buffer = unsafe { core::slice::from_raw_parts_mut(data, len) };
+  let matched = super::super::verify(&mut computed, expected, buffer).is_ok();
+  if matched {
+    // SAFETY: the caller establishes the features and the range; the source and
+    // destination are the same buffer.
+    unsafe { x86_xor_from(key, nonce, 1, source, data, len, None) };
   }
-  // SAFETY: the caller establishes the features and the range; the source and
-  // destination are the same buffer.
-  unsafe { x86_xor_from(key, nonce, 1, source, data, len, None) };
-  true
+  // SAFETY: the caller establishes AVX512F.
+  unsafe { scrub_dead_stack_avx512::<STACK_SCRUB_WORDS>() };
+  matched
 }
 
 /// [`open`] for messages that fit `G` row groups with block 0.

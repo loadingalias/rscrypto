@@ -11,38 +11,20 @@ use crate::platform::Caps;
 pub(crate) fn select_runtime_kernel(caps: Caps) -> KernelId {
   // x86_64 cascade: SHA-512 NI, then vendor-aware AVX2/AVX-512VL, then portable.
   //
-  // Both AVX2 and AVX-512VL handle a trailing single block inside their SIMD
-  // kernels. Vendor-specific ordering between the implementations remains a
-  // manually maintained dispatch policy.
+  // Both vector kernels compute the schedule one group ahead of the scalar rounds, and both handle
+  // a trailing single block. AMD runs the AVX2 kernel faster. Intel gains from VPRORQ, the native
+  // rotates of the AVX-512VL kernel.
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
   {
     use crate::platform::caps::x86;
     if caps.has(x86::SHA512) {
       return KernelId::X86Sha512;
     }
-    if caps.has(x86::AMD) {
-      // Decoupled kernel: schedule one-ahead of rounds. The stitched kernel
-      // serialises schedule → extract → round within each iteration, limiting
-      // IPC on wide pipelines. The decoupled pattern gives the OOO engine
-      // 16 independent scalar rounds to overlap with SIMD schedule latency.
-      if caps.has(x86::AVX2) {
-        return KernelId::X86Avx2Decoupled;
-      }
-      if caps.has(x86::AVX512F) && caps.has(x86::AVX512VL) {
-        return KernelId::X86Avx512vl;
-      }
-    } else {
-      // Intel: decoupled AVX-512VL > stitched AVX-512VL > AVX2.
-      // The decoupled kernel uses rotation-based schedule (no cross-lane
-      // permute) + VPRORQ native rotates + schedule one-ahead of rounds,
-      // eliminating the `_mm256_permute2x128_si256` bottleneck (3-cycle
-      // latency on SPR) that caused 0.95-0.96x vs sha2 at ≥1KiB.
-      if caps.has(x86::AVX512F) && caps.has(x86::AVX512VL) {
-        return KernelId::X86Avx512vlDecoupled;
-      }
-      if caps.has(x86::AVX2) {
-        return KernelId::X86Avx2Decoupled;
-      }
+    if !caps.has(x86::AMD) && caps.has(x86::AVX512F) && caps.has(x86::AVX512VL) {
+      return KernelId::X86Avx512vlDecoupled;
+    }
+    if caps.has(x86::AVX2) {
+      return KernelId::X86Avx2Decoupled;
     }
   }
   #[cfg(target_arch = "aarch64")]

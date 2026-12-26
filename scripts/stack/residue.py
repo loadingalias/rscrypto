@@ -3,9 +3,9 @@
 Boots `tools/residue-harness` on the RV32 `virt` and Cortex-M3 `mps2-an385`
 boards, with native and portable backends. For each scenario the harness
 prints the dead stack and allocator arenas left after the operation returns,
-followed by the scenario's secret byte strings ("needles"). This script finds
-every 16-byte window of each needle in each region, in byte order and in the
-4-byte and 8-byte word order of SHA-256 and SHA-512.
+followed by the scenario's secret byte strings ("needles"). This script searches
+the aligned 4-byte words of each region for each 4-byte word of each needle, in
+both byte orders. So it also finds one spilled register, and the words of a hash.
 
 Expectations come from the harness: `none` fails on any needle byte found,
 `stack` and `arena` are controls whose needle must be found in full in that
@@ -30,7 +30,7 @@ from typing import TypedDict
 ROOT = Path(__file__).resolve().parents[2]
 CRATE = ROOT / "tools" / "residue-harness"
 BINARY = "rscrypto-residue-harness"
-WINDOW = 16
+WORD = 4
 
 
 @dataclass(frozen=True)
@@ -130,39 +130,19 @@ def parse(text: str) -> Run:
   return run
 
 
-def windows(needle: bytes) -> list[int]:
-  """Window offsets that cover every byte of `needle`."""
-  if len(needle) < WINDOW:
-    raise ValueError(f"needles must be at least {WINDOW} bytes")
-  offsets = list(range(0, len(needle) - WINDOW + 1, WINDOW))
-  if offsets[-1] != len(needle) - WINDOW:
-    offsets.append(len(needle) - WINDOW)
-  return offsets
+def words(base: int, data: bytes) -> list[bytes]:
+  """The words of `data` at aligned addresses."""
+  return [data[index : index + WORD] for index in range(-base % WORD, len(data) - WORD + 1, WORD)]
 
 
-def word_views(base: int, data: bytes) -> list[bytes]:
-  """`data` in byte order, then with each aligned 4-byte and 8-byte word reversed.
+def found_bytes(needle: bytes, region: set[bytes]) -> int:
+  """Count the bytes of the needle's words that occur in `region`, in either byte order.
 
-  SHA-256 holds big-endian 32-bit words and SHA-512 big-endian 64-bit words. On
-  these little-endian boards, a secret in a hash state or message schedule is
-  reversed within each word.
+  One word of a needle occurs by chance in a region of 25,000 words with a probability of 1 in 90,000.
   """
-  views = [data]
-  for size in (4, 8):
-    head = -base % size
-    whole = head + (len(data) - head) // size * size
-    words = b"".join(data[index : index + size][::-1] for index in range(head, whole, size))
-    views.append(data[:head] + words + data[whole:])
-  return views
-
-
-def found_bytes(needle: bytes, views: list[bytes]) -> int:
-  """Count needle bytes covered by a window that occurs anywhere in one of `views`."""
-  covered = bytearray(len(needle))
-  for offset in windows(needle):
-    if any(needle[offset : offset + WINDOW] in view for view in views):
-      covered[offset : offset + WINDOW] = b"\x01" * WINDOW
-  return sum(covered)
+  if not needle or len(needle) % WORD:
+    raise ValueError(f"a needle must hold whole {WORD}-byte words")
+  return sum(WORD for word in words(0, needle) if word in region or word[::-1] in region)
 
 
 class ResidueReport(TypedDict):
@@ -188,10 +168,10 @@ def judge(run: Run) -> ResidueReport:
     if set(scenario.regions) != {"stack", "heap", "arena"}:
       problems.append(f"{scenario.name}: missing regions")
     results = {}
-    views = {region: word_views(base, data) for region, (base, data) in scenario.regions.items()}
+    regions = {region: set(words(base, data)) for region, (base, data) in scenario.regions.items()}
     for needle_name, needle in scenario.needles.items():
-      found = {region: found_bytes(needle, region_views) for region, region_views in views.items()}
-      results[needle_name] = {"bytes": len(needle), "found": found, "copies": sum(view.count(needle) for region_views in views.values() for view in region_views)}
+      found = {name: found_bytes(needle, region) for name, region in regions.items()}
+      results[needle_name] = {"bytes": len(needle), "found": found}
       total = sum(found.values())
       if scenario.expect == "none" and total:
         problems.append(f"{scenario.name}: {total} bytes of {needle_name} remain")
@@ -246,30 +226,37 @@ def boot(board: Board, binary: Path, timeout: float) -> str:
 def markdown(report: ResidueReport) -> str:
   lines = [f"## {report['board']} {report['backend']}: {'pass' if report['passed'] else 'FAIL'}", ""]
   lines.extend(f"- problem: {problem}" for problem in report["problems"])
-  lines += ["", "| Scenario | Expect | Stack used | Needle | Bytes | Stack | Heap | Arena | Whole copies |", "|---|---|---:|---|---:|---:|---:|---:|---:|"]
+  lines += ["", "| Scenario | Expect | Stack used | Needle | Bytes | Stack | Heap | Arena |", "|---|---|---:|---|---:|---:|---:|---:|"]
   for row in report["scenarios"]:
     for name, result in row["needles"].items():
       found = result["found"]
       lines.append(
         f"| {row['scenario']} | {row['expect']} | {row['stack_used']} | {name} | {result['bytes']} "
-        f"| {found.get('stack', 0)} | {found.get('heap', 0)} | {found.get('arena', 0)} | {result['copies']} |"
+        f"| {found.get('stack', 0)} | {found.get('heap', 0)} | {found.get('arena', 0)} |"
       )
   return "\n".join(lines) + "\n"
 
 
-def native_aes() -> int:
-  """Run the AES probe on this host with each backend, and on x86-64 also without AVX-512."""
+# The CPU capabilities that each run of the native survey leaves out, by machine. So each kernel runs.
+SURVEY_RUNS = {
+  "x86_64": [[], ["sha"], ["avx512"], ["avx512", "sha"], ["avx512", "avx2", "sha"]],
+  "aarch64": [[], ["sha"], ["sve2"]],
+  "arm64": [[], ["sha"]],
+}
+
+
+def survey() -> int:
+  """Run the survey of the calls with a secret on this host, with each backend and without some CPU capabilities."""
   from mldsa_residue import build as build_native
 
   passed = True
   for backend in BACKENDS:
-    target = ROOT / "target/aes-residue-native" / backend
+    target = ROOT / "target/secrets-residue-native" / backend
     target.mkdir(parents=True, exist_ok=True)
-    binary = build_native(ROOT, target, backend, "native-aes", target / "build.log", "rscrypto-aes-residue-native")
-    runs = [[], ["--without-avx512"]] if backend == "native" and platform.machine() == "x86_64" else [[]]
-    for flags in runs:
-      print("##", backend, *flags, flush=True)
-      passed &= subprocess.run([binary, *flags], check=False).returncode == 0
+    binary = build_native(ROOT, target, backend, "native-secrets", target / "build.log", "rscrypto-secrets-residue-native")
+    for left_out in SURVEY_RUNS[platform.machine()] if backend == "native" else [[]]:
+      print("##", backend, *(f"without {capability}" for capability in left_out), flush=True)
+      passed &= subprocess.run([binary, *left_out], check=False).returncode == 0
   return 0 if passed else 1
 
 
@@ -288,14 +275,14 @@ def main(argv: list[str] | None = None) -> int:
   parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
   parser.add_argument("--native-mldsa", action="store_true", help="check native ML-DSA signing scratch; combine with --help for its options")
   parser.add_argument("--native-slhdsa", action="store_true", help="check native SLH-DSA-SHA2-128s residue and resources; combine with --help for its options")
-  parser.add_argument("--native-aes", action="store_true", help="check the AES modes, header masks, and QUIC-LB on this host")
+  parser.add_argument("--native-secrets", action="store_true", help="check each call with a secret on this host, apart from ML-KEM and ML-DSA")
   parser.add_argument("--board", action="append", choices=sorted(BOARDS), help="repeatable (default: all)")
   parser.add_argument("--backend", action="append", choices=BACKENDS, help="repeatable (default: both)")
   parser.add_argument("--timeout", type=float, default=900.0, help="seconds per boot")
   parser.add_argument("--output", type=Path, help="directory for raw UART logs and report.json")
   args = parser.parse_args(arguments)
-  if args.native_aes:
-    return native_aes()
+  if args.native_secrets:
+    return survey()
 
   reports = []
   for board_name in args.board or sorted(BOARDS):

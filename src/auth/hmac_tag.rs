@@ -1,4 +1,4 @@
-//! Shared representation and conversions for the distinct HMAC tag types.
+//! Shared representation and conversions of the distinct HMAC tag types.
 
 macro_rules! define_hmac_tag_type {
   ($name:ident, $len:expr, $doc:literal) => {

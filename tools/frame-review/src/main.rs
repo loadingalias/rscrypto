@@ -8,6 +8,8 @@
 
 extern crate alloc;
 
+mod scrubbed;
+
 use alloc::alloc::Global;
 use alloc::boxed::Box;
 use core::alloc::{AllocError, Allocator, Layout};
@@ -19,16 +21,16 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use rscrypto::aead::{Nonce96, OpenError, SealError, expert::AeadWithNonce};
 use rscrypto::{
   Aead, Aes128Gcm, Aes128GcmKey, Aes128GcmSiv, Aes128GcmSivKey, Aes256Gcm, Aes256GcmKey, Aes256GcmSiv, Aes256GcmSivKey,
-  ChaCha20Poly1305, ChaCha20Poly1305Key, CompositeMlDsaError,
-  HpkeError, HpkeReceiver, HpkeSender, HpkeSuite, HpkeX25519HkdfSha256Aes128Gcm, HpkeXWingHkdfSha256ChaCha20Poly1305,
-  Kem, MlDsa44, MlDsa44PreparedSecretKey, MlDsa44PreparedSecretKeyStorage, MlDsa44PublicKey, MlDsa44SecretKey,
-  MlDsa44Signature, MlDsa65, MlDsa65EcdsaP256, MlDsa65EcdsaP256PreparedSecretKey, MlDsa65EcdsaP256PreparedSecretKeyStorage, MlDsa65EcdsaP256PublicKey,
+  ChaCha20Poly1305, ChaCha20Poly1305Key, CompositeMlDsaError, HpkeError, HpkeReceiver, HpkeSender, HpkeSuite,
+  HpkeX25519HkdfSha256Aes128Gcm, HpkeXWingHkdfSha256ChaCha20Poly1305, Kem, MlDsa44, MlDsa44PreparedSecretKey,
+  MlDsa44PreparedSecretKeyStorage, MlDsa44PublicKey, MlDsa44SecretKey, MlDsa44Signature, MlDsa65, MlDsa65EcdsaP256,
+  MlDsa65EcdsaP256PreparedSecretKey, MlDsa65EcdsaP256PreparedSecretKeyStorage, MlDsa65EcdsaP256PublicKey,
   MlDsa65EcdsaP256SecretKey, MlDsa65EcdsaP256Signature, MlDsa65Ed25519, MlDsa65Ed25519PreparedSecretKey,
-  MlDsa65Ed25519PreparedSecretKeyStorage, MlDsa65Ed25519PublicKey, MlDsa65Ed25519SecretKey, MlDsa65Ed25519Signature, MlDsa65PreparedSecretKey,
-  MlDsa65PreparedSecretKeyStorage, MlDsa65PublicKey, MlDsa65SecretKey, MlDsa65Signature, MlDsa87,
-  MlDsa87PreparedSecretKey, MlDsa87PreparedSecretKeyStorage, MlDsa87PublicKey, MlDsa87SecretKey, MlDsa87Signature,
-  MlDsaError, MlKem512, MlKem512PreparedDecapsulationKey, MlKem768, MlKem768PreparedDecapsulationKey, MlKem1024,
-  MlKem1024PreparedDecapsulationKey, MlKemError, SlhDsaError, SlhDsaSha2_128s, SlhDsaSha2_128sPublicKey,
+  MlDsa65Ed25519PreparedSecretKeyStorage, MlDsa65Ed25519PublicKey, MlDsa65Ed25519SecretKey, MlDsa65Ed25519Signature,
+  MlDsa65PreparedSecretKey, MlDsa65PreparedSecretKeyStorage, MlDsa65PublicKey, MlDsa65SecretKey, MlDsa65Signature,
+  MlDsa87, MlDsa87PreparedSecretKey, MlDsa87PreparedSecretKeyStorage, MlDsa87PublicKey, MlDsa87SecretKey,
+  MlDsa87Signature, MlDsaError, MlKem512, MlKem512PreparedDecapsulationKey, MlKem768, MlKem768PreparedDecapsulationKey,
+  MlKem1024, MlKem1024PreparedDecapsulationKey, MlKemError, SlhDsaError, SlhDsaSha2_128s, SlhDsaSha2_128sPublicKey,
   SlhDsaSha2_128sSecretKey, VerificationError, XWing, XWingError, XWingPreparedDecapsulationKey,
 };
 
@@ -59,7 +61,11 @@ fn slhdsa_sha2_128s_sign(
 }
 
 #[inline(never)]
-fn slhdsa_sha2_128s_verify(key: &SlhDsaSha2_128sPublicKey, message: &[u8], signature: &[u8]) -> Result<(), VerificationError> {
+fn slhdsa_sha2_128s_verify(
+  key: &SlhDsaSha2_128sPublicKey,
+  message: &[u8],
+  signature: &[u8],
+) -> Result<(), VerificationError> {
   key.verify_with_context(message, b"frame review", signature)
 }
 
@@ -498,10 +504,7 @@ macro_rules! composite_boundaries {
     }
 
     #[inline(never)]
-    fn $sign_prepared(
-      key: &$prepared<Box<$storage>>,
-      message: &[u8],
-    ) -> Result<$signature, CompositeMlDsaError> {
+    fn $sign_prepared(key: &$prepared<Box<$storage>>, message: &[u8]) -> Result<$signature, CompositeMlDsaError> {
       key.sign_deterministic(message, b"frame review")
     }
 
@@ -612,7 +615,176 @@ macro_rules! records {
   }};
 }
 
+// HMAC, HKDF, and PBKDF2, each behind an inspectable call boundary. A message of 1029 bytes takes the
+// streaming path of a one-shot HMAC, and 29 bytes take the fused one.
+macro_rules! hmac_boundaries {
+  ($module:ident, $hmac:ident, $hkdf:ident) => {
+    mod $module {
+      use core::hint::black_box;
+      use rscrypto::{Mac, $hkdf as Hkdf, $hmac as Hmac};
+
+      #[inline(never)]
+      fn one_shot(key: &[u8], message: &[u8]) -> <Hmac as Mac>::Tag {
+        Hmac::mac(key, message)
+      }
+
+      #[inline(never)]
+      fn new(key: &[u8]) -> Hmac {
+        Hmac::new(key)
+      }
+
+      #[inline(never)]
+      fn update(mac: &mut Hmac, message: &[u8]) {
+        mac.update(message);
+      }
+
+      #[inline(never)]
+      fn finalize(mac: &Hmac) -> <Hmac as Mac>::Tag {
+        mac.finalize()
+      }
+
+      #[inline(never)]
+      fn extract(salt: &[u8], ikm: &[u8]) -> Hkdf {
+        Hkdf::extract(salt, ikm)
+      }
+
+      #[inline(never)]
+      fn expand(hkdf: &Hkdf, info: &[u8], okm: &mut [u8]) {
+        hkdf.expand(info, okm).expect("HKDF output length");
+      }
+
+      pub(crate) fn run() {
+        let key = black_box(b"frame review");
+        for length in black_box([29, 1029]) {
+          let message = vec![37u8; length];
+          black_box(one_shot(key, &message));
+          let mut mac = new(key);
+          update(&mut mac, &message);
+          black_box(finalize(&mac));
+          let mut okm = [0u8; 100];
+          expand(&extract(key, &message), &message, &mut okm);
+          black_box(okm);
+        }
+      }
+    }
+  };
+}
+
+hmac_boundaries!(hmac_sha256, HmacSha256, HkdfSha256);
+hmac_boundaries!(hmac_sha384, HmacSha384, HkdfSha384);
+hmac_boundaries!(hmac_sha512, HmacSha512, HkdfSha512);
+
+#[inline(never)]
+fn pbkdf2_sha256(password: &[u8], key: &mut [u8]) {
+  rscrypto::Pbkdf2Sha256::derive_key_primitive(password, b"salt", black_box(2), key).expect("PBKDF2 parameters");
+}
+
+#[inline(never)]
+fn pbkdf2_sha512(password: &[u8], key: &mut [u8]) {
+  rscrypto::Pbkdf2Sha512::derive_key_primitive(password, b"salt", black_box(2), key).expect("PBKDF2 parameters");
+}
+
+/// Keyed BLAKE3 and its key derivation. The lengths reach one lane, each group of lanes, each partial
+/// group, and each tail.
+mod blake3 {
+  use core::hint::black_box;
+  use rscrypto::{Blake3, Blake3KeyedHash, Blake3XofReader, Digest, Xof, hashes::expert::blake3_tree::Blake3Tree};
+
+  #[inline(never)]
+  fn keyed_digest(key: &[u8; 32], input: &[u8]) -> Blake3KeyedHash {
+    Blake3::keyed_digest(key, input)
+  }
+
+  #[inline(never)]
+  fn derive_key(input: &[u8]) -> [u8; 32] {
+    Blake3::derive_key("frame review", input)
+  }
+
+  #[inline(never)]
+  fn keyed_xof(key: &[u8; 32], input: &[u8]) -> Blake3XofReader {
+    Blake3::keyed_xof(key, input)
+  }
+
+  #[inline(never)]
+  fn squeeze(reader: &mut Blake3XofReader, out: &mut [u8]) {
+    reader.squeeze(out);
+  }
+
+  #[inline(never)]
+  fn new_keyed(key: &[u8; 32]) -> Blake3 {
+    Blake3::new_keyed(key)
+  }
+
+  #[inline(never)]
+  fn update(hasher: &mut Blake3, input: &[u8]) {
+    hasher.update(input);
+  }
+
+  #[inline(never)]
+  fn finalize(hasher: &Blake3) -> [u8; 32] {
+    hasher.finalize()
+  }
+
+  #[inline(never)]
+  fn finalize_xof(hasher: &Blake3) -> Blake3XofReader {
+    hasher.finalize_xof()
+  }
+
+  #[inline(never)]
+  fn keyed_digest_batch(key: &[u8; 32], inputs: &[&[u8]], outputs: &mut [Blake3KeyedHash]) {
+    Blake3::keyed_digest_batch(key, inputs, outputs);
+  }
+
+  #[inline(never)]
+  fn tree(key: &[u8; 32], left: &[u8], right: &[u8]) -> [u8; 32] {
+    let tree = Blake3Tree::keyed(key);
+    let mut children = [(left, 0), (right, left.len())].map(|(data, offset)| {
+      let mut subtree = tree
+        .subtree(offset.try_into().expect("a short input"))
+        .expect("a chunk offset");
+      subtree.update(data).expect("a complete subtree");
+      subtree.finalize().expect("a complete subtree")
+    });
+    let hash = tree.merge_root(&children[0], &children[1]).expect("two halves");
+    let level = [&children[..], &children[..]].concat();
+    tree.merge_level(&level, &mut children).expect("two pairs");
+    black_box(children);
+    hash
+  }
+
+  pub(crate) fn run() {
+    let key = black_box(&[19; 32]);
+    let input = &vec![37u8; black_box(40_029)][..];
+    for length in black_box([29, 1000, 5029, 40_029]) {
+      let input = &input[..length];
+      black_box(keyed_digest(key, input));
+      black_box(derive_key(input));
+      let mut out = [0; 4096];
+      squeeze(&mut keyed_xof(key, input), &mut out[..black_box(100)]);
+      let mut hasher = new_keyed(key);
+      update(&mut hasher, input);
+      update(&mut hasher, input);
+      black_box(finalize(&hasher));
+      squeeze(&mut finalize_xof(&hasher), &mut out);
+      black_box(out);
+    }
+    let mut outputs = [Blake3KeyedHash::default(); 20];
+    keyed_digest_batch(key, &[&input[..black_box(1029)]; 20], &mut outputs);
+    black_box(outputs);
+    black_box(tree(key, &input[..16_384], &input[..16_384]));
+  }
+}
+
 fn main() {
+  hmac_sha256::run();
+  hmac_sha384::run();
+  hmac_sha512::run();
+  let mut key = [0u8; 100];
+  pbkdf2_sha256(black_box(b"password"), &mut key);
+  pbkdf2_sha512(black_box(b"password"), &mut key);
+  black_box(key);
+  blake3::run();
+  scrubbed::run();
   {
     let (public, secret) = slhdsa_sha2_128s_generate(black_box(5)).expect("SLH-DSA key generation");
     let mut signature = [0u8; SlhDsaSha2_128s::SIGNATURE_LENGTH];
@@ -644,7 +816,9 @@ fn main() {
     let mut data = vec![37u8; black_box(1029)];
     let tag = cipher.seal_in_place(nonce, black_box(b"frame review"), &mut data);
     black_box(&data);
-    cipher.open_in_place(nonce, black_box(b"frame review"), &mut data, &tag).expect("AES-SIV open");
+    cipher
+      .open_in_place(nonce, black_box(b"frame review"), &mut data, &tag)
+      .expect("AES-SIV open");
     black_box(data);
   }
   records!(

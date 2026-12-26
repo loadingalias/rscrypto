@@ -6,7 +6,7 @@ publish = false
 license = "Apache-2.0"
 
 [dependencies]
-rscrypto = { path = "../..", default-features = false, features = ["aes-gcm", "aes-gcm-siv", "aes-siv", "chacha20poly1305", "hpke", "ml-dsa", "ml-kem", "mldsa65-ecdsa-p256", "mldsa65-ed25519", "slh-dsa", "std", "x-wing"] }
+rscrypto = { path = "../..", default-features = false, features = ["aegis256", "aes-gcm", "aes-gcm-siv", "aes-siv", "argon2", "ascon-aead", "blake2b", "blake2s", "blake3", "chacha20-rng", "chacha20poly1305", "ecdsa-p256", "ecdsa-p384", "ed25519", "hmac-sha3", "hpke", "kmac", "ml-dsa", "ml-kem", "mldsa65-ecdsa-p256", "mldsa65-ed25519", "os-entropy", "p256-ecdh", "p384-ecdh", "pbkdf2", "phc-strings", "poly1305", "rsa", "scrypt", "slh-dsa", "std", "x-wing", "x25519", "xchacha20poly1305"] }
 
 [[bin]]
 name = "rscrypto-frame-review"

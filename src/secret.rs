@@ -325,13 +325,14 @@ impl Drop for SecretString {
   feature = "xchacha20poly1305",
   feature = "aegis256",
   feature = "ascon-aead",
-  all(feature = "blake3", target_arch = "x86_64", target_feature = "sse2"),
   all(feature = "phc-strings", any(feature = "argon2", feature = "scrypt")),
   feature = "ecdsa-p256",
   feature = "ecdsa-p384",
   feature = "ed25519",
+  feature = "hkdf",
   feature = "ml-kem",
   feature = "ml-dsa",
+  feature = "pbkdf2",
   feature = "poly1305",
   feature = "slh-dsa",
   feature = "x25519"
@@ -352,26 +353,21 @@ const _: fn(&ZeroizingBytes<1>) = |ZeroizingBytes(bytes)| crate::backend::zeroed
   feature = "xchacha20poly1305",
   feature = "aegis256",
   feature = "ascon-aead",
-  all(feature = "blake3", target_arch = "x86_64", target_feature = "sse2"),
   all(feature = "phc-strings", any(feature = "argon2", feature = "scrypt")),
   feature = "ecdsa-p256",
   feature = "ecdsa-p384",
   feature = "ed25519",
+  feature = "hkdf",
   feature = "ml-kem",
   feature = "ml-dsa",
+  feature = "pbkdf2",
   feature = "poly1305",
   feature = "slh-dsa",
   feature = "x25519"
 ))]
 impl<const N: usize> ZeroizingBytes<N> {
   #[inline]
-  #[cfg(any(
-    feature = "serde-secrets",
-    feature = "ecdsa-p256",
-    feature = "ecdsa-p384",
-    feature = "ml-dsa",
-    feature = "ml-kem"
-  ))]
+  #[cfg(any(feature = "serde-secrets", feature = "ml-dsa", feature = "ml-kem"))]
   pub(crate) const fn new(bytes: [u8; N]) -> Self {
     Self(bytes)
   }
@@ -400,13 +396,14 @@ impl<const N: usize> ZeroizingBytes<N> {
   feature = "xchacha20poly1305",
   feature = "aegis256",
   feature = "ascon-aead",
-  all(feature = "blake3", target_arch = "x86_64", target_feature = "sse2"),
   all(feature = "phc-strings", any(feature = "argon2", feature = "scrypt")),
   feature = "ecdsa-p256",
   feature = "ecdsa-p384",
   feature = "ed25519",
+  feature = "hkdf",
   feature = "ml-kem",
   feature = "ml-dsa",
+  feature = "pbkdf2",
   feature = "poly1305",
   feature = "slh-dsa",
   feature = "x25519"

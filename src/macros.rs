@@ -255,9 +255,7 @@ macro_rules! define_sha_digest {
         compress(&mut state, &block);
 
         let mut out = [0u8; $output_len];
-        for (chunk, &word) in out.chunks_exact_mut(size_of::<$word>()).zip(state.iter()) {
-          chunk.copy_from_slice(&word.to_be_bytes());
-        }
+        crate::hashes::crypto::Sha2Word::write_digest(&state, &mut out);
         out
       }
     }
@@ -271,88 +269,116 @@ macro_rules! define_sha_digest {
   };
 }
 
-#[cfg(any(feature = "blake2b", feature = "blake2s"))]
-macro_rules! define_blake2_dispatch {
-  (
-    kernel_id: $kernel_id:ty,
-    compress_fn_ty: $compress_fn_ty:ty,
-    compress_blocks_fn_ty: $compress_blocks_fn_ty:ty,
-    portable_kernel: $portable_kernel:path,
-    compress_fn: $compress_fn:path,
-    compress_blocks_fn: $compress_blocks_fn:path,
-    required_caps: $required_caps:path,
-    prefers_portable: $prefers_portable:path,
-    candidates: [$($candidates:tt)*],
-  ) => {
-    #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
-    #[derive(Clone, Copy)]
-    struct Resolved {
-      compress: $compress_fn_ty,
-      compress_blocks: $compress_blocks_fn_ty,
-    }
-
-    #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
-    static ACTIVE: crate::backend::cache::OnceCache<Resolved> = crate::backend::cache::OnceCache::new();
-
-    #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
-    fn selected_kernel() -> $kernel_id {
-      let caps = crate::platform::caps();
-      let candidates: &[$kernel_id] = &[$($candidates)*];
-
-      if !$prefers_portable(caps) {
-        for &id in candidates {
-          if caps.has($required_caps(id)) {
-            return id;
-          }
-        }
-      }
-
-      $portable_kernel
-    }
-
-    #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
-    fn resolve() -> Resolved {
-      let id = selected_kernel();
-      Resolved { compress: $compress_fn(id), compress_blocks: $compress_blocks_fn(id) }
-    }
-
+/// Define the operations of a SHA-2 state that hashes secret input.
+///
+/// The constructors take the kernel, so no later operation reaches capability detection. Each
+/// operation works in place: the state owns every copy of a secret word that this code makes, and it
+/// clears them on drop. The kernel can still spill secret words, so the caller ends each of its own
+/// operations with one `scrub` of that kernel.
+#[cfg(any(feature = "hmac", feature = "ed25519", feature = "rsa"))]
+macro_rules! impl_sha2_secret {
+  ($base:ident, $word:ty, $length:ty, $kernel:ty, $digest_len:literal, |$state:ident| $selected:expr) => {
+    /// An empty state that hashes with `kernel`.
     #[inline]
-    #[must_use]
-    pub(crate) fn compress_dispatch() -> $compress_fn_ty {
-      cfg_select! {
-        all(target_arch = "aarch64", target_os = "macos") => {
-          $compress_fn($portable_kernel)
-        }
-        _ => {
-          ACTIVE.get_or_init(resolve).compress
-        }
+    pub(crate) fn with_kernel(kernel: $kernel) -> Self {
+      Self {
+        state: H0,
+        block: [0; BLOCK_LEN],
+        block_len: 0,
+        bytes_hashed: 0,
+        compress_blocks: kernel,
+        dispatch_initialized: true,
       }
     }
 
+    /// Absorb `data`, and return whether that ran the kernel.
     #[inline]
-    #[must_use]
-    pub(crate) fn compress_blocks_dispatch() -> $compress_blocks_fn_ty {
-      cfg_select! {
-        all(target_arch = "aarch64", target_os = "macos") => {
-          $compress_blocks_fn($portable_kernel)
-        }
-        _ => {
-          ACTIVE.get_or_init(resolve).compress_blocks
-        }
+    pub(crate) fn absorb(&mut self, data: &[u8]) -> bool {
+      let $state = &*self;
+      let (kernel, hashed) = ($selected, self.bytes_hashed);
+      self.update_with(data, kernel);
+      self.bytes_hashed != hashed
+    }
+
+    /// Overwrite what the kernel left on the stack below the caller's frame.
+    #[inline(always)]
+    #[cfg(feature = "hmac")]
+    pub(crate) fn scrub(&self) {
+      let $state = self;
+      $selected.scrub();
+    }
+
+    /// Write the digest to `output`. The state is spent.
+    #[inline]
+    pub(crate) fn finish(&mut self, output: &mut [u8; $digest_len]) {
+      let $state = &*self;
+      let kernel = $selected;
+      let total_len = self.bytes_hashed.strict_add(self.block_len as $length);
+      $base::finalize_state_words_in_place(&mut self.state, &mut self.block, self.block_len, total_len, kernel);
+      crate::hashes::crypto::Sha2Word::write_digest(&self.state, output);
+    }
+
+    /// Write the digest of `data` to `output`.
+    #[inline]
+    pub(crate) fn digest_secret(kernel: $kernel, data: &[u8], output: &mut [u8; $digest_len]) {
+      let mut hash = Self::with_kernel(kernel);
+      hash.absorb(data);
+      hash.finish(output);
+    }
+
+    /// Write `key` to the zero-filled `block`. HMAC replaces a key that is longer than a block with
+    /// its digest.
+    #[inline(always)]
+    #[cfg(feature = "hmac")]
+    pub(crate) fn load_hmac_key(kernel: $kernel, key: &[u8], block: &mut [u8; BLOCK_LEN]) {
+      if key.len() > BLOCK_LEN {
+        Self::digest_secret(kernel, key, &mut block.as_chunks_mut::<$digest_len>().0[0]);
+      } else {
+        block[..key.len()].copy_from_slice(key);
       }
     }
 
+    /// The state after one HMAC pad block, which left `init`.
     #[inline]
-    #[must_use]
-    pub(super) fn kernel_name_for_len(_len: usize) -> &'static str {
-      cfg_select! {
-        all(target_arch = "aarch64", target_os = "macos") => {
-          $portable_kernel.as_str()
-        }
-        _ => {
-          selected_kernel().as_str()
-        }
+    #[cfg(feature = "hkdf")]
+    pub(crate) fn after_pad(kernel: $kernel, init: &[$word; 8]) -> Self {
+      Self {
+        state: *init,
+        block: [0; BLOCK_LEN],
+        block_len: 0,
+        bytes_hashed: BLOCK_LEN as $length,
+        compress_blocks: kernel,
+        dispatch_initialized: true,
       }
+    }
+
+    /// Become the state after one HMAC pad block, which left `init`.
+    #[inline]
+    #[cfg(feature = "hmac")]
+    pub(crate) fn restart(&mut self, init: &[$word; 8]) {
+      self.state = *init;
+      crate::traits::ct::zeroize(&mut self.block);
+      self.block_len = 0;
+      self.bytes_hashed = BLOCK_LEN as $length;
+    }
+
+    /// Write the HMAC tag of this inner hash to `output`. `outer_init` is the state after the outer
+    /// pad. The state is spent until [`restart`](Self::restart).
+    #[inline]
+    #[cfg(feature = "hmac")]
+    pub(crate) fn finish_hmac(&mut self, outer_init: &[$word; 8], output: &mut [u8; $digest_len]) {
+      let $state = &*self;
+      let kernel = $selected;
+      let total_len = self.bytes_hashed.strict_add(self.block_len as $length);
+      $base::finalize_state_words_in_place(&mut self.state, &mut self.block, self.block_len, total_len, kernel);
+      crate::hashes::crypto::Sha2Word::write_digest::<$digest_len>(
+        &self.state,
+        &mut self.block.as_chunks_mut::<$digest_len>().0[0],
+      );
+      self.state = *outer_init;
+      let total_len = const { (BLOCK_LEN + $digest_len) as $length };
+      $base::finalize_state_words_in_place(&mut self.state, &mut self.block, $digest_len, total_len, kernel);
+      crate::hashes::crypto::Sha2Word::write_digest(&self.state, output);
     }
   };
 }

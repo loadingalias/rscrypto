@@ -1,4 +1,6 @@
 use super::Sha256;
+#[cfg(feature = "hmac")]
+use crate::backend::stack::scrub_dead_stack;
 use crate::hashes::crypto::{Compress, WithCompress};
 use crate::platform::Caps;
 #[cfg(target_arch = "aarch64")]
@@ -49,7 +51,31 @@ impl Sha256KernelId {
   pub(crate) fn call(self, state: &mut [u32; 8], blocks: &[u8]) {
     self.with(Compress(state, blocks));
   }
+
+  /// Overwrite what this kernel left on the stack below the caller's frame.
+  ///
+  /// The SHA-256 instructions keep every word in registers, so their kernels leave nothing.
+  #[inline(always)]
+  #[cfg(feature = "hmac")]
+  pub(crate) fn scrub(self) {
+    match self {
+      #[cfg(target_arch = "aarch64")]
+      Self::Aarch64Sha2 => {}
+      #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+      Self::X86Sha => {}
+      #[cfg(target_arch = "s390x")]
+      Self::S390xKimd => {}
+      _ => scrub_dead_stack::<STACK_SCRUB_WORDS>(),
+    }
+  }
 }
+
+/// Eight-byte stack words that a scalar kernel and the hasher operation above it can use.
+#[cfg(feature = "hmac")]
+const STACK_SCRUB_WORDS: usize = cfg_select! {
+  target_arch = "s390x" => 96,
+  _ => 80,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]

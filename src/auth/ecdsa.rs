@@ -14,6 +14,7 @@ use crate::{
   backend::{
     der::{self, MalformedDer, TAG_BIT_STRING, TAG_OBJECT_IDENTIFIER, TAG_SEQUENCE},
     pkix::{self, KeyError},
+    stack::private_operation,
   },
   hashes::crypto::{Sha256, Sha384},
   secret::ZeroizingBytes,
@@ -134,6 +135,16 @@ const P384_NONCE_DOMAIN: &[u8] = b"rscrypto-ecdsa-p384-sha384-sign-v1";
 const P256_PUBKEY_BLIND_DOMAIN: &[u8] = b"rscrypto-ecdsa-p256-pubkey-blind-v1";
 const P384_PUBKEY_BLIND_DOMAIN: &[u8] = b"rscrypto-ecdsa-p384-pubkey-blind-v1";
 const ECDSA_KEY_GENERATION_ATTEMPTS: usize = 32;
+
+/// Eight-byte words of dead stack that each P-256 private-key operation overwrites.
+const P256_STACK_SCRUB_WORDS: usize = cfg_select! {
+  target_arch = "s390x" => 960,
+  _ => 640,
+};
+/// Eight-byte words of dead stack that each P-384 private-key operation overwrites.
+const P384_STACK_SCRUB_WORDS: usize = 1024;
+/// Eight-byte words of dead stack that the check of a secret scalar overwrites.
+const SCALAR_CHECK_STACK_SCRUB_WORDS: usize = 64;
 
 const P256_FIELD: Uint<4> = Uint([
   0xffff_ffff_ffff_ffff,
@@ -437,10 +448,9 @@ impl EcdsaP256SecretKey {
 
   /// Parse a P-256 secret scalar.
   pub fn from_bytes(bytes: [u8; Self::LENGTH]) -> Result<Self, EcdsaError> {
-    let bytes = ZeroizingBytes::new(bytes);
-    let mut key = Self::zeroed();
-    key.import_into(bytes.as_array())?;
-    Ok(key)
+    let key = Self(bytes);
+    key.validate()?;
+    Ok(Self(key.0))
   }
 
   /// Zero-filled owner that the in-place constructors fill; never returned unfilled.
@@ -450,6 +460,7 @@ impl EcdsaP256SecretKey {
 
   /// Import the scalar `bytes` into this owner in place, as [`Self::from_bytes`]
   /// does. A rejected scalar stays in the owner, which clears it on drop.
+  #[cfg(feature = "mldsa65-ecdsa-p256")]
   pub(crate) fn import_into(&mut self, bytes: &[u8; Self::LENGTH]) -> Result<(), EcdsaError> {
     self.0.copy_from_slice(bytes);
     self.validate()
@@ -465,10 +476,8 @@ impl EcdsaP256SecretKey {
     for _ in 0..ECDSA_KEY_GENERATION_ATTEMPTS {
       ct::zeroize(&mut self.0);
       fill(&mut self.0).map_err(EcdsaKeyGenerationError::Random)?;
-      match self.validate() {
-        Ok(()) => return Ok(()),
-        Err(EcdsaError::InvalidSecretKey) => continue,
-        Err(_) => return Err(EcdsaKeyGenerationError::InvalidSecretKey),
+      if self.validate().is_ok() {
+        return Ok(());
       }
     }
 
@@ -506,7 +515,7 @@ impl EcdsaP256SecretKey {
   /// out-of-range scalar, or a public key that is not its own; and
   /// [`EcdsaError::InvalidPublicKey`] for a public key of the wrong length.
   pub fn from_pkcs8_der(der: &[u8]) -> Result<Self, EcdsaError> {
-    crate::traits::ct::with_data_independent_timing(|| {
+    private_operation::<P256_STACK_SCRUB_WORDS, _>(|| {
       let (key, container_public) = pkix::decode_pkcs8_ec::<
         EcdsaError,
         { Self::LENGTH },
@@ -532,7 +541,7 @@ impl EcdsaP256SecretKey {
   /// zero, or out-of-range scalar, or a public key that is not its own; and
   /// [`EcdsaError::InvalidPublicKey`] for a public key of the wrong length.
   pub fn from_sec1_der(der: &[u8]) -> Result<Self, EcdsaError> {
-    crate::traits::ct::with_data_independent_timing(|| {
+    private_operation::<P256_STACK_SCRUB_WORDS, _>(|| {
       let key = pkix::decode_ec_private_key::<EcdsaError, { Self::LENGTH }, { EcdsaP256PublicKey::SEC1_LENGTH }>(
         der,
         SECP256R1_OID,
@@ -574,7 +583,7 @@ impl EcdsaP256SecretKey {
   ) -> Result<Self, EcdsaKeyGenerationError<E>> {
     let mut key = Self::zeroed();
     key.generate_into(fill)?;
-    Ok(key)
+    Ok(Self(key.0))
   }
 
   /// Try to generate a P-256 secret key from the platform entropy source.
@@ -599,7 +608,7 @@ impl EcdsaP256SecretKey {
     let mut key = Self::zeroed();
     fill(&mut key.0);
     key.validate()?;
-    Ok(key)
+    Ok(Self(key.0))
   }
 
   /// Explicitly extract the secret key bytes into a zeroizing wrapper.
@@ -626,7 +635,7 @@ impl EcdsaP256SecretKey {
   /// Derive the matching P-256 public key.
   #[must_use]
   pub fn public_key(&self) -> EcdsaP256PublicKey {
-    crate::traits::ct::with_data_independent_timing(|| EcdsaP256PublicKey {
+    private_operation::<P256_STACK_SCRUB_WORDS, _>(|| EcdsaP256PublicKey {
       point: public_key_from_secret_p256(&self.0),
     })
   }
@@ -646,7 +655,7 @@ impl EcdsaP256SecretKey {
     &self,
     fill: impl FnOnce(&mut [u8; 64]) -> Result<(), E>,
   ) -> Result<EcdsaP256PublicKey, E> {
-    crate::traits::ct::with_data_independent_timing(|| {
+    private_operation::<P256_STACK_SCRUB_WORDS, _>(|| {
       let mut blind = ZeroizingBytes::zeroed();
       fill(blind.as_mut_array())?;
       Ok(EcdsaP256PublicKey {
@@ -663,7 +672,7 @@ impl EcdsaP256SecretKey {
   /// produces an invalid ECDSA scalar. This is cryptographically negligible,
   /// but the API reports it instead of panicking.
   pub fn try_sign(&self, message: &[u8]) -> Result<EcdsaP256Signature, EcdsaError> {
-    crate::traits::ct::with_data_independent_timing(|| {
+    private_operation::<P256_STACK_SCRUB_WORDS, _>(|| {
       let digest = Sha256::digest(message);
       sign_digest_p256(&self.0, &digest)
     })
@@ -687,7 +696,7 @@ impl EcdsaP256SecretKey {
     message: &[u8],
     fill: impl FnOnce(&mut [u8; 64]) -> Result<(), E>,
   ) -> Result<EcdsaP256Signature, EcdsaBlindedSigningError<E>> {
-    crate::traits::ct::with_data_independent_timing(|| {
+    private_operation::<P256_STACK_SCRUB_WORDS, _>(|| {
       let mut blind = ZeroizingBytes::zeroed();
       fill(blind.as_mut_array()).map_err(EcdsaBlindedSigningError::Random)?;
       let digest = Sha256::digest(message);
@@ -729,7 +738,22 @@ impl EcdsaP384SecretKey {
 
   /// Parse a P-384 secret scalar.
   pub fn from_bytes(bytes: [u8; Self::LENGTH]) -> Result<Self, EcdsaError> {
-    Self::from_zeroizing_bytes(ZeroizingBytes::new(bytes))
+    let key = Self(bytes);
+    key.validate()?;
+    Ok(Self(key.0))
+  }
+
+  /// Zero-filled owner that the in-place constructors fill; never returned unfilled.
+  const fn zeroed() -> Self {
+    Self([0; Self::LENGTH])
+  }
+
+  /// Reject a zero or out-of-range scalar.
+  fn validate(&self) -> Result<(), EcdsaError> {
+    if !secret_scalar_is_valid::<6, { Self::LENGTH }>(&self.0, P384_ORDER) {
+      return Err(EcdsaError::InvalidSecretKey);
+    }
+    Ok(())
   }
 
   /// Length of [`Self::to_pkcs8_der_into`]'s encoding in bytes.
@@ -755,7 +779,7 @@ impl EcdsaP384SecretKey {
   /// out-of-range scalar, or a public key that is not its own; and
   /// [`EcdsaError::InvalidPublicKey`] for a public key of the wrong length.
   pub fn from_pkcs8_der(der: &[u8]) -> Result<Self, EcdsaError> {
-    crate::traits::ct::with_data_independent_timing(|| {
+    private_operation::<P384_STACK_SCRUB_WORDS, _>(|| {
       let (key, container_public) = pkix::decode_pkcs8_ec::<
         EcdsaError,
         { Self::LENGTH },
@@ -781,7 +805,7 @@ impl EcdsaP384SecretKey {
   /// zero, or out-of-range scalar, or a public key that is not its own; and
   /// [`EcdsaError::InvalidPublicKey`] for a public key of the wrong length.
   pub fn from_sec1_der(der: &[u8]) -> Result<Self, EcdsaError> {
-    crate::traits::ct::with_data_independent_timing(|| {
+    private_operation::<P384_STACK_SCRUB_WORDS, _>(|| {
       let key = pkix::decode_ec_private_key::<EcdsaError, { Self::LENGTH }, { EcdsaP384PublicKey::SEC1_LENGTH }>(
         der,
         SECP384R1_OID,
@@ -821,13 +845,12 @@ impl EcdsaP384SecretKey {
   pub fn try_generate_with<E>(
     mut fill: impl FnMut(&mut [u8]) -> Result<(), E>,
   ) -> Result<Self, EcdsaKeyGenerationError<E>> {
+    let mut key = Self::zeroed();
     for _ in 0..ECDSA_KEY_GENERATION_ATTEMPTS {
-      let mut bytes = ZeroizingBytes::zeroed();
-      fill(bytes.as_mut_array()).map_err(EcdsaKeyGenerationError::Random)?;
-      match Self::from_zeroizing_bytes(bytes) {
-        Ok(key) => return Ok(key),
-        Err(EcdsaError::InvalidSecretKey) => continue,
-        Err(_) => return Err(EcdsaKeyGenerationError::InvalidSecretKey),
+      ct::zeroize(&mut key.0);
+      fill(&mut key.0).map_err(EcdsaKeyGenerationError::Random)?;
+      if key.validate().is_ok() {
+        return Ok(Self(key.0));
       }
     }
 
@@ -853,17 +876,10 @@ impl EcdsaP384SecretKey {
   /// [`Self::try_generate_with`] when the entropy source can fail; this method
   /// remains supported until the newer name has shipped for one release.
   pub fn generate(fill: impl FnOnce(&mut [u8; Self::LENGTH])) -> Result<Self, EcdsaError> {
-    let mut bytes = ZeroizingBytes::zeroed();
-    fill(bytes.as_mut_array());
-    Self::from_zeroizing_bytes(bytes)
-  }
-
-  fn from_zeroizing_bytes(bytes: ZeroizingBytes<{ Self::LENGTH }>) -> Result<Self, EcdsaError> {
-    if !secret_scalar_is_valid::<6, { Self::LENGTH }>(bytes.as_array(), P384_ORDER) {
-      return Err(EcdsaError::InvalidSecretKey);
-    }
-
-    Ok(Self(*bytes.as_array()))
+    let mut key = Self::zeroed();
+    fill(&mut key.0);
+    key.validate()?;
+    Ok(Self(key.0))
   }
 
   /// Explicitly extract the secret key bytes into a zeroizing wrapper.
@@ -890,7 +906,7 @@ impl EcdsaP384SecretKey {
   /// Derive the matching P-384 public key.
   #[must_use]
   pub fn public_key(&self) -> EcdsaP384PublicKey {
-    crate::traits::ct::with_data_independent_timing(|| EcdsaP384PublicKey {
+    private_operation::<P384_STACK_SCRUB_WORDS, _>(|| EcdsaP384PublicKey {
       point: public_key_from_secret_p384(&self.0),
     })
   }
@@ -910,7 +926,7 @@ impl EcdsaP384SecretKey {
     &self,
     fill: impl FnOnce(&mut [u8; 96]) -> Result<(), E>,
   ) -> Result<EcdsaP384PublicKey, E> {
-    crate::traits::ct::with_data_independent_timing(|| {
+    private_operation::<P384_STACK_SCRUB_WORDS, _>(|| {
       let mut blind = ZeroizingBytes::zeroed();
       fill(blind.as_mut_array())?;
       Ok(EcdsaP384PublicKey {
@@ -927,7 +943,7 @@ impl EcdsaP384SecretKey {
   /// produces an invalid ECDSA scalar. This is cryptographically negligible,
   /// but the API reports it instead of panicking.
   pub fn try_sign(&self, message: &[u8]) -> Result<EcdsaP384Signature, EcdsaError> {
-    crate::traits::ct::with_data_independent_timing(|| {
+    private_operation::<P384_STACK_SCRUB_WORDS, _>(|| {
       let digest = Sha384::digest(message);
       sign_digest_p384(&self.0, &digest)
     })
@@ -951,7 +967,7 @@ impl EcdsaP384SecretKey {
     message: &[u8],
     fill: impl FnOnce(&mut [u8; 96]) -> Result<(), E>,
   ) -> Result<EcdsaP384Signature, EcdsaBlindedSigningError<E>> {
-    crate::traits::ct::with_data_independent_timing(|| {
+    private_operation::<P384_STACK_SCRUB_WORDS, _>(|| {
       let mut blind = ZeroizingBytes::zeroed();
       fill(blind.as_mut_array()).map_err(EcdsaBlindedSigningError::Random)?;
       let digest = Sha384::digest(message);
@@ -1022,7 +1038,11 @@ macro_rules! impl_ecdsa_keypair {
       pub fn try_generate_with<E>(
         fill: impl FnMut(&mut [u8]) -> Result<(), E>,
       ) -> Result<Self, EcdsaKeyGenerationError<E>> {
-        $secret::try_generate_with(fill).map(Self::from_secret_key)
+        // A reference, so that the drop of the result clears the secret in place.
+        match $secret::try_generate_with(fill) {
+          Ok(ref secret) => Ok(Self::derive(secret)),
+          Err(error) => Err(error),
+        }
       }
 
       /// Try to generate a keypair from the platform entropy source.
@@ -1035,14 +1055,21 @@ macro_rules! impl_ecdsa_keypair {
       #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
       #[inline]
       pub fn try_generate() -> Result<Self, EcdsaKeyGenerationError<crate::EntropyError>> {
-        $secret::try_generate().map(Self::from_secret_key)
+        Self::try_generate_with(crate::entropy::fill)
       }
 
       /// Derive a keypair from a secret key.
       #[must_use]
       pub fn from_secret_key(secret: $secret) -> Self {
-        let public = secret.public_key();
-        Self { secret, public }
+        Self::derive(&secret)
+      }
+
+      /// The keypair of a copy of `secret`. A moved secret would stay in the memory of the caller.
+      fn derive(secret: &$secret) -> Self {
+        Self {
+          public: secret.public_key(),
+          secret: secret.duplicate_secret(),
+        }
       }
 
       /// Try to derive a keypair from a secret key with caller-supplied blinding.
@@ -1054,7 +1081,10 @@ macro_rules! impl_ecdsa_keypair {
         fill: impl FnOnce(&mut [u8; $blind]) -> Result<(), E>,
       ) -> Result<Self, E> {
         let public = secret.try_public_key_blinded_with(fill)?;
-        Ok(Self { secret, public })
+        Ok(Self {
+          secret: secret.duplicate_secret(),
+          public,
+        })
       }
 
       /// Borrow the secret key.
@@ -2977,13 +3007,13 @@ fn assemble_p384_signature(r: Uint<6>, s: Uint<6>) -> Result<EcdsaP384Signature,
   Ok(EcdsaP384Signature::from_scalars(r, s))
 }
 
-/// Check `0 < scalar < order` under DIT: raw imports and key generation reach this check outside
-/// any other DIT scope.
+/// Check `0 < scalar < order` as an operation of its own: raw imports and key generation reach this
+/// check outside any other private-key operation.
 fn secret_scalar_is_valid<const LIMBS: usize, const BYTES: usize>(
   bytes: &[u8; BYTES],
   scalar_modulus: Uint<LIMBS>,
 ) -> bool {
-  crate::traits::ct::with_data_independent_timing(|| {
+  private_operation::<SCALAR_CHECK_STACK_SCRUB_WORDS, _>(|| {
     let scalar = SecretScalar::from_be_bytes(bytes);
     scalar.value().is_in_range_ct(&scalar_modulus)
   })

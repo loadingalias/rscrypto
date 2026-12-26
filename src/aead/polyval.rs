@@ -281,7 +281,7 @@ mod pclmul {
     }
     if !tail.is_empty() {
       polyval.absorb(element::<BIG_ENDIAN>(m128(
-        super::super::aes::padded_block(tail).swap_bytes(),
+        super::super::padded_block(tail).swap_bytes(),
       )));
     }
     if let Some(last) = last {
@@ -1983,7 +1983,7 @@ impl Polyval {
     if !remainder.is_empty() {
       self.acc = self
         .clmul
-        .reduce(self.acc ^ super::aes::padded_block(remainder).swap_bytes(), self.h);
+        .reduce(self.acc ^ super::padded_block(remainder).swap_bytes(), self.h);
     }
   }
 
@@ -2305,7 +2305,7 @@ impl<const BIG_ENDIAN: bool> PortableTranscript<'_, BIG_ENDIAN> {
     }
 
     if !remainder.is_empty() {
-      let block = super::aes::padded_block(remainder);
+      let block = super::padded_block(remainder);
       self.push(if BIG_ENDIAN { block } else { block.swap_bytes() });
     }
   }

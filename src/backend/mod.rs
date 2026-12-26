@@ -77,10 +77,8 @@ pub(crate) mod ascon;
   feature = "argon2",
   feature = "sha2",
   feature = "websocket-sha1",
-  all(
-    any(feature = "blake2b", feature = "blake2s"),
-    not(all(target_arch = "aarch64", target_os = "macos"))
-  ),
+  feature = "blake2b",
+  feature = "blake2s",
   feature = "blake3",
   feature = "xxh3"
 ))]
@@ -162,21 +160,28 @@ pub(crate) mod pkix;
 #[cfg(any(feature = "poly1305", feature = "chacha20poly1305", feature = "xchacha20poly1305"))]
 pub(crate) mod poly1305;
 #[cfg(any(
-  feature = "ml-kem",
-  feature = "ml-dsa",
+  feature = "aegis256",
   feature = "aes-gcm",
   feature = "aes-gcm-siv",
   feature = "aes-siv",
-  all(feature = "aegis256", test),
-  all(
-    target_arch = "x86_64",
-    target_feature = "sse2",
-    any(
-      feature = "chacha20poly1305",
-      feature = "xchacha20poly1305",
-      feature = "chacha20-rng"
-    )
-  )
+  feature = "ascon-aead",
+  feature = "blake2b",
+  feature = "blake2s",
+  feature = "blake3",
+  feature = "chacha20-rng",
+  feature = "chacha20poly1305",
+  feature = "ed25519",
+  feature = "hmac",
+  feature = "hmac-sha3",
+  feature = "kmac",
+  feature = "ml-dsa",
+  feature = "ml-kem",
+  feature = "p256-ecdh",
+  feature = "p384-ecdh",
+  feature = "poly1305",
+  feature = "rsa",
+  feature = "x25519",
+  feature = "xchacha20poly1305",
 ))]
 pub(crate) mod stack;
 #[cfg(any(feature = "ml-dsa", feature = "ml-kem"))]

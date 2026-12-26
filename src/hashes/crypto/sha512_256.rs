@@ -4,7 +4,7 @@
 //! output truncation (32 bytes / 4 words). The compression function is shared.
 
 use self::kernels::Sha512KernelId;
-use super::sha512::Sha512;
+use super::{Sha2Word, sha512::Sha512};
 use crate::traits::Digest;
 
 #[doc(hidden)]
@@ -107,9 +107,7 @@ impl Sha512_256 {
     let state = Sha512::finalize_state_words(self.state, self.block, self.block_len, total_len, compress_blocks);
 
     let mut out = [0u8; 32];
-    for (chunk, &word) in out.as_chunks_mut::<8>().0.iter_mut().zip(state.iter()) {
-      chunk.copy_from_slice(&word.to_be_bytes());
-    }
+    Sha2Word::write_digest(&state, &mut out);
     out
   }
 }
@@ -143,7 +141,6 @@ impl Digest for Sha512_256 {
     if data.is_empty() {
       return;
     }
-    let _ = Sha512::checked_total_len(self.bytes_hashed, self.block_len, data.len());
     let compress = self.select_compress();
     self.update_with(data, compress);
   }

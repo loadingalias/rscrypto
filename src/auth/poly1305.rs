@@ -2,9 +2,10 @@
 
 use core::fmt;
 
+use super::verify_computed;
 use crate::{
   SecretBytes,
-  backend::poly1305::standalone::Engine,
+  backend::poly1305::standalone::{self, State},
   secret::ZeroizingBytes,
   traits::{VerificationError, ct},
 };
@@ -187,7 +188,7 @@ impl fmt::Debug for Poly1305Tag {
 /// Construction consumes a [`Poly1305OneTimeKey`]. Finalization consumes the
 /// authenticator so the keyed state cannot be reset and reused.
 pub struct Poly1305 {
-  engine: Engine,
+  state: State,
   buffer: [u8; TAG_SIZE],
   buffer_len: usize,
 }
@@ -198,6 +199,8 @@ impl fmt::Debug for Poly1305 {
   }
 }
 
+// Each function that consumes a secret stays out of line. Then it gets the memory of the caller, and
+// clears it. An inlined function clears its own copy, and the first copy stays.
 impl Poly1305 {
   /// Poly1305 key size in bytes.
   pub const KEY_SIZE: usize = KEY_SIZE;
@@ -206,13 +209,12 @@ impl Poly1305 {
   pub const TAG_SIZE: usize = TAG_SIZE;
 
   /// Construct a streaming Poly1305 authenticator, consuming the one-time key.
-  #[inline]
+  #[inline(never)]
   #[must_use]
   pub fn new(key: Poly1305OneTimeKey) -> Self {
-    let engine = Engine::new(key.as_bytes());
-    drop(key);
+    // The tail expression writes the state straight to the memory of the caller.
     Self {
-      engine,
+      state: State::new(key.as_bytes()),
       buffer: [0u8; TAG_SIZE],
       buffer_len: 0,
     }
@@ -230,15 +232,14 @@ impl Poly1305 {
       data = &data[take..];
 
       if self.buffer_len == TAG_SIZE {
-        self.engine.absorb_blocks(core::slice::from_ref(&self.buffer));
-        ct::zeroize_no_fence(&mut self.buffer);
+        standalone::absorb_blocks(&mut self.state, core::slice::from_ref(&self.buffer));
         self.buffer_len = 0;
       }
     }
 
     let (blocks, rem) = data.as_chunks::<TAG_SIZE>();
     if !blocks.is_empty() {
-      self.engine.absorb_blocks(blocks);
+      standalone::absorb_blocks(&mut self.state, blocks);
     }
 
     if !rem.is_empty() {
@@ -247,59 +248,43 @@ impl Poly1305 {
     }
   }
 
+  fn write_tag(&mut self, tag: &mut [u8; TAG_SIZE]) {
+    standalone::finish(&mut self.state, &self.buffer[..self.buffer_len], tag);
+  }
+
   /// Finalize and return the Poly1305 tag.
-  #[inline]
+  #[inline(never)]
   #[must_use]
   pub fn finalize(mut self) -> Poly1305Tag {
-    if self.buffer_len != 0 {
-      // Bytes past the fragment are zero: the buffer starts zeroed and is cleared after each full block.
-      self.buffer[self.buffer_len] = 1;
-      self.engine.absorb_final_fragment(&self.buffer);
-    }
-    // Dropping `self` clears the engine and the buffer.
-    Poly1305Tag::from_bytes(self.engine.tag())
+    let mut tag = Poly1305Tag([0; TAG_SIZE]);
+    self.write_tag(&mut tag.0);
+    tag
   }
 
   /// Verify `expected` through the tag owner's sealed comparison decision.
   ///
   /// Generated-code timing claims are configuration- and release-evidence-bound;
   /// see `ct.toml`.
-  #[inline]
+  #[inline(never)]
   #[must_use = "Poly1305 verification must be checked; a dropped Result silently accepts a forged tag"]
-  pub fn verify(self, expected: &Poly1305Tag) -> Result<(), VerificationError> {
-    if self.finalize().ct_eq(expected).declassify() {
-      Ok(())
-    } else {
-      Err(VerificationError::new())
-    }
+  pub fn verify(mut self, expected: &Poly1305Tag) -> Result<(), VerificationError> {
+    verify_computed(&expected.0, |tag| self.write_tag(tag))
   }
 
   /// Compute a one-shot Poly1305 tag, consuming the one-time key.
-  #[inline]
+  #[inline(never)]
   #[must_use]
   pub fn authenticate_once(key: Poly1305OneTimeKey, data: &[u8]) -> Poly1305Tag {
-    let mut engine = Engine::new(key.as_bytes());
-    drop(key);
-    let (blocks, rem) = data.as_chunks::<TAG_SIZE>();
-    if !blocks.is_empty() {
-      engine.absorb_blocks(blocks);
-    }
-    if !rem.is_empty() {
-      engine.absorb_final_bytes(rem);
-    }
-    // Dropping `engine` clears its key, accumulator, and pad.
-    Poly1305Tag::from_bytes(engine.tag())
+    let mut tag = Poly1305Tag([0; TAG_SIZE]);
+    standalone::authenticate(key.as_bytes(), data, &mut tag.0);
+    tag
   }
 
   /// Verify a one-shot Poly1305 tag, consuming the one-time key.
-  #[inline]
+  #[inline(never)]
   #[must_use = "Poly1305 verification must be checked; a dropped Result silently accepts a forged tag"]
   pub fn verify_once(key: Poly1305OneTimeKey, data: &[u8], expected: &Poly1305Tag) -> Result<(), VerificationError> {
-    Self::authenticate_once(key, data)
-      .ct_eq(expected)
-      .declassify()
-      .then_some(())
-      .ok_or_else(VerificationError::new)
+    verify_computed(&expected.0, |tag| standalone::authenticate(key.as_bytes(), data, tag))
   }
 }
 

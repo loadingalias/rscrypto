@@ -1053,11 +1053,24 @@ pub(crate) type PublicKeccakXof<const RATE: usize> = KeccakXofImpl<RATE, Platfor
 
 // Sponge core
 
-#[derive(Clone)]
 pub(crate) struct KeccakCoreImpl<const RATE: usize, P: Permuter, const ZEROIZE: bool> {
   state: [u64; 25],
   buf_len: usize,
   permuter: P,
+}
+
+impl<const RATE: usize, P: Permuter, const ZEROIZE: bool> Clone for KeccakCoreImpl<RATE, P, ZEROIZE> {
+  #[inline]
+  fn clone(&self) -> Self {
+    Self { ..*self }
+  }
+
+  /// Copies in place. The default goes through a temporary copy that nothing clears.
+  #[inline]
+  fn clone_from(&mut self, source: &Self) {
+    self.state = source.state;
+    self.buf_len = source.buf_len;
+  }
 }
 
 impl<const RATE: usize, const ZEROIZE: bool> Default for KeccakCoreImpl<RATE, PlatformPermuter, ZEROIZE> {
@@ -1098,6 +1111,13 @@ impl<const RATE: usize, P: Permuter, const ZEROIZE: bool> Drop for KeccakCoreImp
 }
 
 impl<const RATE: usize, P: Permuter, const ZEROIZE: bool> KeccakCoreImpl<RATE, P, ZEROIZE> {
+  /// Whether [`Self::update`] with `len` bytes completes a block, and so permutes the state.
+  #[cfg(any(feature = "hmac-sha3", feature = "kmac"))]
+  #[inline]
+  pub(crate) const fn permutes(&self, len: usize) -> bool {
+    len >= RATE.strict_sub(self.buf_len)
+  }
+
   pub(crate) fn update(&mut self, mut data: &[u8]) {
     if data.is_empty() {
       return;

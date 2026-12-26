@@ -48,11 +48,17 @@ impl fmt::Debug for ChaCha20Poly1305SealingKey {
 
 impl ChaCha20Poly1305SealingKey {
   /// Bind a fresh key to a single nonce sequence.
+  // Inlined code leaves a copy of the key in the frame of the caller.
+  #[inline(never)]
   #[must_use]
   pub fn new(key: ChaCha20Poly1305Key) -> Self {
+    let nonces = NonceSequence::new(0);
     Self {
-      cipher: ChaCha20Poly1305 { key },
-      nonces: NonceSequence::new(0),
+      // A copy: a moved key would stay in the memory of the caller.
+      cipher: ChaCha20Poly1305 {
+        key: key.duplicate_secret(),
+      },
+      nonces,
     }
   }
 

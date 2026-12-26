@@ -1,14 +1,14 @@
 //! HMAC-SHA2 family (RFC 2104, FIPS 198-1).
 
-use super::hmac_tag::define_hmac_tag_type;
+use super::{hmac_tag::define_hmac_tag_type, verify_computed};
 use crate::{
   hashes::crypto::{
-    Sha256, Sha384, Sha512,
-    sha256::{H0 as SHA256_H0, Sha256Prefix, dispatch as sha256_dispatch},
-    sha384::{H0 as SHA384_H0, Sha384Prefix, dispatch as sha384_dispatch},
-    sha512::{H0 as SHA512_H0, Sha512Prefix, dispatch as sha512_dispatch},
+    Sha2Word, Sha256, Sha384, Sha512,
+    sha256::{H0 as SHA256_H0, dispatch as sha256_dispatch, kernels::Sha256KernelId},
+    sha384::{H0 as SHA384_H0, dispatch as sha384_dispatch, kernels::Sha384KernelId},
+    sha512::{H0 as SHA512_H0, dispatch as sha512_dispatch, kernels::Sha512KernelId},
   },
-  traits::{Digest, Mac, VerificationError, ct},
+  traits::{Mac, VerificationError, ct},
 };
 
 const SHA256_BLOCK_SIZE: usize = 64;
@@ -16,89 +16,255 @@ const SHA256_TAG_SIZE: usize = 32;
 const SHA512_FAMILY_BLOCK_SIZE: usize = 128;
 const SHA384_TAG_SIZE: usize = 48;
 const SHA512_TAG_SIZE: usize = 64;
-const HMAC_IPAD_WORD: u64 = 0x3636_3636_3636_3636;
-const HMAC_OPAD_WORD: u64 = 0x5c5c_5c5c_5c5c_5c5c;
-const HMAC_PAD_DELTA_WORD: u64 = HMAC_IPAD_WORD ^ HMAC_OPAD_WORD;
+const IPAD: u8 = 0x36;
+const OPAD: u8 = 0x5c;
+
+/// The longest message that a one-shot HMAC hashes in one kernel call with the inner pad.
+const FUSED_DATA_MAX: usize = 256;
 
 define_hmac_tag_type!(HmacSha256Tag, SHA256_TAG_SIZE, "HMAC-SHA256 authentication tag.");
 define_hmac_tag_type!(HmacSha384Tag, SHA384_TAG_SIZE, "HMAC-SHA384 authentication tag.");
 define_hmac_tag_type!(HmacSha512Tag, SHA512_TAG_SIZE, "HMAC-SHA512 authentication tag.");
 
-#[cfg(target_arch = "x86_64")]
-#[inline]
-fn hmac_sha256_oneshot_prefers_streaming(caps: crate::platform::Caps) -> bool {
-  caps.has(crate::platform::caps::x86::INTEL_SAPPHIRE_RAPIDS)
-}
-
-#[inline]
-fn hmac_sha256_oneshot_should_stream() -> bool {
-  cfg_select! {
-    target_arch = "x86_64" => hmac_sha256_oneshot_prefers_streaming(crate::platform::caps()),
-    _ => false,
-  }
-}
-
+/// Write the HMAC states after the inner and the outer pad of `block`, a key padded with zero bytes.
+///
+/// `block` becomes both pads in place, and this clears it. The states are the caller's owner, so no
+/// other copy of a key word has to exist.
 #[inline(always)]
-fn hmac_sha256_truncate_64(tag: &[u8; SHA256_TAG_SIZE]) -> [u8; 8] {
-  let mut truncated = [0u8; 8];
-  truncated.copy_from_slice(&tag[..8]);
-  truncated
-}
-
-#[inline]
-pub(crate) fn hmac_prefix_state<const BLOCK_SIZE: usize, T>(
-  key_block: &mut [u8; BLOCK_SIZE],
-  build: impl FnOnce(&[u8; BLOCK_SIZE], &[u8; BLOCK_SIZE]) -> T,
-) -> T {
-  let mut ipad = [0x36u8; BLOCK_SIZE];
-  let mut opad = [0x5Cu8; BLOCK_SIZE];
-  if BLOCK_SIZE == SHA256_BLOCK_SIZE || BLOCK_SIZE == SHA512_FAMILY_BLOCK_SIZE {
-    hmac_prefix_pad_words(key_block, &mut ipad, &mut opad);
-  } else {
-    for ((ipad_byte, opad_byte), key_byte) in ipad.iter_mut().zip(opad.iter_mut()).zip(key_block.iter().copied()) {
-      *ipad_byte ^= key_byte;
-      *opad_byte ^= key_byte;
-    }
-  }
-
-  let result = build(&ipad, &opad);
-
-  ct::zeroize_no_fence(key_block);
-  ct::zeroize_no_fence(&mut ipad);
-  ct::zeroize_no_fence(&mut opad);
-  core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-
-  result
-}
-
-#[inline(always)]
-fn hmac_prefix_pad_words<const N: usize>(key: &[u8; N], ipad: &mut [u8; N], opad: &mut [u8; N]) {
-  for ((key, inner), outer) in key
-    .as_chunks::<8>()
-    .0
-    .iter()
-    .zip(ipad.as_chunks_mut::<8>().0)
-    .zip(opad.as_chunks_mut::<8>().0)
-  {
-    let word = u64::from_ne_bytes(*key);
-    *inner = (word ^ HMAC_IPAD_WORD).to_ne_bytes();
-    *outer = (word ^ HMAC_OPAD_WORD).to_ne_bytes();
-  }
-}
-
-#[inline(always)]
-fn hmac_outer_pad_words<const OUT_SIZE: usize, const BLOCK_SIZE: usize>(
-  outer: &mut [u8; OUT_SIZE],
-  ipad: &[u8; BLOCK_SIZE],
+pub(crate) fn hmac_states<W: Copy, const BLOCK: usize>(
+  block: &mut [u8; BLOCK],
+  h0: [W; 8],
+  compress: impl Fn(&mut [W; 8], &[u8]),
+  inner_init: &mut [W; 8],
+  outer_init: &mut [W; 8],
 ) {
-  for (dst, src) in outer[..BLOCK_SIZE]
-    .as_chunks_mut::<8>()
-    .0
-    .iter_mut()
-    .zip(ipad.as_chunks::<8>().0)
-  {
-    *dst = (u64::from_ne_bytes(*src) ^ HMAC_PAD_DELTA_WORD).to_ne_bytes();
+  for byte in block.iter_mut() {
+    *byte ^= IPAD;
   }
+  *inner_init = h0;
+  compress(inner_init, block);
+
+  // The opaque reference makes the compiler read the pad from `block` again, so it keeps no copy
+  // across the first compression.
+  for byte in core::hint::black_box(&mut *block) {
+    *byte ^= IPAD ^ OPAD;
+  }
+  *outer_init = h0;
+  compress(outer_init, block);
+  ct::zeroize(block);
+}
+
+/// Finish `block`, which starts with a digest of `DIGEST` bytes, as the message that follows one pad
+/// block.
+#[inline(always)]
+pub(crate) fn pad_digest_block<const BLOCK: usize, const DIGEST: usize>(block: &mut [u8; BLOCK]) {
+  block[DIGEST] = 0x80;
+  let bits = (BLOCK.strict_add(DIGEST) as u64).strict_mul(8);
+  block[BLOCK.strict_sub(8)..].copy_from_slice(&bits.to_be_bytes());
+}
+
+/// Hash the inner pad, the concatenation of `data`, and the padding, which fill `BLOCKS` blocks.
+#[inline(always)]
+fn hash_fused<W, const BLOCK: usize, const BLOCKS: usize>(
+  state: &mut [W; 8],
+  compress: impl Fn(&mut [W; 8], &[u8]),
+  pad: &[u8; BLOCK],
+  data: &[&[u8]],
+) {
+  let mut message = [[0u8; BLOCK]; BLOCKS];
+  message[0] = *pad;
+  let message = message.as_flattened_mut();
+  let mut end = BLOCK;
+  for part in data {
+    let start = end;
+    end = start.strict_add(part.len());
+    message[start..end].copy_from_slice(part);
+  }
+  message[end] = 0x80;
+  let length_at = message.len().strict_sub(8);
+  message[length_at..].copy_from_slice(&(end as u64).strict_mul(8).to_be_bytes());
+  compress(state, message);
+  ct::zeroize_no_fence(message);
+}
+
+/// Write the HMAC tag of the concatenation of `data`, at most [`FUSED_DATA_MAX`] bytes, to `tag`.
+///
+/// `block` is the key padded with zero bytes, which this clears. The inner message takes one kernel
+/// call and the outer message another, so a short message does not pay for a call for each block.
+#[inline(always)]
+fn mac_fused<W: Sha2Word + ct::WordZero, const BLOCK: usize, const TAG: usize>(
+  block: &mut [u8; BLOCK],
+  h0: [W; 8],
+  compress: impl Fn(&mut [W; 8], &[u8]),
+  data: &[&[u8]],
+  data_len: usize,
+  tag: &mut [u8; TAG],
+) {
+  for byte in block.iter_mut() {
+    *byte ^= IPAD;
+  }
+  let mut state = h0;
+  // The padding takes one byte and a length field of an eighth of a block.
+  match data_len.strict_add(BLOCK / 8).strict_div(BLOCK) {
+    0 => hash_fused::<W, BLOCK, 2>(&mut state, &compress, block, data),
+    1 => hash_fused::<W, BLOCK, 3>(&mut state, &compress, block, data),
+    2 => hash_fused::<W, BLOCK, 4>(&mut state, &compress, block, data),
+    3 => hash_fused::<W, BLOCK, 5>(&mut state, &compress, block, data),
+    _ => hash_fused::<W, BLOCK, 6>(&mut state, &compress, block, data),
+  }
+
+  let mut outer = [[0u8; BLOCK]; 2];
+  // As in `hmac_states`, the opaque reference keeps no copy of the pad across the inner hash.
+  for (out, byte) in outer[0].iter_mut().zip(core::hint::black_box(&*block)) {
+    *out = byte ^ (IPAD ^ OPAD);
+  }
+  W::write_digest::<TAG>(&state, &mut outer[1].as_chunks_mut::<TAG>().0[0]);
+  pad_digest_block::<BLOCK, TAG>(&mut outer[1]);
+  state = h0;
+  compress(&mut state, outer.as_flattened());
+  W::write_digest(&state, tag);
+
+  ct::zeroize_no_fence(block);
+  ct::zeroize_no_fence(outer.as_flattened_mut());
+  ct::zeroize_words(&mut state);
+}
+
+/// Implement the parts that HMAC shares over the SHA-2 hashes.
+///
+/// Each operation selects its kernel first and ends with one scrub of what that kernel left on the
+/// stack. Callers of the functions that take a kernel scrub it themselves.
+macro_rules! impl_hmac_sha2 {
+  ($mac:ident, $hash:ident, $dispatch:ident, $kernel:ty, $h0:ident, $tag:ident, $tag_size:ident, $block_size:ident) => {
+    impl $mac {
+      /// A MAC that hashes with `kernel` and has no key yet.
+      #[inline(always)]
+      fn unkeyed(kernel: $kernel) -> Self {
+        Self {
+          inner: $hash::with_kernel(kernel),
+          inner_init: [0; 8],
+          outer_init: [0; 8],
+        }
+      }
+
+      /// Run the HMAC key schedule in place with `kernel`.
+      #[inline(always)]
+      fn load_key(&mut self, kernel: $kernel, key: &[u8]) {
+        let mut block = [0u8; $block_size];
+        $hash::load_hmac_key(kernel, key, &mut block);
+        let compress = |state: &mut _, blocks: &[u8]| kernel.call(state, blocks);
+        hmac_states(&mut block, $h0, compress, &mut self.inner_init, &mut self.outer_init);
+        self.inner.restart(&self.inner_init);
+      }
+
+      /// A MAC under `key` that hashes with `kernel`.
+      #[inline(always)]
+      fn with_kernel(kernel: $kernel, key: &[u8]) -> Self {
+        let mut mac = Self::unkeyed(kernel);
+        mac.load_key(kernel, key);
+        kernel.scrub();
+        // The tail expression writes the caller's memory, and `mac` then clears itself. A returned
+        // `mac` would leave its moved-from copy on the stack.
+        Self {
+          inner: mac.inner.clone(),
+          inner_init: mac.inner_init,
+          outer_init: mac.outer_init,
+        }
+      }
+
+      /// Write the tag of the concatenation of `data` to `tag` with `kernel`.
+      #[inline]
+      pub(crate) fn mac_with_kernel(kernel: $kernel, key: &[u8], data: &[&[u8]], tag: &mut [u8; $tag_size]) {
+        let data_len = data.iter().fold(0usize, |len, part| len.saturating_add(part.len()));
+        if data_len <= FUSED_DATA_MAX {
+          let mut block = [0u8; $block_size];
+          $hash::load_hmac_key(kernel, key, &mut block);
+          let compress = |state: &mut _, blocks: &[u8]| kernel.call(state, blocks);
+          mac_fused(&mut block, $h0, compress, data, data_len, tag);
+        } else {
+          let mut mac = Self::unkeyed(kernel);
+          mac.load_key(kernel, key);
+          for part in data {
+            mac.inner.absorb(part);
+          }
+          mac.inner.finish_hmac(&mac.outer_init, tag);
+        }
+        kernel.scrub();
+      }
+
+      /// Write the current tag to `tag`.
+      #[inline]
+      fn write_tag(&self, tag: &mut [u8; $tag_size]) {
+        let mut inner = self.inner.clone();
+        inner.finish_hmac(&self.outer_init, tag);
+        inner.scrub();
+      }
+
+      /// Write the one-shot tag of `data` to `tag`.
+      #[inline]
+      fn mac_into(key: &[u8], data: &[u8], tag: &mut [u8; $tag_size]) {
+        Self::mac_with_kernel($dispatch::compress_dispatch(), key, &[data], tag);
+      }
+    }
+
+    impl core::fmt::Debug for $mac {
+      fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct(stringify!($mac)).finish_non_exhaustive()
+      }
+    }
+
+    impl Mac for $mac {
+      const TAG_SIZE: usize = $tag_size;
+      type Tag = $tag;
+
+      fn new(key: &[u8]) -> Self {
+        Self::with_kernel($dispatch::compress_dispatch(), key)
+      }
+
+      #[inline]
+      fn update(&mut self, data: &[u8]) {
+        if self.inner.absorb(data) {
+          self.inner.scrub();
+        }
+      }
+
+      #[inline]
+      fn finalize(&self) -> Self::Tag {
+        let mut tag = $tag::default();
+        self.write_tag(&mut tag.0);
+        tag
+      }
+
+      #[inline]
+      fn reset(&mut self) {
+        self.inner.restart(&self.inner_init);
+      }
+
+      #[inline]
+      fn mac(key: &[u8], data: &[u8]) -> Self::Tag {
+        let mut tag = $tag::default();
+        Self::mac_into(key, data, &mut tag.0);
+        tag
+      }
+
+      #[inline]
+      fn verify(&self, expected: &Self::Tag) -> Result<(), VerificationError> {
+        verify_computed(&expected.0, |tag| self.write_tag(tag))
+      }
+
+      #[inline]
+      fn verify_tag(key: &[u8], data: &[u8], expected: &Self::Tag) -> Result<(), VerificationError> {
+        verify_computed(&expected.0, |tag| Self::mac_into(key, data, tag))
+      }
+    }
+
+    impl Drop for $mac {
+      // `inner` clears itself.
+      fn drop(&mut self) {
+        ct::zeroize_words_no_fence(&mut self.inner_init);
+        ct::zeroize_words(&mut self.outer_init);
+      }
+    }
+  };
 }
 
 /// HMAC-SHA256 authentication state.
@@ -120,14 +286,8 @@ fn hmac_outer_pad_words<const OUT_SIZE: usize, const BLOCK_SIZE: usize>(
 /// ```
 pub struct HmacSha256 {
   inner: Sha256,
-  inner_init: Sha256Prefix,
-  outer_init: Sha256Prefix,
-}
-
-impl core::fmt::Debug for HmacSha256 {
-  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    f.debug_struct("HmacSha256").finish_non_exhaustive()
-  }
+  inner_init: [u32; 8],
+  outer_init: [u32; 8],
 }
 
 impl HmacSha256 {
@@ -137,7 +297,7 @@ impl HmacSha256 {
   /// key material. This path avoids constructing a copyable public tag value.
   #[inline]
   pub fn finalize_into(&self, output: &mut [u8; SHA256_TAG_SIZE]) {
-    self.outer_init.finalize_hmac(&self.inner, output);
+    self.write_tag(output);
   }
 
   /// HMAC-SHA256 block size in bytes.
@@ -151,125 +311,6 @@ impl HmacSha256 {
   #[must_use]
   pub fn mac(key: &[u8], data: &[u8]) -> HmacSha256Tag {
     <Self as Mac>::mac(key, data)
-  }
-
-  /// Write the one-shot HMAC tag of `data` into `tag`.
-  ///
-  /// Every tag word reaches `tag` before the key and state scratch is cleared,
-  /// so no tag value has to outlive that cleanup in a register or spill slot.
-  /// HKDF-Extract writes its PRK through this path.
-  ///
-  /// For data <= 256 B the entire padded inner message is built on the stack
-  /// and compressed in one call, eliminating per-call overhead (kernel dispatch,
-  /// state save/restore) that dominates on fast SHA2-CE cores.
-  /// The outer hash is always merged into a single 128-byte (2-block) call, and
-  /// zeroization is batched under a single compiler fence.
-  #[inline]
-  pub(crate) fn mac_into(key: &[u8], data: &[u8], tag: &mut [u8; SHA256_TAG_SIZE]) {
-    if hmac_sha256_oneshot_should_stream() {
-      // The Sapphire Rapids policy uses the public streaming path instead of
-      // the fused stack-buffer shape.
-      let mut mac = Self::new(key);
-      mac.update(data);
-      *tag = mac.finalize().to_bytes();
-      return;
-    }
-
-    let mut ipad = [0x36u8; SHA256_BLOCK_SIZE];
-    if key.len() > SHA256_BLOCK_SIZE {
-      let mut digest = Sha256::digest_secret(key);
-      for (ip, &kb) in ipad[..SHA256_TAG_SIZE].iter_mut().zip(digest.iter()) {
-        *ip = kb ^ 0x36;
-      }
-      ct::zeroize(&mut digest);
-    } else {
-      for (ip, &kb) in ipad[..key.len()].iter_mut().zip(key.iter()) {
-        *ip = kb ^ 0x36;
-      }
-    }
-
-    let total_inner = (SHA256_BLOCK_SIZE as u64).strict_add(data.len() as u64);
-    let compress = sha256_dispatch::compress_dispatch();
-    let total_inner_bits = total_inner.strict_mul(8);
-
-    let mut state = SHA256_H0;
-
-    const INLINE_DATA_MAX: usize = 256;
-
-    if data.len() <= INLINE_DATA_MAX {
-      let data_end = SHA256_BLOCK_SIZE.strict_add(data.len());
-      let padded = data_end.strict_add(9).strict_add(63).strict_div(64).strict_mul(64);
-
-      macro_rules! compress_inline_inner {
-        ($len:expr) => {{
-          let mut inner_buf = [0u8; $len];
-          inner_buf[..SHA256_BLOCK_SIZE].copy_from_slice(&ipad);
-          inner_buf[SHA256_BLOCK_SIZE..data_end].copy_from_slice(data);
-          inner_buf[data_end] = 0x80;
-          inner_buf[padded.strict_sub(8)..padded].copy_from_slice(&total_inner_bits.to_be_bytes());
-          compress.call(&mut state, &inner_buf);
-          ct::zeroize_no_fence(&mut inner_buf);
-        }};
-      }
-
-      match padded {
-        128 => compress_inline_inner!(128),
-        192 => compress_inline_inner!(192),
-        256 => compress_inline_inner!(256),
-        320 => compress_inline_inner!(320),
-        384 => compress_inline_inner!(384),
-        _ => {
-          ct::zeroize(&mut ipad);
-          let mut mac = Self::new(key);
-          mac.update(data);
-          *tag = mac.finalize().to_bytes();
-          return;
-        }
-      }
-    } else {
-      compress.call(&mut state, &ipad);
-
-      let full_len = data.len().strict_sub(data.len() % SHA256_BLOCK_SIZE);
-      if full_len != 0 {
-        compress.call(&mut state, &data[..full_len]);
-      }
-      let rest = &data[full_len..];
-
-      let mut inner_buf = [0u8; SHA256_BLOCK_SIZE];
-      inner_buf[..rest.len()].copy_from_slice(rest);
-      inner_buf[rest.len()] = 0x80;
-      if rest.len() >= 56 {
-        compress.call(&mut state, &inner_buf[..SHA256_BLOCK_SIZE]);
-        inner_buf[..SHA256_BLOCK_SIZE].fill(0);
-      }
-      inner_buf[56..SHA256_BLOCK_SIZE].copy_from_slice(&total_inner_bits.to_be_bytes());
-      compress.call(&mut state, &inner_buf[..SHA256_BLOCK_SIZE]);
-      ct::zeroize_no_fence(&mut inner_buf);
-    }
-
-    let mut outer = [0u8; 128];
-    hmac_outer_pad_words(&mut outer, &ipad);
-    for (i, &word) in state.iter().enumerate() {
-      let off = SHA256_BLOCK_SIZE.strict_add(i.strict_mul(4));
-      outer[off..off.strict_add(4)].copy_from_slice(&word.to_be_bytes());
-    }
-    outer[SHA256_BLOCK_SIZE.strict_add(SHA256_TAG_SIZE)] = 0x80;
-    outer[120..128].copy_from_slice(&768u64.to_be_bytes());
-
-    state = SHA256_H0;
-    compress.call(&mut state, &outer);
-
-    for (chunk, &word) in tag.as_chunks_mut::<4>().0.iter_mut().zip(state.iter()) {
-      chunk.copy_from_slice(&word.to_be_bytes());
-    }
-
-    ct::zeroize_no_fence(&mut ipad);
-    ct::zeroize_no_fence(&mut outer);
-    for word in state.iter_mut() {
-      // SAFETY: word is a valid, aligned, dereferenceable pointer to initialized memory.
-      unsafe { core::ptr::write_volatile(word, 0) };
-    }
-    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
   }
 
   /// Verify `expected` through the tag owner's sealed comparison decision.
@@ -293,98 +334,25 @@ impl HmacSha256 {
   #[inline]
   #[must_use = "HMAC verification must be checked; a dropped Result silently accepts a forged tag"]
   pub fn verify_truncated_tag_64(key: &[u8], data: &[u8], expected: &[u8; 8]) -> Result<(), VerificationError> {
-    let actual = Self::mac(key, data);
-    let actual = hmac_sha256_truncate_64(actual.as_bytes());
-    if ct::fixed_eq(&actual, expected).declassify() {
-      Ok(())
-    } else {
-      Err(VerificationError::new())
-    }
-  }
-
-  /// Run the HMAC key schedule with digest states from `new_hash`.
-  #[inline(always)]
-  fn from_key_with(key: &[u8], new_hash: impl Fn() -> Sha256) -> Self {
-    let mut key_block = [0u8; SHA256_BLOCK_SIZE];
-    if key.len() > SHA256_BLOCK_SIZE {
-      let mut digest = Sha256::digest_secret(key);
-      for (dst, src) in key_block.iter_mut().zip(digest.iter()) {
-        *dst = *src;
-      }
-      ct::zeroize(&mut digest);
-    } else {
-      for (dst, src) in key_block.iter_mut().zip(key.iter()) {
-        *dst = *src;
-      }
-    }
-
-    // Each pad is compressed in its own digest state, which clears itself on drop. The owner is one
-    // literal whose fields copy straight from those states: no call takes its address, so it is built
-    // in its final place, and the clone comes first, so no prefix value is held across a call.
-    hmac_prefix_state(&mut key_block, |ipad, opad| {
-      let mut inner = new_hash();
-      inner.update(ipad);
-      let mut outer = new_hash();
-      outer.update(opad);
-      Self {
-        inner: inner.clone(),
-        inner_init: inner.aligned_prefix(),
-        outer_init: outer.aligned_prefix(),
-      }
+    verify_computed(expected, |truncated| {
+      let mut tag = [0u8; SHA256_TAG_SIZE];
+      Self::mac_into(key, data, &mut tag);
+      truncated.copy_from_slice(&tag[..8]);
+      ct::zeroize(&mut tag);
     })
   }
 }
 
-impl Mac for HmacSha256 {
-  const TAG_SIZE: usize = SHA256_TAG_SIZE;
-  type Tag = HmacSha256Tag;
-
-  fn new(key: &[u8]) -> Self {
-    Self::from_key_with(key, Sha256::new)
-  }
-
-  #[inline]
-  fn update(&mut self, data: &[u8]) {
-    self.inner.update(data);
-  }
-
-  #[inline]
-  fn finalize(&self) -> Self::Tag {
-    let mut tag = HmacSha256Tag::default();
-    self.finalize_into(&mut tag.0);
-    tag
-  }
-
-  #[inline]
-  fn reset(&mut self) {
-    self.inner.zeroize_secret_state();
-    self.inner.reset_to_aligned_prefix(&self.inner_init);
-  }
-
-  #[inline]
-  fn mac(key: &[u8], data: &[u8]) -> Self::Tag {
-    let mut tag = [0u8; SHA256_TAG_SIZE];
-    Self::mac_into(key, data, &mut tag);
-    HmacSha256Tag::from_bytes(tag)
-  }
-
-  #[inline]
-  fn verify(&self, expected: &Self::Tag) -> Result<(), VerificationError> {
-    if self.finalize().ct_eq(expected).declassify() {
-      Ok(())
-    } else {
-      Err(VerificationError::new())
-    }
-  }
-}
-
-impl Drop for HmacSha256 {
-  fn drop(&mut self) {
-    self.inner.zeroize_secret_state();
-    self.inner_init.zeroize();
-    self.outer_init.zeroize();
-  }
-}
+impl_hmac_sha2!(
+  HmacSha256,
+  Sha256,
+  sha256_dispatch,
+  Sha256KernelId,
+  SHA256_H0,
+  HmacSha256Tag,
+  SHA256_TAG_SIZE,
+  SHA256_BLOCK_SIZE
+);
 
 /// HMAC-SHA384 authentication state.
 ///
@@ -406,31 +374,18 @@ impl Drop for HmacSha256 {
 /// ```
 pub struct HmacSha384 {
   inner: Sha384,
-  inner_init: Sha384Prefix,
-  outer_init: Sha384Prefix,
-}
-
-impl core::fmt::Debug for HmacSha384 {
-  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    f.debug_struct("HmacSha384").finish_non_exhaustive()
-  }
+  inner_init: [u64; 8],
+  outer_init: [u64; 8],
 }
 
 impl HmacSha384 {
-  #[inline]
-  fn finalize_tag(&self) -> HmacSha384Tag {
-    let mut tag = HmacSha384Tag::default();
-    self.finalize_into(&mut tag.0);
-    tag
-  }
-
   /// Write the current tag into `output` without consuming or resetting the state.
   ///
   /// The caller owns the output, including its cleanup if it is used as secret
   /// key material. This path avoids constructing a copyable public tag value.
   #[inline]
   pub fn finalize_into(&self, output: &mut [u8; SHA384_TAG_SIZE]) {
-    self.outer_init.finalize_hmac(&self.inner, output);
+    self.write_tag(output);
   }
 
   /// HMAC-SHA384 block size in bytes.
@@ -446,108 +401,6 @@ impl HmacSha384 {
     <Self as Mac>::mac(key, data)
   }
 
-  /// Write the one-shot HMAC tag of `data` into `tag`.
-  ///
-  /// Every tag word reaches `tag` before the key and state scratch is cleared,
-  /// so no tag value has to outlive that cleanup in a register or spill slot.
-  /// HKDF-Extract writes its PRK through this path.
-  #[inline]
-  pub(crate) fn mac_into(key: &[u8], data: &[u8], tag: &mut [u8; SHA384_TAG_SIZE]) {
-    const INLINE_DATA_MAX: usize = 256;
-
-    let mut ipad = [0x36u8; SHA512_FAMILY_BLOCK_SIZE];
-    if key.len() > SHA512_FAMILY_BLOCK_SIZE {
-      let mut digest = Sha384::digest_secret(key);
-      for (ip, &kb) in ipad[..SHA384_TAG_SIZE].iter_mut().zip(digest.iter()) {
-        *ip = kb ^ 0x36;
-      }
-      ct::zeroize(&mut digest);
-    } else {
-      for (ip, &kb) in ipad[..key.len()].iter_mut().zip(key.iter()) {
-        *ip = kb ^ 0x36;
-      }
-    }
-
-    let total_inner = (SHA512_FAMILY_BLOCK_SIZE as u64).strict_add(data.len() as u64);
-    let compress = sha384_dispatch::compress_dispatch();
-    let total_inner_bits = total_inner.strict_mul(8);
-
-    let mut state = SHA384_H0;
-
-    if data.len() <= INLINE_DATA_MAX {
-      let data_end = SHA512_FAMILY_BLOCK_SIZE.strict_add(data.len());
-      let padded = data_end.strict_add(17).strict_add(127).strict_div(128).strict_mul(128);
-
-      macro_rules! compress_inline_inner {
-        ($len:expr) => {{
-          let mut inner_buf = [0u8; $len];
-          inner_buf[..SHA512_FAMILY_BLOCK_SIZE].copy_from_slice(&ipad);
-          inner_buf[SHA512_FAMILY_BLOCK_SIZE..data_end].copy_from_slice(data);
-          inner_buf[data_end] = 0x80;
-          inner_buf[padded.strict_sub(8)..padded].copy_from_slice(&total_inner_bits.to_be_bytes());
-          compress.call(&mut state, &inner_buf);
-          ct::zeroize_no_fence(&mut inner_buf);
-        }};
-      }
-
-      match padded {
-        256 => compress_inline_inner!(256),
-        384 => compress_inline_inner!(384),
-        512 => compress_inline_inner!(512),
-        _ => {
-          ct::zeroize(&mut ipad);
-          let mut mac = Self::new(key);
-          mac.update(data);
-          *tag = mac.finalize().to_bytes();
-          return;
-        }
-      }
-    } else {
-      compress.call(&mut state, &ipad);
-
-      let full_len = data.len().strict_sub(data.len() % SHA512_FAMILY_BLOCK_SIZE);
-      if full_len != 0 {
-        compress.call(&mut state, &data[..full_len]);
-      }
-      let rest = &data[full_len..];
-
-      let mut inner_buf = [0u8; SHA512_FAMILY_BLOCK_SIZE];
-      inner_buf[..rest.len()].copy_from_slice(rest);
-      inner_buf[rest.len()] = 0x80;
-      if rest.len() >= 112 {
-        compress.call(&mut state, &inner_buf[..SHA512_FAMILY_BLOCK_SIZE]);
-        inner_buf[..SHA512_FAMILY_BLOCK_SIZE].fill(0);
-      }
-      inner_buf[120..SHA512_FAMILY_BLOCK_SIZE].copy_from_slice(&total_inner_bits.to_be_bytes());
-      compress.call(&mut state, &inner_buf[..SHA512_FAMILY_BLOCK_SIZE]);
-      ct::zeroize_no_fence(&mut inner_buf);
-    }
-
-    let mut outer = [0u8; 256];
-    hmac_outer_pad_words(&mut outer, &ipad);
-    for (i, &word) in state.iter().take(6).enumerate() {
-      let off = SHA512_FAMILY_BLOCK_SIZE.strict_add(i.strict_mul(8));
-      outer[off..off.strict_add(8)].copy_from_slice(&word.to_be_bytes());
-    }
-    outer[SHA512_FAMILY_BLOCK_SIZE.strict_add(SHA384_TAG_SIZE)] = 0x80;
-    outer[248..256].copy_from_slice(&1408u64.to_be_bytes());
-
-    state = SHA384_H0;
-    compress.call(&mut state, &outer);
-
-    for (chunk, &word) in tag.as_chunks_mut::<8>().0.iter_mut().zip(state.iter()) {
-      chunk.copy_from_slice(&word.to_be_bytes());
-    }
-
-    ct::zeroize_no_fence(&mut ipad);
-    ct::zeroize_no_fence(&mut outer);
-    for word in state.iter_mut() {
-      // SAFETY: word is a valid, aligned, dereferenceable pointer to initialized memory.
-      unsafe { core::ptr::write_volatile(word, 0) };
-    }
-    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-  }
-
   /// Verify `expected` through the tag owner's sealed comparison decision.
   ///
   /// Generated-code timing claims are configuration- and release-evidence-bound;
@@ -557,94 +410,18 @@ impl HmacSha384 {
   pub fn verify_tag(key: &[u8], data: &[u8], expected: &HmacSha384Tag) -> Result<(), VerificationError> {
     <Self as Mac>::verify_tag(key, data, expected)
   }
-
-  /// Run the HMAC key schedule with digest states from `new_hash`.
-  #[inline(always)]
-  fn from_key_with(key: &[u8], new_hash: impl Fn() -> Sha384) -> Self {
-    let mut key_block = [0u8; SHA512_FAMILY_BLOCK_SIZE];
-    if key.len() > SHA512_FAMILY_BLOCK_SIZE {
-      let mut digest = Sha384::digest_secret(key);
-      for (dst, src) in key_block.iter_mut().zip(digest.iter()) {
-        *dst = *src;
-      }
-      ct::zeroize(&mut digest);
-    } else {
-      for (dst, src) in key_block.iter_mut().zip(key.iter()) {
-        *dst = *src;
-      }
-    }
-
-    // Each pad is compressed in its own digest state, which clears itself on drop. The owner is one
-    // literal whose fields copy straight from those states: no call takes its address, so it is built
-    // in its final place, and the clone comes first, so no prefix value is held across a call.
-    hmac_prefix_state(&mut key_block, |ipad, opad| {
-      let mut inner = new_hash();
-      inner.update(ipad);
-      let mut outer = new_hash();
-      outer.update(opad);
-      Self {
-        inner: inner.clone(),
-        inner_init: inner.aligned_prefix(),
-        outer_init: outer.aligned_prefix(),
-      }
-    })
-  }
 }
 
-macro_rules! impl_sha512_family_mac {
-  ($mac:ty, $digest:ty, $tag:ident, $size:ident) => {
-    impl Mac for $mac {
-      const TAG_SIZE: usize = $size;
-      type Tag = $tag;
-
-      fn new(key: &[u8]) -> Self {
-        Self::from_key_with(key, <$digest>::new)
-      }
-
-      #[inline]
-      fn update(&mut self, data: &[u8]) {
-        self.inner.update(data);
-      }
-
-      #[inline]
-      fn finalize(&self) -> Self::Tag {
-        self.finalize_tag()
-      }
-
-      #[inline]
-      fn reset(&mut self) {
-        self.inner.zeroize_secret_state();
-        self.inner.reset_to_aligned_prefix(&self.inner_init);
-      }
-
-      #[inline]
-      fn mac(key: &[u8], data: &[u8]) -> Self::Tag {
-        let mut tag = [0u8; $size];
-        Self::mac_into(key, data, &mut tag);
-        $tag::from_bytes(tag)
-      }
-
-      #[inline]
-      fn verify(&self, expected: &Self::Tag) -> Result<(), VerificationError> {
-        if self.finalize().ct_eq(expected).declassify() {
-          Ok(())
-        } else {
-          Err(VerificationError::new())
-        }
-      }
-    }
-
-    impl Drop for $mac {
-      fn drop(&mut self) {
-        self.inner.zeroize_secret_state();
-        self.inner_init.zeroize();
-        self.outer_init.zeroize();
-      }
-    }
-  };
-}
-
-impl_sha512_family_mac!(HmacSha384, Sha384, HmacSha384Tag, SHA384_TAG_SIZE);
+impl_hmac_sha2!(
+  HmacSha384,
+  Sha384,
+  sha384_dispatch,
+  Sha384KernelId,
+  SHA384_H0,
+  HmacSha384Tag,
+  SHA384_TAG_SIZE,
+  SHA512_FAMILY_BLOCK_SIZE
+);
 
 /// HMAC-SHA512 authentication state.
 ///
@@ -666,29 +443,11 @@ impl_sha512_family_mac!(HmacSha384, Sha384, HmacSha384Tag, SHA384_TAG_SIZE);
 /// ```
 pub struct HmacSha512 {
   inner: Sha512,
-  inner_init: Sha512Prefix,
-  outer_init: Sha512Prefix,
-}
-
-impl core::fmt::Debug for HmacSha512 {
-  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    f.debug_struct("HmacSha512").finish_non_exhaustive()
-  }
+  inner_init: [u64; 8],
+  outer_init: [u64; 8],
 }
 
 impl HmacSha512 {
-  #[inline]
-  fn finalize_tag(&self) -> HmacSha512Tag {
-    let mut inner_hash = self.inner.finalize_secret();
-    let mut outer = Sha512::new();
-    outer.reset_to_aligned_prefix(&self.outer_init);
-    outer.update(&inner_hash);
-    ct::zeroize(&mut inner_hash);
-    let tag = outer.finalize_secret();
-    outer.zeroize_secret_state();
-    HmacSha512Tag::from_bytes(tag)
-  }
-
   /// HMAC-SHA512 block size in bytes.
   pub const BLOCK_SIZE: usize = SHA512_FAMILY_BLOCK_SIZE;
 
@@ -702,108 +461,6 @@ impl HmacSha512 {
     <Self as Mac>::mac(key, data)
   }
 
-  /// Write the one-shot HMAC tag of `data` into `tag`.
-  ///
-  /// Every tag word reaches `tag` before the key and state scratch is cleared,
-  /// so no tag value has to outlive that cleanup in a register or spill slot.
-  /// HKDF-Extract writes its PRK through this path.
-  #[inline]
-  pub(crate) fn mac_into(key: &[u8], data: &[u8], tag: &mut [u8; SHA512_TAG_SIZE]) {
-    const INLINE_DATA_MAX: usize = 256;
-
-    let mut ipad = [0x36u8; SHA512_FAMILY_BLOCK_SIZE];
-    if key.len() > SHA512_FAMILY_BLOCK_SIZE {
-      let mut digest = Sha512::digest_secret(key);
-      for (ip, &kb) in ipad[..SHA512_TAG_SIZE].iter_mut().zip(digest.iter()) {
-        *ip = kb ^ 0x36;
-      }
-      ct::zeroize(&mut digest);
-    } else {
-      for (ip, &kb) in ipad[..key.len()].iter_mut().zip(key.iter()) {
-        *ip = kb ^ 0x36;
-      }
-    }
-
-    let total_inner = (SHA512_FAMILY_BLOCK_SIZE as u64).strict_add(data.len() as u64);
-    let compress = sha512_dispatch::compress_dispatch();
-    let total_inner_bits = total_inner.strict_mul(8);
-
-    let mut state = SHA512_H0;
-
-    if data.len() <= INLINE_DATA_MAX {
-      let data_end = SHA512_FAMILY_BLOCK_SIZE.strict_add(data.len());
-      let padded = data_end.strict_add(17).strict_add(127).strict_div(128).strict_mul(128);
-
-      macro_rules! compress_inline_inner {
-        ($len:expr) => {{
-          let mut inner_buf = [0u8; $len];
-          inner_buf[..SHA512_FAMILY_BLOCK_SIZE].copy_from_slice(&ipad);
-          inner_buf[SHA512_FAMILY_BLOCK_SIZE..data_end].copy_from_slice(data);
-          inner_buf[data_end] = 0x80;
-          inner_buf[padded.strict_sub(8)..padded].copy_from_slice(&total_inner_bits.to_be_bytes());
-          compress.call(&mut state, &inner_buf);
-          ct::zeroize_no_fence(&mut inner_buf);
-        }};
-      }
-
-      match padded {
-        256 => compress_inline_inner!(256),
-        384 => compress_inline_inner!(384),
-        512 => compress_inline_inner!(512),
-        _ => {
-          ct::zeroize(&mut ipad);
-          let mut mac = Self::new(key);
-          mac.update(data);
-          *tag = mac.finalize().to_bytes();
-          return;
-        }
-      }
-    } else {
-      compress.call(&mut state, &ipad);
-
-      let full_len = data.len().strict_sub(data.len() % SHA512_FAMILY_BLOCK_SIZE);
-      if full_len != 0 {
-        compress.call(&mut state, &data[..full_len]);
-      }
-      let rest = &data[full_len..];
-
-      let mut inner_buf = [0u8; SHA512_FAMILY_BLOCK_SIZE];
-      inner_buf[..rest.len()].copy_from_slice(rest);
-      inner_buf[rest.len()] = 0x80;
-      if rest.len() >= 112 {
-        compress.call(&mut state, &inner_buf[..SHA512_FAMILY_BLOCK_SIZE]);
-        inner_buf[..SHA512_FAMILY_BLOCK_SIZE].fill(0);
-      }
-      inner_buf[120..SHA512_FAMILY_BLOCK_SIZE].copy_from_slice(&total_inner_bits.to_be_bytes());
-      compress.call(&mut state, &inner_buf[..SHA512_FAMILY_BLOCK_SIZE]);
-      ct::zeroize_no_fence(&mut inner_buf);
-    }
-
-    let mut outer = [0u8; 256];
-    hmac_outer_pad_words(&mut outer, &ipad);
-    for (i, &word) in state.iter().enumerate() {
-      let off = SHA512_FAMILY_BLOCK_SIZE.strict_add(i.strict_mul(8));
-      outer[off..off.strict_add(8)].copy_from_slice(&word.to_be_bytes());
-    }
-    outer[SHA512_FAMILY_BLOCK_SIZE.strict_add(SHA512_TAG_SIZE)] = 0x80;
-    outer[248..256].copy_from_slice(&1536u64.to_be_bytes());
-
-    state = SHA512_H0;
-    compress.call(&mut state, &outer);
-
-    for (chunk, &word) in tag.as_chunks_mut::<8>().0.iter_mut().zip(state.iter()) {
-      chunk.copy_from_slice(&word.to_be_bytes());
-    }
-
-    ct::zeroize_no_fence(&mut ipad);
-    ct::zeroize_no_fence(&mut outer);
-    for word in state.iter_mut() {
-      // SAFETY: word is a valid, aligned, dereferenceable pointer to initialized memory.
-      unsafe { core::ptr::write_volatile(word, 0) };
-    }
-    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-  }
-
   /// Verify `expected` through the tag owner's sealed comparison decision.
   ///
   /// Generated-code timing claims are configuration- and release-evidence-bound;
@@ -813,41 +470,18 @@ impl HmacSha512 {
   pub fn verify_tag(key: &[u8], data: &[u8], expected: &HmacSha512Tag) -> Result<(), VerificationError> {
     <Self as Mac>::verify_tag(key, data, expected)
   }
-
-  /// Run the HMAC key schedule with digest states from `new_hash`.
-  #[inline(always)]
-  fn from_key_with(key: &[u8], new_hash: impl Fn() -> Sha512) -> Self {
-    let mut key_block = [0u8; SHA512_FAMILY_BLOCK_SIZE];
-    if key.len() > SHA512_FAMILY_BLOCK_SIZE {
-      let mut digest = Sha512::digest_secret(key);
-      for (dst, src) in key_block.iter_mut().zip(digest.iter()) {
-        *dst = *src;
-      }
-      ct::zeroize(&mut digest);
-    } else {
-      for (dst, src) in key_block.iter_mut().zip(key.iter()) {
-        *dst = *src;
-      }
-    }
-
-    // Each pad is compressed in its own digest state, which clears itself on drop. The owner is one
-    // literal whose fields copy straight from those states: no call takes its address, so it is built
-    // in its final place, and the clone comes first, so no prefix value is held across a call.
-    hmac_prefix_state(&mut key_block, |ipad, opad| {
-      let mut inner = new_hash();
-      inner.update(ipad);
-      let mut outer = new_hash();
-      outer.update(opad);
-      Self {
-        inner: inner.clone(),
-        inner_init: inner.aligned_prefix(),
-        outer_init: outer.aligned_prefix(),
-      }
-    })
-  }
 }
 
-impl_sha512_family_mac!(HmacSha512, Sha512, HmacSha512Tag, SHA512_TAG_SIZE);
+impl_hmac_sha2!(
+  HmacSha512,
+  Sha512,
+  sha512_dispatch,
+  Sha512KernelId,
+  SHA512_H0,
+  HmacSha512Tag,
+  SHA512_TAG_SIZE,
+  SHA512_FAMILY_BLOCK_SIZE
+);
 
 #[cfg(test)]
 mod tests {
@@ -857,70 +491,9 @@ mod tests {
 
   use super::*;
   use crate::hashes::crypto::{
-    sha384::kernels::Sha384KernelId,
-    sha512::kernel_test::ALL as SHA384_KERNELS,
-    sha512::kernel_test::ALL as SHA512_KERNELS,
-    sha512::kernels::required_caps as sha384_required_caps,
-    sha512::kernels::{Sha512KernelId, required_caps as sha512_required_caps},
+    sha256::{kernel_test::ALL as SHA256_KERNELS, kernels::required_caps as sha256_required_caps},
+    sha512::{kernel_test::ALL as SHA512_KERNELS, kernels::required_caps as sha512_required_caps},
   };
-
-  #[cfg(feature = "hkdf")]
-  impl HmacSha256 {
-    pub(crate) fn new_for_kernel(key: &[u8], compress: crate::hashes::crypto::sha256::kernels::Sha256KernelId) -> Self {
-      Self::from_key_with(key, || {
-        crate::hashes::crypto::sha256::kernel_test::hasher_for_kernel(compress)
-      })
-    }
-
-    pub(crate) fn mac_for_kernel(
-      key: &[u8],
-      data: &[u8],
-      compress: crate::hashes::crypto::sha256::kernels::Sha256KernelId,
-    ) -> [u8; SHA256_TAG_SIZE] {
-      let mut mac = Self::new_for_kernel(key, compress);
-      mac.update(data);
-      mac.finalize().to_bytes()
-    }
-  }
-
-  impl HmacSha384 {
-    pub(crate) fn new_for_kernel(key: &[u8], compress: crate::hashes::crypto::sha384::kernels::Sha384KernelId) -> Self {
-      Self::from_key_with(key, || {
-        crate::hashes::crypto::sha384::kernel_test::hasher_for_kernel(compress)
-      })
-    }
-
-    pub(crate) fn mac_for_kernel(
-      key: &[u8],
-      data: &[u8],
-      compress: crate::hashes::crypto::sha384::kernels::Sha384KernelId,
-    ) -> [u8; SHA384_TAG_SIZE] {
-      let mut mac = Self::new_for_kernel(key, compress);
-      mac.update(data);
-      mac.finalize().to_bytes()
-    }
-  }
-
-  impl HmacSha512 {
-    pub(crate) fn new_for_kernel(key: &[u8], compress: crate::hashes::crypto::sha512::kernels::Sha512KernelId) -> Self {
-      Self::from_key_with(key, || {
-        crate::hashes::crypto::sha512::kernel_test::hasher_for_kernel(compress)
-      })
-    }
-
-    pub(crate) fn mac_for_kernel(
-      key: &[u8],
-      data: &[u8],
-      compress: crate::hashes::crypto::sha512::kernels::Sha512KernelId,
-    ) -> [u8; SHA512_TAG_SIZE] {
-      let mut mac = Self::new_for_kernel(key, compress);
-      mac.update(data);
-      mac.finalize().to_bytes()
-    }
-  }
-
-  type RustCryptoHmacSha384 = Hmac<sha2::Sha384>;
-  type RustCryptoHmacSha512 = Hmac<sha2::Sha512>;
 
   fn pattern(len: usize, mul: u8, add: u8) -> Vec<u8> {
     (0..len)
@@ -932,175 +505,73 @@ mod tests {
       .collect()
   }
 
-  fn oracle_hmac_sha384(key: &[u8], data: &[u8]) -> [u8; SHA384_TAG_SIZE] {
-    let mut mac = RustCryptoHmacSha384::new_from_slice(key).expect("HMAC accepts keys of any length");
-    mac.update(data);
-    let bytes = mac.finalize().into_bytes();
-    let mut tag = [0u8; SHA384_TAG_SIZE];
-    tag.copy_from_slice(&bytes);
-    tag
-  }
+  /// Check the one-shot and the streaming tags of each available kernel against RustCrypto. The data
+  /// lengths surround each block count of the fused one-shot path and its limit.
+  macro_rules! kernel_test {
+    ($name:ident, $mac:ident, $oracle:ty, $kernels:ident, $required_caps:ident) => {
+      #[test]
+      fn $name() {
+        let caps = crate::platform::caps();
+        for &kernel in $kernels
+          .iter()
+          .filter(|&&kernel| caps.has($required_caps(kernel)))
+        {
+          for key_len in [0, 32, $mac::BLOCK_SIZE, $mac::BLOCK_SIZE + 1] {
+            let key = pattern(key_len, 17, 3);
+            for data_len in [
+              0, 1, 55, 56, 64, 111, 112, 119, 120, 128, 183, 184, 239, 240, 247, 248, 256, 257, 1024,
+            ] {
+              let data = pattern(data_len, 29, 11);
+              let mut oracle = Hmac::<$oracle>::new_from_slice(&key).expect("HMAC accepts keys of any length");
+              oracle.update(&data);
+              let expected = oracle.finalize().into_bytes();
+              let (head, tail) = data.split_at(data_len / 3);
 
-  fn oracle_hmac_sha512(key: &[u8], data: &[u8]) -> [u8; SHA512_TAG_SIZE] {
-    let mut mac = RustCryptoHmacSha512::new_from_slice(key).expect("HMAC accepts keys of any length");
-    mac.update(data);
-    let bytes = mac.finalize().into_bytes();
-    let mut tag = [0u8; SHA512_TAG_SIZE];
-    tag.copy_from_slice(&bytes);
-    tag
-  }
+              let mut tag = [0u8; $mac::TAG_SIZE];
+              $mac::mac_with_kernel(kernel, &key, &[head, tail], &mut tag);
+              assert_eq!(
+                tag[..],
+                expected[..],
+                "one-shot {kernel:?} key={key_len} data={data_len}"
+              );
 
-  #[test]
-  #[cfg(target_arch = "x86_64")]
-  fn hmac_sha256_sapphire_rapids_oneshot_policy_uses_streaming() {
-    let spr = crate::platform::caps::x86::INTEL_SAPPHIRE_RAPIDS;
-    assert!(hmac_sha256_oneshot_prefers_streaming(spr));
-
-    let amd_zen5 = crate::platform::caps::x86::AMD | crate::platform::caps::x86::AMD_ZEN5;
-    assert!(!hmac_sha256_oneshot_prefers_streaming(amd_zen5));
-
-    assert!(!hmac_sha256_oneshot_prefers_streaming(crate::platform::Caps::NONE));
-  }
-
-  fn assert_hmac_sha384_kernel(id: Sha384KernelId) {
-    let cases = [
-      (0usize, 0usize, 1usize),
-      (1, 1, 1),
-      (16, 31, 7),
-      (48, 127, 31),
-      (80, 128, 64),
-      (160, 129, 65),
-      (256, 255, 128),
-      (300, 1024, 257),
-    ];
-
-    for &(key_len, data_len, chunk_len) in &cases {
-      let key = pattern(key_len, 17, 3);
-      let data = pattern(data_len, 29, 11);
-      let expected = oracle_hmac_sha384(&key, &data);
-
-      assert_eq!(
-        HmacSha384::mac(&key, &data).as_bytes(),
-        &expected,
-        "sha384 public oneshot mismatch kernel={} key_len={} data_len={}",
-        id.as_str(),
-        key_len,
-        data_len
-      );
-      assert_eq!(
-        HmacSha384::mac_for_kernel(&key, &data, id),
-        expected,
-        "sha384 forced oneshot mismatch kernel={} key_len={} data_len={}",
-        id.as_str(),
-        key_len,
-        data_len
-      );
-
-      let mut streaming = HmacSha384::new_for_kernel(&key, id);
-      for chunk in data.chunks(chunk_len) {
-        streaming.update(chunk);
+              let mut mac = $mac::with_kernel(kernel, &key);
+              for use_number in 1..=2 {
+                mac.update(head);
+                mac.update(tail);
+                assert_eq!(
+                  mac.finalize().as_bytes()[..],
+                  expected[..],
+                  "streaming use {use_number} {kernel:?} key={key_len} data={data_len}"
+                );
+                mac.reset();
+              }
+            }
+          }
+        }
       }
-      assert_eq!(
-        streaming.finalize().as_bytes(),
-        &expected,
-        "sha384 forced streaming mismatch kernel={} key_len={} data_len={} chunk_len={}",
-        id.as_str(),
-        key_len,
-        data_len,
-        chunk_len
-      );
-
-      streaming.reset();
-      streaming.update(&data);
-      assert_eq!(
-        streaming.finalize().as_bytes(),
-        &expected,
-        "sha384 forced reset mismatch kernel={} key_len={} data_len={}",
-        id.as_str(),
-        key_len,
-        data_len
-      );
-    }
+    };
   }
 
-  fn assert_hmac_sha512_kernel(id: Sha512KernelId) {
-    let cases = [
-      (0usize, 0usize, 1usize),
-      (1, 1, 1),
-      (32, 63, 7),
-      (64, 127, 31),
-      (96, 128, 64),
-      (192, 129, 65),
-      (256, 255, 128),
-      (320, 1024, 257),
-    ];
-
-    for &(key_len, data_len, chunk_len) in &cases {
-      let key = pattern(key_len, 23, 7);
-      let data = pattern(data_len, 37, 13);
-      let expected = oracle_hmac_sha512(&key, &data);
-
-      assert_eq!(
-        HmacSha512::mac(&key, &data).as_bytes(),
-        &expected,
-        "sha512 public oneshot mismatch kernel={} key_len={} data_len={}",
-        id.as_str(),
-        key_len,
-        data_len
-      );
-      assert_eq!(
-        HmacSha512::mac_for_kernel(&key, &data, id),
-        expected,
-        "sha512 forced oneshot mismatch kernel={} key_len={} data_len={}",
-        id.as_str(),
-        key_len,
-        data_len
-      );
-
-      let mut streaming = HmacSha512::new_for_kernel(&key, id);
-      for chunk in data.chunks(chunk_len) {
-        streaming.update(chunk);
-      }
-      assert_eq!(
-        streaming.finalize().as_bytes(),
-        &expected,
-        "sha512 forced streaming mismatch kernel={} key_len={} data_len={} chunk_len={}",
-        id.as_str(),
-        key_len,
-        data_len,
-        chunk_len
-      );
-
-      streaming.reset();
-      streaming.update(&data);
-      assert_eq!(
-        streaming.finalize().as_bytes(),
-        &expected,
-        "sha512 forced reset mismatch kernel={} key_len={} data_len={}",
-        id.as_str(),
-        key_len,
-        data_len
-      );
-    }
-  }
-
-  #[test]
-  fn hmac_sha384_forced_kernels_match_oracle() {
-    let caps = crate::platform::caps();
-    for &id in SHA384_KERNELS {
-      if caps.has(sha384_required_caps(id)) {
-        assert_hmac_sha384_kernel(id);
-      }
-    }
-  }
-
-  #[test]
-  fn hmac_sha512_forced_kernels_match_oracle() {
-    let caps = crate::platform::caps();
-    for &id in SHA512_KERNELS {
-      if caps.has(sha512_required_caps(id)) {
-        assert_hmac_sha512_kernel(id);
-      }
-    }
-  }
+  kernel_test!(
+    hmac_sha256_kernels_match_oracle,
+    HmacSha256,
+    sha2::Sha256,
+    SHA256_KERNELS,
+    sha256_required_caps
+  );
+  kernel_test!(
+    hmac_sha384_kernels_match_oracle,
+    HmacSha384,
+    sha2::Sha384,
+    SHA512_KERNELS,
+    sha512_required_caps
+  );
+  kernel_test!(
+    hmac_sha512_kernels_match_oracle,
+    HmacSha512,
+    sha2::Sha512,
+    SHA512_KERNELS,
+    sha512_required_caps
+  );
 }

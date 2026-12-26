@@ -57,10 +57,10 @@
 
 use core::fmt;
 
-use crate::traits::VerificationError;
 #[doc(hidden)]
 pub use crate::traits::aead::SealToken as __SealToken;
 pub use crate::traits::{Aead, AeadDirect, AeadGather, RandomNonceAead};
+use crate::traits::{VerificationError, ct};
 
 /// Expert cryptographic capabilities with protocol-enforced preconditions.
 pub mod expert {
@@ -232,6 +232,86 @@ pub use nonce_sequence::{NonceCounterExhausted, NonceCounterSealError};
 
 #[cfg(feature = "xchacha20poly1305")]
 pub use xchacha20poly1305::{XChaCha20Poly1305, XChaCha20Poly1305Key, XChaCha20Poly1305Tag};
+
+/// The block of at most 16 `bytes` and zero padding, as a big-endian number.
+///
+/// The two loads of each case overlap, and equal bits do not change an OR. A call of `memcpy` could
+/// save secret registers of the caller.
+#[cfg(any(
+  feature = "aes-gcm",
+  feature = "aes-gcm-siv",
+  feature = "aes-siv",
+  feature = "aegis256"
+))]
+#[inline(always)]
+fn padded_block(bytes: &[u8]) -> u128 {
+  let bits = bytes.len().strict_mul(8);
+  let (high, low) = if bytes.len() > 8
+    && let (Some(first), Some(last)) = (bytes.first_chunk(), bytes.last_chunk())
+  {
+    let low = u64::from_be_bytes(*last) << 128usize.strict_sub(bits);
+    (u64::from_be_bytes(*first), low)
+  } else if let (Some(first), Some(last)) = (bytes.first_chunk(), bytes.last_chunk()) {
+    let [first, last] = [first, last].map(|bytes| u64::from(u32::from_be_bytes(*bytes)));
+    ((first << 32) | (last << 64usize.strict_sub(bits)), 0)
+  } else {
+    let high = |word, byte: &u8| (word >> 8) | (u64::from(*byte) << 56);
+    (bytes.iter().rev().fold(0, high), 0)
+  };
+  (u128::from(high) << 64) | u128::from(low)
+}
+
+/// Writes the first `len` bytes of `block` to `out`, with two stores that overlap, as in [`padded_block`].
+///
+/// # Safety
+///
+/// `out` must be valid for writes of `len` bytes, and `len` must be 1 to 16.
+#[cfg(any(
+  feature = "aegis256",
+  all(
+    target_arch = "x86_64",
+    target_feature = "sse2",
+    any(feature = "aes-gcm", feature = "aes-gcm-siv")
+  )
+))]
+#[inline(always)]
+unsafe fn write_head(block: &[u8; 16], out: *mut u8, len: usize) {
+  /// # Safety
+  ///
+  /// `out` must be valid for writes of `len` bytes, and `len` must be `N` to 16.
+  #[inline(always)]
+  unsafe fn ends<const N: usize>(block: u128, out: *mut u8, len: usize) {
+    for at in [0, len.strict_sub(N)] {
+      let bytes = (block >> at.strict_mul(8)).to_le_bytes();
+      let end = bytes.first_chunk::<N>().expect("a block holds N bytes");
+      // SAFETY: `at + N` is at most `len`. A byte array has no alignment.
+      unsafe { out.add(at).cast::<[u8; N]>().write(*end) };
+    }
+  }
+
+  let block = u128::from_le_bytes(*block);
+  // SAFETY: the caller guarantees `out` for `len` bytes, and each arm requires no more than `len`.
+  unsafe {
+    match len {
+      8.. => ends::<8>(block, out, len),
+      4.. => ends::<4>(block, out, len),
+      2.. => ends::<2>(block, out, len),
+      _ => ends::<1>(block, out, len),
+    }
+  }
+}
+
+/// Compares a computed tag with the received one. On a mismatch, clears `buffer`, and also the computed
+/// tag, which is the valid tag of the rejected message.
+#[inline(always)]
+fn verify<const N: usize>(computed: &mut [u8; N], received: &[u8; N], buffer: &mut [u8]) -> Result<(), OpenError> {
+  if ct::fixed_eq(computed, received).declassify() {
+    return Ok(());
+  }
+  ct::zeroize(computed);
+  ct::zeroize(buffer);
+  Err(OpenError::verification())
+}
 
 /// AEAD nonce wrapper behavior shared by the typed nonce sizes.
 ///
@@ -691,7 +771,12 @@ pub(crate) struct AeadByteLengths {
   feature = "xchacha20poly1305"
 ))]
 impl AeadByteLengths {
-  #[cfg(any(feature = "aes-gcm-siv", feature = "chacha20poly1305", feature = "xchacha20poly1305"))]
+  #[cfg(any(
+    feature = "aegis256",
+    feature = "aes-gcm-siv",
+    feature = "chacha20poly1305",
+    feature = "xchacha20poly1305"
+  ))]
   #[inline]
   pub(crate) const fn from_usize(aad_len: usize, text_len: usize) -> Self {
     Self {
@@ -719,7 +804,7 @@ impl AeadByteLengths {
     block
   }
 
-  #[cfg(feature = "aes-gcm-siv")]
+  #[cfg(any(feature = "aegis256", feature = "aes-gcm-siv"))]
   #[inline]
   pub(crate) fn to_le_bits_block(self) -> [u8; 16] {
     let aad_bits = self.aad.strict_mul(8);

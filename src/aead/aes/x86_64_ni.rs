@@ -5,7 +5,7 @@ use core::arch::x86_64::*;
 #[cfg(feature = "aes-gcm")]
 use super::super::polyval::{X86Polyval, x86_absorb, x86_reverse_bytes as reverse_bytes};
 #[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv"))]
-use super::padded_block;
+use crate::aead::{padded_block, write_head};
 #[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv"))]
 use crate::backend::{from_m128, m128};
 
@@ -393,11 +393,8 @@ unsafe fn ctr32_xor_rest<const N: usize>(
       let used = _mm_cmpgt_epi8(len, _mm_set_epi8(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0));
       let input = m128(padded_block(tail).swap_bytes());
       let output = _mm_xor_si128(input, _mm_and_si128(stream, used));
-      let mut bytes = output;
-      for byte in tail {
-        *byte = _mm_cvtsi128_si32(bytes).to_le_bytes()[0];
-        bytes = _mm_srli_si128::<1>(bytes);
-      }
+      // A loop over the bytes of the vector stores it on the stack without SSE4.1.
+      write_head(&from_m128(output).to_ne_bytes(), tail.as_mut_ptr(), tail.len());
       each((input, output));
     }
   }

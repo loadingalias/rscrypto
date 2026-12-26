@@ -306,8 +306,6 @@ pub mod poly1305;
 pub mod rsa;
 #[cfg(feature = "scrypt")]
 pub mod scrypt;
-#[cfg(any(feature = "hkdf", feature = "pbkdf2"))]
-mod sha2_words;
 #[cfg(feature = "siphash")]
 pub mod siphash;
 #[cfg(feature = "slh-dsa")]
@@ -316,6 +314,23 @@ pub mod slhdsa;
 pub mod x25519;
 #[cfg(feature = "x-wing")]
 pub mod xwing;
+
+/// Compares the tag that `compute` writes with `expected`. On a mismatch, clears the computed tag, which is
+/// the valid tag of the rejected message.
+#[cfg(any(feature = "hmac", feature = "hmac-sha3", feature = "poly1305"))]
+#[inline(always)]
+fn verify_computed<const N: usize>(
+  expected: &[u8; N],
+  compute: impl FnOnce(&mut [u8; N]),
+) -> Result<(), crate::VerificationError> {
+  let mut computed = [0; N];
+  compute(&mut computed);
+  if crate::traits::ct::fixed_eq(&computed, expected).declassify() {
+    return Ok(());
+  }
+  crate::traits::ct::zeroize(&mut computed);
+  Err(crate::VerificationError::new())
+}
 
 #[cfg(all(feature = "phc-strings", any(feature = "argon2", feature = "scrypt")))]
 /// Result of a successful password verification.

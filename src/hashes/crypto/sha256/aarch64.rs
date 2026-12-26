@@ -202,9 +202,12 @@ pub(crate) unsafe fn compress_blocks_aarch64_sha2(state: &mut [u32; 8], blocks: 
     let mut abcd = vld1q_u32(state.as_ptr());
     let mut efgh = vld1q_u32(state.as_ptr().add(4));
 
-    let kp = K32.0.as_ptr();
-
     for block in blocks {
+      // The compiler cannot see that each block uses the same table, so it loads each constant at its
+      // use. Constants that it keeps across the loop take eight callee-saved registers and stack slots.
+      let mut kp = K32.0.as_ptr();
+      core::arch::asm!("/* {0} */", inout(reg) kp, options(readonly, nostack, preserves_flags));
+
       let abcd_save = abcd;
       let efgh_save = efgh;
       let ptr = block.as_ptr();

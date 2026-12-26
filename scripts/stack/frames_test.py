@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from frames import (
+  ARCHES,
   PREPARATION_ROOTS,
   WHOLE_CALL_GROUPS,
   Allowances,
@@ -27,20 +28,21 @@ from frames import (
   resolve_jump_tables,
   review,
   review_preparation,
+  scrub_words,
   stack_budget,
   updated_budgets,
   whole_call_roots,
 )
 
 WORKER = "rscrypto::fixture::worker"
-SCRUB = "rscrypto::fixture::scrub_dead_stack"
+SCRUB = "rscrypto::fixture::scrub_dead_stack::<256>"
 CALLER = "rscrypto::fixture::hash"
 
 
 def boundary(directory: Path, words: int = 256) -> Boundary:
   source = directory / "fixture.rs"
   source.write_text(f"const STACK_SCRUB_WORDS: usize = {words};\n")
-  return Boundary(name="fixture", workers=re.compile(rf"^{re.escape(WORKER)}$"), scrub=re.compile(rf"^{re.escape(SCRUB)}$"), source=source, constant="STACK_SCRUB_WORDS")
+  return Boundary(name="fixture", workers=re.compile(rf"^{re.escape(WORKER)}$"), source=source, constant="STACK_SCRUB_WORDS", scrub="rscrypto::fixture::scrub_dead_stack")
 
 
 def program(target: str, functions: Sequence[tuple[int, str, int | None, list[str]]], dynamic: str = ""):
@@ -248,6 +250,9 @@ def test_x86_register_held_imports(directory: Path) -> None:
   for between in ("200c: mulq %rcx", "200c: cqto", "200c: callq 0x4000 <leaf>", "200c: movl %ecx, %eax", "200c: movb $0x1, %ah"):
     lost = worker(load.format("%rbx"), "2007: callq *%rbx", "2009: movq %rbx, %rax", between, "2011: callq *%rax")
     assert [item["reason"] for item in lost["unbounded"]] == ["indirect"], (between, lost)
+  # A 128-bit product writes only `%rax` and `%rdx`.
+  multiplied = worker(load.format("%rcx"), "2007: mulq %rbp", "200a: callq *%rcx")
+  assert not multiplied["unbounded"], multiplied
 
 
 def test_aarch64_leaf_assembly_frames(directory: Path) -> None:
@@ -255,7 +260,7 @@ def test_aarch64_leaf_assembly_frames(directory: Path) -> None:
     functions = [
       (0x1000, CALLER, 32, ["    1000:      \tbl\t0x2000 <worker>", "    1004:      \tbl\t0x3000 <scrub>"]),
       (0x2000, WORKER, 1888, ["    2000:      \tbl\t0x5000 <kernel>", "    2004:      \tret"]),
-      (0x3000, SCRUB, 2064, ["    3000:      \tret"]),
+      (0x3000, SCRUB.replace("256", "512"), 4112, ["    3000:      \tret"]),
       (0x5000, "rscrypto_keccakf1600_aarch64_sve2_sha3_x4", None, list(body)),
     ]
     return worker_report(review(program("aarch64-unknown-linux-gnu", functions), [boundary(directory, words=512)]))
@@ -265,7 +270,8 @@ def test_aarch64_leaf_assembly_frames(directory: Path) -> None:
     "    5004:      \tstp\td8, d9, [sp]",
     "    5008:      \tstp\tx29, x30, [sp, #-16]!",
     "    500c:      \tadd\tsp, sp, #0x70",
-    "    5010:      \tret",
+    "    5010:      \tmov\tsp, sp",
+    "    5014:      \tret",
   )
   assert derived["depth"] == 1888 + 96 + 16 and not derived["problems"], derived
   assert derived["assumptions"] == ["rscrypto_keccakf1600_aarch64_sve2_sha3_x4: leaf assembly frame 112 B"], derived
@@ -327,6 +333,113 @@ def test_worker_that_calls_a_worker_needs_the_outer_scrub(directory: Path) -> No
 
   assert problems(scrubbed=True) == []
   assert problems(scrubbed=False) == [f"callers without the scrub: {CALLER}"]
+
+
+def test_shared_workers_are_reviewed_below_each_scrub(directory: Path) -> None:
+  helper, inner = (f"rscrypto::fixture::{name}" for name in ("helper", "inner"))
+  operation = "rscrypto::backend::stack::scrubbed::worker::<2048, (), rscrypto::fixture::sign::{closure#0}>"
+  shared = dataclasses.replace(boundary(directory), shared=True)
+
+  def reviewed(helper_frame: int, scrub: str = "    1008:      \tbl\t0x3000 <scrub>") -> dict:
+    functions = [
+      # Two paths need this scrub: the direct call, and the call through the helper. The inner function has
+      # its own scrub, and the scrub of the operation covers its deep path.
+      (0x1000, CALLER, 32, ["    1000:      \tbl\t0x2000 <worker>", "    1004:      \tbl\t0x4000 <helper>", scrub, "    100c:      \tbl\t0x6000 <operation>"]),
+      (0x2000, WORKER, 128, ["    2000:      \tret"]),
+      (0x3000, SCRUB, 2064, ["    3000:      \tret"]),
+      (0x4000, helper, helper_frame, ["    4000:      \tbl\t0x2000 <worker>", "    4004:      \tbl\t0x5000 <inner>", "    4008:      \tbl\t0x8000 <detect>", "    400c:      \tret"]),
+      (0x5000, inner, 4096, ["    5000:      \tbl\t0x2000 <worker>", "    5004:      \tbl\t0x3000 <scrub>"]),
+      (0x6000, operation, 4096, ["    6000:      \tbl\t0x7000 <deep>", "    6004:      \tbl\t0x3000 <scrub>", "    6008:      \tret"]),
+      (0x7000, "rscrypto::fixture::deep", 4096, ["    7000:      \tbl\t0x2000 <worker>", "    7004:      \tret"]),
+      (0x8000, "rscrypto::platform::detect::detect_uncached", 64, ["    8000:      \tret"]),
+    ]
+    return review(program("aarch64-unknown-linux-gnu", functions), [shared])["boundaries"][0]
+
+  fits = reviewed(64)
+  assert fits["passed"], fits
+  assert {worker["worker"]: worker["depth"] for worker in fits["workers"]} == {WORKER: 128, helper: 192}, fits
+  deep = reviewed(2000)
+  assert [worker["problems"] for worker in deep["workers"]] == [[], ["depth 2128 exceeds the 2048-byte scrub"]], deep
+  # Without a scrub at the caller, only the inner function is left to review.
+  unscrubbed = reviewed(64, scrub="    1008:      \tnop")
+  assert {worker["worker"] for worker in unscrubbed["workers"]} == {WORKER}, unscrubbed
+
+
+def test_scrubbed_workers_fit_the_words_in_their_names() -> None:
+  def name(words: int, module: str) -> str:
+    return f"rscrypto::backend::stack::scrubbed::worker::<{words}, (), rscrypto::{module}::sign::{{closure#0}}>"
+
+  def reviewed(target: str, functions: list[tuple[int, str, int | None, list[str]]], modules: Sequence[str] = ()) -> list[tuple[str, int, list[str]]]:
+    boundaries = review(program(target, functions), [], modules=list(modules))["boundaries"]
+    return [(worker["worker"], worker["depth"], worker["problems"]) for boundary in boundaries for worker in boundary["workers"]] + [
+      ("", 0, boundary["problems"]) for boundary in boundaries if boundary["problems"]
+    ]
+
+  outer, nested = name(256, "auth::rsa"), name(512, "aead::aes")
+  scrub = "rscrypto::backend::stack::scrub_dead_stack::<{}>".format
+
+  def operation(frame: int, sizes: Sequence[int] = (256,), libc: str = "malloc") -> list[tuple[str, int, list[str]]]:
+    calls = [f"    {0x1004 + 4 * index:x}:      \tbl\t{address:#x} <scrub>" for index, address in enumerate({256: 0x3000, 128: 0x3800}[words] for words in sizes)]
+    functions = [
+      (0x1000, CALLER, 32, ["    1000:      \tbl\t0x2000 <outer>", *calls]),
+      # The nested worker is deeper than the outer scrub, but its own scrub runs when it returns.
+      (0x2000, outer, frame, ["    2000:      \tbl\t0x4000 <nested>", "    2004:      \tbl\t0x5000 <scrub>", "    2008:      \tbl\t0x6000 <libc>", "    200c:      \tret"]),
+      (0x3000, scrub(256), 2064, ["    3000:      \tret"]),
+      (0x3800, scrub(128), 1040, ["    3800:      \tret"]),
+      (0x4000, nested, 3000, ["    4000:      \tret"]),
+      (0x5000, scrub(512), 4112, ["    5000:      \tret"]),
+      (0x6000, f"{libc}@plt", None, ["    6000:      \tret"]),
+    ]
+    return reviewed("aarch64-unknown-linux-gnu", functions)
+
+  # An allocator call can save registers in the 512 bytes below the frame. A memory routine saves none.
+  assert operation(1000) == [(outer, 1512, []), (nested, 3000, [])]
+  assert operation(2000, libc="memcpy") == [(outer, 2000, []), (nested, 3000, [])]
+  assert operation(1600)[0] == (outer, 2112, ["depth 2112 exceeds the 2048-byte scrub"])
+  # The caller needs the scrub of the name. LLVM can merge two workers, and then the caller keeps its own size.
+  assert operation(1000, sizes=())[0] == (outer, 1512, [f"callers without the scrub: {CALLER}"])
+  assert operation(500, sizes=(128,))[0] == (outer, 1012, [])
+  assert operation(1000, sizes=(128,))[0] == (outer, 1512, [f"callers without the scrub: {CALLER}"])
+
+  # Without a scrub, a worker may store only its frame record.
+  registers = name(0, "backend::poly1305")
+  for frame, problems in ((16, []), (32, ["depth 32 exceeds the 0-byte scrub"])):
+    functions = [(0x1000, CALLER, 32, ["    1000:      \tbl\t0x2000 <worker>"]), (0x2000, registers, frame, ["    2000:      \tret"])]
+    assert reviewed("aarch64-unknown-linux-gnu", functions) == [(registers, frame, problems)]
+    missing = "no linked worker of aead::ascon128; call it in tools/frame-review"
+    assert reviewed("aarch64-unknown-linux-gnu", functions, ["aead::ascon128", "backend::poly1305"])[1:] == [("", 0, [missing])]
+
+
+def test_scrub_words_follow_the_target(directory: Path) -> None:
+  fixture = boundary(directory)
+  assert scrub_words(fixture, "x86_64-unknown-linux-gnu") == 256
+  fixture.source.write_text(
+    '''const STACK_SCRUB_WORDS: usize = cfg_select! {
+  any(target_arch = "x86_64", target_arch = "powerpc64") => 96,
+  target_arch = "s390x" => 88,
+  _ => 64,
+};'''
+  )
+  words = {target.split("-", 1)[0]: scrub_words(fixture, target) for target in ARCHES}
+  assert words == {"x86_64": 96, "aarch64": 64, "powerpc64le": 96, "s390x": 88, "riscv64gc": 64}, words
+
+
+def test_register_kernels_must_not_use_the_stack(directory: Path) -> None:
+  kernel = "rscrypto::fixture::sha_instructions"
+  registers = dataclasses.replace(boundary(directory), registers=re.compile(rf"^{kernel}$"))
+
+  def problems(frame: int, instruction: str) -> list[str]:
+    functions = [
+      (0x1000, CALLER, 32, ["    1000:      \tcallq\t0x2000 <worker>", "    1005:      \tcallq\t0x3000 <scrub>", "    100a:      \tcallq\t0x4000 <kernel>"]),
+      (0x2000, WORKER, 128, ["    2000:      \tretq"]),
+      (0x3000, SCRUB, 2064, ["    3000:      \tretq"]),
+      (0x4000, kernel, frame, [f"    4000:      \t{instruction}", "    4008:      \tretq"]),
+    ]
+    return review(program("x86_64-unknown-linux-gnu", functions), [registers])["boundaries"][0]["problems"]
+
+  assert problems(0, "sha256rnds2\t%xmm0, %xmm1, %xmm2") == []
+  assert problems(0, "movdqa\t%xmm0, -0x18(%rsp)") == [f"{kernel} has no scrub and uses the stack"]
+  assert problems(24, "sha256rnds2\t%xmm0, %xmm1, %xmm2") == [f"{kernel} has no scrub and uses the stack"]
 
 
 def test_panic_exits_are_listed_and_not_counted(directory: Path) -> None:
@@ -496,6 +609,21 @@ def test_x86_save_slot_assembly_frame() -> None:
     assert [(item["reason"], item["path"][-1]) for item in unknown["owned_unresolved"]] == [("no frame record", "rscrypto_fixture_gcm_kernel")], (reason, unknown)
 
 
+def test_x86_frame_pointer_assembly_frame() -> None:
+  # The BLAKE3 kernels keep the old stack pointer in `%rbp`.
+  kernel = ["2000: pushq %rbp", "2001: movq %rsp, %rbp", "2004: subq $0x90, %rsp", "200b: andq $-0x40, %rsp", "200f: vmovdqa %ymm2, (%rsp)", "2014: movq %rbp, %rsp", "2017: popq %rbp", "2018: retq"]
+
+  def call(body: list[str]) -> dict:
+    functions = [(0x1000, "prepare", 32, ["1000: callq 0x2000", "1005: retq"]), (0x2000, "rscrypto_fixture_hash_many", None, body)]
+    return whole_call("x86_64-unknown-linux-gnu", functions)
+
+  bounded = call(kernel)
+  assert bounded["owned_bound_bytes"] == 8 + 32 + 8 + 8 + 0x90 + 56 + 128, bounded
+  for line in ("200f: movq %rsi, %rbp", "200f: movl %esi, %ebp", "200f: leaq 0x8(%rsp), %rbp"):
+    unknown = call([line if old.startswith("200f") else old for old in kernel])
+    assert unknown["owned_bound_bytes"] is None, (line, unknown)
+
+
 def test_assembly_continuations_share_one_frame() -> None:
   def call(seal: list[str], avx2: list[str], poly: list[str]) -> dict:
     functions = [
@@ -658,9 +786,16 @@ def test_x86_unchecked_jump_tables_need_the_compiler_record() -> None:
   resolved = call(unchecked, entries, {0x9000: 3})
   assert resolved["owned_bound_bytes"] == 8 + 32 + 8 + 64 + 8 + 100 + 128, resolved
   assert ("rscrypto::fixture::pack: unchecked jump table at 0x201d, 3 entries of the compiler's table record inside the function") in resolved["assumptions"], resolved
+  # A loop loads the table's address once and reads the index from memory.
+  hoisted = [line.replace("2028: retq", "2028: jmp 0x200e") for line in unchecked]
+  hoisted.insert(1, "200e: movq 0x8(%rsp), %rax")
+  looped = call(hoisted, entries, {0x9000: 3})
+  assert looped["owned_bound_bytes"] == resolved["owned_bound_bytes"], looped
+  assert "rscrypto::fixture::pack: jump at 0x201d through a recorded table of the function" in looped["assumptions"], looped
   refused = {
     "a recorded entry leaves the function": (unchecked, [0x2020, 0x3000, 0x2030], {0x9000: 3}),
-    "a branch enters the table sequence": ([line.replace("2028: retq", "2028: jmp 0x2011") for line in unchecked], entries, {0x9000: 3}),
+    "a branch enters the table sequence": ([line.replace("2028: retq", "2028: jmp 0x2015") for line in unchecked], entries, {0x9000: 3}),
+    "a loop keeps another address": ([line.replace("2028: retq", "2028: jmp 0x2011").replace("0x9000", "0x9100") for line in unchecked], entries, {0x9000: 3}),
     "the binary has no table record": (unchecked, entries, None),
     "the record does not name the table base": (unchecked, entries, {0x9004: 3}),
   }
@@ -908,7 +1043,7 @@ def test_tail_calls_enter_declared_edges_at_the_callers_entry() -> None:
 def test_undeclared_imports_keep_the_owned_bound_unresolved() -> None:
   functions = [(0x1000, "prepare", 32, ["1000: callq *0x7000(%rip) # 0x8000", "1006: callq *0x7000(%rip) # 0x8008", "100c: retq"])]
   for dynamic, unresolved in (
-    ("8000 R_X86_64_GLOB_DAT realloc\n8008 R_X86_64_GLOB_DAT calloc", "realloc"),
+    ("8000 R_X86_64_GLOB_DAT qsort\n8008 R_X86_64_GLOB_DAT calloc", "qsort"),
     ("8000 R_X86_64_GLOB_DAT dlsym\n8008 R_X86_64_GLOB_DAT calloc", "dlsym"),
     ("8000 R_X86_64_IRELATIVE *ABS*+0x2000\n8008 R_X86_64_GLOB_DAT calloc", "IFUNC resolver *ABS*+0x2000 (selected implementation unresolved)"),
   ):
@@ -992,7 +1127,7 @@ def test_allowances_compose_the_whole_call_bound(directory: Path) -> None:
   for invalid in (
     {"x86_64-unknown-linux-gnu": {"edges": {"calloc": 1}}},
     {"x86_64-unknown-linux-gnu": {"libc": " ", "edges": {"calloc": 1}}},
-    {"x86_64-unknown-linux-gnu": {"libc": "glibc", "edges": {"realloc": 1}}},
+    {"x86_64-unknown-linux-gnu": {"libc": "glibc", "edges": {"qsort": 1}}},
     {"x86_64-unknown-linux-gnu": {"libc": "glibc", "edges": {"calloc": -1}}},
     {"x86_64-unknown-linux-gnu": {"libc": "glibc", "edges": {"calloc": True}}},
     {"x86_64-unknown-linux-gnu": {"libc": "glibc", "edges": {}, "measured": "yes"}},
@@ -1039,6 +1174,9 @@ def main() -> None:
     test_s390x_runtime_leaf_without_a_record(directory)
     test_aarch64_tail_scrub_counts_the_caller_frame(directory)
     test_worker_that_calls_a_worker_needs_the_outer_scrub(directory)
+    test_shared_workers_are_reviewed_below_each_scrub(directory)
+    test_scrub_words_follow_the_target(directory)
+    test_register_kernels_must_not_use_the_stack(directory)
     test_panic_exits_are_listed_and_not_counted(directory)
     test_target_and_portable_scoped_boundaries_are_skipped(directory)
   test_record_parsers()
@@ -1049,6 +1187,8 @@ def main() -> None:
   test_assembly_loop_cannot_hide_repeated_stack_growth()
   test_x86_indexed_stack_load_keeps_the_frame()
   test_x86_save_slot_assembly_frame()
+  test_x86_frame_pointer_assembly_frame()
+  test_scrubbed_workers_fit_the_words_in_their_names()
   test_assembly_continuations_share_one_frame()
   test_aarch64_labels_split_one_routine()
   test_x86_checked_jump_tables_stay_inside_their_function()

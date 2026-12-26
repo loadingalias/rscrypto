@@ -203,16 +203,8 @@ intermediate blocks. `HmacSha256::finalize_into` and
 `HmacSha384::finalize_into` write into those blocks without creating a public
 tag owner. The caller owns the PRF output and its cleanup. Retained secrets
 share no mutable state between calls.
-HMAC-SHA256 and HMAC-SHA384 write the inner digest directly into a private outer
-padding workspace. The SHA-256 workspace owns 32 bytes of state and a 64-byte
-block; SHA-384 uses SHA-512's 64-byte state and 128-byte block owner type. The
-keyed outer state is copied after inner finalization returns. Both inputs remain
-borrowed, and Drop clears the workspace on return or ordinary unwind. No separate inner-digest array
-or full outer hasher is constructed.
-Secret SHA-384/SHA-512 finalization also borrows the input hasher and initializes
-that 192-byte owner type from the complete buffered block. Output belongs to
-the caller; working words do not return by value. Compiler copies and registers
-retain their separate artifact-specific qualification limits.
+HMAC finalization copies the hash state once. It writes the inner digest into the block buffer of that
+copy, continues it from the keyed outer state, and clears it on drop.
 Transcript contexts can be cloned; they contain public handshake data.
 
 ### rustls Encrypted Client Hello
@@ -302,15 +294,11 @@ key provider that loads no key: it wraps the owned input in the same
 `ChaCha20Rng` owns its current ChaCha20 key, its branch key, and one 512-byte
 keystream chunk. It also holds its public `ProcessOrigin`. In a copy that a
 process fork made, that origin is not current, so an owner can refuse the copy. The branch key is derived from the seed at construction and
-keys only child seeds. `from_seed` clears its parameter copy, and
-`try_generate_with` fills the key in place, clearing a partial seed on failure.
-The 64-byte block that derives a branch key or a child seed is cleared after its
-first 32 bytes are copied out. The working state of the block function stays on
-the stack, as it does in a portable refill. `child` passes the child seed to
-`from_seed`. With `rand_core`, `SeedableRng::from_rng` and `try_from_rng` (and
-so `fork` and `try_fork`) also write the seed directly into the key, so no seed
-copy is left in their frames; `seed_from_u64` panics before building any state.
-The trait read methods call the inherent ones. Each read clears the output bytes
+keys only child seeds. `from_seed` clears its parameter copy. `try_generate_with` draws into a
+buffer that it clears, also on failure; `rand_core`'s `from_rng` and `try_from_rng` (and
+so `fork` and `try_fork`) use it. `seed_from_u64` panics before building any state.
+A [dead-stack scrub](secret-lifecycle.md#dead-stack-scrub) follows each seeding, each child derivation,
+and each refill. The trait read methods call the inherent ones. Each read clears the output bytes
 it returns, and each refill erases the previous key; drop clears the key, the
 branch key, and the chunk. `Debug` shows no field. Rust moves copy the state,
 and only the final location clears.
@@ -461,7 +449,7 @@ It borrows the complete prefix blocks and pads each final block in 1,024 bytes o
 The sixteen temporary outputs occupy another 512 bytes.
 Both scratch buffers use `ZeroizingBytes`, which clears their full storage on return or unwind.
 Input indexes, lengths and flags are public.
-Caller outputs and copies inside the SIMD kernels have separate cleanup boundaries.
+The caller owns the outputs. Copies inside the kernels follow [BLAKE3 kernel scratch](#blake3-kernel-scratch).
 
 ### Bao decoder input
 
@@ -493,16 +481,6 @@ hasher, including unwinding after construction. The return temporary and the pla
 arrays of the recursive helper remain outside this claim. Keyed and derive-key
 readers do not enter this path.
 
-### BLAKE3 WASM scratch
-
-- The SIMD128 backend borrows keys and input. Its round state also carries the vector
-  chaining values; it owns no separate vector CV array. It also owns transposed message
-  words, and the padded last blocks of equal-length batches.
-- Keyed and derive-key operations clear the round state and the message words after their last use.
-- Only unkeyed batches end in a partial block, so the padded blocks are public.
-- Returned chaining values remain owned by their callers. Arithmetic locals and compiler-created
-  copies retain the documented machine-code evidence boundary.
-
 ### WASM register-barrier copies
 
 - WASM has no stable `asm!`, so `ct::opaque` uses `black_box` there (owner decision, 2026-12-02).
@@ -514,15 +492,12 @@ readers do not enter this path.
 ### BLAKE3 kernel scratch
 
 - A kernel call owns the block words that it decodes, its padded last block, and the chaining values and
-  compression output that it does not return.
-- Keyed and derive-key calls clear these arrays once, after the last use. Plain calls skip the clear.
+  compression output that it does not return. They stay in its frame. In keyed and derive-key modes, a
+  [dead-stack scrub](secret-lifecycle.md#dead-stack-scrub) follows the call.
+- The assembly for one lane, on AArch64 and with AVX-512, holds them in registers and needs no scrub.
 - `SecretWords` owns a decoded key or a chaining value outside the hasher, and `SecretBlock` owns a padded block.
   `Blake3XofReader` is also the last node of each hash: it owns the input chaining value and the last block of a
   chunk or a parent, and compresses in place. Each clears on drop in keyed and derive-key modes.
-- The AVX2 assembly clears the message words and the state row in its frame in these modes. The AVX-512 and SVE2
-  assembly keep only counters, flags, lengths, pointers, and saved registers in their frames.
-- Vector kernels hold messages and states in registers. The compiler spills what does not fit, and only the
-  SIMD128 backend and the NEON partial-chunk worker clear these vectors.
 - Returned chaining values and XOF output remain owned by their existing callers.
   This adds no public secret owner or serialization path.
 
@@ -535,9 +510,6 @@ readers do not enter this path.
 - Keyed and derive-key updates clear every slot that shape populates on return or
   unwind, then fence. Plain updates hold chaining values of public input and skip
   the clear.
-- The NEON lane worker clears its named vector working storage in keyed and derive-key
-  modes. The AVX-512 lane workers have no named working owner; their register copies and
-  spills retain the documented machine-code evidence boundary.
 - The stack merge replaces the chaining value of each subtree in place. The partial
   chunk's chaining value is copied into the hasher's existing chunk state. This adds no
   public secret owner or serialization path.

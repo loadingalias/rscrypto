@@ -37,10 +37,11 @@ use crate::{
   backend::{
     der::MalformedDer,
     pkix::{self, KeyError},
+    stack::private_operation,
   },
-  hashes::crypto::Sha512,
+  hashes::crypto::{Sha512, sha512},
   secret::ZeroizingBytes,
-  traits::{Digest, VerificationError, ct},
+  traits::{VerificationError, ct},
 };
 
 pub(crate) mod hash;
@@ -127,6 +128,12 @@ const _: fn(&[u8]) -> scalar::Scalar = scalar::reduce_bytes_mod_order;
 const _: fn(&scalar::Scalar, &scalar::Scalar) -> scalar::Scalar = scalar::add_mod;
 const _: fn(&scalar::Scalar, &scalar::Scalar) -> scalar::Scalar = scalar::mul_mod;
 const _: fn(&scalar::Scalar, &scalar::Scalar, &scalar::Scalar) -> scalar::Scalar = scalar::mul_add_mod;
+
+/// Eight-byte words of dead stack that each private-key operation overwrites.
+const STACK_SCRUB_WORDS: usize = cfg_select! {
+  target_pointer_width = "64" => 640,
+  _ => 384,
+};
 
 /// DER contents of `id-Ed25519`, 1.3.101.112 (RFC 8410 section 3).
 const ED25519_OID: [u8; 3] = [0x2b, 0x65, 0x70];
@@ -234,7 +241,7 @@ impl Ed25519SecretKey {
   /// a public key that is not its own; and
   /// [`Ed25519KeyError::InvalidPublicKey`] for a wrong-length public key.
   pub fn from_pkcs8_der(der: &[u8]) -> Result<Self, Ed25519KeyError> {
-    crate::traits::ct::with_data_independent_timing(|| {
+    private_operation::<STACK_SCRUB_WORDS, _>(|| {
       let (key, public) = pkix::decode_pkcs8_wrapped::<Ed25519KeyError, { Self::LENGTH }, { Ed25519PublicKey::LENGTH }>(
         der,
         &ED25519_OID,
@@ -279,7 +286,7 @@ impl Ed25519SecretKey {
   /// Derive the matching Ed25519 public key.
   #[must_use]
   pub fn public_key(&self) -> Ed25519PublicKey {
-    crate::traits::ct::with_data_independent_timing(|| {
+    private_operation::<STACK_SCRUB_WORDS, _>(|| {
       let expanded = hash::ExpandedSecret::from_secret_key(self);
       public_key_from_scalar(expanded.scalar_bytes())
     })
@@ -288,7 +295,7 @@ impl Ed25519SecretKey {
   /// Sign a message with this secret key.
   #[must_use]
   pub fn sign(&self, message: &[u8]) -> Ed25519Signature {
-    crate::traits::ct::with_data_independent_timing(|| {
+    private_operation::<STACK_SCRUB_WORDS, _>(|| {
       let expanded = hash::ExpandedSecret::from_secret_key(self);
       let public = public_key_from_scalar(expanded.scalar_bytes());
       sign_with_expanded(&expanded, &public, message)
@@ -586,7 +593,7 @@ impl Ed25519Keypair {
   pub fn try_generate_with<E>(fill: impl FnMut(&mut [u8]) -> Result<(), E>) -> Result<Self, E> {
     let mut keypair = Self::zeroed();
     keypair.generate_into(fill)?;
-    Ok(keypair)
+    Ok(keypair.duplicate_secret())
   }
 
   /// Try to generate a keypair from the platform entropy source.
@@ -598,18 +605,17 @@ impl Ed25519Keypair {
   #[cfg_attr(docsrs, doc(cfg(feature = "os-entropy")))]
   #[inline]
   pub fn try_generate() -> Result<Self, crate::EntropyError> {
-    Ed25519SecretKey::try_generate().map(Self::from_secret_key)
+    Self::try_generate_with(crate::entropy::fill)
   }
 
   /// Derive a keypair from a secret key.
   #[must_use]
   pub fn from_secret_key(secret: Ed25519SecretKey) -> Self {
-    let mut keypair = Self {
-      secret,
-      ..Self::zeroed()
-    };
+    let mut keypair = Self::zeroed();
+    // A copy: a moved secret would stay in the memory of the caller.
+    keypair.secret.0 = secret.0;
     keypair.derive_in_place();
-    keypair
+    keypair.duplicate_secret()
   }
 
   /// Zero-filled keypair that the in-place constructors fill; never returned unfilled.
@@ -643,7 +649,7 @@ impl Ed25519Keypair {
 
   /// Derive the expansion and the public key from `self.secret` in place.
   fn derive_in_place(&mut self) {
-    crate::traits::ct::with_data_independent_timing(|| {
+    private_operation::<STACK_SCRUB_WORDS, _>(|| {
       self.expanded.expand_into(&self.secret);
       self.public = public_key_from_scalar(self.expanded.scalar_bytes());
     })
@@ -664,7 +670,7 @@ impl Ed25519Keypair {
   /// Sign a message with the keypair secret key.
   #[must_use]
   pub fn sign(&self, message: &[u8]) -> Ed25519Signature {
-    crate::traits::ct::with_data_independent_timing(|| sign_with_expanded(&self.expanded, &self.public, message))
+    private_operation::<STACK_SCRUB_WORDS, _>(|| sign_with_expanded(&self.expanded, &self.public, message))
   }
 }
 
@@ -745,11 +751,8 @@ pub fn verify(
 fn sign_with_expanded(expanded: &hash::ExpandedSecret, public: &Ed25519PublicKey, message: &[u8]) -> Ed25519Signature {
   let mut secret_scalar = expanded.scalar_words();
 
-  let mut nonce_hasher = Sha512::new();
-  nonce_hasher.update(expanded.nonce_prefix());
-  nonce_hasher.update(message);
-  let mut nonce_digest = nonce_hasher.finalize_secret();
-  nonce_hasher.zeroize_secret_state();
+  let mut nonce_digest = [0u8; 64];
+  hash_nonce(expanded, message, &mut nonce_digest);
   let mut nonce_scalar = scalar::reduce_64_bytes_mod_order_secret(&nonce_digest);
   let mut nonce_bytes = scalar::to_bytes(&nonce_scalar);
   let r_encoded = basepoint_mul_encoded_dispatch(&nonce_bytes);
@@ -833,11 +836,17 @@ cfg_select! {
       basepoint_mul_dispatch(scalar_bytes).to_bytes().unwrap_or_default()
     }
 
+    /// A public key keeps affine coordinates. The projective ones depend on how the secret scalar gave
+    /// the point, and nothing clears a public key.
     #[inline]
     #[must_use]
     fn public_key_from_scalar(scalar_bytes: &[u8; SECRET_KEY_LENGTH]) -> Ed25519PublicKey {
-      let point = basepoint_mul_dispatch(scalar_bytes);
-      Ed25519PublicKey::from_basepoint_mul(point.to_bytes().unwrap_or_default(), point)
+      let identity = (field::FieldElement::ZERO, field::FieldElement::ONE);
+      let (x, y) = basepoint_mul_dispatch(scalar_bytes).to_affine().unwrap_or(identity);
+      Ed25519PublicKey::from_basepoint_mul(
+        point::ExtendedPoint::encode_affine(x, y),
+        point::ExtendedPoint::from_affine(x, y),
+      )
     }
   }
 }
@@ -871,6 +880,15 @@ fn split_signature(signature: &Ed25519Signature) -> ([u8; 32], [u8; 32]) {
   }
 
   (r_bytes, s_bytes)
+}
+
+/// Write the nonce hash `SHA-512(prefix || message)` of a signature to `output`.
+#[inline]
+fn hash_nonce(expanded: &hash::ExpandedSecret, message: &[u8], output: &mut [u8; 64]) {
+  let mut hash = Sha512::with_kernel(sha512::dispatch::compress_dispatch());
+  hash.absorb(expanded.nonce_prefix());
+  hash.absorb(message);
+  hash.finish(output);
 }
 
 #[inline]
@@ -1067,6 +1085,15 @@ mod tests {
     ));
 
     assert_eq!(secret.public_key(), expected);
+  }
+
+  /// The `Z` of a scalar multiplication tells about the scalar (Naccache, Smart, and Stern, "Projective
+  /// Coordinates Leak", EUROCRYPT 2004), and callers copy and keep public keys without a cleanup.
+  #[test]
+  fn derived_public_key_keeps_no_projective_coordinate() {
+    let public = Ed25519SecretKey::from_bytes([7; 32]).public_key();
+    let point = public.point.expect("a derived public key holds its point");
+    assert_eq!(*point.components().2, field::FieldElement::ONE);
   }
 
   #[test]

@@ -4,7 +4,7 @@
 use core::mem::MaybeUninit;
 
 use super::{
-  BLOCK_SIZE, Blake2bCounter, dispatch, finish_nonempty, init_unkeyed_fixed_state,
+  BLOCK_SIZE, Blake2bCounter, Kernel, finish_nonempty, init_unkeyed_fixed_state,
   kernels::{IV, SIGMA},
   write_output,
 };
@@ -166,13 +166,7 @@ pub(super) fn digest<const N: usize>(inputs: &[&[u8]], outputs: &mut [[u8; N]], 
   for job in &mut queue.pending[..queue.count] {
     let rest = &inputs[job.index][job.offset..];
     let t = Blake2bCounter::zero().plus_len(job.offset as u64);
-    finish_nonempty(
-      &mut job.state,
-      t,
-      rest,
-      &mut [0; BLOCK_SIZE],
-      dispatch::compress_dispatch(),
-    );
+    finish_nonempty(&mut job.state, t, rest, &mut [0; BLOCK_SIZE], Kernel::active());
     write_output(&job.state, nn, &mut outputs[job.index]);
   }
   queue.next
@@ -458,7 +452,13 @@ mod tests {
           core::array::from_fn(|lane| ((lane as u64) << 32) | (step.strict_mul(BLOCK_SIZE).strict_add(lane)) as u64);
         let flags = core::array::from_fn(|lane| if lane % 2 == step % 2 { u64::MAX } else { 0 });
         for i in 0..W {
-          super::super::kernels::compress(&mut expected[i], &blocks[i], u128::from(counters[i]), flags[i] != 0);
+          super::super::kernels::compress(
+            Kernel::Portable,
+            &mut expected[i],
+            &blocks[i],
+            u128::from(counters[i]),
+            flags[i] != 0,
+          );
         }
         // SAFETY: each caller checks the CPU features of its kernel.
         unsafe { compress(&mut h, blocks.each_ref(), counters, flags) };

@@ -1,6 +1,6 @@
 use core::{arch::asm, simd::i64x2};
 
-use super::{BLOCK_SIZE, C0, C1, KEY_SIZE, NONCE_SIZE, TAG_SIZE};
+use super::{Backend, Block, KEY_SIZE, NONCE_SIZE, Payload};
 use crate::aead::aes_vperm::{
   AES_AFFINE, MC_ROT1, MC_ROT2, NIBBLE_MASK, VPERM_INV_HI, VPERM_INV_LO, VPERM_IPT_HI, VPERM_IPT_LO, VPERM_SBOT,
   VPERM_SBOU, VPERM_SR, XTIME_REDUCE,
@@ -294,117 +294,57 @@ impl VpermTables {
   }
 }
 
-// ── AEGIS-256 state operations ──────────────────────────────────────────
+impl Backend for VpermTables {
+  type Vector = i64x2;
 
-#[target_feature(enable = "vector")]
-#[inline]
-/// # Safety
-///
-/// Caller must ensure the s390x vector facility is available and all state
-/// registers belong to a valid AEGIS-256 state.
-unsafe fn update_regs(state: &mut [i64x2; 6], m: i64x2, tables: &VpermTables) {
-  // SAFETY: caller guarantees the s390x vector facility is available for
-  // this helper and all state registers are valid local values.
-  unsafe {
-    let tmp = state[5];
-    state[5] = aes_round(state[4], state[5], tables);
-    state[4] = aes_round(state[3], state[4], tables);
-    state[3] = aes_round(state[2], state[3], tables);
-    state[2] = aes_round(state[1], state[2], tables);
-    state[1] = aes_round(state[0], state[1], tables);
-    state[0] = xor_vec(aes_round(tmp, state[0], tables), m);
+  #[inline(always)]
+  fn load(&self, block: &Block) -> i64x2 {
+    load_be(block)
+  }
+
+  #[inline(always)]
+  fn store(&self, vector: i64x2) -> Block {
+    let mut block = [0; 16];
+    store_be(vector, &mut block);
+    block
+  }
+
+  #[inline(always)]
+  fn xor(&self, a: i64x2, b: i64x2) -> i64x2 {
+    xor_vec(a, b)
+  }
+
+  #[inline(always)]
+  fn transform(&self, &[_, s1, s2, s3, s4, s5]: &[i64x2; 6], data: i64x2) -> i64x2 {
+    xor_vec(data, xor_vec(xor_vec(s1, s4), xor_vec(s5, and_vec(s2, s3))))
+  }
+
+  #[inline(always)]
+  fn update(&self, state: &mut [i64x2; 6], message: i64x2) {
+    let [s0, s1, s2, s3, s4, s5] = *state;
+    // SAFETY: the tables exist only in `crypt`, whose caller guarantees the vector facility.
+    *state = unsafe {
+      [
+        xor_vec(aes_round(s5, s0, self), message),
+        aes_round(s0, s1, self),
+        aes_round(s1, s2, self),
+        aes_round(s2, s3, self),
+        aes_round(s3, s4, self),
+        aes_round(s4, s5, self),
+      ]
+    };
   }
 }
 
-#[inline(always)]
-fn keystream_regs(state: &[i64x2; 6]) -> i64x2 {
-  xor_vec(
-    xor_vec(state[1], state[4]),
-    xor_vec(state[5], and_vec(state[2], state[3])),
-  )
-}
-
-// ── Fused encrypt/decrypt ─────────────────────────────────────────────
-
-#[target_feature(enable = "vector")]
 /// # Safety
 ///
-/// Caller must ensure the s390x vector facility is available.
-pub(super) unsafe fn crypt_fused<const OPEN: bool>(
+/// The CPU must support the vector facility.
+#[target_feature(enable = "vector")]
+pub(super) unsafe fn crypt<const OPEN: bool>(
   key: &[u8; KEY_SIZE],
   nonce: &[u8; NONCE_SIZE],
   aad: &[u8],
-  payload: super::Payload<'_>,
-) -> [u8; TAG_SIZE] {
-  // SAFETY: caller guarantees the s390x vector facility is available for
-  // the full fused operation and all references are valid Rust buffers.
-  unsafe {
-    let tables = VpermTables::load();
-    let (kh0, kh1) = super::split_halves(key);
-    let (nh0, nh1) = super::split_halves(nonce);
-    let k0 = load_be(kh0);
-    let k1 = load_be(kh1);
-    let n0 = load_be(nh0);
-    let n1 = load_be(nh1);
-    let c0 = load_be(&C0);
-    let c1 = load_be(&C1);
-    let k0_xor_n0 = xor_vec(k0, n0);
-    let k1_xor_n1 = xor_vec(k1, n1);
-    let mut state = [k0_xor_n0, k1_xor_n1, c1, c0, xor_vec(k0, c0), xor_vec(k1, c1)];
-    for _ in 0..4 {
-      update_regs(&mut state, k0, &tables);
-      update_regs(&mut state, k1, &tables);
-      update_regs(&mut state, k0_xor_n0, &tables);
-      update_regs(&mut state, k1_xor_n1, &tables);
-    }
-    let mut offset = 0usize;
-    while offset.strict_add(BLOCK_SIZE) <= aad.len() {
-      let mut tmp = [0u8; 16];
-      tmp.copy_from_slice(&aad[offset..offset.strict_add(BLOCK_SIZE)]);
-      update_regs(&mut state, load_be(&tmp), &tables);
-      offset = offset.strict_add(BLOCK_SIZE);
-    }
-    if offset < aad.len() {
-      let mut pad = [0u8; BLOCK_SIZE];
-      pad[..aad.len().strict_sub(offset)].copy_from_slice(&aad[offset..]);
-      update_regs(&mut state, load_be(&pad), &tables);
-    }
-    let msg_len = payload.len();
-    payload.transform_blocks(
-      #[inline(always)]
-      |input, used| {
-        let data = load_be(&input);
-        let transformed = xor_vec(data, keystream_regs(&state));
-        let mut output = [0; BLOCK_SIZE];
-        store_be(transformed, &mut output);
-        let plain = if OPEN && used != BLOCK_SIZE {
-          output[used..].fill(0);
-          load_be(&output)
-        } else if OPEN {
-          transformed
-        } else {
-          data
-        };
-        update_regs(&mut state, plain, &tables);
-        output
-      },
-    );
-
-    let ad_bits = (aad.len() as u64).strict_mul(8);
-    let msg_bits = (msg_len as u64).strict_mul(8);
-    let mut len_bytes = [0u8; BLOCK_SIZE];
-    len_bytes[..8].copy_from_slice(&ad_bits.to_le_bytes());
-    len_bytes[8..].copy_from_slice(&msg_bits.to_le_bytes());
-    let t = xor_vec(state[3], load_be(&len_bytes));
-    for _ in 0..7 {
-      update_regs(&mut state, t, &tables);
-    }
-    let tag_vec = xor_vec(
-      xor_vec(xor_vec(state[0], state[1]), xor_vec(state[2], state[3])),
-      xor_vec(state[4], state[5]),
-    );
-    let mut tag = [0u8; TAG_SIZE];
-    store_be(tag_vec, &mut tag);
-    tag
-  }
+  payload: Payload<'_>,
+) -> Block {
+  super::crypt::<_, OPEN>(&VpermTables::load(), key, nonce, aad, payload)
 }

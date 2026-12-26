@@ -55,7 +55,6 @@ pub(crate) mod kernels;
   all(target_arch = "aarch64", target_endian = "little")
 ))]
 mod batch;
-mod dispatch;
 #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
 mod riscv64;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -65,9 +64,12 @@ mod x86_64;
 
 use core::{fmt, mem::MaybeUninit};
 
-use kernels::{Blake2bCounter, IV};
+use kernels::{Blake2bCounter, IV, compress, compress_blocks};
 
-use super::Blake2Error;
+use super::{
+  Blake2Error,
+  blake2::{Kernel, scrub_if_keyed},
+};
 use crate::traits::{Digest, ct};
 
 const BLOCK_SIZE_U8: u8 = 128;
@@ -76,6 +78,11 @@ const MAX_KEY_LEN_U8: u8 = 64;
 const MAX_KEY_LEN: usize = MAX_KEY_LEN_U8 as usize;
 const MAX_OUTPUT_LEN_U8: u8 = 64;
 const MAX_OUTPUT_LEN: usize = MAX_OUTPUT_LEN_U8 as usize;
+/// Eight-byte words that one keyed operation can use below its caller.
+const STACK_SCRUB_WORDS: usize = cfg_select! {
+  target_arch = "x86_64" => 192,
+  _ => 128,
+};
 
 /// Validated 1–64 byte Blake2b key.
 ///
@@ -139,17 +146,10 @@ fn validate_output_len(output_len: usize) -> Result<u8, Blake2Error> {
   Ok(output_len)
 }
 
-#[inline]
-#[must_use]
-pub(crate) fn kernel_name_for_len(len: usize) -> &'static str {
-  dispatch::kernel_name_for_len(len)
-}
-
 /// Internal Blake2b state shared by `Blake2b256` and `Blake2b512`.
 ///
 /// Handles any output length (1-64 bytes), optional keyed hashing, and the
 /// RFC 7693 §2.5 sequential-mode parameter block (`salt` + `personal`).
-#[derive(Clone)]
 struct Core {
   h: [u64; 8],
   buf: [u8; BLOCK_SIZE],
@@ -160,8 +160,7 @@ struct Core {
   key: MaybeUninit<[u8; MAX_KEY_LEN]>,
   salt: [u8; SALT_LEN],
   personal: [u8; PERSONAL_LEN],
-  compress: kernels::CompressFn,
-  compress_blocks: kernels::CompressBlocksFn,
+  kernel: Kernel,
 }
 
 impl Core {
@@ -177,8 +176,7 @@ impl Core {
       key: MaybeUninit::uninit(),
       salt: [0u8; SALT_LEN],
       personal: [0u8; PERSONAL_LEN],
-      compress: dispatch::compress_dispatch(),
-      compress_blocks: dispatch::compress_blocks_dispatch(),
+      kernel: Kernel::active(),
     }
   }
 
@@ -225,8 +223,7 @@ impl Core {
       key: stored_key,
       salt: *salt,
       personal: *personal,
-      compress: dispatch::compress_dispatch(),
-      compress_blocks: dispatch::compress_blocks_dispatch(),
+      kernel: Kernel::active(),
     }
   }
 
@@ -251,7 +248,13 @@ impl Core {
   }
 
   /// Feed data into the hash state.
+  #[inline]
   fn update(&mut self, data: &[u8]) {
+    let compresses = data.len() > BLOCK_SIZE.strict_sub(usize::from(self.buf_len));
+    scrub_if_keyed::<STACK_SCRUB_WORDS, _>(self.kk > 0 && compresses, || self.absorb(data));
+  }
+
+  fn absorb(&mut self, data: &[u8]) {
     if data.is_empty() {
       return;
     }
@@ -265,7 +268,7 @@ impl Core {
       let fill = BLOCK_SIZE.strict_sub(self.buf_len as usize);
       self.buf[self.buf_len as usize..BLOCK_SIZE].copy_from_slice(&data[..fill]);
       self.t.add_len(u64::from(BLOCK_SIZE_U8));
-      (self.compress)(&mut self.h, &self.buf, self.t.as_u128(), false);
+      compress(self.kernel, &mut self.h, &self.buf, self.t.as_u128(), false);
       self.buf_len = 0;
       offset = fill;
     }
@@ -276,7 +279,7 @@ impl Core {
     if available > BLOCK_SIZE {
       let blocks_len = (available.strict_sub(1) / BLOCK_SIZE).strict_mul(BLOCK_SIZE);
       let end = offset.strict_add(blocks_len);
-      (self.compress_blocks)(&mut self.h, &data[offset..end], &mut self.t);
+      compress_blocks(self.kernel, &mut self.h, &data[offset..end], &mut self.t);
       offset = end;
     }
 
@@ -294,20 +297,22 @@ impl Core {
   fn finalize_into(&self, out: &mut [u8]) {
     debug_assert!(out.len() == self.nn as usize);
 
-    let mut h = self.h;
-    let t = self.t.plus_len(self.buf_len as u64).as_u128();
-    if self.buf_len as usize == BLOCK_SIZE || (self.kk == 0 && self.t.is_zero()) {
-      (self.compress)(&mut h, &self.buf, t, true);
-    } else {
-      let mut last_block = [0u8; BLOCK_SIZE];
-      last_block[..self.buf_len as usize].copy_from_slice(&self.buf[..self.buf_len as usize]);
-      (self.compress)(&mut h, &last_block, t, true);
-      ct::zeroize(&mut last_block);
-    }
+    scrub_if_keyed::<STACK_SCRUB_WORDS, _>(self.kk > 0, || {
+      let mut h = self.h;
+      let t = self.t.plus_len(self.buf_len as u64).as_u128();
+      if self.buf_len as usize == BLOCK_SIZE || (self.kk == 0 && self.t.is_zero()) {
+        compress(self.kernel, &mut h, &self.buf, t, true);
+      } else {
+        let mut last_block = [0u8; BLOCK_SIZE];
+        last_block[..self.buf_len as usize].copy_from_slice(&self.buf[..self.buf_len as usize]);
+        compress(self.kernel, &mut h, &last_block, t, true);
+        ct::zeroize(&mut last_block);
+      }
 
-    write_output(&h, self.nn, out);
+      write_output(&h, self.nn, out);
 
-    ct::zeroize_words_no_fence(&mut h);
+      ct::zeroize_words_no_fence(&mut h);
+    });
   }
 
   /// Reset to the initial state (including re-buffering the key if keyed and
@@ -413,7 +418,7 @@ fn oneshot_small_into_with_params(
   params: Option<(&[u8; SALT_LEN], &[u8; PERSONAL_LEN])>,
   data: &[u8],
   out: &mut [u8],
-  compress: kernels::CompressFn,
+  kernel: Kernel,
   secret_input: bool,
 ) {
   let kk = u8::try_from(key.len()).expect("validated Blake2b key length fits in u8");
@@ -425,7 +430,7 @@ fn oneshot_small_into_with_params(
   if kk == 0 {
     let mut block = [0u8; BLOCK_SIZE];
     block[..data.len()].copy_from_slice(data);
-    compress(&mut h, &block, data.len() as u128, true);
+    compress(kernel, &mut h, &block, data.len() as u128, true);
     write_output(&h, nn, out);
     if secret_input {
       ct::zeroize_words_no_fence(&mut h);
@@ -438,14 +443,15 @@ fn oneshot_small_into_with_params(
   block[..key.len()].copy_from_slice(key);
 
   if data.is_empty() {
-    compress(&mut h, &block, u128::from(BLOCK_SIZE_U8), true);
+    compress(kernel, &mut h, &block, u128::from(BLOCK_SIZE_U8), true);
     ct::zeroize(&mut block);
   } else {
-    compress(&mut h, &block, u128::from(BLOCK_SIZE_U8), false);
+    compress(kernel, &mut h, &block, u128::from(BLOCK_SIZE_U8), false);
 
     ct::zeroize(&mut block);
     block[..data.len()].copy_from_slice(data);
     compress(
+      kernel,
       &mut h,
       &block,
       u128::from(BLOCK_SIZE_U8).strict_add(data.len() as u128),
@@ -473,56 +479,51 @@ fn oneshot_hash_into_inner(
   );
   assert!(key.len() <= MAX_KEY_LEN, "Blake2b key must be at most 64 bytes");
 
-  let compress = dispatch::compress_dispatch();
-  if data.len() <= BLOCK_SIZE {
-    oneshot_small_into_with_params(nn, key, params, data, out, compress, secret_input);
-    return;
-  }
-
+  let kernel = Kernel::active();
   let kk = u8::try_from(key.len()).expect("validated Blake2b key length fits in u8");
-  let mut h = match params {
-    Some((salt, personal)) => init_state_with_params(nn, kk, salt, personal),
-    None => init_state(nn, kk),
-  };
-  let mut buf = [0u8; BLOCK_SIZE];
-  let mut t = Blake2bCounter::zero();
-  if kk > 0 {
-    buf[..key.len()].copy_from_slice(key);
-    t.add_len(u64::from(BLOCK_SIZE_U8));
-    compress(&mut h, &buf, t.as_u128(), false);
-    ct::zeroize(&mut buf);
-  }
+  scrub_if_keyed::<STACK_SCRUB_WORDS, _>(kk > 0, || {
+    if data.len() <= BLOCK_SIZE {
+      return oneshot_small_into_with_params(nn, key, params, data, out, kernel, secret_input);
+    }
 
-  finish_nonempty(&mut h, t, data, &mut buf, compress);
-  write_output(&h, nn, out);
+    let mut h = match params {
+      Some((salt, personal)) => init_state_with_params(nn, kk, salt, personal),
+      None => init_state(nn, kk),
+    };
+    let mut buf = [0u8; BLOCK_SIZE];
+    let mut t = Blake2bCounter::zero();
+    if kk > 0 {
+      buf[..key.len()].copy_from_slice(key);
+      t.add_len(u64::from(BLOCK_SIZE_U8));
+      compress(kernel, &mut h, &buf, t.as_u128(), false);
+      ct::zeroize(&mut buf);
+    }
 
-  // A key always clears the state; unkeyed public hashing skips it.
-  if kk > 0 || secret_input {
-    ct::zeroize_words_no_fence(&mut h);
-    ct::zeroize(&mut buf);
-  }
+    finish_nonempty(&mut h, t, data, &mut buf, kernel);
+    write_output(&h, nn, out);
+
+    // A key always clears the state; unkeyed public hashing skips it.
+    if kk > 0 || secret_input {
+      ct::zeroize_words_no_fence(&mut h);
+      ct::zeroize(&mut buf);
+    }
+  });
 }
 
 /// Finish a nonempty suffix after zero or more whole blocks. The caller supplies zeroed padding.
 #[inline(always)]
-fn finish_nonempty(
-  h: &mut [u64; 8],
-  mut t: Blake2bCounter,
-  data: &[u8],
-  buf: &mut [u8; BLOCK_SIZE],
-  compress: kernels::CompressFn,
-) {
+fn finish_nonempty(h: &mut [u64; 8], mut t: Blake2bCounter, data: &[u8], buf: &mut [u8; BLOCK_SIZE], kernel: Kernel) {
   let prefix = (data.len().strict_sub(1) / BLOCK_SIZE).strict_mul(BLOCK_SIZE);
   let (blocks, last) = data.split_at(prefix);
   if !blocks.is_empty() {
-    dispatch::compress_blocks_dispatch()(h, blocks, &mut t);
+    compress_blocks(kernel, h, blocks, &mut t);
   }
   t.add_len(last.len() as u64);
   if let Some(block) = last.first_chunk() {
-    compress(h, block, t.as_u128(), true);
+    compress(kernel, h, block, t.as_u128(), true);
   } else {
     buf[..last.len()].copy_from_slice(last);
-    compress(h, buf, t.as_u128(), true);
+    compress(kernel, h, buf, t.as_u128(), true);
   }
 }
 
@@ -641,13 +642,17 @@ impl Blake2bParams {
   /// Build a streaming Blake2b-256 hasher initialized with these parameters.
   #[must_use]
   pub fn build_256(&self) -> Blake2b256 {
-    Blake2b256(Core::new_with_params(32, self.key_slice(), &self.salt, &self.personal))
+    scrub_if_keyed::<STACK_SCRUB_WORDS, _>(self.key_len > 0, || {
+      Blake2b256(Core::new_with_params(32, self.key_slice(), &self.salt, &self.personal))
+    })
   }
 
   /// Build a streaming Blake2b-512 hasher initialized with these parameters.
   #[must_use]
   pub fn build_512(&self) -> Blake2b512 {
-    Blake2b512(Core::new_with_params(64, self.key_slice(), &self.salt, &self.personal))
+    scrub_if_keyed::<STACK_SCRUB_WORDS, _>(self.key_len > 0, || {
+      Blake2b512(Core::new_with_params(64, self.key_slice(), &self.salt, &self.personal))
+    })
   }
 
   /// Build a streaming variable-output Blake2b hasher.
@@ -673,9 +678,11 @@ impl Blake2bParams {
   /// ```
   pub fn build(&self, output_len: usize) -> Result<Blake2b, Blake2Error> {
     let output_len = validate_output_len(output_len)?;
-    Ok(Blake2b {
-      core: Core::new_with_params(output_len, self.key_slice(), &self.salt, &self.personal),
-      output_len,
+    scrub_if_keyed::<STACK_SCRUB_WORDS, _>(self.key_len > 0, || {
+      Ok(Blake2b {
+        core: Core::new_with_params(output_len, self.key_slice(), &self.salt, &self.personal),
+        output_len,
+      })
     })
   }
 
@@ -735,7 +742,6 @@ impl Blake2bParams {
 /// h.update(b"world");
 /// assert_eq!(h.finalize(), hash);
 /// ```
-#[derive(Clone)]
 pub struct Blake2b256(Core);
 
 impl_blake2_digest!(Blake2b256, Blake2bKey, 32);
@@ -782,7 +788,6 @@ impl Blake2b256 {
 /// h.update(b"world");
 /// assert_eq!(h.finalize(), hash);
 /// ```
-#[derive(Clone)]
 pub struct Blake2b512(Core);
 
 impl_blake2_digest!(Blake2b512, Blake2bKey, 64);
@@ -880,10 +885,11 @@ impl Blake2b {
   /// `1..=64`.
   pub fn new_keyed(output_len: usize, key: Blake2bKey<'_>) -> Result<Self, Blake2Error> {
     let output_len = validate_output_len(output_len)?;
-    let key = key.as_bytes();
-    Ok(Self {
-      core: Core::new(output_len, key),
-      output_len,
+    scrub_if_keyed::<STACK_SCRUB_WORDS, _>(true, || {
+      Ok(Self {
+        core: Core::new(output_len, key.as_bytes()),
+        output_len,
+      })
     })
   }
 
@@ -1008,54 +1014,10 @@ impl Drop for Blake2b {
 
 #[cfg(test)]
 mod tests {
-  impl Core {
-    fn new_with_compress_for_test(
-      nn: u8,
-      key: &[u8],
-      compress: kernels::CompressFn,
-      compress_blocks: kernels::CompressBlocksFn,
-    ) -> Self {
-      assert!(
-        nn >= 1 && nn as usize <= MAX_OUTPUT_LEN,
-        "Blake2b output length must be 1-64"
-      );
-      assert!(key.len() <= MAX_KEY_LEN, "Blake2b key must be at most 64 bytes");
-
-      let kk = u8::try_from(key.len()).expect("validated Blake2b key length fits in u8");
-      let h = init_state(nn, kk);
-      let stored_key = if kk > 0 {
-        let mut bytes = [0u8; MAX_KEY_LEN];
-        if let Some(dst) = bytes.get_mut(..key.len()) {
-          dst.copy_from_slice(key);
-        }
-        MaybeUninit::new(bytes)
-      } else {
-        MaybeUninit::uninit()
-      };
-      let mut buf = [0u8; BLOCK_SIZE];
-      let buf_len = if kk > 0 {
-        if let Some(dst) = buf.get_mut(..key.len()) {
-          dst.copy_from_slice(key);
-        }
-        BLOCK_SIZE_U8
-      } else {
-        0
-      };
-
-      Self {
-        h,
-        buf,
-        buf_len,
-        t: Blake2bCounter::zero(),
-        nn,
-        kk,
-        key: stored_key,
-        salt: [0u8; SALT_LEN],
-        personal: [0u8; PERSONAL_LEN],
-        compress,
-        compress_blocks,
-      }
-    }
+  fn core_for_kernel(nn: u8, key: &[u8], kernel: Kernel) -> Core {
+    let mut core = Core::new(nn, key);
+    core.kernel = kernel;
+    core
   }
 
   use alloc::vec;
@@ -1689,27 +1651,7 @@ mod tests {
 
   // ── Per-kernel oracle tests ───────────────────────────────────────────
 
-  use super::kernels::{
-    Blake2bKernelId, compress_blocks_fn as blake2b_compress_blocks_fn, compress_fn as blake2b_compress_fn,
-    required_caps as blake2b_required_caps,
-  };
-
-  /// All kernel IDs for agreement testing.
-  const BLAKE2B_KERNELS: &[Blake2bKernelId] = &[
-    Blake2bKernelId::Portable,
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    Blake2bKernelId::X86Avx2,
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    Blake2bKernelId::X86Avx512vl,
-    #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-    Blake2bKernelId::Riscv64V,
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    Blake2bKernelId::WasmSimd128,
-  ];
-
-  fn assert_blake2b_kernel(id: Blake2bKernelId) {
-    let compress = blake2b_compress_fn(id);
-    let compress_blocks = blake2b_compress_blocks_fn(id);
+  fn assert_blake2b_kernel(id: Kernel) {
     let cases: &[&[u8]] = &[
       b"",
       b"a",
@@ -1725,7 +1667,7 @@ mod tests {
     // Unkeyed Blake2b-256
     for &data in cases {
       let expected = oracle_hash_256(data);
-      let mut h = Blake2b256(Core::new_with_compress_for_test(32, &[], compress, compress_blocks));
+      let mut h = Blake2b256(core_for_kernel(32, &[], id));
       h.update(data);
       assert_eq!(
         h.finalize(),
@@ -1739,7 +1681,7 @@ mod tests {
     // Unkeyed Blake2b-512
     for &data in cases {
       let expected = oracle_hash_512(data);
-      let mut h = Blake2b512(Core::new_with_compress_for_test(64, &[], compress, compress_blocks));
+      let mut h = Blake2b512(core_for_kernel(64, &[], id));
       h.update(data);
       assert_eq!(
         h.finalize(),
@@ -1757,7 +1699,7 @@ mod tests {
       blake2::digest::Mac::update(&mut oracle, b"message");
       let expected: [u8; 32] = blake2::digest::Mac::finalize(oracle).into_bytes().into();
 
-      let mut h = Blake2b256(Core::new_with_compress_for_test(32, key, compress, compress_blocks));
+      let mut h = Blake2b256(core_for_kernel(32, key, id));
       h.update(b"message");
       assert_eq!(
         h.finalize(),
@@ -1772,7 +1714,7 @@ mod tests {
     let data = &[0x42u8; 300];
     let expected = oracle_hash_512(data);
     for chunk_size in [1, 7, 63, 64, 127, 128, 129] {
-      let mut h = Blake2b512(Core::new_with_compress_for_test(64, &[], compress, compress_blocks));
+      let mut h = Blake2b512(core_for_kernel(64, &[], id));
       for chunk in data.chunks(chunk_size) {
         h.update(chunk);
       }
@@ -1789,8 +1731,8 @@ mod tests {
   #[test]
   fn blake2b_forced_kernels_match_oracle() {
     let caps = crate::platform::caps();
-    for &id in BLAKE2B_KERNELS {
-      if caps.has(blake2b_required_caps(id)) {
+    for &id in Kernel::ALL {
+      if caps.has(id.required_caps()) {
         assert_blake2b_kernel(id);
       }
     }
@@ -1812,7 +1754,6 @@ mod tests {
   #[test]
   fn blake2b_kernels_match_portable_compression() {
     let caps = crate::platform::caps();
-    let portable = blake2b_compress_fn(Blake2bKernelId::Portable);
     // Small counters, both sides of the low-word carry, a non-zero high word, and the maximum.
     let counters: [u128; 6] = [
       0,
@@ -1822,11 +1763,10 @@ mod tests {
       0x1_0000_0000_0000_0080,
       u128::MAX,
     ];
-    for &id in BLAKE2B_KERNELS {
-      if !caps.has(blake2b_required_caps(id)) {
+    for &id in Kernel::ALL {
+      if !caps.has(id.required_caps()) {
         continue;
       }
-      let compress = blake2b_compress_fn(id);
       let mut seed = 0u64;
       for &t in &counters {
         for last in [false, true] {
@@ -1840,8 +1780,8 @@ mod tests {
             *word = u64::from_le_bytes(*chunk);
           }
           let mut expected = h;
-          portable(&mut expected, block, t, last);
-          compress(&mut h, block, t, last);
+          compress(Kernel::Portable, &mut expected, block, t, last);
+          compress(id, &mut h, block, t, last);
           assert_eq!(
             h,
             expected,
@@ -1856,14 +1796,12 @@ mod tests {
   #[test]
   fn blake2b_kernels_match_portable_block_runs() {
     let caps = crate::platform::caps();
-    let portable = blake2b_compress_blocks_fn(Blake2bKernelId::Portable);
     let mut data = [0u8; 9 * 128 + 1];
     splitmix_bytes(0xB1A4_E2B0, &mut data);
-    for &id in BLAKE2B_KERNELS {
-      if !caps.has(blake2b_required_caps(id)) {
+    for &id in Kernel::ALL {
+      if !caps.has(id.required_caps()) {
         continue;
       }
-      let compress_blocks = blake2b_compress_blocks_fn(id);
       // The second start carries into the high counter word after three blocks.
       for start in [0u64, u64::MAX - 383] {
         for blocks in 1..=9usize {
@@ -1874,8 +1812,8 @@ mod tests {
             let mut actual_t = expected_t;
             let mut expected_h = IV;
             let mut actual_h = IV;
-            portable(&mut expected_h, input, &mut expected_t);
-            compress_blocks(&mut actual_h, input, &mut actual_t);
+            compress_blocks(Kernel::Portable, &mut expected_h, input, &mut expected_t);
+            compress_blocks(id, &mut actual_h, input, &mut actual_t);
             assert_eq!(
               (actual_h, actual_t),
               (expected_h, expected_t),
@@ -1893,14 +1831,12 @@ mod tests {
     let caps = crate::platform::caps();
     let mut data = [0u8; 1100];
     splitmix_bytes(0xB1A4_E2B1, &mut data);
-    for &id in BLAKE2B_KERNELS {
-      if !caps.has(blake2b_required_caps(id)) {
+    for &id in Kernel::ALL {
+      if !caps.has(id.required_caps()) {
         continue;
       }
-      let compress = blake2b_compress_fn(id);
-      let compress_blocks = blake2b_compress_blocks_fn(id);
       for len in 0..=data.len() {
-        let mut h = Blake2b512(Core::new_with_compress_for_test(64, &[], compress, compress_blocks));
+        let mut h = Blake2b512(core_for_kernel(64, &[], id));
         h.update(&data[..len]);
         assert_eq!(
           h.finalize(),

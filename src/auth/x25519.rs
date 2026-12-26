@@ -31,9 +31,14 @@ use core::{
   hash::{Hash, Hasher},
 };
 
-use crate::{SecretBytes, secret::ZeroizingBytes, traits::ct};
+use crate::{SecretBytes, backend::stack::private_operation, secret::ZeroizingBytes, traits::ct};
 
 const POINT_LENGTH: usize = 32;
+/// Eight-byte words of dead stack that each private-key operation overwrites.
+const STACK_SCRUB_WORDS: usize = cfg_select! {
+  target_pointer_width = "64" => 448,
+  _ => 256,
+};
 const BASEPOINT_BYTES: [u8; POINT_LENGTH] = {
   let mut bytes = [0u8; POINT_LENGTH];
   bytes[0] = 9;
@@ -209,7 +214,7 @@ impl X25519SecretKey {
   /// Derive the matching public key.
   #[must_use]
   pub fn public_key(&self) -> X25519PublicKey {
-    crate::traits::ct::with_data_independent_timing(|| X25519PublicKey::from_bytes(backend::x25519_base(&self.0)))
+    private_operation::<STACK_SCRUB_WORDS, _>(|| X25519PublicKey::from_bytes(backend::x25519_base(&self.0)))
   }
 
   /// Compute an X25519 shared secret with `public`.
@@ -381,7 +386,7 @@ impl X25519SharedSecret {
   pub fn diffie_hellman(secret: &X25519SecretKey, public: &X25519PublicKey) -> Result<Self, X25519Error> {
     let mut shared = Self([0; Self::LENGTH]);
     Self::diffie_hellman_into(secret, public, &mut shared.0)?;
-    Ok(shared)
+    Ok(Self(shared.0))
   }
 
   /// [`Self::diffie_hellman`] into `out`. An all-zero result leaves `out`
@@ -391,7 +396,7 @@ impl X25519SharedSecret {
     public: &X25519PublicKey,
     out: &mut [u8; Self::LENGTH],
   ) -> Result<(), X25519Error> {
-    crate::traits::ct::with_data_independent_timing(|| {
+    private_operation::<STACK_SCRUB_WORDS, _>(|| {
       *out = backend::x25519(&secret.0, &public.bytes);
 
       if is_all_zero(out) {

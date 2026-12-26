@@ -3,22 +3,7 @@ use core::{
   simd::{ToBytes, i64x2, u8x16},
 };
 
-use super::{BLOCK_SIZE, C0, C1, KEY_SIZE, NONCE_SIZE, TAG_SIZE};
-
-/// Load a 16-byte block into a POWER vector register (big-endian byte order).
-///
-/// The reversal stays in the vector registers. A load through general registers put the
-/// decrypted block, and with it the state chain, through two register-file transfers.
-#[inline(always)]
-fn load_be(bytes: &[u8; 16]) -> i64x2 {
-  i64x2::from_ne_bytes(u8x16::from_array(*bytes).reverse())
-}
-
-/// Store a POWER vector register back to a 16-byte block.
-#[inline(always)]
-fn store_be(v: i64x2, out: &mut [u8; 16]) {
-  *out = v.to_ne_bytes().reverse().to_array();
-}
+use super::{Backend, Block, KEY_SIZE, NONCE_SIZE, Payload};
 
 /// Single AES round: vcipher(state, round_key).
 ///
@@ -46,136 +31,60 @@ unsafe fn aes_round(block: i64x2, round_key: i64x2) -> i64x2 {
   out
 }
 
-#[inline(always)]
-fn xor_vec(a: i64x2, b: i64x2) -> i64x2 {
-  a ^ b
-}
+/// POWER8 vector crypto.
+struct Power8(());
 
-#[inline(always)]
-fn and_vec(a: i64x2, b: i64x2) -> i64x2 {
-  a & b
-}
+impl Backend for Power8 {
+  type Vector = i64x2;
 
-type StateMut<'a> = (
-  &'a mut i64x2,
-  &'a mut i64x2,
-  &'a mut i64x2,
-  &'a mut i64x2,
-  &'a mut i64x2,
-  &'a mut i64x2,
-);
-
-#[derive(Clone, Copy)]
-struct Power8 {
-  _private: (),
-}
-
-impl Power8 {
-  /// Creates a POWER8 vector-crypto capability token.
-  ///
-  /// # Safety
-  ///
-  /// The current CPU must support POWER8 vector crypto for the token's entire lifetime.
-  #[inline]
-  unsafe fn new() -> Self {
-    Self { _private: () }
+  // Both reversals stay in the vector registers. A load through general registers put the
+  // decrypted block, and with it the state chain, through two register-file transfers.
+  #[inline(always)]
+  fn load(&self, block: &Block) -> i64x2 {
+    i64x2::from_ne_bytes(u8x16::from_array(*block).reverse())
   }
 
   #[inline(always)]
-  fn update(self, (s0, s1, s2, s3, s4, s5): StateMut<'_>, message: i64x2) {
-    let old_s5 = *s5;
-    // SAFETY: this module constructs `Power8` only through `new`, whose caller guarantees POWER8 vector crypto.
-    unsafe {
-      *s5 = aes_round(*s4, *s5);
-      *s4 = aes_round(*s3, *s4);
-      *s3 = aes_round(*s2, *s3);
-      *s2 = aes_round(*s1, *s2);
-      *s1 = aes_round(*s0, *s1);
-      *s0 = xor_vec(aes_round(old_s5, *s0), message);
-    }
+  fn store(&self, vector: i64x2) -> Block {
+    vector.to_ne_bytes().reverse().to_array()
+  }
+
+  #[inline(always)]
+  fn xor(&self, a: i64x2, b: i64x2) -> i64x2 {
+    a ^ b
+  }
+
+  #[inline(always)]
+  fn transform(&self, &[_, s1, s2, s3, s4, s5]: &[i64x2; 6], data: i64x2) -> i64x2 {
+    data ^ (s1 ^ s4) ^ (s5 ^ (s2 & s3))
+  }
+
+  #[inline(always)]
+  fn update(&self, state: &mut [i64x2; 6], message: i64x2) {
+    let [s0, s1, s2, s3, s4, s5] = *state;
+    // SAFETY: `Power8` proves POWER8 vector crypto.
+    *state = unsafe {
+      [
+        aes_round(s5, s0) ^ message,
+        aes_round(s0, s1),
+        aes_round(s1, s2),
+        aes_round(s2, s3),
+        aes_round(s3, s4),
+        aes_round(s4, s5),
+      ]
+    };
   }
 }
 
-#[inline(always)]
-fn keystream_regs(s1: i64x2, s2: i64x2, s3: i64x2, s4: i64x2, s5: i64x2) -> i64x2 {
-  xor_vec(xor_vec(s1, s4), xor_vec(s5, and_vec(s2, s3)))
-}
-
-#[target_feature(enable = "altivec,vsx,power8-vector,power8-crypto")]
 /// # Safety
 ///
-/// Caller must ensure POWER8 vector crypto support is available.
-pub(super) unsafe fn crypt_fused<const OPEN: bool>(
+/// The CPU must support POWER8 vector crypto.
+#[target_feature(enable = "altivec,vsx,power8-vector,power8-crypto")]
+pub(super) unsafe fn crypt<const OPEN: bool>(
   key: &[u8; KEY_SIZE],
   nonce: &[u8; NONCE_SIZE],
   aad: &[u8],
-  payload: super::Payload<'_>,
-) -> [u8; TAG_SIZE] {
-  // SAFETY: this function's caller guarantees POWER8 vector crypto support.
-  let power8 = unsafe { Power8::new() };
-  let (kh0, kh1) = super::split_halves(key);
-  let (nh0, nh1) = super::split_halves(nonce);
-  let k0 = load_be(kh0);
-  let k1 = load_be(kh1);
-  let n0 = load_be(nh0);
-  let n1 = load_be(nh1);
-  let c0 = load_be(&C0);
-  let c1 = load_be(&C1);
-  let k0_xor_n0 = xor_vec(k0, n0);
-  let k1_xor_n1 = xor_vec(k1, n1);
-  let (mut s0, mut s1, mut s2, mut s3, mut s4, mut s5) =
-    (k0_xor_n0, k1_xor_n1, c1, c0, xor_vec(k0, c0), xor_vec(k1, c1));
-  for _ in 0..4 {
-    power8.update((&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5), k0);
-    power8.update((&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5), k1);
-    power8.update((&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5), k0_xor_n0);
-    power8.update((&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5), k1_xor_n1);
-  }
-
-  let (aad_blocks, aad_tail) = aad.as_chunks::<BLOCK_SIZE>();
-  for block in aad_blocks {
-    power8.update((&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5), load_be(block));
-  }
-  if !aad_tail.is_empty() {
-    let mut pad = [0u8; BLOCK_SIZE];
-    let (pad_tail, _) = pad.split_at_mut(aad_tail.len());
-    pad_tail.copy_from_slice(aad_tail);
-    power8.update((&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5), load_be(&pad));
-  }
-
-  let msg_len = payload.len();
-  payload.transform_blocks(
-    #[inline(always)]
-    |input, used| {
-      let data = load_be(&input);
-      let transformed = xor_vec(data, keystream_regs(s1, s2, s3, s4, s5));
-      let mut output = [0; BLOCK_SIZE];
-      store_be(transformed, &mut output);
-      let plain = if OPEN && used != BLOCK_SIZE {
-        output[used..].fill(0);
-        load_be(&output)
-      } else if OPEN {
-        transformed
-      } else {
-        data
-      };
-      power8.update((&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5), plain);
-      output
-    },
-  );
-
-  let ad_bits = (aad.len() as u64).strict_mul(8);
-  let msg_bits = (msg_len as u64).strict_mul(8);
-  let mut len_bytes = [0u8; BLOCK_SIZE];
-  let (ad_len_bytes, msg_len_bytes) = len_bytes.split_at_mut(8);
-  ad_len_bytes.copy_from_slice(&ad_bits.to_le_bytes());
-  msg_len_bytes.copy_from_slice(&msg_bits.to_le_bytes());
-  let t = xor_vec(s3, load_be(&len_bytes));
-  for _ in 0..7 {
-    power8.update((&mut s0, &mut s1, &mut s2, &mut s3, &mut s4, &mut s5), t);
-  }
-  let tag_vec = xor_vec(xor_vec(xor_vec(s0, s1), xor_vec(s2, s3)), xor_vec(s4, s5));
-  let mut tag = [0u8; TAG_SIZE];
-  store_be(tag_vec, &mut tag);
-  tag
+  payload: Payload<'_>,
+) -> Block {
+  super::crypt::<_, OPEN>(&Power8(()), key, nonce, aad, payload)
 }
