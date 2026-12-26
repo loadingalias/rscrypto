@@ -16,10 +16,11 @@ pub(super) fn run(data: &[u8]) {
   let expected = blake3::derive_key(context, material);
   assert_eq!(Blake3::derive_key(context, material), expected);
   assert_eq!(Blake3::derive_key_with(&prepared, material), expected);
-  assert_eq!(
-    Blake3::derive_key_with(&Blake3DeriveContext::new_const(context), material),
-    expected
-  );
+  // This constructor accepts one chunk.
+  if context.len() <= 1024 {
+    let prepared = Blake3DeriveContext::new_const(context);
+    assert_eq!(Blake3::derive_key_with(&prepared, material), expected);
+  }
 
   // This mode has no function that gives the output in one step.
   let mut finished = Blake3::new_derive_key_from(&prepared);

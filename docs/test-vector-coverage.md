@@ -126,7 +126,7 @@ Some limits apply:
 - RustCrypto `rsa` ignores the first byte of an OAEP encoding. The target applies the rule of RFC 8017 section 7.1.2.
 - `hpke` and the encapsulation of `x-wing` accept an X25519 point of small order. The targets require its rejection.
 - RustCrypto `slh-dsa` has no HashSLH-DSA and does not check the public root of a private key.
-  The target applies FIPS 205 algorithms 22 and 23 and computes the root.
+  The target applies FIPS 205 algorithms 22 and 23. It accepts a changed private key only with a new PRF key.
 - `hash_ascon_cxof` and the connection IDs of `provider_quic_lb` have no independent implementation there.
   The published vectors cover them.
 

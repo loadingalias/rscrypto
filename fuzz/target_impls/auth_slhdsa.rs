@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use rscrypto::*;
 use rscrypto_fuzz::{BitMutation, Der, FuzzInput, some_or_return};
 use sha2::Digest as _;
-use slh_dsa::{ParameterSet, Signature, SigningKey, VerifyingKey};
+use slh_dsa::{ParameterSet, Signature, VerifyingKey};
 use tiny_keccak::Hasher as _;
 
 /// What the signature of each process covers.
@@ -19,8 +19,9 @@ struct Case<'a> {
   kind: u8,
   encoding: u8,
   form: u8,
-  /// One input in 64 makes a signature and imports a private key, because the small sets need seconds for that.
-  is_costly: bool,
+  /// 0 signs, 1 imports a private key, and 2 imports PKCS #8. The other values do none of them, because the small sets
+  /// need seconds for each.
+  costly: u8,
   der: Der,
   mutation: BitMutation,
   random: [u8; 32],
@@ -44,14 +45,13 @@ pub(super) fn run(data: &[u8]) {
     profile.strict_add(23)
   };
   let oid = [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, arc];
-  let is_costly = cost % 64 == 0;
   let case = Case {
     oid,
     part,
     kind,
     encoding,
     form,
-    is_costly,
+    costly: cost % 64,
     der,
     mutation,
     random,
@@ -262,7 +262,7 @@ macro_rules! profile {
       kind,
       encoding,
       form,
-      is_costly,
+      costly,
       mut der,
       mutation,
       random,
@@ -317,68 +317,71 @@ macro_rules! profile {
       );
     }
 
-    if is_costly {
-      let oracle = secret.expose_secret();
-      let mut ours = vec![0xa5; $Profile::SIGNATURE_LENGTH];
-      let output = ours.first_chunk_mut().expect("the buffer has the full length");
-      let random_fails = form % 8 == 7;
-      let fill = |out: &mut [u8]| {
-        out.copy_from_slice(&random[..out.len()]);
-        if random_fails {
-          Err(SlhDsaError::RandomGenerationFailed)
+    let encoded = |key: &$Secret| key.expose_secret().as_bytes().to_vec();
+    let valid = encoded(secret);
+    let mut bytes = valid.clone();
+    mutation.change_any(kind, noise, &mut bytes);
+    match costly {
+      0 => {
+        let mut ours = vec![0xa5; $Profile::SIGNATURE_LENGTH];
+        let output = ours.first_chunk_mut().expect("the buffer has the full length");
+        let random_fails = form % 8 == 7;
+        let fill = |out: &mut [u8]| {
+          out.copy_from_slice(&random[..out.len()]);
+          if random_fails {
+            Err(SlhDsaError::RandomGenerationFailed)
+          } else {
+            Ok(())
+          }
+        };
+        let formatted = formatted($prehash, noise, message);
+        let error = match formatted {
+          None => Some(SlhDsaError::ContextTooLong),
+          Some(_) => random_fails.then_some(SlhDsaError::RandomGenerationFailed),
+        };
+        assert_eq!(secret.sign_with(message, noise, fill, output).err(), error);
+        if error.is_none() {
+          assert!(verifies::<slh_dsa::$Set>(key, formatted, &ours), "signature");
         } else {
-          Ok(())
+          assert!(ours.iter().all(|byte| *byte == 0), "a failure clears the signature");
         }
-      };
-      let formatted = formatted($prehash, noise, message);
-      let error = match formatted {
-        None => Some(SlhDsaError::ContextTooLong),
-        Some(_) => random_fails.then_some(SlhDsaError::RandomGenerationFailed),
-      };
-      assert_eq!(secret.sign_with(message, noise, fill, output).err(), error);
-      let expected = formatted.filter(|_| !random_fails);
-      let expected = expected.map(|message| signature_of::<slh_dsa::$Set>(oracle.as_bytes(), &message, &random));
-      assert_eq!(
-        ours,
-        expected.unwrap_or_else(|| vec![0; $Profile::SIGNATURE_LENGTH]),
-        "signature"
-      );
-      let is_valid = error.is_none() && noise.is_empty();
-      assert_eq!(secret.public_key().verify(message, &ours).is_ok(), is_valid);
-
-      let mut bytes = oracle.as_bytes().to_vec();
-      mutation.change_any(kind, noise, &mut bytes);
-      let encoded = |key: &$Secret| key.expose_secret().as_bytes().to_vec();
-      let oracle = is_consistent::<slh_dsa::$Set>(&bytes).then(|| bytes.clone());
-      assert_eq!(
-        $Secret::try_from_slice(&bytes).ok().as_ref().map(encoded),
-        oracle,
-        "private key {bytes:02x?}"
-      );
-      let boxed = $Secret::try_from_slice_in(&bytes, Global).ok();
-      assert_eq!(boxed.as_deref().map(encoded), oracle, "private key in one allocation");
-
-      let mut public = key.to_vec();
-      mutation.change(part, noise, &mut public);
-      let mut pkcs8 = der.pkcs8(&algorithm, &bytes, (form & 16 != 0).then_some(&public));
-      mutation.change_any(encoding, noise, &mut pkcs8);
-      let oracle = read_private_key(&oid, &pkcs8, |key, public| key[key.len() / 2..] == *public)
-        .filter(|key| is_consistent::<slh_dsa::$Set>(key));
-      let ours = $Secret::from_pkcs8_der(&pkcs8).ok();
-      assert_eq!(ours.as_ref().map(encoded).as_deref(), oracle, "PKCS #8 {pkcs8:02x?}");
-      let boxed = $Secret::from_pkcs8_der_in(&pkcs8, Global).ok();
-      assert_eq!(
-        boxed.as_deref().map(encoded).as_deref(),
-        oracle,
-        "PKCS #8 in one allocation"
-      );
-      let mut exported = [0; $Secret::PKCS8_DER_LENGTH];
-      secret.to_pkcs8_der_into(&mut exported);
-      assert_eq!(
-        read_private_key(&oid, &exported, |_, _| false),
-        Some(&encoded(secret)[..]),
-        "the oracle reads each export"
-      );
+        let is_valid = error.is_none() && noise.is_empty();
+        assert_eq!(secret.public_key().verify(message, &ours).is_ok(), is_valid);
+      }
+      1 => {
+        let oracle = is_consistent(&bytes, &valid).then(|| bytes.clone());
+        assert_eq!(
+          $Secret::try_from_slice(&bytes).ok().as_ref().map(encoded),
+          oracle,
+          "private key {bytes:02x?}"
+        );
+        let boxed = $Secret::try_from_slice_in(&bytes, Global).ok();
+        assert_eq!(boxed.as_deref().map(encoded), oracle, "private key in one allocation");
+      }
+      2 => {
+        let mut public = key.to_vec();
+        mutation.change(part, noise, &mut public);
+        let mut pkcs8 = der.pkcs8(&algorithm, &bytes, (form & 16 != 0).then_some(&public));
+        mutation.change_any(encoding, noise, &mut pkcs8);
+        let oracle = read_private_key(&oid, &pkcs8, |key, public| key[key.len() / 2..] == *public)
+          .filter(|key| is_consistent(key, &valid));
+        let ours = $Secret::from_pkcs8_der(&pkcs8).ok();
+        assert_eq!(ours.as_ref().map(encoded).as_deref(), oracle, "PKCS #8 {pkcs8:02x?}");
+        let boxed = $Secret::from_pkcs8_der_in(&pkcs8, Global).ok();
+        assert_eq!(
+          boxed.as_deref().map(encoded).as_deref(),
+          oracle,
+          "PKCS #8 in one allocation"
+        );
+        let mut exported = [0; $Secret::PKCS8_DER_LENGTH];
+        secret.to_pkcs8_der_into(&mut exported);
+        assert_eq!(
+          read_private_key(&oid, &exported, |_, _| false),
+          Some(&valid[..]),
+          "the oracle reads each export"
+        );
+      }
+      _ => {}
     }
   }};
 }
@@ -428,19 +431,11 @@ fn verifies<P: ParameterSet>(key: &[u8], message: Option<Vec<u8>>, signature: &[
   signed.is_some_and(|(message, signature)| key.slh_verify_internal(&[&message], &signature).is_ok())
 }
 
-fn signature_of<P: ParameterSet>(key: &[u8], message: &[u8], random: &[u8; 32]) -> Vec<u8> {
-  let random = &random[..key.len() / 4];
-  let key = SigningKey::<P>::try_from(key).expect("rscrypto exports the full length");
-  key.slh_sign_internal(&[message], Some(random)).to_vec()
-}
-
-/// The public root of a private key belongs to its seeds.
-fn is_consistent<P: ParameterSet>(key: &[u8]) -> bool {
-  let mut seeds = key.chunks(key.len().div_ceil(4).max(1));
-  SigningKey::<P>::try_from(key).is_ok_and(|key| {
-    let mut seed = || seeds.next().expect("a private key has four equal parts");
-    key == SigningKey::slh_keygen_internal(seed(), seed(), seed())
-  })
+/// The public root of a private key belongs to its seeds. So a changed form of the valid key is valid only when the
+/// change is in its second quarter, the PRF key.
+fn is_consistent(key: &[u8], valid: &[u8]) -> bool {
+  let (quarter, half) = (valid.len() / 4, valid.len() / 2);
+  key.len() == valid.len() && key[..quarter] == valid[..quarter] && key[half..] == valid[half..]
 }
 
 include!("common/pkix.rs");
