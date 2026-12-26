@@ -63,13 +63,13 @@ use core::{error::Error, fmt};
 use crate::{
   MlKem768Ciphertext, MlKem768EncapsulationKey, MlKem768PreparedDecapsulationKey, MlKem768PreparedEncapsulationKey,
   MlKem768SharedSecret, SecretBytes, X25519PublicKey, X25519SecretKey, X25519SharedSecret,
-  backend::zeroed::{self, Zeroed},
+  backend::{
+    stack::{build, private_operation},
+    zeroed::{self, Zeroed},
+  },
   hashes::crypto::keccak::secret,
   secret::ZeroizingBytes,
-  traits::{
-    Kem,
-    ct::{self, with_data_independent_timing},
-  },
+  traits::{Kem, ct},
 };
 
 const SEED_SIZE: usize = 32;
@@ -81,6 +81,9 @@ const ML_KEM_COINS_SIZE: usize = 32;
 const ENCAPSULATION_RANDOM_SIZE: usize = ML_KEM_COINS_SIZE + X25519SecretKey::LENGTH;
 /// The embedded encapsulation key's offset in an ML-KEM-768 decapsulation key.
 const ML_KEM_EMBEDDED_KEY_OFFSET: usize = 1152;
+/// Eight-byte words of dead stack that each private operation clears. The ML-KEM-768 and X25519
+/// operations inside it clear their own.
+pub(crate) const STACK_SCRUB_WORDS: usize = 384;
 /// `XWingLabel`, the ASCII string `\.//^\`.
 const LABEL: &[u8; 6] = b"\\.//^\\";
 
@@ -347,7 +350,8 @@ impl Kem for XWing {
     fill_random: impl FnMut(&mut [u8]) -> Result<(), Self::KeyGenerationError>,
   ) -> Result<(Self::EncapsulationKey, Self::DecapsulationKey), Self::KeyGenerationError> {
     let decapsulation_key = XWingDecapsulationKey::generate(fill_random)?;
-    Ok((decapsulation_key.encapsulation_key(), decapsulation_key))
+    let encapsulation_key = decapsulation_key.encapsulation_key();
+    Ok(build(|| (encapsulation_key, decapsulation_key.duplicate_secret())))
   }
 
   /// `Encapsulate` of the draft. See [`XWingPreparedEncapsulationKey::encapsulate`].
@@ -440,12 +444,7 @@ impl XWingDecapsulationKey {
   ///
   /// Returns [`XWingError::InvalidDecapsulationKey`] for a wrong length.
   pub fn try_from_slice(bytes: &[u8]) -> Result<Self, XWingError> {
-    if bytes.len() != Self::LENGTH {
-      return Err(XWingError::InvalidDecapsulationKey);
-    }
-    let mut key = Self([0; Self::LENGTH]);
-    key.0.copy_from_slice(bytes);
-    Ok(key)
+    Ok(Self(*bytes.as_array().ok_or(XWingError::InvalidDecapsulationKey)?))
   }
 
   /// Generate a key from 32 bytes of `fill_random`.
@@ -459,7 +458,7 @@ impl XWingDecapsulationKey {
   pub fn generate(mut fill_random: impl FnMut(&mut [u8]) -> Result<(), XWingError>) -> Result<Self, XWingError> {
     let mut key = Self([0; Self::LENGTH]);
     fill_random(&mut key.0)?;
-    Ok(key)
+    Ok(key.duplicate_secret())
   }
 
   /// Generate a key from the platform entropy source.
@@ -476,8 +475,6 @@ impl XWingDecapsulationKey {
   /// Derive the encapsulation key. This expands the key, as [`Self::prepare`] does.
   #[must_use]
   pub fn encapsulation_key(&self) -> XWingEncapsulationKey {
-    // Expand in this frame: a prepared key returned by value would leave a
-    // moved-from copy of the expanded secrets.
     let mut prepared = XWingPreparedDecapsulationKey::unexpanded();
     prepared.expand(self);
     prepared.encapsulation_key()
@@ -491,7 +488,7 @@ impl XWingDecapsulationKey {
   pub fn prepare(&self) -> XWingPreparedDecapsulationKey {
     let mut prepared = XWingPreparedDecapsulationKey::unexpanded();
     prepared.expand(self);
-    prepared
+    prepared.duplicate_secret()
   }
 
   /// Like [`Self::prepare`], with the prepared key in memory from `alloc`.
@@ -564,7 +561,7 @@ impl XWingPreparedEncapsulationKey {
     let mut ciphertext = XWingCiphertext([0; XWingCiphertext::LENGTH]);
     let mut shared = XWingSharedSecret([0; XWingSharedSecret::LENGTH]);
     self.encapsulate_into(fill_random, &mut ciphertext, &mut shared.0)?;
-    Ok((ciphertext, shared))
+    Ok(build(|| (ciphertext, shared.duplicate_secret())))
   }
 
   /// [`Self::encapsulate`], writing the ciphertext and the shared secret in
@@ -575,9 +572,9 @@ impl XWingPreparedEncapsulationKey {
     ciphertext: &mut XWingCiphertext,
     shared: &mut [u8; XWingSharedSecret::LENGTH],
   ) -> Result<(), XWingError> {
-    with_data_independent_timing(|| {
-      let mut random = ZeroizingBytes::<ENCAPSULATION_RANDOM_SIZE>::zeroed();
-      fill_random(random.as_mut_array())?;
+    let mut random = ZeroizingBytes::<ENCAPSULATION_RANDOM_SIZE>::zeroed();
+    fill_random(random.as_mut_array())?;
+    private_operation::<STACK_SCRUB_WORDS, _>(|| {
       let (coins, x25519_secret) = random
         .as_array()
         .split_first_chunk::<ML_KEM_COINS_SIZE>()
@@ -690,7 +687,7 @@ impl XWingPreparedDecapsulationKey {
   pub fn decapsulate(&self, ciphertext: &XWingCiphertext) -> Result<XWingSharedSecret, XWingError> {
     let mut shared = XWingSharedSecret([0; XWingSharedSecret::LENGTH]);
     self.decapsulate_into(ciphertext, &mut shared.0)?;
-    Ok(shared)
+    Ok(shared.duplicate_secret())
   }
 
   /// [`Self::decapsulate`], writing the shared secret into `shared`, so that
@@ -700,7 +697,7 @@ impl XWingPreparedDecapsulationKey {
     ciphertext: &XWingCiphertext,
     shared: &mut [u8; XWingSharedSecret::LENGTH],
   ) -> Result<(), XWingError> {
-    with_data_independent_timing(|| {
+    private_operation::<STACK_SCRUB_WORDS, _>(|| {
       let x25519_ciphertext = ciphertext.x25519();
       let mut x25519_shared = ZeroizingBytes::<{ X25519SharedSecret::LENGTH }>::zeroed();
       self
@@ -729,7 +726,7 @@ impl XWingPreparedDecapsulationKey {
   pub(crate) fn unexpanded() -> Self {
     Self {
       key: XWingDecapsulationKey([0; XWingDecapsulationKey::LENGTH]),
-      ml_kem: MlKem768PreparedDecapsulationKey::unexpanded(),
+      ml_kem: MlKem768PreparedDecapsulationKey::unprepared(),
       x25519: X25519SecretKey::from_bytes([0; X25519SecretKey::LENGTH]),
       x25519_public: X25519PublicKey::from_bytes([0; X25519PublicKey::LENGTH]),
     }
@@ -737,7 +734,7 @@ impl XWingPreparedDecapsulationKey {
 
   /// `expandDecapsulationKey` of the draft, written in place.
   pub(crate) fn expand(&mut self, key: &XWingDecapsulationKey) {
-    with_data_independent_timing(|| {
+    private_operation::<STACK_SCRUB_WORDS, _>(|| {
       let mut expanded = ZeroizingBytes::<EXPANDED_SIZE>::zeroed();
       secret::shake256(&[key.as_bytes().as_slice()], expanded.as_mut_array());
       let (ml_kem_seed, x25519_secret) = expanded

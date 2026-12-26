@@ -99,23 +99,7 @@ class Boundary:
   registers: re.Pattern[str] | None = None
 
 
-SECRET_HASHING = ROOT / "src" / "hashes" / "crypto" / "keccak" / "secret.rs"
 BOUNDARIES = [
-  Boundary(
-    name="secret SHA-3/SHAKE (ML-DSA; ML-KEM G, J, PRF)",
-    workers=re.compile(
-      r"^rscrypto::hashes::crypto::keccak::secret::"
-      r"(absorb_and_squeeze::<\d+>|squeeze_seeded|squeeze_seeded_pair|squeeze_seeded64_pair)$"
-    ),
-    source=SECRET_HASHING,
-    constant="STACK_SCRUB_WORDS",
-  ),
-  Boundary(
-    name="secret four-state SHAKE256 (ML-KEM PRF)",
-    workers=re.compile(r"^rscrypto::hashes::crypto::keccak::secret::squeeze_seeded_quad$"),
-    source=SECRET_HASHING,
-    constant="QUAD_STACK_SCRUB_WORDS",
-  ),
   Boundary(
     name="AES outside the x86-64 and Arm64 kernels",
     workers=re.compile(
@@ -459,14 +443,15 @@ def x86_parent_register(register: str) -> str:
   return X86_PARENT_REGISTER.get(register, re.sub(r"^(%r(?:[89]|1[0-5]))[dwb]$", r"\1", register))
 
 
-def x86_import_calls(rows, imports: dict[int, str | int]) -> dict[int, str | int]:
+def x86_import_calls(rows, imports: dict[int, str | int], panics: set[int]) -> dict[int, str | int]:
   """Prove GOT values in registers at calls by meeting all CFG predecessors.
 
   Full-width GOT loads and full-width register copies are tracked. A branch
   that bypasses a load, a partial-register write, or differing incoming values
   makes the target unknown. Calls preserve the ELF ABI's callee-saved registers
   and clobber the others, and any instruction outside `X86_EXPLICIT_WRITES`
-  also ends every caller-saved proof.
+  also ends every caller-saved proof. A call of one of the `panics` does not
+  return, so the block that LLVM places after it is not its successor.
   """
   by_function = {}
   for function, address, mnemonic, operands in rows:
@@ -509,7 +494,8 @@ def x86_import_calls(rows, imports: dict[int, str | int]) -> dict[int, str | int
         destination = target_address(operands)
         if destination in positions:
           successors.append(positions[destination])
-      if not mnemonic.startswith(("ret", "jmp", "ud2")) and index + 1 < len(instructions):
+      aborts = mnemonic.startswith("call") and target_address(operands) in panics
+      if not aborts and not mnemonic.startswith(("ret", "jmp", "ud2")) and index + 1 < len(instructions):
         successors.append(index + 1)
       for successor in successors:
         previous = states.get(successor)
@@ -1287,7 +1273,8 @@ def parse_disassembly(target: str, text: str, symbols: dict[int, tuple[str, str]
         rows[index] = (active_entry, address, mnemonic, operands)
 
   program = Program(target, functions, sorted(functions))
-  x86_calls = x86_import_calls(rows, imports or {}) if target.startswith("x86_64") else {}
+  panics = {address for address, function in functions.items() if PANIC_EXIT.search(function.demangled)}
+  x86_calls = x86_import_calls(rows, imports or {}, panics) if target.startswith("x86_64") else {}
   branch_targets = set()
   for function, address, mnemonic, operands in rows:
     function.instruction_addresses.add(address)

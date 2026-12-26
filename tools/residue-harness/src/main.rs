@@ -345,8 +345,8 @@ fn needle(name: &str, bytes: &[u8]) {
 /// One measured operation and the secrets it must not leave behind.
 struct Scenario {
   name: &'static str,
-  /// `none`: no needle byte may remain; `report`: the residue is measured
-  /// only; `stack` or `arena`: a control needle must be found there in full.
+  /// `none`: no needle byte may remain; `stack` or `arena`: a control needle
+  /// must be found there in full.
   expect: &'static str,
   /// Runs before the memory is painted, so its own traces are erased.
   prepare: fn(),
@@ -397,6 +397,12 @@ fn control_needles() {
 }
 
 fn nothing() {}
+
+/// Reads a returned secret where it is. A move, such as the one of `expect`,
+/// can leave a copy, and that copy belongs to the caller.
+fn returned<T, E>(result: &Result<T, E>) {
+  assert!(black_box(result).is_ok(), "a failed call");
+}
 
 /// Key generation randomness from a xorshift stream: distinct, non-repeating
 /// bytes, so every needle derived from it is specific. A repeated byte would
@@ -449,8 +455,7 @@ macro_rules! mlkem {
       use super::*;
 
       pub(super) fn keygen() {
-        let keys = <$profile>::generate_keypair(stream_fill($stream)).expect("key generation");
-        black_box(&keys);
+        returned(&<$profile>::generate_keypair(stream_fill($stream)));
       }
 
       pub(super) fn keygen_in() {
@@ -459,8 +464,7 @@ macro_rules! mlkem {
       }
 
       pub(super) fn import() {
-        let key = <$key>::try_from_slice(key_input(<$key>::LENGTH)).expect("import");
-        black_box(&key);
+        returned(&<$key>::try_from_slice(key_input(<$key>::LENGTH)));
       }
 
       pub(super) fn import_in() {
@@ -490,8 +494,7 @@ macro_rules! mlkem {
       }
 
       pub(super) fn pkcs8_expanded() {
-        let key = <$key>::from_pkcs8_der(key_input(<$key>::PKCS8_DER_LENGTH)).expect("import");
-        black_box(&key);
+        returned(&<$key>::from_pkcs8_der(key_input(<$key>::PKCS8_DER_LENGTH)));
       }
 
       pub(super) fn pkcs8_expanded_in() {
@@ -500,8 +503,11 @@ macro_rules! mlkem {
       }
 
       pub(super) fn seed_owner() {
-        let seed = <$seed>::from_pkcs8_der(key_input(<$seed>::PKCS8_DER_LENGTH)).expect("import");
-        black_box(&seed);
+        returned(&<$seed>::from_pkcs8_der(key_input(<$seed>::PKCS8_DER_LENGTH)));
+      }
+
+      pub(super) fn seed_generate() {
+        returned(&<$seed>::generate(stream_fill($stream)));
       }
 
       pub(super) fn needles() {
@@ -509,10 +515,10 @@ macro_rules! mlkem {
         let secret = key.expose_secret();
         let bytes = secret.as_bytes();
         // dk = dk_pke || ek || H(ek) || z, where ek = 384k + 32 bytes and
-        // dk_pke = 384k bytes.
+        // dk_pke = 384k bytes. The seed is d || z.
         let pke = bytes.len().strict_sub(64 + 32) / 2;
         needle("dk_pke", &bytes[..pke]);
-        needle("z", &bytes[bytes.len().strict_sub(32)..]);
+        needle("seed", &mlkem_seed($stream));
       }
     }
   };
@@ -539,8 +545,7 @@ mod xwing {
   }
 
   pub(super) fn keygen() {
-    let keys = XWing::generate_keypair(stream_fill(STREAM)).expect("key generation");
-    black_box(&keys);
+    returned(&XWing::generate_keypair(stream_fill(STREAM)));
   }
 
   /// Writes the decapsulation key, then a ciphertext for it.
@@ -554,12 +559,20 @@ mod xwing {
     ciphertext_part.copy_from_slice(ciphertext.as_bytes());
   }
 
-  fn imported() -> XWingDecapsulationKey {
-    XWingDecapsulationKey::try_from_slice(key_input(XWing::DECAPSULATION_KEY_SIZE)).expect("import")
+  fn imported() -> Result<XWingDecapsulationKey, XWingError> {
+    XWingDecapsulationKey::try_from_slice(key_input(XWing::DECAPSULATION_KEY_SIZE))
+  }
+
+  pub(super) fn import() {
+    returned(&imported());
+  }
+
+  pub(super) fn generate() {
+    returned(&XWingDecapsulationKey::generate(stream_fill(STREAM)));
   }
 
   pub(super) fn prepare_in() {
-    let key = imported().prepare_in(&ARENA);
+    let key = imported().as_ref().expect("import").prepare_in(&ARENA);
     black_box(&key);
   }
 
@@ -568,24 +581,23 @@ mod xwing {
       &key_input(XWing::DECAPSULATION_KEY_SIZE + XWing::CIPHERTEXT_SIZE)[XWing::DECAPSULATION_KEY_SIZE..],
     )
     .expect("ciphertext");
-    let shared = XWing::decapsulate(&imported(), &ciphertext).expect("decapsulation");
-    black_box(&shared);
+    returned(&XWing::decapsulate(imported().as_ref().expect("import"), &ciphertext));
   }
 
   pub(super) fn encapsulate() {
     let key = XWingDecapsulationKey::from_bytes([0x5a; XWing::DECAPSULATION_KEY_SIZE]).encapsulation_key();
-    let output = XWing::encapsulate(black_box(&key), stream_fill(ENCAPSULATION_STREAM)).expect("encapsulation");
-    black_box(&output);
+    returned(&XWing::encapsulate(black_box(&key), stream_fill(ENCAPSULATION_STREAM)));
   }
 
-  /// The expanded secrets: the ML-KEM-768 secret vector and `z`, and the
+  /// The key, which is a seed, and its expansion: the ML-KEM-768 secret vector and `z`, and the
   /// X25519 secret key.
   pub(super) fn needles() {
     expanded_needles(decapsulation_key().as_bytes());
   }
 
-  /// The expanded secrets of `seed`.
+  /// `seed` and its expansion.
   pub(super) fn expanded_needles(seed: &[u8; XWing::DECAPSULATION_KEY_SIZE]) {
+    needle("seed", seed);
     let mut expanded = [0u8; 96];
     Shake256::hash_into(seed, &mut expanded);
     let mut ml_kem_seed = [0u8; 64];
@@ -605,21 +617,20 @@ mod xwing {
     needle("x25519_ephemeral", &random[32..]);
   }
 
-  /// The shared secret that `encapsulate` returns by value.
+  /// The shared secret that `encapsulate` returns.
   pub(super) fn encapsulated_secret_needle() {
     let key = XWingDecapsulationKey::from_bytes([0x5a; XWing::DECAPSULATION_KEY_SIZE]).encapsulation_key();
     let (_, shared) = XWing::encapsulate(&key, stream_fill(ENCAPSULATION_STREAM)).expect("encapsulation");
     needle("shared_secret", shared.as_bytes());
   }
 
-  /// The shared secret that `decapsulate` returns by value for the prepared
-  /// ciphertext.
+  /// The shared secret that `decapsulate` returns for the prepared ciphertext.
   pub(super) fn decapsulated_secret_needle() {
     let ciphertext = XWingCiphertext::try_from_slice(
       &key_input(XWing::DECAPSULATION_KEY_SIZE + XWing::CIPHERTEXT_SIZE)[XWing::DECAPSULATION_KEY_SIZE..],
     )
     .expect("ciphertext");
-    let shared = XWing::decapsulate(&imported(), &ciphertext).expect("decapsulation");
+    let shared = XWing::decapsulate(imported().as_ref().expect("import"), &ciphertext).expect("decapsulation");
     needle("shared_secret", shared.as_bytes());
   }
 }
@@ -715,19 +726,20 @@ mod hpke {
   /// Run the sender with the vector's `ikmE` and seal one message.
   fn send<S: HpkeSuite>(layout: &Layout, public_key: &S::PublicKey) {
     let random = layout.input("ikmE");
-    let (encapsulation, mut sender) = HpkeSender::<S>::setup(public_key, layout.input("info"), |out| {
+    let mut setup = HpkeSender::<S>::setup(public_key, layout.input("info"), |out| {
       out.copy_from_slice(random);
       Ok::<(), HpkeError>(())
-    })
-    .expect("setup");
+    });
+    let (encapsulation, sender) = setup.as_mut().expect("setup");
     let mut ciphertext = [0u8; MESSAGE.len() + 16];
     sender.seal(b"", MESSAGE, &mut ciphertext).expect("seal");
-    black_box((&encapsulation, &sender, &ciphertext));
+    black_box((encapsulation, sender, &ciphertext));
   }
 
   /// Run the receiver and open the vector's first ciphertext.
   fn receive<S: HpkeSuite>(layout: &Layout, encapsulation: &S::Encapsulation, private_key: &S::PrivateKey) {
-    let mut receiver = HpkeReceiver::<S>::setup(encapsulation, private_key, layout.input("info")).expect("setup");
+    let mut setup = HpkeReceiver::<S>::setup(encapsulation, private_key, layout.input("info"));
+    let receiver = setup.as_mut().expect("setup");
     let ciphertext = layout.input("ct");
     let mut plaintext = [0u8; 64];
     receiver
@@ -737,7 +749,7 @@ mod hpke {
         &mut plaintext[..ciphertext.len().strict_sub(16)],
       )
       .expect("open");
-    black_box((&receiver, &plaintext));
+    black_box((receiver, &plaintext));
   }
 
   pub(super) fn x25519_derive() {
@@ -905,8 +917,7 @@ macro_rules! mldsa {
       use super::*;
 
       pub(super) fn keygen() {
-        let keys = <$profile>::keypair_from_seed(black_box(&MLDSA_SEED)).expect("key generation");
-        black_box(&keys);
+        returned(&<$profile>::keypair_from_seed(black_box(&MLDSA_SEED)));
       }
 
       pub(super) fn keygen_in() {
@@ -956,8 +967,7 @@ macro_rules! mldsa_pkcs8 {
       }
 
       pub(super) fn expanded() {
-        let key = <$secret>::from_pkcs8_der(key_input(<$secret>::PKCS8_DER_LENGTH)).expect("import");
-        black_box(&key);
+        returned(&<$secret>::from_pkcs8_der(key_input(<$secret>::PKCS8_DER_LENGTH)));
       }
 
       pub(super) fn expanded_in() {
@@ -966,8 +976,14 @@ macro_rules! mldsa_pkcs8 {
       }
 
       pub(super) fn seed_owner() {
-        let seed = <$seed>::from_pkcs8_der(key_input(<$seed>::PKCS8_DER_LENGTH)).expect("import");
-        black_box(&seed);
+        returned(&<$seed>::from_pkcs8_der(key_input(<$seed>::PKCS8_DER_LENGTH)));
+      }
+
+      pub(super) fn seed_generate() {
+        returned(&<$seed>::generate(|out| {
+          out.copy_from_slice(black_box(&MLDSA_PKCS8_SEED));
+          Ok(())
+        }));
       }
 
       pub(super) fn needles() {
@@ -1061,8 +1077,7 @@ macro_rules! slhdsa {
       }
 
       pub(super) fn keygen() {
-        let keys = $profile::generate_keypair(seeds).expect("key generation");
-        black_box(&keys);
+        returned(&$profile::generate_keypair(seeds));
       }
 
       pub(super) fn prepare_import() {
@@ -1072,8 +1087,7 @@ macro_rules! slhdsa {
       }
 
       pub(super) fn import() {
-        let key = $secret::try_from_slice(key_input($secret::LENGTH)).expect("import");
-        black_box(&key);
+        returned(&$secret::try_from_slice(key_input($secret::LENGTH)));
       }
 
       pub(super) fn prepare_pkcs8() {
@@ -1082,8 +1096,7 @@ macro_rules! slhdsa {
       }
 
       pub(super) fn pkcs8() {
-        let key = $secret::from_pkcs8_der(key_input($secret::PKCS8_DER_LENGTH)).expect("import");
-        black_box(&key);
+        returned(&$secret::from_pkcs8_der(key_input($secret::PKCS8_DER_LENGTH)));
       }
 
       pub(super) fn prepare_keys() {
@@ -1330,8 +1343,7 @@ macro_rules! composite {
       static SECRET: KeyCell<$secret> = KeyCell::new();
 
       pub(super) fn keygen() {
-        let keys = $profile::generate_keypair(stream_fill($seed)).expect("key generation");
-        black_box(&keys);
+        returned(&$profile::generate_keypair(stream_fill($seed)));
       }
 
       pub(super) fn keygen_in() {
@@ -1345,8 +1357,7 @@ macro_rules! composite {
       }
 
       pub(super) fn import() {
-        let key = $secret::try_from_slice(key_input($secret::LENGTH)).expect("import");
-        black_box(&key);
+        returned(&$secret::try_from_slice(key_input($secret::LENGTH)));
       }
 
       pub(super) fn import_in() {
@@ -1360,8 +1371,7 @@ macro_rules! composite {
       }
 
       pub(super) fn pkcs8() {
-        let key = $secret::from_pkcs8_der(key_input($secret::PKCS8_DER_LENGTH)).expect("import");
-        black_box(&key);
+        returned(&$secret::from_pkcs8_der(key_input($secret::PKCS8_DER_LENGTH)));
       }
 
       pub(super) fn pkcs8_in() {
@@ -1608,11 +1618,11 @@ const SCENARIOS: &[Scenario] = &[
   scenario!("control-planted-stack", "stack", planted_stack, control_needles),
   scenario!("control-planted-arena", "arena", planted_arena, control_needles),
   scenario!("control-cleared-stack", "none", cleared_stack, control_needles),
-  scenario!("ml-kem-512-keygen", "report", mlkem512::keygen, mlkem512::needles),
+  scenario!("ml-kem-512-keygen", "none", mlkem512::keygen, mlkem512::needles),
   scenario!("ml-kem-512-keygen-in", "none", mlkem512::keygen_in, mlkem512::needles),
   scenario!(
     "ml-kem-512-import",
-    "report",
+    "none",
     mlkem512::prepare,
     mlkem512::import,
     mlkem512::needles
@@ -1624,11 +1634,11 @@ const SCENARIOS: &[Scenario] = &[
     mlkem512::import_in,
     mlkem512::needles
   ),
-  scenario!("ml-kem-768-keygen", "report", mlkem768::keygen, mlkem768::needles),
+  scenario!("ml-kem-768-keygen", "none", mlkem768::keygen, mlkem768::needles),
   scenario!("ml-kem-768-keygen-in", "none", mlkem768::keygen_in, mlkem768::needles),
   scenario!(
     "ml-kem-768-import",
-    "report",
+    "none",
     mlkem768::prepare,
     mlkem768::import,
     mlkem768::needles
@@ -1640,7 +1650,7 @@ const SCENARIOS: &[Scenario] = &[
     mlkem768::import_in,
     mlkem768::needles
   ),
-  scenario!("ml-kem-1024-keygen", "report", mlkem1024::keygen, mlkem1024::needles),
+  scenario!("ml-kem-1024-keygen", "none", mlkem1024::keygen, mlkem1024::needles),
   scenario!(
     "ml-kem-1024-keygen-in",
     "none",
@@ -1649,7 +1659,7 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "ml-kem-1024-import",
-    "report",
+    "none",
     mlkem1024::prepare,
     mlkem1024::import,
     mlkem1024::needles
@@ -1670,7 +1680,7 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "ml-kem-512-pkcs8-expanded",
-    "report",
+    "none",
     mlkem512::prepare_pkcs8_expanded,
     mlkem512::pkcs8_expanded,
     mlkem512::needles
@@ -1684,9 +1694,15 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "ml-kem-512-pkcs8-seed-owner",
-    "report",
+    "none",
     mlkem512::prepare_pkcs8_seed,
     mlkem512::seed_owner,
+    mlkem512::needles
+  ),
+  scenario!(
+    "ml-kem-512-seed-generate",
+    "none",
+    mlkem512::seed_generate,
     mlkem512::needles
   ),
   scenario!(
@@ -1698,7 +1714,7 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "ml-kem-768-pkcs8-expanded",
-    "report",
+    "none",
     mlkem768::prepare_pkcs8_expanded,
     mlkem768::pkcs8_expanded,
     mlkem768::needles
@@ -1712,9 +1728,15 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "ml-kem-768-pkcs8-seed-owner",
-    "report",
+    "none",
     mlkem768::prepare_pkcs8_seed,
     mlkem768::seed_owner,
+    mlkem768::needles
+  ),
+  scenario!(
+    "ml-kem-768-seed-generate",
+    "none",
+    mlkem768::seed_generate,
     mlkem768::needles
   ),
   scenario!(
@@ -1726,7 +1748,7 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "ml-kem-1024-pkcs8-expanded",
-    "report",
+    "none",
     mlkem1024::prepare_pkcs8_expanded,
     mlkem1024::pkcs8_expanded,
     mlkem1024::needles
@@ -1740,12 +1762,20 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "ml-kem-1024-pkcs8-seed-owner",
-    "report",
+    "none",
     mlkem1024::prepare_pkcs8_seed,
     mlkem1024::seed_owner,
     mlkem1024::needles
   ),
+  scenario!(
+    "ml-kem-1024-seed-generate",
+    "none",
+    mlkem1024::seed_generate,
+    mlkem1024::needles
+  ),
   scenario!("x-wing-keygen", "none", xwing::keygen, xwing::needles),
+  scenario!("x-wing-generate", "none", xwing::generate, xwing::needles),
+  scenario!("x-wing-import", "none", xwing::prepare, xwing::import, xwing::needles),
   scenario!(
     "x-wing-prepare-in",
     "none",
@@ -1762,7 +1792,7 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "x-wing-decapsulate-shared-secret",
-    "report",
+    "none",
     xwing::prepare,
     xwing::decapsulate,
     xwing::decapsulated_secret_needle
@@ -1775,13 +1805,13 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "x-wing-encapsulate-shared-secret",
-    "report",
+    "none",
     xwing::encapsulate,
     xwing::encapsulated_secret_needle
   ),
   scenario!(
     "hpke-x25519-derive",
-    "report",
+    "none",
     hpke::prepare_x25519,
     hpke::x25519_derive,
     hpke::x25519_derive_needles
@@ -1795,7 +1825,7 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "hpke-x25519-sender",
-    "report",
+    "none",
     hpke::prepare_x25519,
     hpke::x25519_sender,
     hpke::x25519_sender_needles
@@ -1809,7 +1839,7 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "hpke-x25519-receiver",
-    "report",
+    "none",
     hpke::prepare_x25519,
     hpke::x25519_receiver,
     hpke::x25519_receiver_needles
@@ -1823,7 +1853,7 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "hpke-xwing-derive",
-    "report",
+    "none",
     hpke::prepare_xwing,
     hpke::xwing_derive,
     hpke::xwing_derive_needles
@@ -1837,7 +1867,7 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "hpke-xwing-sender",
-    "report",
+    "none",
     hpke::prepare_xwing,
     hpke::xwing_sender,
     hpke::xwing_sender_needles
@@ -1851,7 +1881,7 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "hpke-xwing-receiver",
-    "report",
+    "none",
     hpke::prepare_xwing,
     hpke::xwing_receiver,
     hpke::xwing_receiver_needles
@@ -1863,11 +1893,11 @@ const SCENARIOS: &[Scenario] = &[
     hpke::xwing_receiver_in,
     hpke::xwing_receiver_needles
   ),
-  scenario!("ml-dsa-44-keygen", "report", mldsa44::keygen, mldsa44::needles),
+  scenario!("ml-dsa-44-keygen", "none", mldsa44::keygen, mldsa44::needles),
   scenario!("ml-dsa-44-keygen-in", "none", mldsa44::keygen_in, mldsa44::needles),
-  scenario!("ml-dsa-65-keygen", "report", mldsa65::keygen, mldsa65::needles),
+  scenario!("ml-dsa-65-keygen", "none", mldsa65::keygen, mldsa65::needles),
   scenario!("ml-dsa-65-keygen-in", "none", mldsa65::keygen_in, mldsa65::needles),
-  scenario!("ml-dsa-87-keygen", "report", mldsa87::keygen, mldsa87::needles),
+  scenario!("ml-dsa-87-keygen", "none", mldsa87::keygen, mldsa87::needles),
   scenario!("ml-dsa-87-keygen-in", "none", mldsa87::keygen_in, mldsa87::needles),
   scenario!(
     "ml-dsa-44-pkcs8-seed-in",
@@ -1878,7 +1908,7 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "ml-dsa-44-pkcs8-expanded",
-    "report",
+    "none",
     mldsa44_pkcs8::prepare_expanded,
     mldsa44_pkcs8::expanded,
     mldsa44_pkcs8::needles
@@ -1892,9 +1922,15 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "ml-dsa-44-pkcs8-seed-owner",
-    "report",
+    "none",
     mldsa44_pkcs8::prepare_seed,
     mldsa44_pkcs8::seed_owner,
+    mldsa44_pkcs8::needles
+  ),
+  scenario!(
+    "ml-dsa-44-seed-generate",
+    "none",
+    mldsa44_pkcs8::seed_generate,
     mldsa44_pkcs8::needles
   ),
   scenario!(
@@ -1906,7 +1942,7 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "ml-dsa-65-pkcs8-expanded",
-    "report",
+    "none",
     mldsa65_pkcs8::prepare_expanded,
     mldsa65_pkcs8::expanded,
     mldsa65_pkcs8::needles
@@ -1920,9 +1956,15 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "ml-dsa-65-pkcs8-seed-owner",
-    "report",
+    "none",
     mldsa65_pkcs8::prepare_seed,
     mldsa65_pkcs8::seed_owner,
+    mldsa65_pkcs8::needles
+  ),
+  scenario!(
+    "ml-dsa-65-seed-generate",
+    "none",
+    mldsa65_pkcs8::seed_generate,
     mldsa65_pkcs8::needles
   ),
   scenario!(
@@ -1934,7 +1976,7 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "ml-dsa-87-pkcs8-expanded",
-    "report",
+    "none",
     mldsa87_pkcs8::prepare_expanded,
     mldsa87_pkcs8::expanded,
     mldsa87_pkcs8::needles
@@ -1948,27 +1990,33 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "ml-dsa-87-pkcs8-seed-owner",
-    "report",
+    "none",
     mldsa87_pkcs8::prepare_seed,
     mldsa87_pkcs8::seed_owner,
     mldsa87_pkcs8::needles
   ),
   scenario!(
+    "ml-dsa-87-seed-generate",
+    "none",
+    mldsa87_pkcs8::seed_generate,
+    mldsa87_pkcs8::needles
+  ),
+  scenario!(
     "slh-dsa-sha2-128s-keygen",
-    "report",
+    "none",
     slhdsa_sha2_128s::keygen,
     slhdsa_sha2_128s::needles
   ),
   scenario!(
     "slh-dsa-sha2-128s-import",
-    "report",
+    "none",
     slhdsa_sha2_128s::prepare_import,
     slhdsa_sha2_128s::import,
     slhdsa_sha2_128s::needles
   ),
   scenario!(
     "slh-dsa-sha2-128s-pkcs8",
-    "report",
+    "none",
     slhdsa_sha2_128s::prepare_pkcs8,
     slhdsa_sha2_128s::pkcs8,
     slhdsa_sha2_128s::needles
@@ -2003,20 +2051,20 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "slh-dsa-sha2-128f-keygen",
-    "report",
+    "none",
     slhdsa_sha2_128f::keygen,
     slhdsa_sha2_128f::needles
   ),
   scenario!(
     "slh-dsa-sha2-128f-import",
-    "report",
+    "none",
     slhdsa_sha2_128f::prepare_import,
     slhdsa_sha2_128f::import,
     slhdsa_sha2_128f::needles
   ),
   scenario!(
     "slh-dsa-sha2-128f-pkcs8",
-    "report",
+    "none",
     slhdsa_sha2_128f::prepare_pkcs8,
     slhdsa_sha2_128f::pkcs8,
     slhdsa_sha2_128f::needles
@@ -2051,20 +2099,20 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "slh-dsa-sha2-192f-keygen",
-    "report",
+    "none",
     slhdsa_sha2_192f::keygen,
     slhdsa_sha2_192f::needles
   ),
   scenario!(
     "slh-dsa-sha2-192f-import",
-    "report",
+    "none",
     slhdsa_sha2_192f::prepare_import,
     slhdsa_sha2_192f::import,
     slhdsa_sha2_192f::needles
   ),
   scenario!(
     "slh-dsa-sha2-192f-pkcs8",
-    "report",
+    "none",
     slhdsa_sha2_192f::prepare_pkcs8,
     slhdsa_sha2_192f::pkcs8,
     slhdsa_sha2_192f::needles
@@ -2099,20 +2147,20 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "slh-dsa-sha2-256f-keygen",
-    "report",
+    "none",
     slhdsa_sha2_256f::keygen,
     slhdsa_sha2_256f::needles
   ),
   scenario!(
     "slh-dsa-sha2-256f-import",
-    "report",
+    "none",
     slhdsa_sha2_256f::prepare_import,
     slhdsa_sha2_256f::import,
     slhdsa_sha2_256f::needles
   ),
   scenario!(
     "slh-dsa-sha2-256f-pkcs8",
-    "report",
+    "none",
     slhdsa_sha2_256f::prepare_pkcs8,
     slhdsa_sha2_256f::pkcs8,
     slhdsa_sha2_256f::needles
@@ -2147,20 +2195,20 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "slh-dsa-shake-128f-keygen",
-    "report",
+    "none",
     slhdsa_shake_128f::keygen,
     slhdsa_shake_128f::needles
   ),
   scenario!(
     "slh-dsa-shake-128f-import",
-    "report",
+    "none",
     slhdsa_shake_128f::prepare_import,
     slhdsa_shake_128f::import,
     slhdsa_shake_128f::needles
   ),
   scenario!(
     "slh-dsa-shake-128f-pkcs8",
-    "report",
+    "none",
     slhdsa_shake_128f::prepare_pkcs8,
     slhdsa_shake_128f::pkcs8,
     slhdsa_shake_128f::needles
@@ -2195,20 +2243,20 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "slh-dsa-shake-192f-keygen",
-    "report",
+    "none",
     slhdsa_shake_192f::keygen,
     slhdsa_shake_192f::needles
   ),
   scenario!(
     "slh-dsa-shake-192f-import",
-    "report",
+    "none",
     slhdsa_shake_192f::prepare_import,
     slhdsa_shake_192f::import,
     slhdsa_shake_192f::needles
   ),
   scenario!(
     "slh-dsa-shake-192f-pkcs8",
-    "report",
+    "none",
     slhdsa_shake_192f::prepare_pkcs8,
     slhdsa_shake_192f::pkcs8,
     slhdsa_shake_192f::needles
@@ -2243,20 +2291,20 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "slh-dsa-shake-256f-keygen",
-    "report",
+    "none",
     slhdsa_shake_256f::keygen,
     slhdsa_shake_256f::needles
   ),
   scenario!(
     "slh-dsa-shake-256f-import",
-    "report",
+    "none",
     slhdsa_shake_256f::prepare_import,
     slhdsa_shake_256f::import,
     slhdsa_shake_256f::needles
   ),
   scenario!(
     "slh-dsa-shake-256f-pkcs8",
-    "report",
+    "none",
     slhdsa_shake_256f::prepare_pkcs8,
     slhdsa_shake_256f::pkcs8,
     slhdsa_shake_256f::needles
@@ -2369,7 +2417,7 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "mldsa65-ed25519-keygen",
-    "report",
+    "none",
     composite_ed25519::keygen,
     composite_ed25519::needles
   ),
@@ -2381,7 +2429,7 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "mldsa65-ed25519-import",
-    "report",
+    "none",
     composite_ed25519::prepare_import,
     composite_ed25519::import,
     composite_ed25519::needles
@@ -2395,7 +2443,7 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "mldsa65-ed25519-pkcs8",
-    "report",
+    "none",
     composite_ed25519::prepare_pkcs8,
     composite_ed25519::pkcs8,
     composite_ed25519::needles
@@ -2423,7 +2471,7 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "mldsa65-ecdsa-p256-keygen",
-    "report",
+    "none",
     composite_p256::keygen,
     composite_p256::needles
   ),
@@ -2435,7 +2483,7 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "mldsa65-ecdsa-p256-import",
-    "report",
+    "none",
     composite_p256::prepare_import,
     composite_p256::import,
     composite_p256::needles
@@ -2449,7 +2497,7 @@ const SCENARIOS: &[Scenario] = &[
   ),
   scenario!(
     "mldsa65-ecdsa-p256-pkcs8",
-    "report",
+    "none",
     composite_p256::prepare_pkcs8,
     composite_p256::pkcs8,
     composite_p256::needles
@@ -2504,8 +2552,9 @@ extern "C" fn main() -> ! {
   }
 }
 
+// The native features link the handler of std.
+#[cfg(not(any(feature = "native-secrets", feature = "native-slhdsa")))]
 #[panic_handler]
-#[cfg(not(feature = "native-mldsa"))]
 fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
   say!("panic {info}");
   loop {

@@ -163,8 +163,7 @@ pub(super) fn xof<const RATE: usize>(parts: &[&[u8]]) -> KeccakXof<RATE> {
   state.finalize_xof(0x1f)
 }
 
-/// SHAKE256 of secret (or conservatively scrubbed) input, through the shared
-/// scrubbed Keccak worker.
+/// SHAKE256, with a state that clears itself. The input can be secret.
 pub(super) fn hash(parts: &[&[u8]], out: &mut [u8]) {
   secret::shake256(parts, out);
 }

@@ -2,32 +2,32 @@
   "rule": "Painted-stack high-water of the deepest `tools/stack-paint` TLS worker scenario, cold, 12.5% above the measurement and rounded up to 1 KiB, for release builds. Debug builds meet the fixed debug cap of `scripts/stack/painted.py`. Regenerate with `just stack-worker --write-budgets` on each target after a reviewed change.",
   "targets": {
     "aarch64-apple-darwin": {
-      "native": 61440,
-      "portable": 61440
+      "native": 69632,
+      "portable": 69632
     },
     "aarch64-unknown-linux-gnu": {
-      "native": 62464,
-      "portable": 61440
+      "native": 69632,
+      "portable": 69632
     },
     "powerpc64le-unknown-linux-gnu": {
-      "native": 62464,
-      "portable": 62464
+      "native": 69632,
+      "portable": 69632
     },
     "riscv64gc-unknown-linux-gnu": {
-      "native": 61440,
-      "portable": 61440
+      "native": 68608,
+      "portable": 68608
     },
     "s390x-unknown-linux-gnu": {
-      "native": 61440,
-      "portable": 61440
+      "native": 68608,
+      "portable": 68608
     },
     "x86_64-pc-windows-msvc": {
-      "native": 64512,
-      "portable": 62464
+      "native": 71680,
+      "portable": 69632
     },
     "x86_64-unknown-linux-gnu": {
-      "native": 61440,
-      "portable": 61440
+      "native": 68608,
+      "portable": 68608
     }
   }
 }

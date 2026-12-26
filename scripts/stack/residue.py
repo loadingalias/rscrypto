@@ -7,9 +7,8 @@ followed by the scenario's secret byte strings ("needles"). This script searches
 the aligned 4-byte words of each region for each 4-byte word of each needle, in
 both byte orders. So it also finds one spilled register, and the words of a hash.
 
-Expectations come from the harness: `none` fails on any needle byte found,
-`stack` and `arena` are controls whose needle must be found in full in that
-region, and `report` records the residue without judging it.
+Expectations come from the harness: `none` fails on any needle byte found, and
+`stack` and `arena` are controls whose needle must be found in full in that region.
 """
 
 from __future__ import annotations
@@ -45,7 +44,7 @@ BOARDS = {
   "thumb-mps2-an385": Board(target="thumbv6m-none-eabi", script="thumb-mps2-an385.x", command=("qemu-system-arm", "-machine", "mps2-an385", "-cpu", "cortex-m3")),
 }
 BACKENDS = ("native", "portable")
-EXPECTATIONS = {"none", "report", "stack", "arena"}
+EXPECTATIONS = {"none", "stack", "arena"}
 
 
 @dataclass
@@ -182,16 +181,22 @@ def judge(run: Run) -> ResidueReport:
   return {"board": run.board, "backend": run.backend, "scenarios": rows, "problems": problems, "passed": not problems}
 
 
-def build(board: Board, backend: str) -> Path:
-  target_dir = ROOT / "target" / "residue-harness" / backend
+def build(binary: str, target_dir: Path, backend: str, *features: str, board: Board | None = None) -> Path:
+  """Build a binary of the harness for a board, or for this host."""
   environment = dict(os.environ)
   environment.pop("RUSTFLAGS", None)
-  environment["CARGO_ENCODED_RUSTFLAGS"] = f"-Clink-arg=-T{CRATE / 'link' / board.script}"
-  command = ["cargo", "build", "--locked", "--profile", "release-symbols", "--manifest-path", str(CRATE / "Cargo.toml"), "--target", board.target, "--target-dir", str(target_dir)]
+  environment.pop("CARGO_ENCODED_RUSTFLAGS", None)
+  target_dir /= backend
+  command = ["cargo", "build", "--locked", "--profile", "release-symbols", "--manifest-path", str(CRATE / "Cargo.toml"), "--bin", binary, "--target-dir", str(target_dir)]
   if backend == "portable":
-    command += ["--features", "portable-only"]
+    features += ("portable-only",)
+  command += ["--features", ",".join(features)]
+  if board is not None:
+    environment["CARGO_ENCODED_RUSTFLAGS"] = f"-Clink-arg=-T{CRATE / 'link' / board.script}"
+    command += ["--target", board.target]
+    target_dir /= board.target
   subprocess.run(command, check=True, env=environment, cwd=ROOT)
-  return target_dir / board.target / "release-symbols" / BINARY
+  return target_dir / "release-symbols" / binary
 
 
 def boot(board: Board, binary: Path, timeout: float) -> str:
@@ -247,13 +252,9 @@ SURVEY_RUNS = {
 
 def survey() -> int:
   """Run the survey of the calls with a secret on this host, with each backend and without some CPU capabilities."""
-  from mldsa_residue import build as build_native
-
   passed = True
   for backend in BACKENDS:
-    target = ROOT / "target/secrets-residue-native" / backend
-    target.mkdir(parents=True, exist_ok=True)
-    binary = build_native(ROOT, target, backend, "native-secrets", target / "build.log", "rscrypto-secrets-residue-native")
+    binary = build("rscrypto-secrets-residue-native", ROOT / "target/secrets-residue-native", backend, "native-secrets")
     for left_out in SURVEY_RUNS[platform.machine()] if backend == "native" else [[]]:
       print("##", backend, *(f"without {capability}" for capability in left_out), flush=True)
       passed &= subprocess.run([binary, *left_out], check=False).returncode == 0
@@ -262,20 +263,14 @@ def survey() -> int:
 
 def main(argv: list[str] | None = None) -> int:
   arguments = list(sys.argv[1:] if argv is None else argv)
-  if "--native-mldsa" in arguments:
-    import mldsa_residue
-
-    arguments.remove("--native-mldsa")
-    return mldsa_residue.main(arguments)
   if "--native-slhdsa" in arguments:
     import slhdsa_residue
 
     arguments.remove("--native-slhdsa")
     return slhdsa_residue.main(arguments)
   parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-  parser.add_argument("--native-mldsa", action="store_true", help="check native ML-DSA signing scratch; combine with --help for its options")
   parser.add_argument("--native-slhdsa", action="store_true", help="check native SLH-DSA-SHA2-128s residue and resources; combine with --help for its options")
-  parser.add_argument("--native-secrets", action="store_true", help="check each call with a secret on this host, apart from ML-KEM and ML-DSA")
+  parser.add_argument("--native-secrets", action="store_true", help="check each call with a secret on this host")
   parser.add_argument("--board", action="append", choices=sorted(BOARDS), help="repeatable (default: all)")
   parser.add_argument("--backend", action="append", choices=BACKENDS, help="repeatable (default: both)")
   parser.add_argument("--timeout", type=float, default=900.0, help="seconds per boot")
@@ -288,7 +283,7 @@ def main(argv: list[str] | None = None) -> int:
   for board_name in args.board or sorted(BOARDS):
     for backend in args.backend or BACKENDS:
       board = BOARDS[board_name]
-      binary = build(board, backend)
+      binary = build(BINARY, ROOT / "target/residue-harness", backend, board=board)
       text = boot(board, binary, args.timeout)
       if args.output is not None:
         args.output.mkdir(parents=True, exist_ok=True)

@@ -51,7 +51,10 @@ use core::arch::x86_64::{
 
 use crate::{
   auth::mlkem::MlKemError,
-  backend::zeroed::{self, Zeroed},
+  backend::{
+    stack::private_operation,
+    zeroed::{self, Zeroed},
+  },
   hashes::crypto::{Sha3_256, Shake128, Shake128XofReader, keccak::secret},
   traits::{
     Digest, Xof,
@@ -102,6 +105,20 @@ const SAMPLE_NTT_ACC_CHUNK_COEFFS: usize = 16;
 type Poly = [u16; N];
 type PolyVec<const K: usize> = [Poly; K];
 type PolyMatrix<const K: usize> = [PolyVec<K>; K];
+
+/// The scrub size for the preparation of a private key, in eight-byte words.
+const PREPARE_SCRUB_WORDS: usize = 576;
+
+/// Runs a private operation. The scrub sizes, in eight-byte words, are for the parameter sets with 2, 3, and 4
+/// polynomials in each vector.
+#[inline(always)]
+fn private<const TWO: usize, const THREE: usize, const FOUR: usize, const K: usize, T>(work: impl FnOnce() -> T) -> T {
+  match K {
+    2 => private_operation::<TWO, _>(work),
+    3 => private_operation::<THREE, _>(work),
+    _ => private_operation::<FOUR, _>(work),
+  }
+}
 
 #[inline(always)]
 fn low_byte(value: u16) -> u8 {
@@ -324,36 +341,38 @@ pub(super) fn check_decapsulation_key_pair<
 >(
   dk: &[u8; DK_BYTES],
 ) -> Result<(), MlKemError> {
-  crate::traits::ct::with_data_independent_timing(|| {
-    let ek_end = DK_PKE_BYTES.strict_add(EK_BYTES);
-    let ek = <&[u8; EK_BYTES]>::try_from(&dk[DK_PKE_BYTES..ek_end]).map_err(|_| MlKemError::InvalidDecapsulationKey)?;
-    let coins = <&[u8; SEED_BYTES]>::try_from(&dk[ek_end..ek_end.strict_add(HASH_BYTES)])
-      .map_err(|_| MlKemError::InvalidDecapsulationKey)?;
-    // Encapsulation requires the modulus check that the hash check does not cover.
-    validate_encapsulation_key::<K, EK_BYTES>(ek).map_err(|_| MlKemError::InvalidDecapsulationKey)?;
-    let mut ciphertext = [0u8; CT_BYTES];
-    let mut expected = [0u8; SHARED_SECRET_BYTES];
-    encapsulate::<K, ETA1_RANDOM_BYTES, DK_PKE_BYTES, EK_BYTES, CT_BYTES, DU, DV, POLY_DU_BYTES, POLY_DV_BYTES>(
-      ek,
-      coins,
-      &mut ciphertext,
-      &mut expected,
-    );
-    let mut recovered = [0u8; SHARED_SECRET_BYTES];
-    decapsulate::<K, ETA1_RANDOM_BYTES, DK_PKE_BYTES, EK_BYTES, DK_BYTES, CT_BYTES, DU, DV, POLY_DU_BYTES, POLY_DV_BYTES>(
-      dk,
-      &ciphertext,
-      &mut recovered,
-    );
-    let consistent = ct::fixed_eq(&expected, &recovered).declassify();
-    ct::zeroize(&mut expected);
-    ct::zeroize(&mut recovered);
-    if consistent {
-      Ok(())
-    } else {
-      Err(MlKemError::InvalidDecapsulationKey)
-    }
-  })
+  let ek_end = DK_PKE_BYTES.strict_add(EK_BYTES);
+  let ek = <&[u8; EK_BYTES]>::try_from(&dk[DK_PKE_BYTES..ek_end]).map_err(|_| MlKemError::InvalidDecapsulationKey)?;
+  let coins = <&[u8; SEED_BYTES]>::try_from(&dk[ek_end..ek_end.strict_add(HASH_BYTES)])
+    .map_err(|_| MlKemError::InvalidDecapsulationKey)?;
+  let mut arithmetic = PreparedEncapsulationArithmetic::<K>::zeroed();
+  // Encapsulation requires the modulus check that the hash check does not cover.
+  validate_and_prepare_encapsulation_key_into::<K, EK_BYTES>(ek, &mut arithmetic)
+    .map_err(|_| MlKemError::InvalidDecapsulationKey)?;
+  let mut ciphertext = [0u8; CT_BYTES];
+  let mut expected = [0u8; SHARED_SECRET_BYTES];
+  encapsulate_prepared::<K, ETA1_RANDOM_BYTES, CT_BYTES, DU, DV, POLY_DU_BYTES, POLY_DV_BYTES>(
+    &arithmetic,
+    coins,
+    coins,
+    &mut ciphertext,
+    &mut expected,
+  );
+  let mut recovered = [0u8; SHARED_SECRET_BYTES];
+  decapsulate_encoded::<K, ETA1_RANDOM_BYTES, DK_PKE_BYTES, EK_BYTES, CT_BYTES, DU, DV, POLY_DU_BYTES, POLY_DV_BYTES>(
+    dk,
+    &arithmetic,
+    &ciphertext,
+    &mut recovered,
+  );
+  let consistent = ct::fixed_eq(&expected, &recovered).declassify();
+  ct::zeroize(&mut expected);
+  ct::zeroize(&mut recovered);
+  if consistent {
+    Ok(())
+  } else {
+    Err(MlKemError::InvalidDecapsulationKey)
+  }
 }
 
 #[inline]
@@ -363,6 +382,8 @@ pub(super) fn encapsulation_key_hash<const EK_BYTES: usize>(ek: &[u8; EK_BYTES])
 
 /// Validate `ek` with the FIPS 203 modulus check and write its prepared
 /// arithmetic into `out` in place. A rejected key leaves `t_hat` cleared.
+// Out of line: the import of a public key and the pair check of a private key share one copy.
+#[inline(never)]
 pub(super) fn validate_and_prepare_encapsulation_key_into<const K: usize, const EK_BYTES: usize>(
   ek: &[u8; EK_BYTES],
   out: &mut PreparedEncapsulationArithmetic<K>,
@@ -397,7 +418,7 @@ pub(super) fn prepare_decapsulation_key_into<
   dk: &[u8; DK_BYTES],
   out: &mut PreparedDecapsulationArithmetic<K>,
 ) {
-  crate::traits::ct::with_data_independent_timing(|| {
+  private_operation::<PREPARE_SCRUB_WORDS, _>(|| {
     write_prepared_decapsulation_key::<K, DK_PKE_BYTES, EK_BYTES, DK_BYTES>(dk, out);
   });
 }
@@ -413,7 +434,7 @@ pub(super) fn validate_and_prepare_decapsulation_key_into<
   dk: &[u8; DK_BYTES],
   out: &mut PreparedDecapsulationArithmetic<K>,
 ) -> Result<(), MlKemError> {
-  crate::traits::ct::with_data_independent_timing(|| {
+  private_operation::<PREPARE_SCRUB_WORDS, _>(|| {
     if !decapsulation_key_hash_matches::<DK_PKE_BYTES, EK_BYTES, DK_BYTES>(dk) {
       return Err(MlKemError::InvalidDecapsulationKey);
     }
@@ -422,7 +443,7 @@ pub(super) fn validate_and_prepare_decapsulation_key_into<
   })
 }
 
-/// The preparation of [`prepare_decapsulation_key_into`], without its DIT scope.
+/// The preparation of [`prepare_decapsulation_key_into`], inside its private operation.
 fn write_prepared_decapsulation_key<
   const K: usize,
   const DK_PKE_BYTES: usize,
@@ -541,7 +562,7 @@ pub(super) fn keygen_into<
   ek: &mut [u8; EK_BYTES],
   dk: &mut [u8; DK_BYTES],
 ) {
-  crate::traits::ct::with_data_independent_timing(|| {
+  private::<1280, 1728, 2432, K, _>(|| {
     let mut d = [0u8; SEED_BYTES];
     let mut z = [0u8; SEED_BYTES];
     d.copy_from_slice(&random[..SEED_BYTES]);
@@ -580,7 +601,7 @@ pub(super) fn keygen_prepared_into<
   dk: &mut [u8; DK_BYTES],
   out: &mut PreparedDecapsulationArithmetic<K>,
 ) {
-  crate::traits::ct::with_data_independent_timing(|| {
+  private::<1024, 1216, 1440, K, _>(|| {
     let mut seed = [0u8; 33];
     seed[..SEED_BYTES].copy_from_slice(&random[..SEED_BYTES]);
     seed[SEED_BYTES] = K_U8;
@@ -618,40 +639,38 @@ fn keygen_prepared_expanded_into<
   dk: &mut [u8; DK_BYTES],
   out: &mut PreparedDecapsulationArithmetic<K>,
 ) {
-  crate::traits::ct::with_data_independent_timing(|| {
-    let mut s_hat = [[0u16; N]; K];
-    let mut t_hat = [[0u16; N]; K];
-    keygen_sample_noise::<K, ETA1_RANDOM_BYTES>(sigma, &mut s_hat, &mut t_hat);
-    keygen_ntt_noise::<K>(&mut s_hat, &mut t_hat);
-    // Row r of A is column r of the stored transpose; the matrix is public.
-    prepare_matrix_transpose_into::<K>(rho, &mut out.encapsulation.a_transpose_hat);
-    let mut row = [[0u16; N]; K];
-    for (r, t_hat_r) in t_hat.iter_mut().enumerate() {
-      for (entry, column) in row.iter_mut().zip(&out.encapsulation.a_transpose_hat) {
-        *entry = column[r];
-      }
-      multiply_ntts_accumulate(t_hat_r, &row, &s_hat);
+  let mut s_hat = [[0u16; N]; K];
+  let mut t_hat = [[0u16; N]; K];
+  keygen_sample_noise::<K, ETA1_RANDOM_BYTES>(sigma, &mut s_hat, &mut t_hat);
+  keygen_ntt_noise::<K>(&mut s_hat, &mut t_hat);
+  // Row r of A is column r of the stored transpose; the matrix is public.
+  prepare_matrix_transpose_into::<K>(rho, &mut out.encapsulation.a_transpose_hat);
+  let mut row = [[0u16; N]; K];
+  for (r, t_hat_r) in t_hat.iter_mut().enumerate() {
+    for (entry, column) in row.iter_mut().zip(&out.encapsulation.a_transpose_hat) {
+      *entry = column[r];
     }
-    keygen_from_product_domain::<K>(&mut t_hat);
+    multiply_ntts_accumulate(t_hat_r, &row, &s_hat);
+  }
+  keygen_from_product_domain::<K>(&mut t_hat);
 
-    let (dk_pke, tail) = dk.split_at_mut(DK_PKE_BYTES);
-    keygen_encode_into::<K, DK_PKE_BYTES, EK_BYTES>(rho, &s_hat, &t_hat, ek, dk_pke);
-    prepare_decapsulation_key_slice_into::<K, DK_PKE_BYTES>(dk_pke, &mut out.s_hat);
-    for (i, poly) in out.encapsulation.t_hat.iter_mut().enumerate() {
-      let start = i.strict_mul(POLY_BYTES);
-      byte_decode::<12>(&ek[start..start.strict_add(POLY_BYTES)], poly);
-    }
-    let (dk_ek, tail) = tail.split_at_mut(EK_BYTES);
-    dk_ek.copy_from_slice(ek);
-    let (dk_hash, dk_z) = tail.split_at_mut(HASH_BYTES);
-    dk_hash.copy_from_slice(&h(ek));
-    dk_z.copy_from_slice(z);
-    let z = <&[u8; SEED_BYTES]>::try_from(&*dk_z).expect("the implicit-rejection seed is 32 bytes");
-    decryption_mask_into(z, &mut out.mask);
+  let (dk_pke, tail) = dk.split_at_mut(DK_PKE_BYTES);
+  keygen_encode_into::<K, DK_PKE_BYTES, EK_BYTES>(rho, &s_hat, &t_hat, ek, dk_pke);
+  prepare_decapsulation_key_slice_into::<K, DK_PKE_BYTES>(dk_pke, &mut out.s_hat);
+  for (i, poly) in out.encapsulation.t_hat.iter_mut().enumerate() {
+    let start = i.strict_mul(POLY_BYTES);
+    byte_decode::<12>(&ek[start..start.strict_add(POLY_BYTES)], poly);
+  }
+  let (dk_ek, tail) = tail.split_at_mut(EK_BYTES);
+  dk_ek.copy_from_slice(ek);
+  let (dk_hash, dk_z) = tail.split_at_mut(HASH_BYTES);
+  dk_hash.copy_from_slice(&h(ek));
+  dk_z.copy_from_slice(z);
+  let z = <&[u8; SEED_BYTES]>::try_from(&*dk_z).expect("the implicit-rejection seed is 32 bytes");
+  decryption_mask_into(z, &mut out.mask);
 
-    zeroize_polyvec(&mut s_hat);
-    zeroize_polyvec(&mut t_hat);
-  })
+  zeroize_polyvec(&mut s_hat);
+  zeroize_polyvec(&mut t_hat);
 }
 
 pub(super) fn encapsulate<
@@ -670,30 +689,28 @@ pub(super) fn encapsulate<
   ciphertext: &mut [u8; CT_BYTES],
   shared: &mut [u8; SHARED_SECRET_BYTES],
 ) {
-  crate::traits::ct::with_data_independent_timing(|| {
-    let ek_hash = encapsulation_key_hash(ek);
-    let arithmetic = prepare_encapsulation_key::<K, EK_BYTES>(ek);
-    encapsulate_prepared::<K, ETA1_RANDOM_BYTES, CT_BYTES, DU, DV, POLY_DU_BYTES, POLY_DV_BYTES>(
-      &arithmetic,
-      &ek_hash,
-      m,
-      ciphertext,
-      shared,
-    );
-  });
+  let ek_hash = encapsulation_key_hash(ek);
+  let arithmetic = prepare_encapsulation_key::<K, EK_BYTES>(ek);
+  encapsulate_prepared::<K, ETA1_RANDOM_BYTES, CT_BYTES, DU, DV, POLY_DU_BYTES, POLY_DV_BYTES>(
+    &arithmetic,
+    &ek_hash,
+    m,
+    ciphertext,
+    shared,
+  );
 }
 
 /// FIPS 203 ML-KEM.Encaps_internal: `(K, r) = G(m || H(ek))` into `shared`, and
 /// `encrypt(r, ciphertext)` writes `K-PKE.Encrypt(ek, m, r)`. The outputs are
-/// written in place, so the DIT scope returns no secret.
-fn encapsulate_with<const CT_BYTES: usize>(
+/// written in place, so the private operation returns no secret.
+fn encapsulate_with<const K: usize, const CT_BYTES: usize>(
   ek_hash: &[u8; HASH_BYTES],
   m: &[u8; SEED_BYTES],
   ciphertext: &mut [u8; CT_BYTES],
   shared: &mut [u8; SHARED_SECRET_BYTES],
   encrypt: impl FnOnce(&[u8; SEED_BYTES], &mut [u8; CT_BYTES]),
 ) {
-  crate::traits::ct::with_data_independent_timing(|| {
+  private::<960, 1376, 1600, K, _>(|| {
     let mut input = [0u8; 64];
     input[..SEED_BYTES].copy_from_slice(m);
     input[SEED_BYTES..].copy_from_slice(ek_hash);
@@ -724,7 +741,7 @@ pub(super) fn encapsulate_prepared<
   ciphertext: &mut [u8; CT_BYTES],
   shared: &mut [u8; SHARED_SECRET_BYTES],
 ) {
-  encapsulate_with(ek_hash, m, ciphertext, shared, |r, ciphertext| {
+  encapsulate_with::<K, _>(ek_hash, m, ciphertext, shared, |r, ciphertext| {
     pke_encrypt_prepared::<K, ETA1_RANDOM_BYTES, CT_BYTES, DU, DV, POLY_DU_BYTES, POLY_DV_BYTES>(ek, m, r, ciphertext);
   });
 }
@@ -746,7 +763,7 @@ pub(super) fn encapsulate_prepared_768(
   ciphertext: &mut [u8; 1088],
   shared: &mut [u8; SHARED_SECRET_BYTES],
 ) {
-  encapsulate_with(ek_hash, m, ciphertext, shared, |r, ciphertext| {
+  encapsulate_with::<3, _>(ek_hash, m, ciphertext, shared, |r, ciphertext| {
     pke_encrypt_prepared_768(ek, m, r, ciphertext);
   });
 }
@@ -758,7 +775,7 @@ pub(super) fn encapsulate_prepared_1024(
   ciphertext: &mut [u8; 1568],
   shared: &mut [u8; SHARED_SECRET_BYTES],
 ) {
-  encapsulate_with(ek_hash, m, ciphertext, shared, |r, ciphertext| {
+  encapsulate_with::<4, _>(ek_hash, m, ciphertext, shared, |r, ciphertext| {
     pke_encrypt_prepared_1024(ek, m, r, ciphertext);
   });
 }
@@ -768,8 +785,8 @@ pub(super) fn encapsulate_prepared_1024(
 /// `decrypt` returns `m'`, and `(K', r') = G(m' || h)` with the `h` of `dk` at
 /// `h_start`. `compare(m', r')` returns `0xff` when the re-encryption equals `c`.
 /// `shared` receives K' on a match and the implicit-rejection key `J(z, c)`
-/// otherwise (steps 9-10). The DIT scope returns no secret.
-fn decapsulate_with<const CT_BYTES: usize>(
+/// otherwise (steps 9-10). The private operation returns no secret.
+fn decapsulate_with<const K: usize, const CT_BYTES: usize>(
   dk: &[u8],
   h_start: usize,
   c: &[u8; CT_BYTES],
@@ -777,7 +794,7 @@ fn decapsulate_with<const CT_BYTES: usize>(
   decrypt: impl FnOnce() -> [u8; SEED_BYTES],
   compare: impl FnOnce(&[u8; SEED_BYTES], &[u8; SEED_BYTES]) -> u8,
 ) {
-  crate::traits::ct::with_data_independent_timing(|| {
+  private::<1280, 1856, 2176, K, _>(|| {
     let h_stored = &dk[h_start..h_start.strict_add(HASH_BYTES)];
     let z = &dk[h_start.strict_add(HASH_BYTES)..];
 
@@ -814,7 +831,7 @@ pub(super) fn decapsulate_prepared_512(
   c: &[u8; 768],
   shared: &mut [u8; SHARED_SECRET_BYTES],
 ) {
-  decapsulate_with(
+  decapsulate_with::<2, _>(
     dk,
     768 + 800,
     c,
@@ -830,7 +847,7 @@ pub(super) fn decapsulate_prepared_768(
   c: &[u8; 1088],
   shared: &mut [u8; SHARED_SECRET_BYTES],
 ) {
-  decapsulate_with(
+  decapsulate_with::<3, _>(
     dk,
     1152 + 1184,
     c,
@@ -846,7 +863,7 @@ pub(super) fn decapsulate_prepared_1024(
   c: &[u8; 1568],
   shared: &mut [u8; SHARED_SECRET_BYTES],
 ) {
-  decapsulate_with(
+  decapsulate_with::<4, _>(
     dk,
     1536 + 1568,
     c,
@@ -872,19 +889,49 @@ pub(super) fn decapsulate<
   c: &[u8; CT_BYTES],
   shared: &mut [u8; SHARED_SECRET_BYTES],
 ) {
-  let ek_end = DK_PKE_BYTES.strict_add(EK_BYTES);
-  let ek = dk[DK_PKE_BYTES..ek_end]
+  let ek = dk[DK_PKE_BYTES..DK_PKE_BYTES.strict_add(EK_BYTES)]
     .as_array::<EK_BYTES>()
     .expect("dk embeds a whole ek");
-  decapsulate_with(
+  let encapsulation = prepare_encapsulation_key::<K, EK_BYTES>(ek);
+  decapsulate_encoded::<K, ETA1_RANDOM_BYTES, DK_PKE_BYTES, EK_BYTES, CT_BYTES, DU, DV, POLY_DU_BYTES, POLY_DV_BYTES>(
     dk,
-    ek_end,
+    &encapsulation,
+    c,
+    shared,
+  );
+}
+
+/// Decapsulate with the encoded key `dk` and the arithmetic of its public `ek`. That arithmetic stays
+/// outside the private operation.
+fn decapsulate_encoded<
+  const K: usize,
+  const ETA1_RANDOM_BYTES: usize,
+  const DK_PKE_BYTES: usize,
+  const EK_BYTES: usize,
+  const CT_BYTES: usize,
+  const DU: usize,
+  const DV: usize,
+  const POLY_DU_BYTES: usize,
+  const POLY_DV_BYTES: usize,
+>(
+  dk: &[u8],
+  encapsulation: &PreparedEncapsulationArithmetic<K>,
+  c: &[u8; CT_BYTES],
+  shared: &mut [u8; SHARED_SECRET_BYTES],
+) {
+  decapsulate_with::<K, _>(
+    dk,
+    DK_PKE_BYTES.strict_add(EK_BYTES),
     c,
     shared,
     || pke_decrypt::<K, DK_PKE_BYTES, CT_BYTES, DU, DV, POLY_DU_BYTES, POLY_DV_BYTES>(&dk[..DK_PKE_BYTES], c),
     |m_prime, r_prime| {
-      let mut c_prime = pke_encrypt::<K, ETA1_RANDOM_BYTES, EK_BYTES, CT_BYTES, DU, DV, POLY_DU_BYTES, POLY_DV_BYTES>(
-        ek, m_prime, r_prime,
+      let mut c_prime = [0u8; CT_BYTES];
+      pke_encrypt_prepared::<K, ETA1_RANDOM_BYTES, CT_BYTES, DU, DV, POLY_DU_BYTES, POLY_DV_BYTES>(
+        encapsulation,
+        m_prime,
+        r_prime,
+        &mut c_prime,
       );
       let match_mask = ct_eq_mask(c, &c_prime);
       ct::zeroize(&mut c_prime);
@@ -1073,31 +1120,6 @@ fn keygen_encode_into<const K: usize, const DK_PKE_BYTES: usize, const EK_BYTES:
     let start = i.strict_mul(POLY_BYTES);
     byte_encode::<12>(poly, &mut dk_pke[start..start.strict_add(POLY_BYTES)]);
   }
-}
-
-fn pke_encrypt<
-  const K: usize,
-  const ETA1_RANDOM_BYTES: usize,
-  const EK_BYTES: usize,
-  const CT_BYTES: usize,
-  const DU: usize,
-  const DV: usize,
-  const POLY_DU_BYTES: usize,
-  const POLY_DV_BYTES: usize,
->(
-  ek: &[u8; EK_BYTES],
-  m: &[u8; SEED_BYTES],
-  r: &[u8; SEED_BYTES],
-) -> [u8; CT_BYTES] {
-  let prepared = prepare_encapsulation_key::<K, EK_BYTES>(ek);
-  let mut ciphertext = [0u8; CT_BYTES];
-  pke_encrypt_prepared::<K, ETA1_RANDOM_BYTES, CT_BYTES, DU, DV, POLY_DU_BYTES, POLY_DV_BYTES>(
-    &prepared,
-    m,
-    r,
-    &mut ciphertext,
-  );
-  ciphertext
 }
 
 fn pke_encrypt_prepared_768(
@@ -7311,7 +7333,7 @@ fn h(input: &[u8]) -> [u8; HASH_BYTES] {
   Sha3_256::digest(input)
 }
 
-// G, J, and the PRF hash secrets, so they run in the scrubbed Keccak worker.
+// G, J, and the PRF hash secrets, so their Keccak states clear themselves.
 // H hashes the public encapsulation key and stays on public SHA3-256.
 fn g(input: &[u8]) -> [u8; 64] {
   let mut out = [0u8; 64];
@@ -9526,7 +9548,7 @@ mod tests {
     let mut masks: Vec<Poly> = Vec::new();
     for seed in 0u8..4 {
       let random = core::array::from_fn(|i| test_low_byte(i.strict_mul(37).strict_add(usize::from(seed))));
-      let (ek, dk) = keygen(&random);
+      let (_, dk) = keygen(&random);
       let mut prepared = PreparedDecapsulationArithmetic::zeroed();
       validate_and_prepare_decapsulation_key_into::<K, DK_PKE_BYTES, EK_BYTES, DK_BYTES>(&dk, &mut prepared)
         .expect("valid key");
@@ -9545,8 +9567,13 @@ mod tests {
 
       let m = [seed ^ 0x5a; SEED_BYTES];
       let r = [seed ^ 0xa5; SEED_BYTES];
-      let valid =
-        pke_encrypt::<K, ETA1_RANDOM_BYTES, EK_BYTES, CT_BYTES, DU, DV, POLY_DU_BYTES, POLY_DV_BYTES>(&ek, &m, &r);
+      let mut valid = [0u8; CT_BYTES];
+      pke_encrypt_prepared::<K, ETA1_RANDOM_BYTES, CT_BYTES, DU, DV, POLY_DU_BYTES, POLY_DV_BYTES>(
+        &prepared.encapsulation,
+        &m,
+        &r,
+        &mut valid,
+      );
       let random_ciphertext: [u8; CT_BYTES] =
         core::array::from_fn(|i| test_low_byte(i.strict_mul(131).strict_add(usize::from(seed))));
       let mut zero_u = random_ciphertext;

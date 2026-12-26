@@ -44,30 +44,29 @@ The tables give the largest budget over all ten builds, in KiB.
 
 | Call | ML-DSA-44 or ML-KEM-512 | ML-DSA-65 or ML-KEM-768 | ML-DSA-87 or ML-KEM-1024 |
 | --- | ---: | ---: | ---: |
-| ML-DSA signing, compact key | 58 | 87 | 129 |
-| ML-DSA signing, prepared key | 26 | 32 | 40 |
+| ML-DSA signing, compact key | 62 | 89 | 133 |
+| ML-DSA signing, prepared key | 30 | 36 | 44 |
 | ML-DSA verification | 21 | 22 | 24 |
-| ML-DSA secret-key preparation, POWER | 11 | 11 | 11 |
-| ML-DSA secret-key preparation, other targets | 4 | 4 | 5 |
-| ML-KEM key generation | 16 | 20 | 27 |
-| ML-KEM encapsulation | 16 | 26 | 37 |
-| ML-KEM decapsulation | 16 | 28 | 39 |
-| ML-KEM decapsulation, prepared key | 10 | 14 | 15 |
+| ML-DSA secret-key preparation | 12 | 12 | 11 |
+| ML-KEM key generation | 15 | 20 | 28 |
+| ML-KEM encapsulation | 17 | 28 | 39 |
+| ML-KEM decapsulation | 19 | 31 | 43 |
+| ML-KEM decapsulation, prepared key | 12 | 17 | 20 |
 
 | Call | Budget |
 | --- | ---: |
-| Composite ML-DSA-65 signing, compact key | 99 |
-| Composite ML-DSA-65 signing, prepared key | 40 |
+| Composite ML-DSA-65 signing, compact key | 97 |
+| Composite ML-DSA-65 signing, prepared key | 44 |
 | Composite ML-DSA-65 verification | 31 |
-| X-Wing key generation or decapsulation | 27 |
-| X-Wing encapsulation | 32 |
-| X-Wing decapsulation, prepared key | 14 |
-| HPKE single-shot seal or open, X25519 suite | 8 |
-| HPKE single-shot seal or open, X-Wing suite | 15 |
+| X-Wing key generation or decapsulation | 30 |
+| X-Wing encapsulation | 31 |
+| X-Wing decapsulation, prepared key | 18 |
+| HPKE single-shot seal or open, X25519 suite | 10 |
+| HPKE single-shot seal or open, X-Wing suite | 18 |
 | HPKE `DeriveKeyPair`, X-Wing suite | 26 |
-| SLH-DSA-SHA2-128s key generation, signing, or verification | 6 |
-| AES-GCM record, seal or open | 4 |
-| ChaCha20-Poly1305 record, seal or open | 2 |
+| SLH-DSA-SHA2-128s key generation, signing, or verification | 8 |
+| AES-GCM record, seal or open | 5 |
+| ChaCha20-Poly1305 record, seal or open | 3 |
 
 A budget covers `rscrypto` and the linked Rust standard library.
 CI also measures the stack of each libc call that these calls reach, and adds it at its deepest entry.
@@ -79,7 +78,7 @@ No bound covers signal handlers. Apple and Windows have only the worker measurem
 `just stack-worker` runs each TLS scenario of `tools/stack-paint` on a painted 8 MiB stack and reads the deepest use.
 The scenarios cover each credential, group, and suite, resumption, TLS 1.2, and each recoverable failure.
 CI measures Linux and Windows. macOS is measured locally.
-The largest release budget is 63 KiB, in
+The largest release budget is 70 KiB, in
 [`.config/stack-worker-budgets.json`](../.config/stack-worker-budgets.json).
 The frames of your application add to it.
 

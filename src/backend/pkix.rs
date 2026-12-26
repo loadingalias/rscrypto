@@ -247,6 +247,14 @@ pub(crate) struct Pkcs8<'a, const S: usize, const SK: usize, const PK: usize> {
   pub(crate) public_key: Option<&'a [u8; PK]>,
 }
 
+#[cfg(any(feature = "ml-dsa", feature = "ml-kem"))]
+impl<const S: usize, const SK: usize, const PK: usize> Pkcs8<'_, S, SK, PK> {
+  /// Whether the input holds more than one field that determines the key.
+  pub(crate) const fn is_redundant(&self) -> bool {
+    matches!(self.private_key, PrivateKey::Both { .. }) || self.public_key.is_some()
+  }
+}
+
 /// Parse a OneAsymmetricKey for `algorithm` with an `S`-byte seed, an
 /// `SK`-byte expanded key, and a `PK`-byte public key.
 ///

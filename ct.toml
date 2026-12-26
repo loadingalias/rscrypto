@@ -4731,7 +4731,7 @@ evidence = [
   "unit:kem.mlkem768.decapsulate",
   "dudect:x25519_public_key_fixed_vs_random_scalar",
 ]
-limitation = "Public encapsulation-key/ciphertext equality is ordinary equality. Decapsulation-key/shared-secret owners return CtDecision and require explicit declassification. The key seed also determines the public ML-KEM matrix seed, whose rejection sampling time is public, so no DudeCT case varies the seed through key generation, preparation, or compact decapsulation. Each secret step of that expansion has its own case. The SHAKE256 seed expansion calls keccak::secret::shake256, the worker that mlkem768_decapsulate_rejection_seed_fixed_vs_random times through ML-KEM J. The ML-KEM-768 expansion calls keygen_prepared_into, which mlkem768_keygen_prepared_secret_noise_fixed_vs_random times with the public matrix seed fixed. The X25519 base-point multiplication calls X25519SecretKey::public_key, which x25519_public_key_fixed_vs_random_scalar times."
+limitation = "Public encapsulation-key/ciphertext equality is ordinary equality. Decapsulation-key/shared-secret owners return CtDecision and require explicit declassification. The key seed also determines the public ML-KEM matrix seed, whose rejection sampling time is public, so no DudeCT case varies the seed through key generation, preparation, or compact decapsulation. Each secret step of that expansion has its own case. The SHAKE256 seed expansion calls keccak::secret::shake256, which mlkem768_decapsulate_rejection_seed_fixed_vs_random times through ML-KEM J. The ML-KEM-768 expansion calls keygen_prepared_into, which mlkem768_keygen_prepared_secret_noise_fixed_vs_random times with the public matrix seed fixed. The X25519 base-point multiplication calls X25519SecretKey::public_key, which x25519_public_key_fixed_vs_random_scalar times."
 
 [[operation]]
 id = "hpke.base_mode"
@@ -5518,7 +5518,7 @@ may_leak = ["input_length", "public_shape_error", "public_rng_failure", "opaque_
 must_not_leak_ref = "common_secret_data"
 required = ["tier_a"]
 binsec = "deferred"
-notes = "X-Wing composes ML-KEM-768, X25519, and the scrubbed Keccak secret worker for its SHAKE256 key expansion and SHA3-256 combiner. It rejects an all-zero X25519 output; clamping makes that depend only on the public X25519 part. The secret key seed determines the public ML-KEM matrix seed, so the X-Wing DudeCT cases cover encapsulation and prepared decapsulation. The kem.xwing operation names the component case that times each secret step of key generation and expansion. BINSEC proof is deferred with ML-KEM."
+notes = "X-Wing composes ML-KEM-768, X25519, and the secret Keccak calls for its SHAKE256 key expansion and SHA3-256 combiner. It rejects an all-zero X25519 output; clamping makes that depend only on the public X25519 part. The secret key seed determines the public ML-KEM matrix seed, so the X-Wing DudeCT cases cover encapsulation and prepared decapsulation. The kem.xwing operation names the component case that times each secret step of key generation and expansion. BINSEC proof is deferred with ML-KEM."
 [primitive.harness]
 status = "covered"
 symbols = ["ct_entry_xwing_keygen", "ct_entry_xwing_encapsulate", "ct_entry_xwing_decapsulate"]
@@ -5567,7 +5567,7 @@ may_leak = ["input_length", "public_shape_error", "public_rng_failure", "opaque_
 must_not_leak_ref = "common_secret_data"
 required = ["tier_a"]
 binsec = "deferred"
-notes = "HPKE Base mode with X-Wing, HKDF-SHA256, and ChaCha20Poly1305 composes the X-Wing KEM, the HKDF-SHA256 key schedule, and ChaCha20Poly1305. DeriveKeyPair runs SHAKE256 through the scrubbed Keccak secret worker and the X-Wing key expansion."
+notes = "HPKE Base mode with X-Wing, HKDF-SHA256, and ChaCha20Poly1305 composes the X-Wing KEM, the HKDF-SHA256 key schedule, and ChaCha20Poly1305. DeriveKeyPair runs the secret SHAKE256 call and the X-Wing key expansion."
 [primitive.harness]
 status = "covered"
 symbols = ["ct_entry_hpke_xwing_derive_keypair", "ct_entry_hpke_xwing_seal", "ct_entry_hpke_xwing_open"]

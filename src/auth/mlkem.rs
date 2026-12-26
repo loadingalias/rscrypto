@@ -33,6 +33,7 @@ use crate::{
   backend::{
     der::MalformedDer,
     pkix::{self, KeyError},
+    stack::{build, scrubbed},
     zeroed::{self, Zeroed},
   },
   secret::ZeroizingBytes,
@@ -526,16 +527,21 @@ macro_rules! define_mlkem_prepared_keys {
           return Err(MlKemError::InvalidDecapsulationKey);
         }
         // A rejected key never leaves this function, and its owner clears it on drop.
-        let mut prepared = Self {
-          key: $decapsulation_key([0; $dk_bytes]),
-          arithmetic: operations::PreparedDecapsulationArithmetic::zeroed(),
-        };
+        let mut prepared = Self::unprepared();
         prepared.key.0.copy_from_slice(bytes);
         operations::validate_and_prepare_decapsulation_key_into::<$k, $dk_pke_bytes, $ek_bytes, $dk_bytes>(
           prepared.key.as_bytes(),
           &mut prepared.arithmetic,
         )?;
-        Ok(prepared)
+        Ok(prepared.duplicate_secret())
+      }
+
+      /// All-zero owner that a constructor fills in place.
+      pub(crate) const fn unprepared() -> Self {
+        Self {
+          key: $decapsulation_key([0; $dk_bytes]),
+          arithmetic: operations::PreparedDecapsulationArithmetic::zeroed(),
+        }
       }
 
       /// Return the validated decapsulation key.
@@ -579,22 +585,20 @@ macro_rules! define_mlkem_prepared_keys {
     impl From<$decapsulation_key> for $prepared_decapsulation_key {
       #[inline]
       fn from(key: $decapsulation_key) -> Self {
-        let mut prepared = Self {
-          key,
-          arithmetic: operations::PreparedDecapsulationArithmetic::zeroed(),
-        };
-        operations::prepare_decapsulation_key_into::<$k, $dk_pke_bytes, $ek_bytes, $dk_bytes>(
-          prepared.key.as_bytes(),
-          &mut prepared.arithmetic,
-        );
-        prepared
+        Self::from(&key)
       }
     }
 
     impl From<&$decapsulation_key> for $prepared_decapsulation_key {
       #[inline]
       fn from(key: &$decapsulation_key) -> Self {
-        Self::from(key.duplicate_secret())
+        let mut prepared = Self::unprepared();
+        prepared.key.0 = key.0;
+        operations::prepare_decapsulation_key_into::<$k, $dk_pke_bytes, $ek_bytes, $dk_bytes>(
+          &key.0,
+          &mut prepared.arithmetic,
+        );
+        prepared.duplicate_secret()
       }
     }
 
@@ -805,7 +809,7 @@ macro_rules! impl_mlkem_profile_ops {
         let mut key = Self([0; Self::LENGTH]);
         key.0.copy_from_slice(bytes);
         operations::validate_decapsulation_key::<$dk_pke_bytes, $ek_bytes, $dk_bytes>(&key.0)?;
-        Ok(key)
+        Ok(key.duplicate_secret())
       }
 
       /// Like [`Self::try_from_slice`], with the key imported into memory from `alloc`.
@@ -876,23 +880,10 @@ macro_rules! impl_mlkem_profile_ops {
       /// invalid key, or redundant fields that disagree; and
       /// [`MlKemKeyError::InvalidEncapsulationKey`] for a wrong-length public key.
       pub fn from_pkcs8_der(der: &[u8]) -> Result<Self, MlKemKeyError> {
-        with_data_independent_timing(|| {
-          let decoded = pkix::decode_pkcs8::<MlKemKeyError, ML_KEM_KEY_GENERATION_RANDOM_SIZE, $dk_bytes, $ek_bytes>(
-            der,
-            $profile::ALGORITHM,
-          )?;
-          let (key, expanded) = match decoded.private_key {
-            pkix::PrivateKey::Seed(seed) => ($profile::keypair_from_seed(seed).1, None),
-            pkix::PrivateKey::Expanded(expanded) => {
-              let key = Self::try_from_slice(expanded).map_err(expanded_import_error)?;
-              key.check_key_pair()?;
-              (key, None)
-            }
-            pkix::PrivateKey::Both { seed, expanded } => ($profile::keypair_from_seed(seed).1, Some(expanded)),
-          };
-          key.check_redundant(expanded, decoded.public_key)?;
-          Ok(key)
-        })
+        let decoded = pkix::decode_pkcs8(der, $profile::ALGORITHM)?;
+        let mut key = Self([0; Self::LENGTH]);
+        key.import_pkcs8(decoded)?;
+        Ok(key.duplicate_secret())
       }
 
       /// Like [`Self::from_pkcs8_der`], with the key in memory from `alloc`.
@@ -903,23 +894,52 @@ macro_rules! impl_mlkem_profile_ops {
       /// handled as by [`Box::new_in`].
       #[cfg(feature = "alloc")]
       pub fn from_pkcs8_der_in<A: Allocator>(der: &[u8], alloc: A) -> Result<Box<Self, A>, MlKemKeyError> {
+        let decoded = pkix::decode_pkcs8(der, $profile::ALGORITHM)?;
+        let mut key = zeroed::boxed_in::<Self, A>(alloc);
+        key.import_pkcs8(decoded)?;
+        Ok(key)
+      }
+
+      /// Fill this zero-filled owner from decoded PKCS #8 fields, and check
+      /// their redundant parts. On failure the owner holds partial key
+      /// material, which it clears on drop.
+      fn import_pkcs8(
+        &mut self,
+        decoded: pkix::Pkcs8<'_, ML_KEM_KEY_GENERATION_RANDOM_SIZE, $dk_bytes, $ek_bytes>,
+      ) -> Result<(), MlKemKeyError> {
         with_data_independent_timing(|| {
-          let decoded = pkix::decode_pkcs8::<MlKemKeyError, ML_KEM_KEY_GENERATION_RANDOM_SIZE, $dk_bytes, $ek_bytes>(
-            der,
-            $profile::ALGORITHM,
-          )?;
-          let (key, expanded) = match decoded.private_key {
-            pkix::PrivateKey::Seed(seed) => ($profile::keypair_from_seed_in(seed, alloc).1, None),
-            pkix::PrivateKey::Expanded(expanded) => {
-              let key = Self::try_from_slice_in(expanded, alloc).map_err(expanded_import_error)?;
-              key.check_key_pair()?;
-              (key, None)
+          let expanded = match decoded.private_key {
+            pkix::PrivateKey::Seed(seed) => {
+              self.expand_seed(seed);
+              None
             }
-            pkix::PrivateKey::Both { seed, expanded } => ($profile::keypair_from_seed_in(seed, alloc).1, Some(expanded)),
+            pkix::PrivateKey::Expanded(expanded) => {
+              self.0 = *expanded;
+              operations::validate_decapsulation_key::<$dk_pke_bytes, $ek_bytes, $dk_bytes>(&self.0)
+                .map_err(expanded_import_error)?;
+              self.check_key_pair()?;
+              None
+            }
+            pkix::PrivateKey::Both { seed, expanded } => {
+              self.expand_seed(seed);
+              Some(expanded)
+            }
           };
-          key.check_redundant(expanded, decoded.public_key)?;
-          Ok(key)
+          self.check_redundant(expanded, decoded.public_key)
         })
+      }
+
+      /// FIPS 203 ML-KEM.KeyGen_internal from a `d || z` seed, written into this
+      /// owner in place. The key passes both input checks, because it encodes
+      /// reduced coefficients and stores `H(ek)`.
+      fn expand_seed(&mut self, seed: &[u8; ML_KEM_KEY_GENERATION_RANDOM_SIZE]) -> $encapsulation_key {
+        let mut encapsulation_key = $encapsulation_key([0; $ek_bytes]);
+        operations::keygen_into::<$k, $k_u8, $eta1_random_bytes, $dk_pke_bytes, $ek_bytes, $dk_bytes>(
+          seed,
+          &mut encapsulation_key.0,
+          &mut self.0,
+        );
+        encapsulation_key
       }
 
       /// Write this key as an RFC 9935 expanded-form private key in version 1
@@ -997,17 +1017,11 @@ macro_rules! impl_mlkem_profile_ops {
       #[doc = concat!("RFC 9935 `id-alg-ml-kem-*` identifier: 2.16.840.1.101.3.4.4.", stringify!($arc), ".")]
       const ALGORITHM: pkix::Algorithm = pkix::Algorithm { family: 4, arc: $arc };
 
-      /// FIPS 203 ML-KEM.KeyGen_internal from a `d || z` seed. Its output passes
-      /// both input checks, because it encodes reduced coefficients and stores `H(ek)`.
+      /// The key pair of a `d || z` seed.
       fn keypair_from_seed(seed: &[u8; ML_KEM_KEY_GENERATION_RANDOM_SIZE]) -> ($encapsulation_key, $decapsulation_key) {
-        let mut encapsulation_key = $encapsulation_key([0; $ek_bytes]);
         let mut decapsulation_key = $decapsulation_key([0; $dk_bytes]);
-        operations::keygen_into::<$k, $k_u8, $eta1_random_bytes, $dk_pke_bytes, $ek_bytes, $dk_bytes>(
-          seed,
-          &mut encapsulation_key.0,
-          &mut decapsulation_key.0,
-        );
-        (encapsulation_key, decapsulation_key)
+        let encapsulation_key = decapsulation_key.expand_seed(seed);
+        (encapsulation_key, decapsulation_key.duplicate_secret())
       }
 
       /// Like [`Self::keypair_from_seed`], with the decapsulation key generated
@@ -1017,14 +1031,9 @@ macro_rules! impl_mlkem_profile_ops {
         seed: &[u8; ML_KEM_KEY_GENERATION_RANDOM_SIZE],
         alloc: A,
       ) -> ($encapsulation_key, Box<$decapsulation_key, A>) {
-        let mut encapsulation_key = [0u8; $ek_bytes];
         let mut decapsulation_key = zeroed::boxed_in::<$decapsulation_key, A>(alloc);
-        operations::keygen_into::<$k, $k_u8, $eta1_random_bytes, $dk_pke_bytes, $ek_bytes, $dk_bytes>(
-          seed,
-          &mut encapsulation_key,
-          &mut decapsulation_key.0,
-        );
-        ($encapsulation_key(encapsulation_key), decapsulation_key)
+        let encapsulation_key = decapsulation_key.expand_seed(seed);
+        (encapsulation_key, decapsulation_key)
       }
 
       /// Like [`Kem::generate_keypair`], with the decapsulation key in memory
@@ -1045,14 +1054,7 @@ macro_rules! impl_mlkem_profile_ops {
       ) -> Result<($encapsulation_key, Box<$decapsulation_key, A>), MlKemError> {
         let mut random = ZeroizingBytes::<{ Self::KEY_GENERATION_RANDOM_SIZE }>::zeroed();
         fill_random(random.as_mut_array())?;
-        let mut encapsulation_key = [0u8; $ek_bytes];
-        let mut decapsulation_key = zeroed::boxed_in::<$decapsulation_key, A>(alloc);
-        operations::keygen_into::<$k, $k_u8, $eta1_random_bytes, $dk_pke_bytes, $ek_bytes, $dk_bytes>(
-          random.as_array(),
-          &mut encapsulation_key,
-          &mut decapsulation_key.0,
-        );
-        Ok(($encapsulation_key(encapsulation_key), decapsulation_key))
+        Ok(Self::keypair_from_seed_in(random.as_array(), alloc))
       }
 
       /// Like [`Self::generate_keypair_in`], with the decapsulation key prepared
@@ -1185,7 +1187,7 @@ macro_rules! impl_mlkem_profile_ops {
           &mut ciphertext.0,
           &mut shared_secret.0,
         );
-        Ok((ciphertext, shared_secret))
+        Ok(build(|| (ciphertext, shared_secret.duplicate_secret())))
       }
     }
     impl $prepared_decapsulation_key {
@@ -1205,7 +1207,7 @@ macro_rules! impl_mlkem_profile_ops {
           ciphertext.as_bytes(),
           &mut shared_secret.0,
         );
-        shared_secret
+        shared_secret.duplicate_secret()
       }
     }
     impl Kem for $profile {
@@ -1254,7 +1256,7 @@ macro_rules! impl_mlkem_profile_ops {
           &mut ciphertext.0,
           &mut shared_secret.0,
         );
-        Ok((ciphertext, shared_secret))
+        Ok(build(|| (ciphertext, shared_secret.duplicate_secret())))
       }
 
       fn decapsulate(
@@ -1278,7 +1280,7 @@ macro_rules! impl_mlkem_profile_ops {
           ciphertext.as_bytes(),
           &mut shared_secret.0,
         );
-        Ok(shared_secret)
+        Ok(shared_secret.duplicate_secret())
       }
     }
 
@@ -1308,9 +1310,9 @@ macro_rules! impl_mlkem_profile_ops {
       /// The callback must fill the entire buffer with fresh cryptographic randomness.
       /// Failure clears even a partially filled buffer and returns no seed.
       pub fn generate(mut fill_random: impl FnMut(&mut [u8]) -> Result<(), MlKemError>) -> Result<Self, MlKemError> {
-        let mut seed = Self(ZeroizingBytes::zeroed());
-        fill_random(seed.0.as_mut_array())?;
-        Ok(seed)
+        let mut seed = ZeroizingBytes::zeroed();
+        fill_random(seed.as_mut_array())?;
+        Ok(Self::from_bytes(*seed.as_array()))
       }
 
       /// Generate a seed using OS entropy.
@@ -1354,22 +1356,15 @@ macro_rules! impl_mlkem_profile_ops {
       #[doc = concat!("As [`", stringify!($decapsulation_key), "::from_pkcs8_der`], and [`MlKemKeyError::UnsupportedEncoding`]")]
       /// for an expanded-only key: expansion cannot recover a discarded seed.
       pub fn from_pkcs8_der(der: &[u8]) -> Result<Self, MlKemKeyError> {
-        with_data_independent_timing(|| {
-          let decoded = pkix::decode_pkcs8::<MlKemKeyError, ML_KEM_KEY_GENERATION_RANDOM_SIZE, $dk_bytes, $ek_bytes>(
-            der,
-            $profile::ALGORITHM,
-          )?;
-          let (seed, expanded) = match decoded.private_key {
-            pkix::PrivateKey::Seed(seed) => (seed, None),
-            pkix::PrivateKey::Both { seed, expanded } => (seed, Some(expanded)),
-            pkix::PrivateKey::Expanded(_) => return Err(MlKemKeyError::UnsupportedEncoding),
-          };
-          let owner = Self(ZeroizingBytes::new(*seed));
-          if expanded.is_some() || decoded.public_key.is_some() {
-            owner.keypair().1.check_redundant(expanded, decoded.public_key)?;
-          }
-          Ok(owner)
-        })
+        let decoded = pkix::decode_pkcs8(der, $profile::ALGORITHM)?;
+        let (pkix::PrivateKey::Seed(seed) | pkix::PrivateKey::Both { seed, .. }) = decoded.private_key else {
+          return Err(MlKemKeyError::UnsupportedEncoding);
+        };
+        if decoded.is_redundant() {
+          $decapsulation_key([0; $dk_bytes]).import_pkcs8(decoded)?;
+        }
+        // A copy of unaligned bytes can pass through the stack.
+        scrubbed::<96, _>(true, || Ok(Self::from_bytes(*seed)))
       }
 
       /// Write the seed as an RFC 9935 seed-form private key in version 1
@@ -1465,14 +1460,6 @@ impl MlKem768PreparedEncapsulationKey {
 
 #[cfg(feature = "x-wing")]
 impl MlKem768PreparedDecapsulationKey {
-  /// All-zero owner that [`Self::expand_seed`] fills in place.
-  pub(crate) const fn unexpanded() -> Self {
-    Self {
-      key: MlKem768DecapsulationKey([0; 2400]),
-      arithmetic: operations::PreparedDecapsulationArithmetic::zeroed(),
-    }
-  }
-
   /// FIPS 203 ML-KEM.KeyGen_internal from the seed `d || z`, written in place
   /// with its prepared arithmetic.
   pub(crate) fn expand_seed(&mut self, seed: &[u8; ML_KEM_KEY_GENERATION_RANDOM_SIZE]) {

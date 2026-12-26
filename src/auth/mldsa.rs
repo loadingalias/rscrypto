@@ -51,6 +51,7 @@ mod tests;
 use crate::backend::{
   der::MalformedDer,
   pkix::{self, KeyError},
+  stack::{build, scrubbed},
   zeroed::{self, Zeroed},
 };
 use crate::secret::ZeroizingBytes;
@@ -445,7 +446,7 @@ macro_rules! parameter_set {
       pub fn keypair_from_seed(seed: &[u8; 32]) -> Result<($public, $secret), MlDsaError> {
         let mut secret = $secret::zeroed();
         secret.expand_seed_into(seed)?;
-        Ok((secret.public.clone(), secret))
+        Ok(build(|| (secret.public.clone(), secret.duplicate())))
       }
 
       /// Generate keys using 32 bytes from `fill_random`.
@@ -651,7 +652,7 @@ macro_rules! parameter_set {
         let input = input.try_into().map_err(|_| MlDsaKeyError::InvalidSecretKey)?;
         let mut secret = Self::zeroed();
         secret.import_expanded(input)?;
-        Ok(secret)
+        Ok(secret.duplicate())
       }
 
       /// Like [`Self::try_from_slice`], with the key imported into memory from `alloc`.
@@ -681,6 +682,14 @@ macro_rules! parameter_set {
         Self {
           bytes: ZeroizingBytes::zeroed(),
           public: $public([0; $pk]),
+        }
+      }
+
+      /// The copy that a constructor returns by value.
+      pub(crate) fn duplicate(&self) -> Self {
+        Self {
+          bytes: ZeroizingBytes::new(*self.bytes.as_array()),
+          public: self.public.clone(),
         }
       }
 
@@ -717,12 +726,10 @@ macro_rules! parameter_set {
       /// for a wrong-length public key; and [`MlDsaKeyError::RejectionLimit`]
       /// if expansion exhausts its sampling bound.
       pub fn from_pkcs8_der(der: &[u8]) -> Result<Self, MlDsaKeyError> {
-        with_data_independent_timing(|| {
-          let decoded = pkix::decode_pkcs8::<MlDsaKeyError, SEED_LENGTH, $sk, $pk>(der, $profile::ALGORITHM)?;
-          let mut secret = Self::zeroed();
-          secret.import_pkcs8(decoded)?;
-          Ok(secret)
-        })
+        let decoded = pkix::decode_pkcs8(der, $profile::ALGORITHM)?;
+        let mut secret = Self::zeroed();
+        secret.import_pkcs8(decoded)?;
+        Ok(secret.duplicate())
       }
 
       /// Like [`Self::from_pkcs8_der`], with the key in memory from `alloc`.
@@ -733,33 +740,33 @@ macro_rules! parameter_set {
       /// handled as by [`Box::new_in`].
       #[cfg(feature = "alloc")]
       pub fn from_pkcs8_der_in<A: Allocator>(der: &[u8], alloc: A) -> Result<Box<Self, A>, MlDsaKeyError> {
-        with_data_independent_timing(|| {
-          let decoded = pkix::decode_pkcs8::<MlDsaKeyError, SEED_LENGTH, $sk, $pk>(der, $profile::ALGORITHM)?;
-          let mut secret = zeroed::boxed_in::<Self, A>(alloc);
-          secret.import_pkcs8(decoded)?;
-          Ok(secret)
-        })
+        let decoded = pkix::decode_pkcs8(der, $profile::ALGORITHM)?;
+        let mut secret = zeroed::boxed_in::<Self, A>(alloc);
+        secret.import_pkcs8(decoded)?;
+        Ok(secret)
       }
 
       /// Fill this zero-filled owner from decoded PKCS #8 fields, and check
       /// their redundant parts. On failure the owner holds partial key
       /// material, which it clears on drop.
       fn import_pkcs8(&mut self, decoded: pkix::Pkcs8<'_, SEED_LENGTH, $sk, $pk>) -> Result<(), MlDsaKeyError> {
-        let expanded = match decoded.private_key {
-          pkix::PrivateKey::Seed(seed) => {
-            self.expand_seed_into(seed).map_err(seed_expansion_error)?;
-            None
-          }
-          pkix::PrivateKey::Expanded(expanded) => {
-            self.import_expanded(expanded)?;
-            None
-          }
-          pkix::PrivateKey::Both { seed, expanded } => {
-            self.expand_seed_into(seed).map_err(seed_expansion_error)?;
-            Some(expanded)
-          }
-        };
-        self.check_redundant(expanded, decoded.public_key)
+        with_data_independent_timing(|| {
+          let expanded = match decoded.private_key {
+            pkix::PrivateKey::Seed(seed) => {
+              self.expand_seed_into(seed).map_err(seed_expansion_error)?;
+              None
+            }
+            pkix::PrivateKey::Expanded(expanded) => {
+              self.import_expanded(expanded)?;
+              None
+            }
+            pkix::PrivateKey::Both { seed, expanded } => {
+              self.expand_seed_into(seed).map_err(seed_expansion_error)?;
+              Some(expanded)
+            }
+          };
+          self.check_redundant(expanded, decoded.public_key)
+        })
       }
 
       /// Write this key as an RFC 9881 expanded-form private key in version 1
@@ -770,12 +777,6 @@ macro_rules! parameter_set {
       #[doc = concat!("[`", stringify!($seed), "::to_pkcs8_der_into`] writes it.")]
       pub fn to_pkcs8_der_into(&self, out: &mut [u8; Self::PKCS8_DER_LENGTH]) {
         pkix::write(&Self::PKCS8_HEADER, self.bytes.as_array(), out);
-      }
-
-      fn from_seed(seed: &[u8; 32]) -> Result<Self, MlDsaKeyError> {
-        let mut secret = Self::zeroed();
-        secret.expand_seed_into(seed).map_err(seed_expansion_error)?;
-        Ok(secret)
       }
 
       /// Reject imported redundant fields that disagree with this key: an
@@ -885,9 +886,9 @@ macro_rules! parameter_set {
       /// The callback must fill the entire buffer with fresh cryptographic randomness.
       /// Failure clears even a partially filled buffer and returns no seed.
       pub fn generate(mut fill_random: impl FnMut(&mut [u8]) -> Result<(), MlDsaError>) -> Result<Self, MlDsaError> {
-        let mut seed = Self(ZeroizingBytes::zeroed());
-        fill_random(seed.0.as_mut_array())?;
-        Ok(seed)
+        let mut seed = ZeroizingBytes::zeroed();
+        fill_random(seed.as_mut_array())?;
+        Ok(Self::from_bytes(*seed.as_array()))
       }
 
       /// Generate a seed using OS entropy.
@@ -926,19 +927,15 @@ macro_rules! parameter_set {
       #[doc = concat!("As [`", stringify!($secret), "::from_pkcs8_der`], and [`MlDsaKeyError::UnsupportedEncoding`]")]
       /// for an expanded-only key: expansion cannot recover a discarded seed.
       pub fn from_pkcs8_der(der: &[u8]) -> Result<Self, MlDsaKeyError> {
-        with_data_independent_timing(|| {
-          let decoded = pkix::decode_pkcs8::<MlDsaKeyError, SEED_LENGTH, $sk, $pk>(der, $profile::ALGORITHM)?;
-          let (seed, expanded) = match decoded.private_key {
-            pkix::PrivateKey::Seed(seed) => (seed, None),
-            pkix::PrivateKey::Both { seed, expanded } => (seed, Some(expanded)),
-            pkix::PrivateKey::Expanded(_) => return Err(MlDsaKeyError::UnsupportedEncoding),
-          };
-          let owner = Self(ZeroizingBytes::new(*seed));
-          if expanded.is_some() || decoded.public_key.is_some() {
-            $secret::from_seed(owner.0.as_array())?.check_redundant(expanded, decoded.public_key)?;
-          }
-          Ok(owner)
-        })
+        let decoded = pkix::decode_pkcs8(der, $profile::ALGORITHM)?;
+        let (pkix::PrivateKey::Seed(seed) | pkix::PrivateKey::Both { seed, .. }) = decoded.private_key else {
+          return Err(MlDsaKeyError::UnsupportedEncoding);
+        };
+        if decoded.is_redundant() {
+          $secret::zeroed().import_pkcs8(decoded)?;
+        }
+        // A copy of unaligned bytes can pass through the stack.
+        scrubbed::<96, _>(true, || Ok(Self::from_bytes(*seed)))
       }
 
       /// Write the seed as an RFC 9881 seed-form private key in version 1
@@ -1053,14 +1050,14 @@ macro_rules! parameter_set {
 
       fn sign_representative(&self, mu: &[u8; 64], random: &[u8; 32]) -> Result<$signature, MlDsaError> {
         let mut output = ZeroizingBytes::<$sig>::zeroed();
-        portable::sign_with_state(
+        portable::sign_prepared(
           self.storage.seeds.as_array(),
           mu,
           random,
           $p,
           output.as_mut_array(),
           &self.storage.state,
-          Some(&self.storage.matrix),
+          &self.storage.matrix,
         )?;
         Ok($signature(*output.as_array()))
       }

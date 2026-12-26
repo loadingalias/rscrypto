@@ -630,6 +630,14 @@ impl Ed25519Keypair {
     }
   }
 
+  /// Copy `keypair` into this keypair in place.
+  #[cfg(feature = "mldsa65-ed25519")]
+  pub(crate) fn copy_from(&mut self, keypair: &Self) {
+    self.secret.0 = keypair.secret.0;
+    self.public = keypair.public;
+    self.expanded.copy_from(&keypair.expanded);
+  }
+
   /// Import the secret key `bytes` into this keypair in place, as
   /// [`Self::from_secret_key`] does.
   #[cfg(feature = "mldsa65-ed25519")]

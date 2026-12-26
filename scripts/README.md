@@ -558,7 +558,7 @@ Release callers, and manual runs with no diagnostic input, keep the full require
 | Script             | Caller |
 | ------------------ | ------ |
 | `stack/frames.py`  | `just stack-frames [--target TARGET]... [--portable \| --all-configurations] [--rustflags FLAGS] [--json PATH] [--evidence DIR] [--whole-calls GROUPS \| --mldsa-preparation] [--allowances FILE] [--budgets FILE] [--write-budgets FILE]`, `just stack-budgets` |
-| `stack/residue.py` | `just stack-residue [--board BOARD]... [--backend native\|portable]... [--output DIR]`, or `--native-secrets`, or `--native-mldsa` or `--native-slhdsa` with `--output DIR` |
+| `stack/residue.py` | `just stack-residue [--board BOARD]... [--backend native\|portable]... [--output DIR]`, or `--native-secrets`, or `--native-slhdsa --output DIR` |
 | `stack/painted.py` | `just stack-allowances [--check [FILE]] [--output DIR]`, `just stack-worker [--all-configurations \| --portable] [--debug] [--check [FILE]] [--output DIR]`, `just stack-debug-frames [--target TARGET] [--portable \| --all-configurations]` (also the CI `debug frames` job), `scripts/test/cross.py`, `painted.py judge REPORT... --expect TARGET...` (the CI `stack` job) |
 
 ### Frame review
@@ -842,11 +842,11 @@ QEMU runs show what the compiled code leaves in memory under emulation.
 They are not device timing evidence or device stack evidence.
 `stack/residue_test.py` (part of `just test-scripts`) checks the parsing and the judgement on synthetic logs.
 
-`just stack-residue --native-secrets` surveys the dead stack after each call that takes a secret, apart from ML-KEM
-and ML-DSA. It runs on macOS and Linux, on AArch64 and x86-64, with both backends. It repeats the native
-run without some CPU capabilities, so that each kernel runs.
+`just stack-residue --native-secrets` surveys the dead stack after each call that takes or returns a secret. It runs
+on macOS and Linux, on AArch64 and x86-64, with both backends. It repeats the native run without some CPU
+capabilities, so that each kernel runs.
 
-- Each row runs its calls on the same private painted stack as the other native checks,
+- Each row runs its calls on a private painted 1 MiB stack between inaccessible guard ranges,
   two times with each of two input sets.
 - A 4-byte word is a find when each set leaves the same word both times, and the two sets leave different words.
   So the survey needs no list of secrets, and it also finds intermediate values.
@@ -854,27 +854,6 @@ run without some CPU capabilities, so that each kernel runs.
 - `rscrypto-secrets-residue-native NAME` runs only the rows whose names contain `NAME`.
 
 It does not cover registers or the heap.
-
-`just stack-residue --native-mldsa --output DIR` checks signing scratch on macOS
-AArch64 and Linux AArch64/x86-64. It runs the production compact and prepared
-signer, with deterministic and fixed-randomness hedged inputs, for all three
-parameter sets and both dispatch configurations. Each call uses a private
-painted 1 MiB stack between inaccessible guard ranges; the caller scans that
-allocation after the call returns.
-It records no timing measurements.
-
-The runner captures coefficient masks, NTT masks, rejected responses and
-commitments, and hint maps from an isolated source copy. It retains the exact
-capture patch and matches every signature against the uninstrumented measured
-build. High-entropy values use 16-byte windows. Hint maps use discriminating
-256-byte windows or their complete 1,024-byte pattern when sparse; all-zero maps
-already equal the cleanup value. Planted and cleared controls cover each window
-class. Raw stack snapshots, captures, binaries, build logs, source hashes, and
-`report.json` stay in the output directory. This checks the selected calls and
-artifact, not arbitrary compiler-created fragments, registers, heap residue,
-every rejection path, or other targets. `--cases N` changes the deterministic
-message count per parameter set, key form, and mode (default eight); `--start N`
-selects the first message index for reproducing a discovered rejection case.
 
 `just stack-residue --native-slhdsa --output DIR` checks SLH-DSA-SHA2-128s on macOS
 AArch64 and Linux AArch64/x86-64, with both dispatch configurations. It uses the
@@ -889,11 +868,10 @@ oracle over RustCrypto `sha2` derives the call's secrets: SK.seed, SK.prf,
 unrevealed FORS leaf secret. The oracle must find every revealed value of the
 signature on its chain or leaf, so a wrong derivation stops the run. The search
 covers the touched stack in byte order and in SHA-256 word order, as whole
-16-byte values and as 8-byte halves. Any find fails the scenario, except the
-moved-from SK.seed and SK.prf copies of the by-value key generation and import.
+16-byte values and as 8-byte halves. Any find fails the scenario.
 A counting allocator also fails any call that allocates from the global
 allocator. Planted, planted-word, cleared, and freed-arena controls check the search. `--cases N` sets the keys and messages per
-scenario (default two). Snapshots, binaries, build logs, and `report.json` stay in
+scenario (default two). Snapshots, binaries, and `report.json` stay in
 the output directory. It records no timing measurements, and it does not cover
 registers or the other parameter sets.
 

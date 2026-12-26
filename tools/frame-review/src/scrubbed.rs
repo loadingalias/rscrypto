@@ -3,7 +3,9 @@
 //! `scripts/stack/frames.py` compares the depth of each scrubbed worker with its scrub. This module
 //! only has to link them, so it needs no boundary for each operation.
 
+use alloc::alloc::Global;
 use core::hint::black_box;
+
 use rscrypto::aead::expert::{
   AeadWithNonce,
   header_protection::{ChaCha20HeaderProtection, ChaCha20HeaderProtectionKey},
@@ -128,6 +130,38 @@ macro_rules! slh_dsa {
   })+};
 }
 
+macro_rules! ml_kem {
+  ($($profile:ident, $seed:ident, $prepared:ident;)+) => {$({
+    let mut der = [0; $seed::PKCS8_DER_LENGTH];
+    $seed::from_bytes(black_box([30; _])).to_pkcs8_der_into(&mut der);
+    black_box($seed::from_pkcs8_der(&der)).expect("a PKCS #8 seed");
+    let random = |out: &mut [u8]| fill(out).map_err(|()| MlKemError::RandomGenerationFailed);
+    let (public, secret) = $profile::generate_prepared_keypair_in(random, Global).expect("a key pair");
+    black_box($prepared::try_from_slice(secret.expose_secret().as_bytes())).expect("an expanded key");
+    black_box(public.prepare().encapsulate(random)).expect("a ciphertext");
+  })+};
+}
+
+macro_rules! ml_dsa {
+  ($($profile:ident, $seed:ident, $secret:ident;)+) => {$({
+    let mut der = [0; $seed::PKCS8_DER_LENGTH];
+    $seed::from_bytes(black_box([31; _])).to_pkcs8_der_into(&mut der);
+    black_box($seed::from_pkcs8_der(&der)).expect("a PKCS #8 seed");
+    let (_, secret) = $profile::keypair_from_seed(black_box(&[31; 32])).expect("a key pair");
+    black_box($secret::try_from_slice(secret.expose_secret().as_bytes())).expect("an expanded key");
+  })+};
+}
+
+macro_rules! hpke {
+  ($suite:ident, $private:ident => $public:expr) => {{
+    let random = |out: &mut [u8]| fill(out).map_err(|()| HpkeError::RandomGenerationFailed);
+    let $private = $suite::derive_keypair(black_box(&[32; 32]));
+    let (encapsulation, sender) = HpkeSender::<$suite>::setup(&$public, b"frame review", random).expect("a sender");
+    let receiver = HpkeReceiver::<$suite>::setup(&encapsulation, &$private, b"frame review").expect("a receiver");
+    black_box((sender, receiver));
+  }};
+}
+
 /// Out of line, because `run` holds the scrub of BLAKE2s. On IBM Z, HMAC-SHA-256 has a scrub of the same size,
 /// and RSA encryption also hashes, without a scrub.
 #[inline(never)]
@@ -225,6 +259,18 @@ pub(crate) fn run() {
   ecdh!(P256EphemeralSecret);
   ecdh!(P384EphemeralSecret);
   rsa();
+  ml_kem! {
+    MlKem512, MlKem512Seed, MlKem512PreparedDecapsulationKey;
+    MlKem768, MlKem768Seed, MlKem768PreparedDecapsulationKey;
+    MlKem1024, MlKem1024Seed, MlKem1024PreparedDecapsulationKey;
+  }
+  ml_dsa! {
+    MlDsa44, MlDsa44Seed, MlDsa44SecretKey;
+    MlDsa65, MlDsa65Seed, MlDsa65SecretKey;
+    MlDsa87, MlDsa87Seed, MlDsa87SecretKey;
+  }
+  hpke!(HpkeX25519HkdfSha256Aes128Gcm, key => key.public_key());
+  hpke!(HpkeXWingHkdfSha256ChaCha20Poly1305, key => key.encapsulation_key().prepare());
   slh_dsa! {
     SlhDsaSha2_128f, SlhDsaSha2_128fSecretKey;
     SlhDsaSha2_192f, SlhDsaSha2_192fSecretKey;

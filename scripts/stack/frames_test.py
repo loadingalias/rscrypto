@@ -215,9 +215,10 @@ def test_x86_register_held_imports(directory: Path) -> None:
   caller = (0x1000, CALLER, 24, ["    1000:      \tcallq\t0x2000 <worker>", "    1005:      \tcallq\t0x3000 <scrub>"])
   scrub = (0x3000, SCRUB, 1920, ["    3000:      \tretq"])
   leaf = (0x4000, "rscrypto::keccak::keccakf_portable", 64, ["    4000:      \tretq"])
+  panic = (0x5000, "core::slice::index::slice_index_fail", 8, ["    5000:      \tud2"])
 
   def worker(*body: str) -> dict:
-    functions = [caller, (0x2000, WORKER, 128, list(body)), scrub, leaf]
+    functions = [caller, (0x2000, WORKER, 128, list(body)), scrub, leaf, panic]
     return worker_report(review(program("x86_64-unknown-linux-gnu", functions, dynamic), [boundary(directory)]))
 
   load = "    2000:      \tmovq\t0x7000(%rip), {}     # 0x9000 <write+0x9000>"
@@ -250,6 +251,10 @@ def test_x86_register_held_imports(directory: Path) -> None:
   for between in ("200c: mulq %rcx", "200c: cqto", "200c: callq 0x4000 <leaf>", "200c: movl %ecx, %eax", "200c: movb $0x1, %ah"):
     lost = worker(load.format("%rbx"), "2007: callq *%rbx", "2009: movq %rbx, %rax", between, "2011: callq *%rax")
     assert [item["reason"] for item in lost["unbounded"]] == ["indirect"], (between, lost)
+  # LLVM places an unrelated block after the call of a panic, which does not return. A function that returns falls through.
+  for callee, reasons in (("0x5000 <slice_index_fail>", []), ("0x4000 <leaf>", ["indirect"])):
+    after = worker(load.format("%r12"), "2007: jne 0x2011", "2009: movq %rax, %r12", f"200c: callq {callee}", "2011: callq *%r12")
+    assert [item["reason"] for item in after["unbounded"]] == reasons, (callee, after)
   # A 128-bit product writes only `%rax` and `%rdx`.
   multiplied = worker(load.format("%rcx"), "2007: mulq %rbp", "200a: callq *%rcx")
   assert not multiplied["unbounded"], multiplied

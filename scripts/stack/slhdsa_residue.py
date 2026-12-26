@@ -17,7 +17,10 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from mldsa_residue import ROOT, build, sha256
+from residue import ROOT, build
+
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+from evidence_bundle import digest as sha256
 
 BINARY = "rscrypto-slhdsa-residue-native"
 INPUTS = [
@@ -31,7 +34,7 @@ INPUTS = [
   "tools/residue-harness/src/slhdsa_native.rs",
   "tools/residue-harness/src/native_stack.rs",
   "scripts/stack/slhdsa_residue.py",
-  "scripts/stack/mldsa_residue.py",
+  "scripts/stack/residue.py",
   "scripts/lib/evidence_bundle.py",
 ]
 
@@ -68,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
   for backend in args.backend or ["native", "portable"]:
     directory = output / backend
     directory.mkdir()
-    binary = build(ROOT, ROOT / "target/slhdsa-residue-native" / backend, backend, "native-slhdsa", directory / "build.log", BINARY)
+    binary = build(BINARY, ROOT / "target/slhdsa-residue-native", backend, "native-slhdsa")
     shutil.copy2(binary, directory / BINARY)
     status = subprocess.run([str(directory / BINARY), str(directory), str(args.cases)], cwd=ROOT, stdout=(directory / "run.log").open("w"), stderr=subprocess.STDOUT, check=False)
     if status.returncode not in (0, 1):

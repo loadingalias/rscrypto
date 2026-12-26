@@ -9,9 +9,34 @@ use super::{
   sampling,
 };
 use crate::{
-  backend::zeroed::{self, Zeroed},
+  backend::{
+    stack::private_operation,
+    zeroed::{self, Zeroed},
+  },
   secret::ZeroizingBytes,
 };
+
+/// The scrub size for the transform of a private key, in eight-byte words. The blinded transform of POWER
+/// needs the most.
+const DECODE_SCRUB_WORDS: usize = 1152;
+
+/// Runs `$work` as a private operation whose frames hold `$polynomials` polynomials, for the matrix
+/// dimensions `$k` and `$l`.
+macro_rules! private {
+  (|$k:ident, $l:ident| $polynomials:expr, $work:expr) => {{
+    /// Each polynomial has 128 words, and all other values on the stack have less than 1344.
+    const fn scrub_words($k: usize, $l: usize) -> usize {
+      usize::strict_mul($polynomials, 128).strict_add(1344)
+    }
+    let work = $work;
+    // A constant argument cannot depend on `K` and `L`, so each parameter set has its own arm.
+    match K {
+      4 => private_operation::<{ scrub_words(4, 4) }, _>(work),
+      6 => private_operation::<{ scrub_words(6, 5) }, _>(work),
+      _ => private_operation::<{ scrub_words(8, 7) }, _>(work),
+    }
+  }};
+}
 
 fn index_byte(index: usize) -> u8 {
   u8::try_from(index).expect("ML-DSA matrix dimensions are at most eight")
@@ -287,7 +312,7 @@ pub(super) fn keygen<const K: usize, const L: usize>(
   public: &mut [u8],
   secret: &mut [u8],
 ) -> Result<(), MlDsaError> {
-  crate::traits::ct::with_data_independent_timing(|| {
+  private!(|_k, l| l.strict_add(6), || {
     let mut expanded = ZeroizingBytes::<128>::zeroed();
     sampling::hash(&[seed, &[index_byte(K), index_byte(L)]], expanded.as_mut_array());
     let bytes = expanded.as_array();
@@ -397,7 +422,7 @@ impl<const K: usize, const L: usize> SigningState<K, L> {
   /// coefficient was in range; the result is computed without early exit.
   #[must_use]
   pub(super) fn decode(&mut self, secret: &[u8], p: Parameters) -> bool {
-    crate::traits::ct::with_data_independent_timing(|| {
+    private_operation::<DECODE_SCRUB_WORDS, _>(|| {
       let mut offset = 128usize;
       let size = p.eta_bits.strict_mul(32);
       let mut valid = true;
@@ -427,7 +452,7 @@ pub(super) fn validate_secret<const K: usize, const L: usize>(
   p: Parameters,
   public: &mut [u8],
 ) -> Result<(), MlDsaKeyError> {
-  crate::traits::ct::with_data_independent_timing(|| {
+  private!(|_k, l| l.strict_add(5), || {
     let size = p.eta_bits.strict_mul(32);
     let (s1_bytes, rest) = secret[128..].split_at(L.strict_mul(size));
     let (s2_bytes, t0_bytes) = rest.split_at(K.strict_mul(size));
@@ -487,6 +512,8 @@ pub(super) fn validate_secret<const K: usize, const L: usize>(
 
 /// Sign an already domain-separated message representative (Algorithm 7).
 /// The caller owns the output in a zeroizing guard until this function succeeds.
+// Out of line: a caller with a deterministic and a hedged call held one matrix of up to 56 KiB for each.
+#[inline(never)]
 pub(super) fn sign<const K: usize, const L: usize>(
   secret: &[u8],
   mu: &[u8; 64],
@@ -494,15 +521,23 @@ pub(super) fn sign<const K: usize, const L: usize>(
   p: Parameters,
   signature: &mut [u8],
 ) -> Result<(), MlDsaError> {
-  crate::traits::ct::with_data_independent_timing(|| {
-    if MATRIX_ONCE {
-      // A constant initializer, so no frame returns the matrix by value.
-      let mut matrix = const { Matrix::<K, L>::zero() };
-      matrix.expand_into(&secret[..32])?;
-      return sign_decoded(secret, mu, random, p, signature, Some(&matrix));
-    }
-    sign_decoded::<K, L>(secret, mu, random, p, signature, None)
-  })
+  let mut sign = |matrix: Option<&Matrix<K, L>>| {
+    private!(|k, l| k.strict_add(l).strict_mul(3).strict_add(1), || {
+      let mut state = SigningState::<K, L>::zero();
+      if !state.decode(secret, p) {
+        return Err(MlDsaError::InvalidSecretKey);
+      }
+      sign_with_state(secret, mu, random, p, signature, &state, matrix)
+    })
+  };
+  if MATRIX_ONCE {
+    // A constant initializer, so no frame returns the matrix by value. The matrix is public, so it stays
+    // outside the private operation.
+    let mut matrix = const { Matrix::<K, L>::zero() };
+    matrix.expand_into(&secret[..32])?;
+    return sign(Some(&matrix));
+  }
+  sign(None)
 }
 
 /// Compact signing expands the public matrix once per signature, not once per rejection attempt,
@@ -510,29 +545,31 @@ pub(super) fn sign<const K: usize, const L: usize>(
 /// attempt expands its rows again. Both paths produce the same signature.
 const MATRIX_ONCE: bool = cfg!(not(any(target_os = "none", target_os = "uefi")));
 
-/// Decode the secret polynomials, then sign.
-// Out of line, so the matrix of the caller and the decoded state occupy separate frames: the
-// ML-DSA-87 matrix alone is 56 KiB, and debug builds cap each frame at 64 KiB.
-#[inline(never)]
-fn sign_decoded<const K: usize, const L: usize>(
+/// Sign with the prepared `state` and `matrix`, as [`sign`] does with an encoded key.
+pub(super) fn sign_prepared<const K: usize, const L: usize>(
   secret: &[u8],
   mu: &[u8; 64],
   random: &[u8; 32],
   p: Parameters,
   signature: &mut [u8],
-  matrix: Option<&Matrix<K, L>>,
+  state: &SigningState<K, L>,
+  matrix: &Matrix<K, L>,
 ) -> Result<(), MlDsaError> {
-  let mut state = SigningState::<K, L>::zero();
-  if !state.decode(secret, p) {
-    return Err(MlDsaError::InvalidSecretKey);
-  }
-  sign_with_state(secret, mu, random, p, signature, &state, matrix)
+  private!(|k, l| l.strict_mul(2).strict_add(k).strict_add(1), || sign_with_state(
+    secret,
+    mu,
+    random,
+    p,
+    signature,
+    state,
+    Some(matrix)
+  ))
 }
 
 // Kept out of line with both row products: when LLVM inlined this loop into
 // the generic prepared-key callers, prepared signing became measurably slower.
 #[inline(never)]
-pub(super) fn sign_with_state<const K: usize, const L: usize>(
+fn sign_with_state<const K: usize, const L: usize>(
   secret: &[u8],
   mu: &[u8; 64],
   random: &[u8; 32],
@@ -541,129 +578,127 @@ pub(super) fn sign_with_state<const K: usize, const L: usize>(
   state: &SigningState<K, L>,
   matrix: Option<&Matrix<K, L>>,
 ) -> Result<(), MlDsaError> {
-  crate::traits::ct::with_data_independent_timing(|| {
-    let mut rho_prime = ZeroizingBytes::<64>::zeroed();
-    sampling::hash(&[&secret[32..64], random, mu], rho_prime.as_mut_array());
-    let mut y = vector::<L>();
-    let mut z = vector::<L>();
-    let mut w = vector::<K>();
-    let mut challenge = Poly::zero();
-    let mut packed_high = ZeroizingBytes::<192>::zeroed();
-    let w1_len = p.w1_bits.strict_mul(32);
-    let z_len = p.z_bits.strict_mul(32);
-    let hints_start = p.challenge_bytes.strict_add(L.strict_mul(z_len));
-    let mut commitment = ZeroizingBytes::<64>::zeroed();
+  let mut rho_prime = ZeroizingBytes::<64>::zeroed();
+  sampling::hash(&[&secret[32..64], random, mu], rho_prime.as_mut_array());
+  let mut y = vector::<L>();
+  let mut z = vector::<L>();
+  let mut w = vector::<K>();
+  let mut challenge = Poly::zero();
+  let mut packed_high = ZeroizingBytes::<192>::zeroed();
+  let w1_len = p.w1_bits.strict_mul(32);
+  let z_len = p.z_bits.strict_mul(32);
+  let hints_start = p.challenge_bytes.strict_add(L.strict_mul(z_len));
+  let mut commitment = ZeroizingBytes::<64>::zeroed();
 
-    // FIPS 204 potential corrections (2026-07-31): the minimum cap is 821.
-    // Each attempt consumes L nonces; 821*7 remains below 2^16.
-    for attempt in 0usize..821 {
-      signature.fill(0);
-      // Nonces stay attempt·L + i; consecutive pairs share one two-state Keccak schedule.
-      let first_nonce = attempt.strict_mul(L);
-      let (pairs, last) = y.as_chunks_mut::<2>();
-      for (pair_index, [first, second]) in pairs.iter_mut().enumerate() {
-        let i = first_nonce.strict_add(pair_index.strict_mul(2));
-        sampling::mask_pair(
-          rho_prime.as_array(),
-          [nonce(i), nonce(i.strict_add(1))],
-          p,
-          [first, second],
-        );
-      }
-      if let Some(y) = last.first_mut() {
-        sampling::mask(
-          rho_prime.as_array(),
-          nonce(first_nonce.strict_add(L).strict_sub(1)),
-          p,
-          y,
-        );
-      }
-      for (z, y) in z.iter_mut().zip(&y) {
-        z.copy_from(y);
-        z.ntt();
-      }
-      let mut hash = crate::hashes::crypto::keccak::KeccakCore::<136>::default();
-      hash.update(mu);
-      // An encoded key expands rows in pairs, as verification does; K is even for every parameter set.
-      const { assert!(K.is_multiple_of(2) && L > 0) };
-      for (first, [row_a, row_b]) in (0usize..).step_by(2).zip(w.as_chunks_mut::<2>().0) {
-        if let Some(matrix) = matrix {
-          matrix.row_ntt(first, &z, row_a);
-          matrix.row_ntt(first.strict_add(1), &z, row_b);
-        } else {
-          matrix_rows_ntt(&secret[..32], first, &z, [row_a, row_b])?;
-        }
-      }
-      // The matrix product consumed NTT(y). The response overwrites all of z below.
-      let high = &mut z[0];
-      for row in &mut w {
-        row.inverse_ntt();
-        row.high_bits_into(p.gamma2, high);
-        encoding::pack(high, p.w1_bits, None, &mut packed_high.as_mut_array()[..w1_len]);
-        hash.update(&packed_high.as_array()[..w1_len]);
-      }
-      hash
-        .finalize_xof(0x1f)
-        .squeeze_into(&mut commitment.as_mut_array()[..p.challenge_bytes]);
-      sampling::challenge(&commitment.as_array()[..p.challenge_bytes], p.tau, &mut challenge)?;
-      challenge.ntt();
-      let mut invalid = 0u32;
-      for ((z, y), s1) in z.iter_mut().zip(&y).zip(&state.s1) {
-        z.product(&challenge, &s1.0);
-        z.inverse_ntt();
-        z.add_assign(y);
-        invalid |= z.exceeds_bound(p.gamma1.strict_sub(p.beta));
-      }
-      // The response consumed y. Each product is dead after subtraction.
-      let work = &mut y[0];
-      for (row, s2) in w.iter_mut().zip(&state.s2) {
-        work.product(&challenge, &s2.0);
-        work.inverse_ntt();
-        row.sub_assign(work);
-        row.low_bits_into(p.gamma2, work);
-        invalid |= work.exceeds_bound(p.gamma2.strict_sub(p.beta));
-      }
-      // This is the scheme's aggregate rejection decision, never an error oracle.
-      if invalid != 0 {
-        continue;
-      }
-      let mut count = 0usize;
-      for (row, t0) in w.iter_mut().zip(&state.t0) {
-        work.product(&challenge, &t0.0);
-        work.inverse_ntt();
-        invalid |= work.exceeds_bound(p.gamma2);
-        // Candidate hints remain in the zeroizing polynomial owner until every
-        // rejection check passes. The candidate controls no output addresses.
-        count = count.strict_add(row.make_hints(work, p.gamma2));
-      }
-      if invalid != 0 || count > p.omega {
-        continue;
-      }
-      // The accepted hint positions are part of the public signature.
-      count = 0;
-      for (i, row) in w.iter().enumerate() {
-        for (j, &hint) in row.0.iter().enumerate() {
-          if hint != 0 {
-            signature[hints_start.strict_add(count)] = index_byte(j);
-            count = count.strict_add(1);
-          }
-        }
-        signature[hints_start.strict_add(p.omega).strict_add(i)] = index_byte(count);
-      }
-      signature[..p.challenge_bytes].copy_from_slice(&commitment.as_array()[..p.challenge_bytes]);
-      for (i, z) in z.iter().enumerate() {
-        let start = p.challenge_bytes.strict_add(i.strict_mul(z_len));
-        encoding::pack(
-          z,
-          p.z_bits,
-          Some(p.gamma1),
-          &mut signature[start..start.strict_add(z_len)],
-        );
-      }
-      return Ok(());
+  // FIPS 204 potential corrections (2026-07-31): the minimum cap is 821.
+  // Each attempt consumes L nonces; 821*7 remains below 2^16.
+  for attempt in 0usize..821 {
+    signature.fill(0);
+    // Nonces stay attempt·L + i; consecutive pairs share one two-state Keccak schedule.
+    let first_nonce = attempt.strict_mul(L);
+    let (pairs, last) = y.as_chunks_mut::<2>();
+    for (pair_index, [first, second]) in pairs.iter_mut().enumerate() {
+      let i = first_nonce.strict_add(pair_index.strict_mul(2));
+      sampling::mask_pair(
+        rho_prime.as_array(),
+        [nonce(i), nonce(i.strict_add(1))],
+        p,
+        [first, second],
+      );
     }
-    Err(MlDsaError::RejectionLimit)
-  })
+    if let Some(y) = last.first_mut() {
+      sampling::mask(
+        rho_prime.as_array(),
+        nonce(first_nonce.strict_add(L).strict_sub(1)),
+        p,
+        y,
+      );
+    }
+    for (z, y) in z.iter_mut().zip(&y) {
+      z.copy_from(y);
+      z.ntt();
+    }
+    let mut hash = crate::hashes::crypto::keccak::KeccakCore::<136>::default();
+    hash.update(mu);
+    // An encoded key expands rows in pairs, as verification does; K is even for every parameter set.
+    const { assert!(K.is_multiple_of(2) && L > 0) };
+    for (first, [row_a, row_b]) in (0usize..).step_by(2).zip(w.as_chunks_mut::<2>().0) {
+      if let Some(matrix) = matrix {
+        matrix.row_ntt(first, &z, row_a);
+        matrix.row_ntt(first.strict_add(1), &z, row_b);
+      } else {
+        matrix_rows_ntt(&secret[..32], first, &z, [row_a, row_b])?;
+      }
+    }
+    // The matrix product consumed NTT(y). The response overwrites all of z below.
+    let high = &mut z[0];
+    for row in &mut w {
+      row.inverse_ntt();
+      row.high_bits_into(p.gamma2, high);
+      encoding::pack(high, p.w1_bits, None, &mut packed_high.as_mut_array()[..w1_len]);
+      hash.update(&packed_high.as_array()[..w1_len]);
+    }
+    hash
+      .finalize_xof(0x1f)
+      .squeeze_into(&mut commitment.as_mut_array()[..p.challenge_bytes]);
+    sampling::challenge(&commitment.as_array()[..p.challenge_bytes], p.tau, &mut challenge)?;
+    challenge.ntt();
+    let mut invalid = 0u32;
+    for ((z, y), s1) in z.iter_mut().zip(&y).zip(&state.s1) {
+      z.product(&challenge, &s1.0);
+      z.inverse_ntt();
+      z.add_assign(y);
+      invalid |= z.exceeds_bound(p.gamma1.strict_sub(p.beta));
+    }
+    // The response consumed y. Each product is dead after subtraction.
+    let work = &mut y[0];
+    for (row, s2) in w.iter_mut().zip(&state.s2) {
+      work.product(&challenge, &s2.0);
+      work.inverse_ntt();
+      row.sub_assign(work);
+      row.low_bits_into(p.gamma2, work);
+      invalid |= work.exceeds_bound(p.gamma2.strict_sub(p.beta));
+    }
+    // This is the scheme's aggregate rejection decision, never an error oracle.
+    if invalid != 0 {
+      continue;
+    }
+    let mut count = 0usize;
+    for (row, t0) in w.iter_mut().zip(&state.t0) {
+      work.product(&challenge, &t0.0);
+      work.inverse_ntt();
+      invalid |= work.exceeds_bound(p.gamma2);
+      // Candidate hints remain in the zeroizing polynomial owner until every
+      // rejection check passes. The candidate controls no output addresses.
+      count = count.strict_add(row.make_hints(work, p.gamma2));
+    }
+    if invalid != 0 || count > p.omega {
+      continue;
+    }
+    // The accepted hint positions are part of the public signature.
+    count = 0;
+    for (i, row) in w.iter().enumerate() {
+      for (j, &hint) in row.0.iter().enumerate() {
+        if hint != 0 {
+          signature[hints_start.strict_add(count)] = index_byte(j);
+          count = count.strict_add(1);
+        }
+      }
+      signature[hints_start.strict_add(p.omega).strict_add(i)] = index_byte(count);
+    }
+    signature[..p.challenge_bytes].copy_from_slice(&commitment.as_array()[..p.challenge_bytes]);
+    for (i, z) in z.iter().enumerate() {
+      let start = p.challenge_bytes.strict_add(i.strict_mul(z_len));
+      encoding::pack(
+        z,
+        p.z_bits,
+        Some(p.gamma1),
+        &mut signature[start..start.strict_add(z_len)],
+      );
+    }
+    return Ok(());
+  }
+  Err(MlDsaError::RejectionLimit)
 }
 
 pub(super) fn verify<const K: usize, const L: usize>(

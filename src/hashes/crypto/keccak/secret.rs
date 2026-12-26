@@ -1,15 +1,10 @@
-//! Secret SHA-3 and SHAKE hashing in a scrubbed out-of-line worker.
+//! SHA-3 and SHAKE for secret input.
 //!
 //! ML-DSA, the ML-KEM G, J, and PRF functions, and the X-Wing key expansion
-//! and combiner hash secrets through this module. Each entry point builds the
-//! permuter in its own frame, so a process's first capability detection runs
-//! and returns before any secret is loaded. An `#[inline(never)]` worker then
-//! absorbs and squeezes, and `scrub_dead_stack`, called from the same frame,
-//! overwrites the worker's dead frame. That covers compiler-created Keccak lane
-//! spills that no named state owner can clear. `just stack-frames` checks on
-//! each reviewed target that every worker reaches no detection and fits within
-//! the scrub; changes to these functions require that review. Public SHA-3 and
-//! SHAKE hashing does not use this module.
+//! and combiner hash secrets through this module. Each state clears itself on
+//! drop. The scrub of the private operation that hashes clears the copies that
+//! the compiler makes on the stack. Public SHA-3 and SHAKE hashing does not use
+//! this module.
 
 #[cfg(any(feature = "ml-kem", feature = "ml-dsa"))]
 use super::KeccakXofImpl;
@@ -18,121 +13,88 @@ use super::xof_seeded_64_2_pair_secret;
 use super::{KeccakCoreImpl, PlatformPermuter};
 #[cfg(feature = "ml-kem")]
 use super::{xof_seeded_32_1_pair_secret, xof_seeded_32_1_quad_secret, xof_seeded_32_1_secret};
-use crate::backend::stack::scrub_dead_stack;
-
-/// Dead stack cleared after each worker. Every worker's linked frame,
-/// including its Keccak callees and any leaf red zone, must fit within it.
-const STACK_SCRUB_WORDS: usize = 256;
-/// The four-state worker holds four sponges plus vector spills, which reach
-/// 2.0-2.7 KiB on the reviewed targets, so it gets its own larger bound.
-#[cfg(feature = "ml-kem")]
-const QUAD_STACK_SCRUB_WORDS: usize = 512;
 
 const SHAKE256_RATE: usize = 136;
 const SHAKE_SUFFIX: u8 = 0x1f;
 
 /// SHAKE256 of the concatenated `parts`, squeezed into `out`.
 pub(crate) fn shake256(parts: &[&[u8]], out: &mut [u8]) {
-  let permuter = PlatformPermuter::default();
-  absorb_and_squeeze::<SHAKE256_RATE>(permuter, SHAKE_SUFFIX, parts, out);
-  scrub_dead_stack::<STACK_SCRUB_WORDS>();
+  absorb_and_squeeze::<SHAKE256_RATE>(SHAKE_SUFFIX, parts, out);
 }
 
 /// SHA3-512 of `input`.
 #[cfg(feature = "ml-kem")]
 pub(crate) fn sha3_512(input: &[u8], out: &mut [u8; 64]) {
-  let permuter = PlatformPermuter::default();
   // A SHA-3 digest no longer than the rate is the first squeeze of the sponge
   // padded with the SHA-3 suffix.
-  absorb_and_squeeze::<72>(permuter, 0x06, &[input], out);
-  scrub_dead_stack::<STACK_SCRUB_WORDS>();
+  absorb_and_squeeze::<72>(0x06, &[input], out);
 }
 
 /// SHA3-256 of the concatenated `parts`, the X-Wing combiner.
 #[cfg(feature = "x-wing")]
 pub(crate) fn sha3_256(parts: &[&[u8]], out: &mut [u8; 32]) {
-  let permuter = PlatformPermuter::default();
-  // SHA3-256 has the SHAKE256 rate, so this is the SHAKE256 worker with the
-  // SHA-3 suffix. Its 32-byte digest is the first squeeze.
-  absorb_and_squeeze::<SHAKE256_RATE>(permuter, 0x06, parts, out);
-  scrub_dead_stack::<STACK_SCRUB_WORDS>();
+  // SHA3-256 has the SHAKE256 rate, so this is SHAKE256 with the SHA-3 suffix.
+  // Its 32-byte digest is the first squeeze.
+  absorb_and_squeeze::<SHAKE256_RATE>(0x06, parts, out);
 }
 
 /// SHAKE256(`seed` || `nonce`), the ML-KEM PRF.
 #[cfg(feature = "ml-kem")]
+#[inline(never)]
 pub(crate) fn shake256_seeded(seed: &[u8; 32], nonce: u8, out: &mut [u8]) {
-  let permuter = PlatformPermuter::default();
-  squeeze_seeded(permuter, seed, nonce, out);
-  scrub_dead_stack::<STACK_SCRUB_WORDS>();
+  let mut reader = xof_seeded_32_1_secret::<SHAKE256_RATE>(PlatformPermuter::default(), SHAKE_SUFFIX, seed, nonce);
+  reader.squeeze_into(out);
 }
 
 /// [`shake256_seeded`] for two nonces, permuted together where supported.
 /// The lane-parallel squeeze needs equal output lengths.
 #[cfg(feature = "ml-kem")]
 pub(crate) fn shake256_seeded_pair<const N: usize>(seed: &[u8; 32], nonces: [u8; 2], outputs: [&mut [u8; N]; 2]) {
-  let permuter = PlatformPermuter::default();
-  squeeze_seeded_pair(permuter, seed, nonces, outputs.map(|out| out.as_mut_slice()));
-  scrub_dead_stack::<STACK_SCRUB_WORDS>();
+  squeeze_seeded_pair(seed, nonces, outputs.map(|out| out.as_mut_slice()));
 }
 
 /// [`shake256_seeded`] for four nonces, permuted together where supported.
 /// The lane-parallel squeeze needs equal output lengths.
 #[cfg(feature = "ml-kem")]
 pub(crate) fn shake256_seeded_quad<const N: usize>(seed: &[u8; 32], nonces: [u8; 4], outputs: [&mut [u8; N]; 4]) {
-  let permuter = PlatformPermuter::default();
-  squeeze_seeded_quad(permuter, seed, nonces, outputs.map(|out| out.as_mut_slice()));
-  scrub_dead_stack::<QUAD_STACK_SCRUB_WORDS>();
+  squeeze_seeded_quad(seed, nonces, outputs.map(|out| out.as_mut_slice()));
 }
 
 /// SHAKE256(`seed` || `nonce`) for two 16-bit nonces, the ML-DSA ExpandMask and ExpandS streams,
 /// permuted together where supported. The lane-parallel squeeze needs equal output lengths.
 #[cfg(feature = "ml-dsa")]
-pub(crate) fn shake256_seeded64_pair(seed: &[u8; 64], nonces: [u16; 2], outputs: [&mut [u8]; 2]) {
-  let permuter = PlatformPermuter::default();
-  squeeze_seeded64_pair(permuter, seed, nonces, outputs);
-  scrub_dead_stack::<STACK_SCRUB_WORDS>();
+#[inline(never)]
+pub(crate) fn shake256_seeded64_pair(seed: &[u8; 64], [a, b]: [u16; 2], [out_a, out_b]: [&mut [u8]; 2]) {
+  let (mut reader_a, mut reader_b) =
+    xof_seeded_64_2_pair_secret::<SHAKE256_RATE>(PlatformPermuter::default(), SHAKE_SUFFIX, seed, a, b);
+  KeccakXofImpl::squeeze_pair_into(&mut reader_a, &mut reader_b, out_a, out_b);
 }
 
+// The functions with a state stay out of line, so that the state shares the
+// stack with the polynomial arithmetic of the caller.
+
 #[inline(never)]
-fn absorb_and_squeeze<const RATE: usize>(permuter: PlatformPermuter, suffix: u8, parts: &[&[u8]], out: &mut [u8]) {
-  let mut state = KeccakCoreImpl::<RATE, PlatformPermuter, true>::with_permuter(permuter);
+fn absorb_and_squeeze<const RATE: usize>(suffix: u8, parts: &[&[u8]], out: &mut [u8]) {
+  let mut state = KeccakCoreImpl::<RATE, PlatformPermuter, true>::with_permuter(PlatformPermuter::default());
   for part in parts {
     state.update(part);
   }
   state.finalize_xof_into(suffix, out);
 }
 
-#[cfg(feature = "ml-dsa")]
+#[cfg(feature = "ml-kem")]
 #[inline(never)]
-fn squeeze_seeded64_pair(
-  permuter: PlatformPermuter,
-  seed: &[u8; 64],
-  [a, b]: [u16; 2],
-  [out_a, out_b]: [&mut [u8]; 2],
-) {
-  let (mut reader_a, mut reader_b) = xof_seeded_64_2_pair_secret::<SHAKE256_RATE>(permuter, SHAKE_SUFFIX, seed, a, b);
+fn squeeze_seeded_pair(seed: &[u8; 32], [a, b]: [u8; 2], [out_a, out_b]: [&mut [u8]; 2]) {
+  let (mut reader_a, mut reader_b) =
+    xof_seeded_32_1_pair_secret::<SHAKE256_RATE>(PlatformPermuter::default(), SHAKE_SUFFIX, seed, a, b);
   KeccakXofImpl::squeeze_pair_into(&mut reader_a, &mut reader_b, out_a, out_b);
 }
 
 #[cfg(feature = "ml-kem")]
 #[inline(never)]
-fn squeeze_seeded(permuter: PlatformPermuter, seed: &[u8; 32], nonce: u8, out: &mut [u8]) {
-  let mut reader = xof_seeded_32_1_secret::<SHAKE256_RATE>(permuter, SHAKE_SUFFIX, seed, nonce);
-  reader.squeeze_into(out);
-}
-
-#[cfg(feature = "ml-kem")]
-#[inline(never)]
-fn squeeze_seeded_pair(permuter: PlatformPermuter, seed: &[u8; 32], [a, b]: [u8; 2], [out_a, out_b]: [&mut [u8]; 2]) {
-  let (mut reader_a, mut reader_b) = xof_seeded_32_1_pair_secret::<SHAKE256_RATE>(permuter, SHAKE_SUFFIX, seed, a, b);
-  KeccakXofImpl::squeeze_pair_into(&mut reader_a, &mut reader_b, out_a, out_b);
-}
-
-#[cfg(feature = "ml-kem")]
-#[inline(never)]
-fn squeeze_seeded_quad(permuter: PlatformPermuter, seed: &[u8; 32], [a, b, c, d]: [u8; 4], outputs: [&mut [u8]; 4]) {
+fn squeeze_seeded_quad(seed: &[u8; 32], [a, b, c, d]: [u8; 4], outputs: [&mut [u8]; 4]) {
   let (mut reader_a, mut reader_b, mut reader_c, mut reader_d) =
-    xof_seeded_32_1_quad_secret::<SHAKE256_RATE>(permuter, SHAKE_SUFFIX, seed, a, b, c, d);
+    xof_seeded_32_1_quad_secret::<SHAKE256_RATE>(PlatformPermuter::default(), SHAKE_SUFFIX, seed, a, b, c, d);
   KeccakXofImpl::squeeze_quad_into([&mut reader_a, &mut reader_b, &mut reader_c, &mut reader_d], outputs);
 }
 

@@ -34,10 +34,11 @@
 //! context seals or opens messages in order, and both can export secrets.
 //! [`HpkeSuite::seal`] and [`HpkeSuite::open`] handle one message.
 //!
-//! The setup and `DeriveKeyPair` calls return their context or key by value,
-//! which can leave a moved-from copy of its secrets in the caller's frame.
-//! With `alloc`, [`HpkeSender::setup_in`], [`HpkeReceiver::setup_in`], and
-//! [`HpkeSuite::derive_keypair_in`] build it directly in a box.
+//! The setup and `DeriveKeyPair` calls return their context or key by value.
+//! If you move that value, Rust does not clear its old place. With `alloc`,
+//! [`HpkeSender::setup_in`], [`HpkeReceiver::setup_in`], and
+//! [`HpkeSuite::derive_keypair_in`] build it directly in a box, and a move of
+//! the box moves only a pointer.
 //!
 //! ```
 //! # #[cfg(all(feature = "x25519", feature = "aes-gcm"))] {
@@ -131,6 +132,9 @@ const SHARED_SECRET_SIZE: usize = 32;
 const MAX_EXPORT_SIZE: usize = 255 * HASH_SIZE;
 /// Eight-byte words of dead stack that the key schedule clears.
 const SCHEDULE_SCRUB_WORDS: usize = 576;
+/// Eight-byte words of dead stack that a by-value setup clears. The key schedule and the private operations of the
+/// KEM clear their own.
+const SETUP_SCRUB_WORDS: usize = 1216;
 
 /// `concat("HPKE", I2OSP(kem_id, 2), I2OSP(kdf_id, 2), I2OSP(aead_id, 2))`.
 const fn hpke_suite_id(kem_id: u16, kdf_id: u16, aead_id: u16) -> [u8; 10] {
@@ -479,10 +483,13 @@ impl<S: HpkeSuite> HpkeSender<S> {
     info: &[u8],
     mut fill_random: impl FnMut(&mut [u8]) -> Result<(), HpkeError>,
   ) -> Result<(S::Encapsulation, Self), HpkeError> {
-    let mut encapsulation = S::__empty_encapsulation();
-    let mut sender = Self(Context::unkeyed());
-    with_data_independent_timing(|| sender.set_up(public_key, info, &mut fill_random, &mut encapsulation))?;
-    Ok((encapsulation, sender))
+    // A returned context leaves a copy in the frame that built it.
+    scrubbed::<SETUP_SCRUB_WORDS, _>(true, || {
+      let mut encapsulation = S::__empty_encapsulation();
+      let mut sender = Self(Context::unkeyed());
+      with_data_independent_timing(|| sender.set_up(public_key, info, &mut fill_random, &mut encapsulation))?;
+      Ok((encapsulation, sender))
+    })
   }
 
   /// [`Self::setup`] without its DIT scope, written into this context and `encapsulation`.
@@ -583,9 +590,12 @@ impl<S: HpkeSuite> HpkeReceiver<S> {
   /// Returns [`HpkeError::DecapsulationFailed`] when the KEM rejects
   /// `encapsulation`.
   pub fn setup(encapsulation: &S::Encapsulation, private_key: &S::PrivateKey, info: &[u8]) -> Result<Self, HpkeError> {
-    let mut receiver = Self(Context::unkeyed());
-    with_data_independent_timing(|| receiver.set_up(encapsulation, private_key, info))?;
-    Ok(receiver)
+    // A returned context leaves a copy in the frame that built it.
+    scrubbed::<SETUP_SCRUB_WORDS, _>(true, || {
+      let mut receiver = Self(Context::unkeyed());
+      with_data_independent_timing(|| receiver.set_up(encapsulation, private_key, info))?;
+      Ok(receiver)
+    })
   }
 
   /// [`Self::setup`] without its DIT scope, written into this context.
@@ -817,7 +827,7 @@ mod x25519_aes128gcm {
     fn derive_keypair(ikm: &[u8]) -> HpkeX25519PrivateKey {
       let mut key = HpkeX25519PrivateKey::zeroed();
       key.derive(ikm);
-      key
+      key.duplicate_secret()
     }
 
     #[cfg(feature = "alloc")]
@@ -887,8 +897,8 @@ mod xwing_chacha20poly1305 {
   use super::{HpkeError, HpkeSuite, HpkeSuiteToken, SHARED_SECRET_SIZE, VERSION_LABEL, kem_suite_id, sealed};
   use crate::{
     ChaCha20Poly1305, ChaCha20Poly1305Key, XWingCiphertext, XWingDecapsulationKey, XWingError,
-    XWingPreparedDecapsulationKey, XWingPreparedEncapsulationKey, hashes::crypto::keccak::secret,
-    traits::ct::with_data_independent_timing,
+    XWingPreparedDecapsulationKey, XWingPreparedEncapsulationKey, auth::xwing, backend::stack::private_operation,
+    hashes::crypto::keccak::secret,
   };
 
   const KEM_ID: u16 = 0x647A;
@@ -897,7 +907,7 @@ mod xwing_chacha20poly1305 {
 
   /// `DeriveKeyPair(ikm)`, expanded in place into `key`.
   fn derive(ikm: &[u8], key: &mut XWingPreparedDecapsulationKey) {
-    with_data_independent_timing(|| {
+    private_operation::<{ xwing::STACK_SCRUB_WORDS }, _>(|| {
       let label_length = u16::try_from(DERIVE_LABEL.len())
         .expect("the label is short")
         .to_be_bytes();
@@ -952,7 +962,7 @@ mod xwing_chacha20poly1305 {
     fn derive_keypair(ikm: &[u8]) -> XWingPreparedDecapsulationKey {
       let mut key = XWingPreparedDecapsulationKey::unexpanded();
       derive(ikm, &mut key);
-      key
+      key.duplicate_secret()
     }
 
     #[cfg(feature = "alloc")]

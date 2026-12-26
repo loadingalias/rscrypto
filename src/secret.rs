@@ -367,7 +367,12 @@ const _: fn(&ZeroizingBytes<1>) = |ZeroizingBytes(bytes)| crate::backend::zeroed
 ))]
 impl<const N: usize> ZeroizingBytes<N> {
   #[inline]
-  #[cfg(any(feature = "serde-secrets", feature = "ml-dsa", feature = "ml-kem"))]
+  #[cfg(any(
+    feature = "serde-secrets",
+    feature = "ml-dsa",
+    feature = "ml-kem",
+    feature = "slh-dsa"
+  ))]
   pub(crate) const fn new(bytes: [u8; N]) -> Self {
     Self(bytes)
   }

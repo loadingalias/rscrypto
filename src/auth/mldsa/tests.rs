@@ -265,14 +265,14 @@ fn exhaustion_and_reuse<const K: usize, const L: usize>(
   // Prepared keys keep only rho, K, and tr from the encoded key.
   let seeds = &secret[..128];
   assert_eq!(
-    portable::sign_with_state(seeds, mu, random, rejecting, &mut signature, &state, Some(&matrix)),
+    portable::sign_prepared(seeds, mu, random, rejecting, &mut signature, &state, &matrix),
     Err(MlDsaError::RejectionLimit)
   );
   assert!(
     signature.iter().all(|&byte| byte == 0),
     "prepared rejected output escaped"
   );
-  portable::sign_with_state(seeds, mu, random, p, &mut signature, &state, Some(&matrix))
+  portable::sign_prepared(seeds, mu, random, p, &mut signature, &state, &matrix)
     .expect("prepared signing after exhaustion");
   assert_eq!(signature, expected, "prepared state reuse must match ACVP");
 }

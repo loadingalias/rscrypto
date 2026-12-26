@@ -71,6 +71,7 @@ use core::ops::{Deref, DerefMut};
 use crate::backend::{
   der::MalformedDer,
   pkix::{self, KeyError},
+  stack::build,
   zeroed,
 };
 use crate::hashes::crypto::Sha512;
@@ -235,6 +236,13 @@ impl MlDsaPart {
     }
   }
 
+  fn duplicate(&self) -> Self {
+    Self {
+      seed: ZeroizingBytes::new(*self.seed.as_array()),
+      secret: self.secret.duplicate(),
+    }
+  }
+
   /// Store `seed` and expand it in place.
   fn import_into(&mut self, seed: &[u8; ML_DSA_SEED_LENGTH]) -> Result<(), CompositeMlDsaKeyError> {
     self.seed.as_mut_array().copy_from_slice(seed);
@@ -327,7 +335,7 @@ macro_rules! composite {
       ) -> Result<($public, $secret), CompositeMlDsaError> {
         let mut secret = $secret::zeroed();
         secret.generate_into(&mut fill_random)?;
-        Ok((secret.public_key(), secret))
+        Ok(build(|| (secret.public_key(), secret.duplicate())))
       }
 
       /// Generate a fresh key pair using OS entropy.
@@ -530,6 +538,14 @@ macro_rules! composite {
         }
       }
 
+      /// The copy that a constructor returns by value.
+      fn duplicate(&self) -> Self {
+        Self {
+          ml_dsa: self.ml_dsa.duplicate(),
+          trad: self.trad.duplicate(),
+        }
+      }
+
       /// Import the raw encoding into this owner in place: the traditional
       /// key first, then the ML-DSA-65 seed.
       fn import_into(&mut self, input: &[u8; Self::LENGTH]) -> Result<(), CompositeMlDsaKeyError> {
@@ -582,7 +598,7 @@ macro_rules! composite {
       pub fn from_bytes(input: &[u8; Self::LENGTH]) -> Result<Self, CompositeMlDsaKeyError> {
         let mut secret = Self::zeroed();
         secret.import_into(input)?;
-        Ok(secret)
+        Ok(secret.duplicate())
       }
 
       /// Like [`Self::try_from_slice`], with the key imported into memory from `alloc`.
@@ -619,16 +635,11 @@ macro_rules! composite {
       /// with [`CompositeMlDsaKeyError::InvalidSecretKey`] for a public key
       /// that is not its own.
       pub fn from_pkcs8_der(der: &[u8]) -> Result<Self, CompositeMlDsaKeyError> {
-        with_data_independent_timing(|| {
-          let (key, public) = pkix::decode_pkcs8_raw_oid::<
-            CompositeMlDsaKeyError,
-            { Self::LENGTH },
-            { $public::LENGTH },
-          >(der, &$profile::OID_CONTENTS)?;
-          let secret = Self::from_bytes(key)?;
-          secret.check_public(public)?;
-          Ok(secret)
-        })
+        let (key, public) = pkix::decode_pkcs8_raw_oid::<CompositeMlDsaKeyError, _, _>(der, &$profile::OID_CONTENTS)?;
+        let mut secret = Self::zeroed();
+        secret.import_into(key)?;
+        secret.check_public(public)?;
+        Ok(secret.duplicate())
       }
 
       /// Like [`Self::from_pkcs8_der`], with the key in memory from `alloc`.
@@ -640,17 +651,11 @@ macro_rules! composite {
       /// handled as by [`Box::new_in`].
       #[cfg(feature = "alloc")]
       pub fn from_pkcs8_der_in<A: Allocator>(der: &[u8], alloc: A) -> Result<Box<Self, A>, CompositeMlDsaKeyError> {
-        with_data_independent_timing(|| {
-          let (key, public) = pkix::decode_pkcs8_raw_oid::<
-            CompositeMlDsaKeyError,
-            { Self::LENGTH },
-            { $public::LENGTH },
-          >(der, &$profile::OID_CONTENTS)?;
-          let mut secret = Box::new_in(Self::zeroed(), alloc);
-          secret.import_into(key)?;
-          secret.check_public(public)?;
-          Ok(secret)
-        })
+        let (key, public) = pkix::decode_pkcs8_raw_oid::<CompositeMlDsaKeyError, _, _>(der, &$profile::OID_CONTENTS)?;
+        let mut secret = Box::new_in(Self::zeroed(), alloc);
+        secret.import_into(key)?;
+        secret.check_public(public)?;
+        Ok(secret)
       }
 
       /// Write this key as a version 1 PKCS #8 private key. No heap
@@ -833,7 +838,7 @@ macro_rules! composite {
           ml_dsa: MlDsa65PreparedSecretKey::prepare(&key.ml_dsa.secret, PreparedMlDsa(storage))
             .map_err(|_| CompositeMlDsaError::SigningFailed)?,
         };
-        prepared.ml_dsa.storage_mut().0.trad = key.trad.duplicate();
+        prepared.ml_dsa.storage_mut().0.trad.copy_from(&key.trad);
         Ok(prepared)
       }
 
@@ -978,6 +983,10 @@ mod ed25519_composite {
 
     fn duplicate(&self) -> Self {
       Self(self.0.duplicate_secret())
+    }
+
+    fn copy_from(&mut self, key: &Self) {
+      self.0.copy_from(&key.0);
     }
   }
 
@@ -1205,6 +1214,11 @@ pub(crate) mod ecdsa_p256_composite {
         secret: self.secret.duplicate_secret(),
         public: self.public,
       }
+    }
+
+    fn copy_from(&mut self, key: &Self) {
+      self.secret.copy_from(&key.secret);
+      self.public = key.public;
     }
   }
 

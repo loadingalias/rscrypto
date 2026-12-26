@@ -326,8 +326,6 @@ mod native {
   /// One measured call and the classes whose secrets must not remain.
   struct Scenario<'a> {
     name: &'a str,
-    /// Classes whose residue is recorded but not judged.
-    report_only: &'a [&'a str],
     /// `stack`, or `heap` for an arena after its block is freed.
     region: &'a str,
     memory: Vec<u8>,
@@ -360,10 +358,7 @@ mod native {
         row.examples.push(format!("{found} {detail}"));
       }
     });
-    let passed = scenario.allocations == 0
-      && classes
-        .iter()
-        .all(|(name, row)| scenario.report_only.contains(&name.as_str()) || row.whole.strict_add(row.half) == 0);
+    let passed = scenario.allocations == 0 && classes.iter().all(|(_, row)| row.whole.strict_add(row.half) == 0);
     println!(
       "{}: {} B {}, {} allocations: {}",
       scenario.name,
@@ -374,8 +369,8 @@ mod native {
     );
     write!(
       json,
-      "{{\"sequence\":{sequence},\"scenario\":\"{}\",\"passed\":{passed},\"region\":\"{}\",\"touched_bytes\":{},\"allocations\":{},\"report_only\":{:?},\"classes\":{{",
-      scenario.name, scenario.region, search.touched, scenario.allocations, scenario.report_only
+      "{{\"sequence\":{sequence},\"scenario\":\"{}\",\"passed\":{passed},\"region\":\"{}\",\"touched_bytes\":{},\"allocations\":{},\"classes\":{{",
+      scenario.name, scenario.region, search.touched, scenario.allocations
     )
     .expect("String formatting");
     for (index, (name, row)) in classes.iter().enumerate() {
@@ -402,7 +397,7 @@ mod native {
   }
 
   /// Run `call` on a fresh private stack, counting its allocations.
-  fn run(name: &'static str, report_only: &'static [&'static str], mut call: impl FnMut()) -> Scenario<'static> {
+  fn run(name: &'static str, mut call: impl FnMut()) -> Scenario<'static> {
     let mut allocations = 0;
     let stack = measure(|| {
       let before = ALLOCATIONS.load(Ordering::Relaxed);
@@ -411,7 +406,6 @@ mod native {
     });
     Scenario {
       name,
-      report_only,
       region: "stack",
       memory: stack,
       allocations,
@@ -470,13 +464,13 @@ mod native {
       };
       let top_tree = |visit: Visit<'_>| wots_secrets(&Oracle::new(&pk_seed), &sk_seed, D - 1, 0, None, visit);
 
-      let mut generated = None;
-      let scenario = run("keygen", &["sk_seed", "sk_prf"], || {
-        let fill = |out: &mut [u8]| {
-          out.copy_from_slice(black_box(&seeds));
-          Ok(())
-        };
-        generated = Some(Profile::generate_keypair(fill).expect("key generation"));
+      let fill = |out: &mut [u8]| {
+        out.copy_from_slice(black_box(&seeds));
+        Ok(())
+      };
+      // The calls read a returned key where it is, because a move can leave a copy.
+      let scenario = run("keygen", || {
+        black_box(&Profile::generate_keypair(fill));
       });
       record(
         &scenario,
@@ -486,12 +480,12 @@ mod native {
         },
         &mut json,
       );
-      let (public, secret) = generated.expect("generated key");
+      let (public, secret) = Profile::generate_keypair(fill).expect("key generation");
       let encoded = secret.expose_secret();
       let raw = encoded.as_bytes();
       let public_bytes: [u8; 2 * N] = *public.as_bytes();
 
-      let scenario = run("keygen-fail", &[], || {
+      let scenario = run("keygen-fail", || {
         let fill = |out: &mut [u8]| {
           out.copy_from_slice(black_box(&seeds));
           Err(SlhDsaError::RandomGenerationFailed)
@@ -500,9 +494,10 @@ mod native {
       });
       record(&scenario, &mut |visit| keys(visit), &mut json);
 
-      let mut imported = None;
-      let scenario = run("import", &["sk_seed", "sk_prf"], || {
-        imported = Some(SecretKey::try_from_slice(black_box(raw)).expect("import"));
+      let mut imported = false;
+      let scenario = run("import", || {
+        let key = SecretKey::try_from_slice(black_box(raw));
+        imported = key.as_ref().is_ok_and(|key| key.public_key() == &public);
       });
       record(
         &scenario,
@@ -512,11 +507,11 @@ mod native {
         },
         &mut json,
       );
-      assert_eq!(imported.expect("imported key").public_key(), &public);
+      assert!(imported, "the imported key");
 
       let mut foreign = *raw;
       foreign[4 * N - 1] ^= 1;
-      let scenario = run("import-reject", &[], || {
+      let scenario = run("import-reject", || {
         black_box(SecretKey::try_from_slice(black_box(&foreign)).is_err());
       });
       record(
@@ -537,11 +532,7 @@ mod native {
       for mode in ["keygen-in", "import-in", "pkcs8-in", "pkcs8-in-reject"] {
         let arena = Arena::new();
         let mut boxed = None;
-        let scenario = run(mode, &[], || {
-          let fill = |out: &mut [u8]| {
-            out.copy_from_slice(black_box(&seeds));
-            Ok(())
-          };
+        let scenario = run(mode, || {
           boxed = match mode {
             "keygen-in" => Profile::generate_keypair_in(fill, &arena).map(|(_, key)| key).ok(),
             "import-in" => SecretKey::try_from_slice_in(black_box(raw), &arena).ok(),
@@ -571,7 +562,6 @@ mod native {
         let name = format!("{mode}-dropped");
         let heap = Scenario {
           name: &name,
-          report_only: &[],
           region: "heap",
           memory: arena.snapshot(),
           allocations: 0,
@@ -587,7 +577,7 @@ mod native {
         let mut signature = vec![0u8; Profile::SIGNATURE_LENGTH];
         let output: &mut [u8; Profile::SIGNATURE_LENGTH] = signature.as_mut_slice().try_into().expect("length");
         let mut result = None;
-        let scenario = run(mode, &[], || {
+        let scenario = run(mode, || {
           let fill = |out: &mut [u8]| {
             out.copy_from_slice(black_box(&addrnd));
             if mode == "sign-hedged-fail" {
@@ -645,24 +635,23 @@ mod native {
       (
         "control-planted",
         true,
-        run("control-planted", &[], || plant(&control, false)),
+        run("control-planted", || plant(&control, false)),
       ),
       (
         "control-planted-words",
         true,
-        run("control-planted-words", &[], || plant_words(words)),
+        run("control-planted-words", || plant_words(words)),
       ),
       (
         "control-cleared",
         false,
-        run("control-cleared", &[], || plant(&control, true)),
+        run("control-cleared", || plant(&control, true)),
       ),
       ("control-heap-planted", true, {
         let arena = Arena::new();
         drop(Box::new_in(black_box(control), &arena));
         Scenario {
           name: "control-heap-planted",
-          report_only: &[],
           region: "heap",
           memory: arena.snapshot(),
           allocations: 0,

@@ -42,6 +42,13 @@ impl ExpandedSecret {
     }
   }
 
+  /// Copy `expanded` into this owner in place.
+  #[cfg(feature = "mldsa65-ed25519")]
+  pub(crate) const fn copy_from(&mut self, expanded: &Self) {
+    self.scalar_bytes = expanded.scalar_bytes;
+    self.nonce_prefix = expanded.nonce_prefix;
+  }
+
   /// Expand `secret` into this owner in place, as [`Self::from_secret_key`] does.
   pub(crate) fn expand_into(&mut self, secret: &Ed25519SecretKey) {
     let mut digest = [0u8; 64];

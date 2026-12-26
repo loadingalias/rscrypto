@@ -32,7 +32,7 @@ The claim does not cover:
 
 ### Dead-stack scrub
 
-The compiler spills registers to the stack, and copies a value when it moves it. No owner clears these copies.
+The compiler spills registers to the stack, and no owner clears these copies.
 So the calls below run their secret work in an out-of-line worker. Then their caller overwrites the part of the
 stack that the worker used, also on ordinary unwind.
 
@@ -41,9 +41,10 @@ stack that the worker used, also on ordinary unwind.
 | AEAD | AES-GCM, AES-GCM-SIV, AES-SIV, AEGIS-256, Ascon-AEAD128, ChaCha20-Poly1305, XChaCha20-Poly1305, header protection, and QUIC-LB |
 | MAC | HMAC, KMAC, Poly1305, and keyed BLAKE2 and BLAKE3 |
 | Key derivation and passwords | HKDF, PBKDF2, BLAKE3 key derivation, the HPKE key schedule, scrypt, and Argon2 |
-| Private keys | RSA, ECDSA, Ed25519, X25519, P-256 and P-384 ECDH, and SLH-DSA |
+| Private keys | RSA, ECDSA, Ed25519, X25519, P-256 and P-384 ECDH, ML-KEM, ML-DSA, SLH-DSA, and X-Wing |
 | Random numbers | `ChaCha20Rng` |
-| ML-KEM, ML-DSA, and X-Wing | Only their secret SHA-3 and SHAKE calls |
+
+The composite ML-DSA and HPKE calls get the scrubs of the calls that they use.
 
 A kernel that keeps each secret word in registers needs no scrub. These are the SHA-2 kernels that use hash
 instructions, the BLAKE3 assembly for one lane, and the AES-NI and AES-CE kernels.
@@ -52,8 +53,11 @@ The AVX2 ChaCha20-Poly1305 kernels clear their own frame.
 `just stack-frames` checks on five Linux targets that each worker fits in its scrub. The
 [native results](#native-results) check the dead stack after each call.
 
-**Not claimed:** registers, the arithmetic of ML-KEM and ML-DSA, a copy that the caller makes when it moves a
-returned secret, and a process that aborts.
+Rust does not clear a moved value. So a call that returns a secret by value returns a copy of its local owner, and
+the owner then clears itself. If the caller moves the returned value, that move can leave a copy. The `*_in` forms
+return a box, so a later move copies only a pointer.
+
+**Not claimed:** registers, a copy that the caller makes, and a process that aborts.
 
 ### BLAKE3
 
@@ -70,11 +74,8 @@ returned secret, and a process that aborts.
 
 On AArch64, `with_data_independent_timing` passes the result of each scope through a compiler
 barrier, so the result gets its own stack slot inside the call. The scope reads the result into its
-return place, then clears the slot before it restores DIT. ML-KEM key
-generation, preparation, encapsulation, and decapsulation, X-Wing encapsulation, and the HPKE
-`*_in`, single-shot `seal`, and single-shot `open` forms write their results in place, so their
-scopes return no secret and the slot costs no stack. A by-value result, such as the context of the
-by-value HPKE `setup`, still passes through the slot, and its return place is the moved owner.
+return place, then clears the slot before it restores DIT. The ML-KEM, ML-DSA, X-Wing, and HPKE scopes
+write their results in place, so they return no secret and the slot costs no stack.
 
 ### Readers
 
@@ -190,39 +191,28 @@ clear the entire output.
 
 - A prepared decapsulation key keeps a decryption mask derived from the implicit-rejection secret.
   Both of its polynomials are cleared when the prepared key drops.
-- The secret SHA-3 and SHAKE calls (G, J, and the PRF) run in an out-of-line worker.
-  After the worker returns, a fixed volatile scrub clears its dead stack: 2 KiB,
-  or 4 KiB after the four-lane PRF.
-  `just stack-frames` checks that each linked worker fits inside its scrub on the reviewed targets.
-- By-value key generation, import, and preparation leave moved-from copies in the caller's frame.
-  The `*_in` constructors, including PKCS #8 import, allocate a box with the allocator that the
+- Key generation, preparation, encapsulation, and decapsulation each run in one scrubbed worker.
+  The preparation of a public key runs outside it, because it reads only public values.
+- The `*_in` constructors, including PKCS #8 import, allocate a box with the allocator that the
   caller passes and fill it in place.
-  In the measured RV32 and Cortex-M runs, `generate_keypair_in`, `try_from_slice_in`, and
-  `from_pkcs8_der_in` leave no copies. Residue of `try_generate_keypair_in`, `prepare_in`,
-  `generate_prepared_keypair_in`, and `Seed::keypair_in` is not measured.
-- **Not claimed:** the stack that the ML-KEM arithmetic used. After X-Wing HPKE sender setup, it holds NTT values of
-  the noise polynomials of the encapsulation.
 - The pairwise check of PKCS #8 expanded-key import encapsulates with public coins and
   decapsulates under data-independent timing. It clears both shared secrets before it returns.
   A rejected import clears every owner it built.
 
 ### X-Wing
 
-- Key expansion writes SHAKE256 of the 32-byte key into a zeroizing 96-byte buffer through the
-  scrubbed secret Keccak worker. It writes the ML-KEM-768 key and its prepared arithmetic, and the
-  X25519 secret key, in place in the prepared key, and it clears the buffer on return.
-- The SHA3-256 combiner hashes both component shared secrets through the same worker, directly into
-  the shared-secret owner.
+- Key expansion, encapsulation, and decapsulation each run in one scrubbed worker. The ML-KEM-768 and
+  X25519 operations inside it clear their own stack.
+- Key expansion writes SHAKE256 of the 32-byte key into a zeroizing 96-byte buffer. It writes the
+  ML-KEM-768 key and its prepared arithmetic, and the X25519 secret key, in place in the prepared key,
+  and it clears the buffer on return.
+- The SHA3-256 combiner hashes both component shared secrets directly into the shared-secret owner.
 - Encapsulation draws its 64 random bytes into a zeroizing buffer. It copies the X25519 ephemeral
   secret key into place in its owner. The ephemeral key and both component shared secrets clear on drop.
 - `prepare_in` expands the key directly into the caller's allocation. Key generation,
-  `encapsulation_key`, and `Kem::decapsulate` expand it in their own frame and clear it on drop, so
-  no moved-from copy exists. `prepare` returns the prepared key by value, which can leave a moved-from
-  copy in the caller's frame.
+  `encapsulation_key`, and `Kem::decapsulate` expand it in their own frame and clear it on drop.
 - Encapsulation and decapsulation write the X25519 output, the ML-KEM shared secret and ciphertext,
-  and the combiner output in place, so no moved owner holds them inside the call. They return the shared secret by value, which leaves
-  moved-from copies of it in the caller's frame. HPKE calls the in-place forms directly.
-  See [the residue results](#optimized-evidence).
+  and the combiner output in place. HPKE calls the in-place forms directly.
 - A rejected small-order X25519 part returns before ML-KEM encapsulation or decapsulation. Each owner
   that the call built clears on drop.
 
@@ -233,21 +223,19 @@ clear the entire output.
   states drop before the call returns. `psk_id_hash` and `info_hash` are public.
 - The KEM writes its shared secret into a zeroizing buffer in the setup frame, which clears on return.
 - The AEAD key is expanded directly into the key owner's zeroizing buffer and then into the AEAD
-  context. The key owner clears on drop. The base nonce and the exporter secret are expanded into
-  zeroizing buffers, and the context keeps the exporter's HKDF state: the PRK and its HMAC inner and
-  outer midstates, which `HkdfSha256` clears on drop. The by-value key schedule builds the context in
-  its return place. `setup_in` writes the base nonce and that state in place in the boxed context,
-  with `set_prk` for the HKDF state.
+  context. The key owner clears on drop. The exporter secret is expanded into a zeroizing buffer, and
+  the context keeps the exporter's HKDF state: the PRK and its HMAC inner and outer midstates, which
+  `HkdfSha256` clears on drop. The key schedule writes the base nonce and that state in place in the
+  context, with `set_prk` for the HKDF state.
 - The KEM writes the encapsulation in place. The single-shot `seal` and `open` build the context
   inside their DIT scope and use it where it was built, so no by-value move of it occurs.
 - DHKEM(X25519) draws its 32 random bytes into a zeroizing buffer. `DeriveKeyPair` writes the
   secret key in place in its owner, and the ephemeral key and the X25519 shared secret clear on drop.
   X-Wing `DeriveKeyPair` writes the SHAKE256 output in place in the seed owner and expands it in
   place in the prepared key.
+- The by-value `setup` builds its context in a scrubbed worker, which returns the context directly to its caller.
 - `setup_in` and `derive_keypair_in` build the context or the key directly in a box that the caller
-  allocated. A failed `setup_in` returns before the allocation. `setup` and `derive_keypair` return
-  the context or the key by value, which leaves moved-from copies in the caller's frame, as the
-  by-value ML-KEM and X-Wing constructors do. See [the residue results](#optimized-evidence).
+  allocated. A failed `setup_in` returns before the allocation.
 - An AEAD nonce is no secret, so the residue checks do not search for the base nonce.
 - A rejected small-order X25519 part returns before the key schedule. Each owner that the call
   built clears on drop. A failed `open` leaves the context unchanged.
@@ -302,16 +290,13 @@ clear the entire output.
 - Private SHAKE256 finalization and squeezing use a local zeroizing reader.
   The reader is initialized before the absorbed state is copied into it.
   It is dropped before control returns to the sampler or the hashing caller.
-- The paired mask and noise samplers share one worker. It copies its two locally built SHAKE256
+- The paired mask and noise samplers share one function. It copies its two locally built SHAKE256
   states into zeroizing readers and clears the local states.
-  Both helpers run in the scrubbed out-of-line worker described under [ML-KEM](#ml-kem),
-  and `just stack-frames` checks that worker.
+- Key generation, key validation, the transform of a private key, and signing each run in one scrubbed worker.
+  The expansion of the matrix for signing runs outside it, because the matrix is public.
 - Secret-noise acceptance masks and counts share the wiped bit-plane owners.
-- By-value key constructors leave moved-from copies in the caller's frame.
-  The `*_in` constructors, including PKCS #8 import, allocate a box with the allocator that the
+- The `*_in` constructors, including PKCS #8 import, allocate a box with the allocator that the
   caller passes and fill it in place.
-  See [the residue results](#optimized-evidence). Residue of `generate_keypair_in`, `try_generate_keypair_in`,
-  `try_from_slice_in`, `prepare_in`, and `Seed::keypair_in` is not measured.
 - PKCS #8 import borrows the caller's DER and never clears it.
   PKCS #8 export writes into a fixed-size buffer that the caller owns and clears.
   A rejected import clears every owner it built before it returns.
@@ -327,7 +312,6 @@ clear the entire output.
   The storage of `prepare_in` is never built on the stack.
   Allocator tests check that the transformed secrets and all 128 seed bytes are zero before deallocation,
   on success and on recoverable failure. The public matrix is not secret and is not cleared.
-- Signing leaves no mask, rejected candidate, or hint map in the [measured macOS stacks](#native-results).
 
 ### Composite ML-DSA
 
@@ -340,12 +324,8 @@ clear the entire output.
   component owners already built.
 - Every constructor fills a zero-filled key in place: the ML-DSA-65 seed owner, the expanded key
   through `expand_seed_into`, and the Ed25519 keypair or the P-256 scalar and its point. The `*_in`
-  constructors do this inside the box. The by-value constructors do it on the stack and then
-  return the key by value, which leaves moved-from copies in the caller's frame, as the by-value
-  ML-DSA constructors do. A failed `*_in` call clears and frees the box before it returns.
-- In the measured RV32 and Cortex-M runs, the `*_in` constructors and signing through a key held in
-  place leave no copies; the by-value constructors leave one to three. See
-  [the residue results](#optimized-evidence).
+  constructors do this inside the box. The by-value constructors do it on the stack and return a copy.
+  A failed `*_in` call clears and frees the box before it returns.
 
 ### SLH-DSA
 
@@ -361,20 +341,9 @@ clear the entire output.
 - WOTS+ chain values advance in place in the caller's signature buffer to their revealed positions.
   Signing fails only before it starts, and then zero-fills the buffer.
 - Raw and PKCS #8 import borrow the caller's input and never clear it.
-- Signing and verification leave no SK.seed, SK.prf, or `addrnd` bytes in the measured RV32 and
-  Cortex-M runs, in byte or word order; key generation and both imports return the key by value and
-  leave moved-from copies.
 - With `alloc`, `generate_keypair_in`, `try_from_slice_in`, and `from_pkcs8_der_in` allocate a box
   with the allocator that the caller passes, fill it in place, and return only the pointer.
-  In the measured native runs of SLH-DSA-SHA2-128s on macOS AArch64 and Linux x86-64 and AArch64,
-  they leave no SK.seed, SK.prf, or WOTS+ chain value on the stack. A rejected PKCS #8 import gives
-  the same result. After the box drops or the import fails, the caller's allocation holds no
-  SK.seed or SK.prf.
-- In the measured native runs of SLH-DSA-SHA2-128s on macOS AArch64 and Linux x86-64 and AArch64,
-  signing also leaves no unrevealed WOTS+ chain value or FORS leaf secret, and key generation and
-  import leave no WOTS+ chain value.
-  The failure paths leave no secret byte, and no call allocates.
-  See [the residue results](#optimized-evidence).
+  After the box drops or the import fails, the caller's allocation holds no SK.seed or SK.prf.
 
 ### Argon2 and scrypt
 
@@ -690,45 +659,38 @@ The x86 IFMA powers have compile-only evidence.
 for the secrets of the call. It boots an RV32 and a Cortex-M3 board in QEMU, with the native and the portable backend.
 [`scripts/README.md`](../scripts/README.md#residue-measurement) describes the method and its controls.
 
-The run of 2026-12-25, with `nightly-2026-10-24` and QEMU 11.2.0, found no 4-byte word of a secret
+The run of 2026-12-26, with `nightly-2026-10-24` and QEMU 11.2.0, found no 4-byte word of a secret
 after these calls, on both boards and with both backends. The harness fails if it finds one.
+Each constructor runs by value and in place.
 
 | Family | Calls that leave no word of a secret |
 | --- | --- |
-| ML-KEM, all sets | `generate_keypair_in`, `try_from_slice_in`, `from_pkcs8_der_in` |
-| ML-DSA, all sets | `keypair_from_seed_in`, `from_pkcs8_der_in` |
-| SLH-DSA, SHA2-128s and the six fast sets | Deterministic, hedged, and pre-hash signing, and verification |
-| Composite ML-DSA, both pairs | `generate_keypair_in`, `try_from_slice_in`, `from_pkcs8_der_in`, and signing with a key held in place |
-| X-Wing | Key generation, `prepare_in`, encapsulation, and decapsulation, apart from the returned shared secret |
-| HPKE, both suites | `derive_keypair_in`, and `setup_in` for both roles |
+| ML-KEM, all sets | Key generation, raw and PKCS #8 import, and seed generation and import |
+| ML-DSA, all sets | Key generation from a seed, PKCS #8 import, and seed generation and import |
+| SLH-DSA, SHA2-128s and the six fast sets | Key generation, raw and PKCS #8 import, deterministic, hedged, and pre-hash signing, and verification |
+| Composite ML-DSA, both pairs | Key generation, raw and PKCS #8 import, and deterministic and hedged signing |
+| X-Wing | Key generation and import, `prepare_in`, encapsulation, and decapsulation |
+| HPKE, both suites | `DeriveKeyPair`, and setup for both roles |
 | Symmetric | HKDF extract, HMAC and PBKDF2 key setup, HMAC with a long key, BLAKE3 keyed hashing, and BLAKE3 key derivation, one-shot and streaming |
-
-A call that returns its secret by value leaves up to three copies of it, whole or in part, on the dead stack.
-This applies to ML-KEM, ML-DSA, SLH-DSA, and composite keys, HPKE contexts and keys, and the X-Wing shared secret.
-Use an `*_in` form to avoid the copies.
 
 ### Native results
 
-`--native-secrets`, `--native-slhdsa`, and `--native-mldsa` run native code on a private painted stack.
+`--native-secrets` and `--native-slhdsa` run native code on a private painted stack.
 
-- **Each family under [Dead-stack scrub](#dead-stack-scrub)**, apart from ML-KEM, ML-DSA, and X-Wing, on macOS AArch64,
-  and on Linux x86-64 and AArch64 (2026-12-26): 1,979 calls left no 4-byte word that depends on a secret, also after
-  a rejected input. The runs cover both dispatch configurations, and x86-64 without AVX-512, AVX2, and SHA.
-- **SLH-DSA-SHA2-128s**, on macOS AArch64 (2026-12-23) and on Linux x86-64 and AArch64 (2026-11-28):
-  signing, the `*_in` constructors, and each failure path leave no SK.seed, SK.prf, or `addrnd`,
-  and no unrevealed WOTS+ chain value or FORS leaf secret. No call allocates from the global allocator.
-  By-value key generation leaves two copies of SK.seed and SK.prf, and by-value import up to three.
-- **ML-DSA signing**, on macOS AArch64 (2026-12-23): 192 calls left no mask, NTT mask, rejected response,
-  rejected commitment, or hint map. They cover all sets, compact and prepared keys, deterministic and hedged
-  signing, and both dispatch configurations.
+- **Each family under [Dead-stack scrub](#dead-stack-scrub)**, on macOS AArch64, and on Linux x86-64 and AArch64
+  (2026-12-26): 2,278 calls left no 4-byte word that depends on a secret, also after a rejected input. The runs
+  cover both dispatch configurations, and each CPU without some of its capabilities, so that each kernel runs.
+- **SLH-DSA-SHA2-128s**, on the same three targets (2026-12-26): signing, key generation, both imports, and each
+  failure path leave no SK.seed, SK.prf, or `addrnd`, and no unrevealed WOTS+ chain value or FORS leaf secret.
+  No call allocates from the global allocator.
 
 ### Limits of the residue results
 
 - A clean scan is an observation of one build. It does not prove that every slot is always overwritten.
-- The scans read the dead stack and the freed allocations, not registers.
+- The scans read the dead stack, not registers. The board runs also read the freed allocations.
 - No native run covers Windows.
-- The native survey leaves out ML-KEM, ML-DSA, X-Wing, and the composites. Their arithmetic leaves words that
-  depend on the secret key. The board harness searches only for the secrets themselves.
+- The board runs search only for the listed secrets. The native survey also finds a value that a call computes
+  from them.
 
 ## Redaction
 

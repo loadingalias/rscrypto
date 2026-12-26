@@ -53,7 +53,7 @@ use self::params::Params;
 use crate::backend::{
   der::MalformedDer,
   pkix::{self, KeyError},
-  stack::private_operation,
+  stack::{build, private_operation},
 };
 use crate::hashes::crypto::{Sha256, Sha512, Shake128, Shake256};
 use crate::secret::ZeroizingBytes;
@@ -520,7 +520,7 @@ macro_rules! profile {
       ) -> Result<($public, $secret), SlhDsaError> {
         let mut secret = $secret::zeroed();
         secret.generate_into(fill_random)?;
-        Ok((secret.public.clone(), secret))
+        Ok(build(|| (secret.public.clone(), secret.duplicate())))
       }
 
       /// Like [`Self::generate_keypair`], with the secret key in memory from `alloc`.
@@ -661,7 +661,7 @@ macro_rules! profile {
       pub fn try_from_slice(input: &[u8]) -> Result<Self, SlhDsaKeyError> {
         let mut secret = Self::zeroed();
         secret.import_into(input)?;
-        Ok(secret)
+        Ok(secret.duplicate())
       }
 
       /// Like [`Self::try_from_slice`], with the key imported into memory from `alloc`.
@@ -698,7 +698,7 @@ macro_rules! profile {
       pub fn from_pkcs8_der(der: &[u8]) -> Result<Self, SlhDsaKeyError> {
         let mut secret = Self::zeroed();
         secret.pkcs8_into(der)?;
-        Ok(secret)
+        Ok(secret.duplicate())
       }
 
       /// Like [`Self::from_pkcs8_der`], with the key imported into memory from `alloc`.
@@ -744,6 +744,15 @@ macro_rules! profile {
           seed: ZeroizingBytes::zeroed(),
           prf: ZeroizingBytes::zeroed(),
           public: $public([0; $pk]),
+        }
+      }
+
+      /// The copy that a constructor returns by value.
+      fn duplicate(&self) -> Self {
+        Self {
+          seed: ZeroizingBytes::new(*self.seed.as_array()),
+          prf: ZeroizingBytes::new(*self.prf.as_array()),
+          public: self.public.clone(),
         }
       }
 

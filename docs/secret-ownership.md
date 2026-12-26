@@ -399,8 +399,8 @@ allocation.
   `Allocator` and return `Box<SecretKey, A>`. Signing through the box reads the key in place.
   A wrong length and malformed PKCS #8 are rejected before allocating; a later rejection clears
   and frees the box before returning.
-- The by-value constructors fill the key on the stack the same way, then return it by value, as
-  ML-DSA's by-value constructors do, and leave moved-from copies in the caller's frame.
+- The by-value constructors fill an owner on the stack the same way. They return a copy of it, and
+  the owner clears itself on drop.
 
 ### ML-KEM allocation
 
@@ -545,9 +545,8 @@ readers do not enter this path.
 - On macOS and Linux AArch64, the NEON signing challenge sampler builds the unpublished challenge as bytes
   `0`, `1` and `0xff` in a zeroizing owner, then widens it into the challenge polynomial.
   The byte owner clears when the sampler returns.
-- The [native residue results](secret-lifecycle.md#native-results) cover masks, NTT masks, rejected candidates,
-  commitments, and hint maps in the measured macOS AArch64 stack. They do not cover every compiler-created copy.
-- Copies that the compiler makes still need review for each target.
+- The compiler can also copy a secret to a stack slot that no owner clears.
+  The [dead-stack scrub](secret-lifecycle.md#dead-stack-scrub) overwrites these slots after each private call.
 
 ## Public authentication values
 

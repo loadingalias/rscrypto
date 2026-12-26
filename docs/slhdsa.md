@@ -58,7 +58,7 @@ These checks cover every set unless the row names one.
 | Fuzzing | The `auth_slhdsa` target checks verification and the canonical key encodings for all 24 profiles |
 | WebAssembly | Scalar and SIMD128 builds generate each set's ACVP key, sign one deterministic case again, and verify pure and pre-hash signatures |
 | Stack bounds (`just stack-frames --whole-calls slhdsa`) | SHA2-128s only: key generation, signing, and verification on the five Linux CI targets, in both dispatch configurations, against `.config/stack-budgets.json` |
-| Secret residue (`just stack-residue`) | SHA2-128s and the six fast sets on QEMU RV32 and Cortex-M3; SHA2-128s on native macOS AArch64 and Linux x86-64 and AArch64 (`--native-slhdsa`), with every derived WOTS+ and FORS secret. The `*_in` constructors of SHA2-128s on the same three native targets, with the caller's allocation. Key generation, PKCS #8 import, and signing of the six fast sets on these targets (`--native-secrets`). See [the secret lifecycle](secret-lifecycle.md#slh-dsa) |
+| Secret residue (`just stack-residue`) | SHA2-128s and the six fast sets on QEMU RV32 and Cortex-M3, by value and in place; SHA2-128s on native macOS AArch64 and Linux x86-64 and AArch64 (`--native-slhdsa`), with every derived WOTS+ and FORS secret and the caller's allocation. Key generation, both imports, and signing of the six fast sets on these targets (`--native-secrets`). See [the secret lifecycle](secret-lifecycle.md#slh-dsa) |
 
 ## Limits
 

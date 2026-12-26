@@ -6,6 +6,9 @@
 //! compiler-created copies that no named owner can clear. `just stack-frames`
 //! checks on each reviewed target that the linked depth of every worker fits
 //! its scrub.
+//!
+//! A scrub does not reach the frame that calls it, and Rust does not clear a moved value. So a function
+//! that returns a secret by value returns a copy of its local owner, and the local owner clears itself.
 
 /// Runs `work` below the caller's frame. When `secret` is set, this then overwrites `WORDS` eight-byte
 /// words of the stack that `work` used, also when it unwinds.
@@ -27,6 +30,8 @@
   feature = "ed25519",
   feature = "hmac-sha3",
   feature = "kmac",
+  feature = "ml-dsa",
+  feature = "ml-kem",
   feature = "p256-ecdh",
   feature = "p384-ecdh",
   feature = "poly1305",
@@ -53,6 +58,16 @@ pub(crate) fn scrubbed<const WORDS: usize, T>(secret: bool, work: impl FnOnce() 
   worker::<WORDS, T>(work)
 }
 
+/// Builds a result that holds a secret, such as a tuple in a `Result`, in the memory of the caller.
+///
+/// The compiler can build such a value in a temporary and then copy it. A call that stays out of line
+/// writes its result to its place.
+#[cfg(any(feature = "ml-dsa", feature = "ml-kem", feature = "slh-dsa"))]
+#[inline(never)]
+pub(crate) fn build<T>(result: impl FnOnce() -> T) -> T {
+  result()
+}
+
 /// Runs a private-key operation with data-independent timing, and then overwrites `WORDS` eight-byte
 /// words of the stack that it used.
 #[cfg(any(
@@ -60,6 +75,8 @@ pub(crate) fn scrubbed<const WORDS: usize, T>(secret: bool, work: impl FnOnce() 
   feature = "ecdsa-p256",
   feature = "ecdsa-p384",
   feature = "ed25519",
+  feature = "ml-dsa",
+  feature = "ml-kem",
   feature = "p256-ecdh",
   feature = "p384-ecdh",
   feature = "rsa",

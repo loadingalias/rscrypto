@@ -187,29 +187,30 @@ On bare metal, the table gives the deepest use on emulated RV32 and Cortex-M3 bo
 
 | Call | ML-DSA-44 | ML-DSA-65 | ML-DSA-87 |
 | --- | ---: | ---: | ---: |
-| Key generation, by value | 28 | 36 | 44 |
-| Key generation, `keypair_from_seed_in` | 17 | 19 | 22 |
-| Expanded-key import, by value | 23 | 31 | 37 |
-| Expanded-key import, `try_from_slice_in` | 12 | 13 | 15 |
-| Seed import, `from_pkcs8_der_in` | 23 | 25 | 29 |
-| Signing, compact key | 35 | 46 | 60 |
-| Signing, prepared key | 23 | 29 | 37 |
+| Key generation, by value | 30 | 36 | 41 |
+| Key generation, `keypair_from_seed_in` | 24 | 26 | 29 |
+| Expanded-key import, by value | 28 | 33 | 38 |
+| Expanded-key import, `try_from_slice_in` | 20 | 21 | 23 |
+| Seed import, `from_pkcs8_der_in` | 21 | 22 | 24 |
+| Signing, compact key | 41 | 52 | 66 |
+| Signing, prepared key | 29 | 35 | 43 |
 | Verification, compact key | 14 | 15 | 17 |
 | Verification, prepared key | 13 | 14 | 16 |
-| Secret-key `prepare` | 2 | 2 | 2 |
-| Public-key `prepare` | 4 | 4 | 4 |
+| Secret-key `prepare` | 10 | 10 | 10 |
+| Public-key `prepare` | 3 | 3 | 3 |
 
-- The values come from painted stacks on 2026-12-23, with `nightly-2026-10-24` and release builds
+- The values come from painted stacks on 2026-12-26, with `nightly-2026-10-24` and release builds
   (fat LTO, one codegen unit), native and `portable-only`.
 - They include the returned key or signature. They exclude the storage of a prepared key.
+- Each call with a secret overwrites the stack that it used. The size of this overwrite is the same on every
+  target, so on bare metal it is larger than the call itself needs.
 - They are measurements, not bounds. Another compiler, profile, or caller can need more:
   measure your own build and keep headroom.
 
 ### Secret keys in caller-selected memory
 
-When a function returns a secret key by value, the bytes move,
-and a Rust move leaves the old bytes behind.
-On the emulated boards, by-value key generation leaves one or two copies of the expanded key on the dead stack.
+A function that returns a secret key by value leaves no other copy of it.
+But if you move the key, a Rust move does not clear the old bytes.
 
 With the `alloc` feature, these functions take an `Allocator` and return `Box<SecretKey, A>`: `keypair_from_seed_in`, `generate_keypair_in`, `try_generate_keypair_in`, `SecretKey::try_from_slice_in`, `SecretKey::from_pkcs8_der_in`, and `Seed::keypair_in`.
 
@@ -217,9 +218,8 @@ With the `alloc` feature, these functions take an `Allocator` and return `Box<Se
   so moving the box moves only a pointer.
 - The box clears the key on drop.
   A failed call clears it before it returns.
-- In the same measurement, `keypair_from_seed_in` and `SecretKey::from_pkcs8_der_in` leave no
-  copy of the key on the stack or in the freed allocation. The residue of the other four is not
-  measured.
+- After the box drops, no copy of the key stays on the stack or in the freed allocation.
+  See [the residue results](secret-lifecycle.md#optimized-evidence).
 - Allocation failure behaves as it does for `Box::new_in`.
 - Pass `Global`, or an allocator that supplies locked or dump-excluded memory.
   `rscrypto` does not supply such an allocator.
@@ -249,9 +249,9 @@ With the `alloc` feature, these functions take an `Allocator` and return `Box<Se
 - **Rejection is aggregate.** Polynomial arithmetic uses fixed coefficient traversals.
   Signing packs candidate hints only after every rejection check passes.
 - **Secrets clear on drop.** This covers secret polynomials, SHAKE state, byte buffers, and rejected outputs.
-  After each private SHAKE256 call, a fixed 2 KiB volatile scrub clears the dead stack below the hashing helper.
-  `just stack-frames` checks on the reviewed targets that the linked frames fit within it.
-  Move, register, and spill copies that the compiler makes stay outside the claim.
+  Each private call also overwrites the stack that it used.
+  `just stack-frames` checks on five Linux targets that the overwrite covers the call.
+  Registers, and a copy that the caller makes, stay outside the claim.
   See [the secret lifecycle](secret-lifecycle.md#ml-dsa).
 - Agreement with an external library does not prove side-channel resistance.
   The [threat model](../THREAT_MODEL.md) applies.

@@ -458,6 +458,12 @@ impl EcdsaP256SecretKey {
     Self([0; Self::LENGTH])
   }
 
+  /// Copy `key` into this owner in place.
+  #[cfg(feature = "mldsa65-ecdsa-p256")]
+  pub(crate) fn copy_from(&mut self, key: &Self) {
+    self.0 = key.0;
+  }
+
   /// Import the scalar `bytes` into this owner in place, as [`Self::from_bytes`]
   /// does. A rejected scalar stays in the owner, which clears it on drop.
   #[cfg(feature = "mldsa65-ecdsa-p256")]

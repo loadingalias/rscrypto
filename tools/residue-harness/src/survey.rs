@@ -68,7 +68,7 @@ unsafe impl GlobalAlloc for Heap {
 struct Run {
   seed: u64,
   public: Vec<u8, System>,
-  stacks: Vec<(&'static str, Vec<u8, System>), System>,
+  stacks: Vec<([&'static str; 2], Vec<u8, System>), System>,
 }
 
 impl Run {
@@ -121,9 +121,14 @@ impl Run {
 
   /// Runs `call` on a painted stack of its own.
   fn call(&mut self, name: &'static str, call: impl FnMut()) {
+    self.call_for(name, "", call);
+  }
+
+  /// [`Self::call`] for one of the inputs of a loop, which `input` names.
+  fn call_for(&mut self, name: &'static str, input: &'static str, call: impl FnMut()) {
     let mut stack = Vec::new_in(System);
     stack.extend_from_slice(&measure(call));
-    self.stacks.push((name, stack));
+    self.stacks.push(([name, input], stack));
   }
 }
 
@@ -203,7 +208,7 @@ impl Survey {
       run
     });
     let public = public_strings(&runs[0].public, &runs[1].public);
-    for (index, (call, stack)) in runs[0].stacks.iter().enumerate() {
+    for (index, ([call, input], stack)) in runs[0].stacks.iter().enumerate() {
       let found = residue(runs.each_ref().map(|run| &run.stacks[index].1[..]), &public);
       let used = stack.iter().skip_while(|&&byte| byte == PAINT).count();
       self.calls = self.calls.strict_add(1);
@@ -214,7 +219,7 @@ impl Survey {
           .map(|run| format!("{}-{}", run[0], run[run.len().strict_sub(1)].strict_sub(4)));
         let places = places.collect::<Vec<_>>().join(", ");
         println!(
-          "{name}: {call} ({used} bytes of stack): {} words, at {places} bytes from the top",
+          "{name}: {call}{input} ({used} bytes of stack): {} words, at {places} bytes from the top",
           found.len()
         );
       }
@@ -1294,58 +1299,383 @@ fn rsa(survey: &mut Survey) {
   }
 }
 
-// The rows end before the messages: the nonce of a context is no secret, and it stays on the stack. X-Wing also
-// holds the working values of ML-KEM, which this survey does not cover.
+/// `LabeledExtract` (RFC 9180, section 4).
+fn extract(suite: &[u8], salt: &[u8], label: &[u8], ikm: &[u8]) -> HkdfSha256 {
+  HkdfSha256::new(salt, &[b"HPKE-v1", suite, label, ikm].concat())
+}
+
+/// `LabeledExpand` (RFC 9180, section 4).
+fn expand<const LENGTH: usize>(suite: &[u8], secret: &HkdfSha256, label: &[u8], info: &[u8]) -> [u8; LENGTH] {
+  let length = u16::try_from(LENGTH).expect("a short output").to_be_bytes();
+  let info = [&length, b"HPKE-v1".as_slice(), suite, label, info].concat();
+  secret.expand_array(&info).expect("a short output")
+}
+
+/// The nonce of the first message (RFC 9180, section 5.1). It is no secret, and the calls leave it on the stack.
+fn first_nonce<S: HpkeSuite>(shared_secret: &[u8], info: &[u8]) -> [u8; 12] {
+  let ids = [S::KEM_ID, S::KDF_ID, S::AEAD_ID].map(u16::to_be_bytes).concat();
+  let suite = [b"HPKE", ids.as_slice()].concat();
+  let [psk, info] = [("psk_id_hash", b"".as_slice()), ("info_hash", info)]
+    .map(|(label, value)| *extract(&suite, b"", label.as_bytes(), value).prk());
+  let context = [[0].as_slice(), &psk, &info].concat();
+  expand(
+    &suite,
+    &extract(&suite, shared_secret, b"secret", b""),
+    b"base_nonce",
+    &context,
+  )
+}
+
 fn hpke(survey: &mut Survey) {
-  type Suite = HpkeX25519HkdfSha256Aes128Gcm;
-  survey.row("hpke x25519", |run| {
-    let (ikm, info) = (run.bytes(0, 32), public(1, 30));
-    run.call("derive_keypair_in", || {
-      black_box(&Suite::derive_keypair_in(black_box(&ikm), Global));
-    });
-    let private = Suite::derive_keypair_in(&ikm, Global);
-    let public = private.public_key();
+  macro_rules! suite {
+    ($($name:literal, $suite:ident, $public:expr, $shared:expr;)+) => {$(
+      survey.row($name, |run| {
+        let (ikm, info) = (run.bytes(0, 32), public(1, 30));
+        run.call("derive_keypair", || {
+          black_box(&$suite::derive_keypair(black_box(&ikm)));
+        });
+        run.call("derive_keypair_in", || {
+          black_box(&$suite::derive_keypair_in(black_box(&ikm), Global));
+        });
+        let private = $suite::derive_keypair_in(&ikm, Global);
+        let (public, encoded) = $public(&*private);
+        run.publish(encoded);
+        run.publish_object(&public);
+        let mut random = [2; 3].map(|tag| run.random(tag));
+        run.call("sender setup", || {
+          black_box(&HpkeSender::<$suite>::setup(black_box(&public), black_box(&info), &mut random[0]));
+        });
+        run.call("sender setup_in", || {
+          black_box(&HpkeSender::<$suite>::setup_in(black_box(&public), black_box(&info), &mut random[1], Global));
+        });
+        let sender = HpkeSender::<$suite>::setup_in(&public, &info, run.random(2), Global);
+        let (enc, sender) = sender.expect("a public key");
+        run.publish(enc.as_bytes());
+        run.publish(first_nonce::<$suite>(&$shared(&*private, &enc), &info));
+        run.call("receiver setup", || {
+          black_box(&HpkeReceiver::<$suite>::setup(black_box(&enc), black_box(&private), black_box(&info)));
+        });
+        run.call("receiver setup_in", || {
+          black_box(&HpkeReceiver::<$suite>::setup_in(black_box(&enc), black_box(&private), black_box(&info), Global));
+        });
+        let (message, mut opened, mut sealed) = (run.bytes(3, 40), [0; 40], [0; 40 + <$suite as HpkeSuite>::TAG_SIZE]);
+        run.call("seal", || {
+          let enc = $suite::seal(black_box(&public), &info, b"", black_box(&message), &mut sealed, &mut random[2]);
+          black_box(&enc.expect("a public key"));
+        });
+        run.publish(sealed);
+        run.call("open", || {
+          $suite::open(black_box(&enc), black_box(&private), &info, b"", &sealed, black_box(&mut opened))
+            .expect("a sealed message");
+        });
+        sealed[0] ^= 1;
+        run.call("rejected open", || {
+          black_box($suite::open(black_box(&enc), black_box(&private), &info, b"", &sealed, black_box(&mut opened)))
+            .expect_err("a changed message");
+        });
+        let mut exported = [0; 80];
+        run.call("export", || sender.export(b"exporter", black_box(&mut exported)).expect("a short output"));
+      });
+    )+};
+  }
+  suite! {
+    "hpke x25519", HpkeX25519HkdfSha256Aes128Gcm, |key: &HpkeX25519PrivateKey| {
+      (key.public_key(), key.public_key().to_bytes())
+    }, |key: &HpkeX25519PrivateKey, enc: &X25519PublicKey| {
+      let shared = key.secret_key().diffie_hellman(enc).expect("a public key");
+      let secret = extract(b"KEM\0\x20", b"", b"eae_prk", shared.as_bytes());
+      let context = [enc.to_bytes(), key.public_key().to_bytes()].concat();
+      expand::<32>(b"KEM\0\x20", &secret, b"shared_secret", &context)
+    };
+    "hpke x-wing", HpkeXWingHkdfSha256ChaCha20Poly1305, |key: &XWingPreparedDecapsulationKey| {
+      (key.encapsulation_key().prepare(), key.encapsulation_key().to_bytes())
+    }, |key: &XWingPreparedDecapsulationKey, enc: &XWingCiphertext| {
+      *key.decapsulate(enc).expect("a ciphertext").as_bytes()
+    };
+  }
+}
+
+/// A DER field with the contents `parts`.
+fn der(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
+  let contents = parts.concat();
+  let [high, low] = u16::try_from(contents.len()).expect("a short field").to_be_bytes();
+  let header = if contents.len() < 0x80 {
+    vec![tag, low]
+  } else {
+    vec![tag, 0x82, high, low]
+  };
+  [header, contents].concat()
+}
+
+/// The PKCS #8 form that holds the seed and the expanded key (RFC 9881 and RFC 9935), from the seed form.
+fn both_form(seed_form: &[u8], seed: &[u8], expanded: &[u8]) -> Vec<u8> {
+  // The version and the algorithm identifier follow the outer header.
+  let both = der(0x30, &[&der(0x04, &[seed]), &der(0x04, &[expanded])]);
+  der(0x30, &[&seed_form[2..18], &der(0x04, &[&both])])
+}
+
+fn key_encapsulation(survey: &mut Survey) {
+  macro_rules! ml_kem {
+    ($($name:literal, $kem:ident, $secret:ident, $prepared:ident, $prepared_public:ident, $ciphertext:ident, $seed:ident;)+) => {$(
+      survey.row(concat!($name, " keys"), |run| {
+        let owner = $seed::from_bytes(run.array(0));
+        let (public, key) = owner.keypair_in(Global);
+        run.publish(public.as_bytes());
+        run.publish_object(&public.prepare());
+        run.publish_residue(|| {
+          black_box(&black_box(&public).prepare());
+        });
+        // The import of an expanded key validates its public key, and encapsulates to the hash of it.
+        run.publish_residue(|| {
+          black_box(&$prepared_public::try_from_slice(black_box(public.as_bytes())));
+        });
+        let hash = Sha3_256::digest(public.as_bytes());
+        let (ciphertext, shared) = $kem::encapsulate(&public, |out| {
+          out.copy_from_slice(&hash);
+          Ok(())
+        })
+        .expect("a full buffer");
+        run.publish(ciphertext.as_bytes());
+        run.publish(shared.as_bytes());
+        let mut random = [0; 4].map(|tag| run.random(tag));
+        run.call("generate_keypair", || {
+          black_box(&$kem::generate_keypair(&mut random[0]));
+        });
+        run.call("generate_keypair_in", || {
+          black_box(&$kem::generate_keypair_in(&mut random[1], Global));
+        });
+        run.call("generate_prepared_keypair_in", || {
+          black_box(&$kem::generate_prepared_keypair_in(&mut random[2], Global));
+        });
+        run.call("seed generate", || {
+          black_box(&$seed::generate(&mut random[3]));
+        });
+        run.call("seed keypair", || {
+          black_box(&black_box(&owner).keypair());
+        });
+        run.call("seed keypair_in", || {
+          black_box(&black_box(&owner).keypair_in(Global));
+        });
+        run.call("prepare", || {
+          black_box(&black_box(&key).prepare());
+        });
+        run.call("prepare_in", || {
+          black_box(&black_box(&key).prepare_in(Global));
+        });
+        let own = ManuallyDrop::new(key.duplicate_secret());
+        run.call("prepared from the key", || {
+          black_box(&$prepared::from(consume(&own)));
+        });
+        run.call("duplicate_secret", || {
+          black_box(&black_box(&key).duplicate_secret());
+        });
+        let prepared = key.prepare_in(Global);
+        run.call("prepared duplicate_secret", || {
+          black_box(&black_box(&prepared).duplicate_secret());
+        });
+        let (mut seed_form, mut expanded_form) = ([0; $seed::PKCS8_DER_LENGTH], [0; $secret::PKCS8_DER_LENGTH]);
+        run.call("seed to_pkcs8_der_into", || black_box(&owner).to_pkcs8_der_into(black_box(&mut seed_form)));
+        run.call("to_pkcs8_der_into", || black_box(&key).to_pkcs8_der_into(black_box(&mut expanded_form)));
+        // The stored hash of the public key is wrong, or the secret vector does not belong to the public key.
+        let (mut wrong_hash, mut wrong_vector) = (*key.as_bytes(), expanded_form);
+        wrong_hash[$secret::LENGTH - 40] ^= 1;
+        wrong_vector[100] ^= 1;
+        for (call, bytes, valid) in [("", key.as_bytes(), true), (", a wrong hash", &wrong_hash, false)] {
+          let mut verdicts = [!valid; 3];
+          run.call_for("try_from_slice", call, || {
+            verdicts[0] = black_box(&$secret::try_from_slice(black_box(bytes))).is_ok();
+          });
+          run.call_for("try_from_slice_in", call, || {
+            verdicts[1] = black_box(&$secret::try_from_slice_in(black_box(bytes), Global)).is_ok();
+          });
+          run.call_for("prepared try_from_slice", call, || {
+            verdicts[2] = black_box(&$prepared::try_from_slice(black_box(bytes))).is_ok();
+          });
+          assert_eq!(verdicts, [valid; 3], "a wrong verdict");
+        }
+        let seed = run.bytes(0, $seed::LENGTH);
+        for (call, der, valid, seed_valid) in [
+          (", seed form", &seed_form[..], true, true),
+          (", expanded form", &expanded_form[..], true, false),
+          (", both form", &both_form(&seed_form, &seed, key.as_bytes())[..], true, true),
+          (", a wrong secret vector", &wrong_vector[..], false, false),
+          (", a wrong both form", &both_form(&seed_form, &seed, &wrong_hash)[..], false, false),
+        ] {
+          let mut verdicts = [false; 3];
+          run.call_for("from_pkcs8_der", call, || {
+            verdicts[0] = black_box(&$secret::from_pkcs8_der(black_box(der))).is_ok();
+          });
+          run.call_for("from_pkcs8_der_in", call, || {
+            verdicts[1] = black_box(&$secret::from_pkcs8_der_in(black_box(der), Global)).is_ok();
+          });
+          run.call_for("seed from_pkcs8_der", call, || {
+            verdicts[2] = black_box(&$seed::from_pkcs8_der(black_box(der))).is_ok();
+          });
+          assert_eq!(verdicts, [valid, valid, seed_valid], "a wrong verdict");
+        }
+      });
+      survey.row(concat!($name, " operations"), |run| {
+        // Encapsulation reads a public key, so both input sets have the same one.
+        let (recipient, _) = $seed::from_bytes(Run::new(0).array(0)).keypair_in(Global);
+        let prepared_recipient = recipient.prepare();
+        let mut random = [1; 2].map(|tag| run.random(tag));
+        run.call("encapsulate", || {
+          black_box(&$kem::encapsulate(black_box(&recipient), &mut random[0]));
+        });
+        run.call("prepared encapsulate", || {
+          black_box(&black_box(&prepared_recipient).encapsulate(&mut random[1]));
+        });
+        run.publish($kem::encapsulate(&recipient, run.random(1)).expect("an endless source").0.as_bytes());
+        let (public, key) = $seed::from_bytes(run.array(0)).keypair_in(Global);
+        let prepared = key.prepare_in(Global);
+        run.publish(public.as_bytes());
+        run.publish_object(&public.prepare());
+        // The same public key, with zero for the secret vector and the rejection value: all words that a
+        // decapsulation leaves are public.
+        let mut blank = *key.as_bytes();
+        blank[..($secret::LENGTH - 96) / 2].fill(0);
+        blank[$secret::LENGTH - 32..].fill(0);
+        let blank = $secret::try_from_slice(&blank).expect("a valid key");
+        let (ciphertext, shared) = $kem::encapsulate(&public, run.random(1)).expect("an endless source");
+        let mut wrong = ciphertext.to_bytes();
+        wrong[100] ^= 1;
+        for (call, ciphertext, valid) in [("", ciphertext, true), (", a rejection", $ciphertext::from_bytes(wrong), false)] {
+          run.publish(ciphertext.as_bytes());
+          run.publish_residue(|| {
+            black_box(&$kem::decapsulate(black_box(&blank), black_box(&ciphertext)));
+          });
+          assert_eq!(prepared.decapsulate(&ciphertext).ct_eq(&shared).declassify(), valid, "a wrong verdict");
+          run.call_for("decapsulate", call, || {
+            black_box(&$kem::decapsulate(black_box(&key), black_box(&ciphertext)));
+          });
+          run.call_for("prepared decapsulate", call, || {
+            black_box(&black_box(&prepared).decapsulate(black_box(&ciphertext)));
+          });
+        }
+      });
+    )+};
+  }
+  ml_kem! {
+    "ml-kem-512", MlKem512, MlKem512DecapsulationKey, MlKem512PreparedDecapsulationKey,
+      MlKem512PreparedEncapsulationKey, MlKem512Ciphertext, MlKem512Seed;
+    "ml-kem-768", MlKem768, MlKem768DecapsulationKey, MlKem768PreparedDecapsulationKey,
+      MlKem768PreparedEncapsulationKey, MlKem768Ciphertext, MlKem768Seed;
+    "ml-kem-1024", MlKem1024, MlKem1024DecapsulationKey, MlKem1024PreparedDecapsulationKey,
+      MlKem1024PreparedEncapsulationKey, MlKem1024Ciphertext, MlKem1024Seed;
+  }
+
+  survey.row("x-wing", |run| {
+    let key = XWingDecapsulationKey::from_bytes(run.array(0));
+    let public = key.encapsulation_key();
     run.publish(public.as_bytes());
-    let mut random = run.random(2);
-    run.call("sender setup_in", || {
-      black_box(&HpkeSender::<Suite>::setup_in(
-        black_box(&public),
-        black_box(&info),
-        &mut random,
-        Global,
-      ));
+    run.publish_object(&public.prepare());
+    let mut random = [0, 0, 1, 1].map(|tag| run.random(tag));
+    run.call("generate_keypair", || {
+      black_box(&XWing::generate_keypair(&mut random[0]));
     });
-    let (enc, sender) = HpkeSender::<Suite>::setup_in(&public, &info, run.random(2), Global).expect("a public key");
-    run.publish(enc.as_bytes());
-    run.call("receiver setup_in", || {
-      black_box(&HpkeReceiver::<Suite>::setup_in(
-        black_box(&enc),
-        black_box(&private),
-        black_box(&info),
-        Global,
-      ));
+    run.call("generate", || {
+      black_box(&XWingDecapsulationKey::generate(&mut random[1]));
     });
-    let mut exported = [0; 80];
-    run.call("export", || {
-      sender
-        .export(b"exporter", black_box(&mut exported))
-        .expect("a short output")
+    run.call("encapsulation_key", || {
+      black_box(&black_box(&key).encapsulation_key());
     });
+    run.call("prepare", || {
+      black_box(&black_box(&key).prepare());
+    });
+    run.call("prepare_in", || {
+      black_box(&black_box(&key).prepare_in(Global));
+    });
+    let prepared = key.prepare_in(Global);
+    run.call("prepared duplicate_secret", || {
+      black_box(&black_box(&prepared).duplicate_secret());
+    });
+    // Encapsulation reads a public key, so both input sets have the same one.
+    let recipient = XWingDecapsulationKey::from_bytes(Run::new(0).array(0)).encapsulation_key();
+    let prepared_recipient = recipient.prepare();
+    run.call("encapsulate", || {
+      black_box(&XWing::encapsulate(black_box(&recipient), &mut random[2]));
+    });
+    run.call("prepared encapsulate", || {
+      black_box(&black_box(&prepared_recipient).encapsulate(&mut random[3]));
+    });
+    let (ciphertext, _) = XWing::encapsulate(&recipient, run.random(1)).expect("an endless source");
+    run.publish(ciphertext.as_bytes());
+    let (ciphertext, shared) = XWing::encapsulate(&public, run.random(1)).expect("an endless source");
+    // ML-KEM rejects implicitly, and X25519 rejects a point of small order.
+    let (mut implicit, mut small_order) = (ciphertext.to_bytes(), ciphertext.to_bytes());
+    implicit[100] ^= 1;
+    small_order[XWingCiphertext::LENGTH - 32..].fill(0);
+    for (call, ciphertext, expected) in [
+      ("", ciphertext, Some(true)),
+      (
+        ", an implicit rejection",
+        XWingCiphertext::from_bytes(implicit),
+        Some(false),
+      ),
+      (
+        ", a point of small order",
+        XWingCiphertext::from_bytes(small_order),
+        None,
+      ),
+    ] {
+      run.publish(ciphertext.as_bytes());
+      let opened = prepared.decapsulate(&ciphertext).ok();
+      let verdict = opened.map(|opened| opened.ct_eq(&shared).declassify());
+      assert_eq!(verdict, expected, "a wrong verdict");
+      run.call_for("decapsulate", call, || {
+        black_box(&XWing::decapsulate(black_box(&key), black_box(&ciphertext)));
+      });
+      run.call_for("prepared decapsulate", call, || {
+        black_box(&black_box(&prepared).decapsulate(black_box(&ciphertext)));
+      });
+    }
   });
+}
+
+/// The encoding of an ML-DSA private key with the matrix of `public`, and zero for each secret coefficient.
+fn without_secrets<const LENGTH: usize>(public: &[u8]) -> [u8; LENGTH] {
+  let (matrix_seed, vector) = public.split_at(32);
+  let rows = vector.len() / 320;
+  let mut key = [0; LENGTH];
+  key[..32].copy_from_slice(matrix_seed);
+  // The hash of the public key, whose vector is also zero.
+  let mut hash = Shake256::new();
+  hash.update(matrix_seed);
+  hash.update(&vec![0; vector.len()]);
+  hash.finalize_xof().squeeze(&mut key[64..128]);
+  // The encoding subtracts each coefficient from its bound: 2 or 4 for the noise, and 4096 for the low bits.
+  let (start, low) = key.split_at_mut(LENGTH.strict_sub(rows.strict_mul(416)));
+  let (width, bound) = if rows == 6 { (4, 4) } else { (3, 2) };
+  for (field, width, zero) in [(&mut start[128..], width, bound), (low, 13, 4096)] {
+    for bit in 0..field.len().strict_mul(8) {
+      field[bit / 8] |= u8::from(zero >> bit.rem_euclid(width) & 1 == 1) << (bit % 8);
+    }
+  }
+  key
 }
 
 fn signatures(survey: &mut Survey) {
   macro_rules! slh_dsa {
     ($($name:literal, $profile:ident, $secret:ident;)+) => {$(
       survey.row($name, |run| {
-        let mut random = run.random(0);
+        let mut random = [0; 2].map(|tag| run.random(tag));
+        run.call("generate_keypair", || {
+          black_box(&$profile::generate_keypair(&mut random[0]));
+        });
         run.call("generate_keypair_in", || {
-          black_box(&$profile::generate_keypair_in(&mut random, Global));
+          black_box(&$profile::generate_keypair_in(&mut random[1], Global));
         });
         let (public, key) = $profile::generate_keypair(run.random(0)).expect("a key pair");
         run.publish(public.as_bytes());
         let mut der = [0; $secret::PKCS8_DER_LENGTH];
         key.to_pkcs8_der_into(&mut der);
+        let encoded = &der[$secret::PKCS8_DER_LENGTH - $secret::LENGTH..];
+        run.call("try_from_slice", || {
+          black_box(&$secret::try_from_slice(black_box(encoded)));
+        });
+        run.call("from_pkcs8_der", || {
+          black_box(&$secret::from_pkcs8_der(black_box(&der)));
+        });
         run.call("from_pkcs8_der_in", || {
           black_box(&$secret::from_pkcs8_der_in(black_box(&der), Global));
         });
@@ -1365,6 +1695,193 @@ fn signatures(survey: &mut Survey) {
     "slh-dsa-shake-128f", SlhDsaShake128f, SlhDsaShake128fSecretKey;
     "slh-dsa-shake-192f", SlhDsaShake192f, SlhDsaShake192fSecretKey;
     "slh-dsa-shake-256f", SlhDsaShake256f, SlhDsaShake256fSecretKey;
+  }
+
+  // Signs with a key and with its prepared forms. A key without secrets has the same matrix, so all words that its
+  // calls leave are public. Verification reads no secret.
+  macro_rules! sign {
+    (
+      $run:ident, $public:ident, $key:ident, $storage:ident,
+      $ml_dsa_public:expr, $ml_dsa_secret:ident, $ml_dsa_storage:ident
+    ) => {
+      let blank = without_secrets::<{ $ml_dsa_secret::LENGTH }>($ml_dsa_public.as_bytes());
+      let blank = $ml_dsa_secret::try_from_slice(&blank).expect("a valid key");
+      $run.publish_residue(|| {
+        black_box(&blank.prepare(black_box(&mut $ml_dsa_storage::new())));
+      });
+      $run.publish_residue(|| {
+        black_box(&blank.sign_deterministic(black_box(b"message"), b""));
+      });
+      $run.call("prepare", || {
+        black_box(&black_box(&$key).prepare(black_box(&mut $storage::new())));
+      });
+      $run.call("prepare_in", || {
+        black_box(&black_box(&$key).prepare_in(Global));
+      });
+      let prepared = $key.prepare_in(Global).expect("a valid key");
+      let mut random = [1; 2].map(|tag| $run.random(tag));
+      let mut signatures = [const { None }; 4];
+      $run.call("sign_deterministic", || {
+        signatures[0] = black_box(&$key).sign_deterministic(black_box(b"message"), b"").ok();
+      });
+      $run.call("sign_with", || {
+        signatures[1] = black_box(&$key)
+          .sign_with(black_box(b"message"), b"", &mut random[0])
+          .ok();
+      });
+      $run.call("prepared sign_deterministic", || {
+        signatures[2] = black_box(&prepared).sign_deterministic(black_box(b"message"), b"").ok();
+      });
+      $run.call("prepared sign_with", || {
+        signatures[3] = black_box(&prepared)
+          .sign_with(black_box(b"message"), b"", &mut random[1])
+          .ok();
+      });
+      for signature in signatures {
+        let signature = signature.expect("a signature");
+        $run.publish(signature.as_bytes());
+        $run.publish_residue(|| {
+          $public
+            .verify(black_box(b"message"), black_box(&signature))
+            .expect("a valid signature");
+        });
+      }
+    };
+  }
+
+  macro_rules! ml_dsa {
+    ($($name:literal, $profile:ident, $secret:ident, $seed:ident, $storage:ident;)+) => {$(
+      survey.row(concat!($name, " keys"), |run| {
+        let owner = $seed::from_bytes(run.array(0));
+        let (public, key) = owner.keypair_in(Global).expect("a key pair");
+        run.publish(public.as_bytes());
+        // The hash of the public key.
+        run.publish(&key.expose_secret().as_bytes()[64..128]);
+        let mut random = [0; 3].map(|tag| run.random(tag));
+        run.call("generate_keypair", || {
+          black_box(&$profile::generate_keypair(&mut random[0]));
+        });
+        run.call("generate_keypair_in", || {
+          black_box(&$profile::generate_keypair_in(&mut random[1], Global));
+        });
+        run.call("seed generate", || {
+          black_box(&$seed::generate(&mut random[2]));
+        });
+        run.call("seed keypair", || {
+          black_box(&black_box(&owner).keypair());
+        });
+        run.call("seed keypair_in", || {
+          black_box(&black_box(&owner).keypair_in(Global));
+        });
+        run.call("expose_secret", || {
+          black_box(&black_box(&key).expose_secret());
+        });
+        let expanded = key.expose_secret();
+        // The low bits of the public vector are wrong.
+        let mut wrong = *expanded.as_bytes();
+        wrong[$secret::LENGTH - 100] ^= 1;
+        for (call, bytes, valid) in [("", expanded.as_bytes(), true), (", a wrong key", &wrong, false)] {
+          let mut verdicts = [!valid; 2];
+          run.call_for("try_from_slice", call, || {
+            verdicts[0] = black_box(&$secret::try_from_slice(black_box(bytes))).is_ok();
+          });
+          run.call_for("try_from_slice_in", call, || {
+            verdicts[1] = black_box(&$secret::try_from_slice_in(black_box(bytes), Global)).is_ok();
+          });
+          assert_eq!(verdicts, [valid; 2], "a wrong verdict");
+        }
+        let (mut seed_form, mut expanded_form) = ([0; $seed::PKCS8_DER_LENGTH], [0; $secret::PKCS8_DER_LENGTH]);
+        run.call("seed to_pkcs8_der_into", || black_box(&owner).to_pkcs8_der_into(black_box(&mut seed_form)));
+        run.call("to_pkcs8_der_into", || black_box(&key).to_pkcs8_der_into(black_box(&mut expanded_form)));
+        let mut wrong_form = expanded_form;
+        wrong_form[$secret::PKCS8_DER_LENGTH - 100] ^= 1;
+        let seed = run.bytes(0, $seed::LENGTH);
+        for (call, der, valid, seed_valid) in [
+          (", seed form", &seed_form[..], true, true),
+          (", expanded form", &expanded_form[..], true, false),
+          (", both form", &both_form(&seed_form, &seed, expanded.as_bytes())[..], true, true),
+          (", a wrong expanded form", &wrong_form[..], false, false),
+          (", a wrong both form", &both_form(&seed_form, &seed, &wrong)[..], false, false),
+        ] {
+          let mut verdicts = [false; 3];
+          run.call_for("from_pkcs8_der", call, || {
+            verdicts[0] = black_box(&$secret::from_pkcs8_der(black_box(der))).is_ok();
+          });
+          run.call_for("from_pkcs8_der_in", call, || {
+            verdicts[1] = black_box(&$secret::from_pkcs8_der_in(black_box(der), Global)).is_ok();
+          });
+          run.call_for("seed from_pkcs8_der", call, || {
+            verdicts[2] = black_box(&$seed::from_pkcs8_der(black_box(der))).is_ok();
+          });
+          assert_eq!(verdicts, [valid, valid, seed_valid], "a wrong verdict");
+        }
+      });
+      survey.row(concat!($name, " signatures"), |run| {
+        let (public, key) = $seed::from_bytes(run.array(0)).keypair_in(Global).expect("a key pair");
+        run.publish(public.as_bytes());
+        sign!(run, public, key, $storage, public, $secret, $storage);
+      });
+    )+};
+  }
+  ml_dsa! {
+    "ml-dsa-44", MlDsa44, MlDsa44SecretKey, MlDsa44Seed, MlDsa44PreparedSecretKeyStorage;
+    "ml-dsa-65", MlDsa65, MlDsa65SecretKey, MlDsa65Seed, MlDsa65PreparedSecretKeyStorage;
+    "ml-dsa-87", MlDsa87, MlDsa87SecretKey, MlDsa87Seed, MlDsa87PreparedSecretKeyStorage;
+  }
+
+  macro_rules! composite {
+    ($($name:literal, $profile:ident, $secret:ident, $storage:ident;)+) => {$(
+      survey.row($name, |run| {
+        let (public, key) = $profile::generate_keypair_in(run.random(0), Global).expect("a key pair");
+        run.publish(public.to_bytes());
+        let mut random = [0; 2].map(|tag| run.random(tag));
+        run.call("generate_keypair", || {
+          black_box(&$profile::generate_keypair(&mut random[0]));
+        });
+        run.call("generate_keypair_in", || {
+          black_box(&$profile::generate_keypair_in(&mut random[1], Global));
+        });
+        run.call("expose_secret", || {
+          black_box(&black_box(&key).expose_secret());
+        });
+        let raw = key.expose_secret();
+        run.call("try_from_slice", || {
+          black_box(&$secret::try_from_slice(black_box(raw.as_bytes())));
+        });
+        run.call("try_from_slice_in", || {
+          black_box(&$secret::try_from_slice_in(black_box(raw.as_bytes()), Global));
+        });
+        let mut form = [0; $secret::PKCS8_DER_LENGTH];
+        run.call("to_pkcs8_der_into", || black_box(&key).to_pkcs8_der_into(black_box(&mut form)));
+        // The second version of PKCS #8 also holds a public key, here the one of another key.
+        let other = $profile::generate_keypair(Run::new(9).random(0)).expect("a key pair").0;
+        let wrong = der(0x30, &[&[2, 1, 1], &form[5..], &der(0x81, &[&[0], &other.to_bytes()])]);
+        for (call, der, valid) in [("", &form[..], true), (", a wrong public key", &wrong[..], false)] {
+          let mut verdicts = [!valid; 2];
+          run.call_for("from_pkcs8_der", call, || {
+            verdicts[0] = black_box(&$secret::from_pkcs8_der(black_box(der))).is_ok();
+          });
+          run.call_for("from_pkcs8_der_in", call, || {
+            verdicts[1] = black_box(&$secret::from_pkcs8_der_in(black_box(der), Global)).is_ok();
+          });
+          assert_eq!(verdicts, [valid; 2], "a wrong verdict");
+        }
+        let public_bytes = public.to_bytes();
+        let (ml_dsa_public, traditional) = public_bytes.split_at(MlDsa65PublicKey::LENGTH);
+        // The public key of P-256 also holds its curve point.
+        if let Ok(point) = EcdsaP256PublicKey::from_sec1_bytes(traditional) {
+          run.publish_object(&point);
+        }
+        let ml_dsa_public = MlDsa65PublicKey::try_from_slice(ml_dsa_public);
+        let ml_dsa_public = ml_dsa_public.expect("a public key");
+        sign!(run, public, key, $storage, ml_dsa_public, MlDsa65SecretKey, MlDsa65PreparedSecretKeyStorage);
+      });
+    )+};
+  }
+  composite! {
+    "ml-dsa-65 with ed25519", MlDsa65Ed25519, MlDsa65Ed25519SecretKey, MlDsa65Ed25519PreparedSecretKeyStorage;
+    "ml-dsa-65 with ecdsa p-256", MlDsa65EcdsaP256, MlDsa65EcdsaP256SecretKey,
+      MlDsa65EcdsaP256PreparedSecretKeyStorage;
   }
 }
 
@@ -1435,6 +1952,7 @@ pub(crate) fn run_all() -> bool {
   curves(&mut survey);
   rsa(&mut survey);
   hpke(&mut survey);
+  key_encapsulation(&mut survey);
   signatures(&mut survey);
   println!("{} calls, {} with a secret on the stack", survey.calls, survey.finds);
   survey.finds == 0
