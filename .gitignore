@@ -33,12 +33,10 @@ AGENTS.md
 !/benchmark_results/OVERVIEW.md
 
 # Fuzzing
-/oss-fuzz/
 /fuzz/artifacts/
 /fuzz/coverage/
 /fuzz/target/
 /fuzz/target-asan/
-/fuzz/support/target/
 /fuzz/corpus/**
 !/fuzz/corpus/
 !/fuzz/corpus/**/
