@@ -1,3 +1,7 @@
+extern crate alloc;
+
+use alloc::alloc::Global;
+
 use ed25519_dalek::{
   Signer as _, SigningKey,
   pkcs8::{ALGORITHM_OID, DecodePrivateKey as _, KeypairBytes},
@@ -39,8 +43,15 @@ pub(super) fn run(data: &[u8]) {
   let mut encoded = pkcs8(&mut der, algorithm, seed, public);
   mutation.change_any(encoding, noise, &mut encoded);
   for der in [&encoded[..], noise] {
+    let oracle = judge(der);
     let ours = Ed25519SecretKey::from_pkcs8_der(der).ok().map(|key| *key.as_bytes());
-    assert_eq!(ours, judge(der), "PKCS #8 {der:02x?}");
+    assert_eq!(ours, oracle, "PKCS #8 {der:02x?}");
+    let boxed = Ed25519Keypair::from_pkcs8_der_in(der, Global).ok();
+    assert_eq!(
+      boxed.map(|pair| *pair.secret_key().as_bytes()),
+      oracle,
+      "PKCS #8 in one allocation"
+    );
   }
 }
 

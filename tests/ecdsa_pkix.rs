@@ -2,8 +2,14 @@
 //! export, and DER signatures for ECDSA P-256 and P-384.
 #![cfg(any(feature = "ecdsa-p256", feature = "ecdsa-p384"))]
 
+#[cfg(feature = "alloc")]
+extern crate alloc;
+
 #[path = "common/openssl.rs"]
 mod openssl_oracle;
+
+#[cfg(all(feature = "ecdsa-p256", feature = "alloc"))]
+use alloc::alloc::Global;
 
 use rscrypto::EcdsaError;
 
@@ -83,10 +89,55 @@ fn scalar_samples<const N: usize>() -> Vec<[u8; N]> {
   samples
 }
 
+/// Import `der`. The import into an allocated keypair must have the same result.
+#[cfg(feature = "ecdsa-p256")]
+fn import_p256(der: &[u8]) -> Result<rscrypto::EcdsaP256SecretKey, EcdsaError> {
+  let secret = rscrypto::EcdsaP256SecretKey::from_pkcs8_der(der);
+  #[cfg(feature = "alloc")]
+  assert_eq!(
+    rscrypto::EcdsaP256Keypair::from_pkcs8_der_in(der, Global)
+      .map(|pair| (*pair.secret_key().as_bytes(), pair.public_key())),
+    secret
+      .as_ref()
+      .map(|secret| (*secret.as_bytes(), secret.public_key()))
+      .map_err(|error| *error),
+  );
+  secret
+}
+
+#[test]
+#[cfg(all(feature = "ecdsa-p256", feature = "alloc"))]
+fn allocated_generation_skips_invalid_candidates() {
+  let order = decode_hex_vec("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551");
+  let scalar = scalar_samples::<32>()[3];
+  let mut candidates = [vec![0; 32], order, scalar.to_vec()].into_iter();
+  let pair = rscrypto::EcdsaP256Keypair::try_generate_with_in(
+    |out| {
+      out.copy_from_slice(&candidates.next().expect("the third candidate is valid"));
+      Ok::<_, ()>(())
+    },
+    Global,
+  )
+  .expect("key generation");
+  let oracle = p256::SecretKey::from_slice(&scalar).expect("oracle scalar");
+  assert_eq!(pair.secret_key().as_bytes(), &scalar);
+  assert_eq!(
+    pair.public_key().to_sec1_bytes().as_slice(),
+    &oracle.public_key().to_sec1_bytes()[..]
+  );
+
+  let failed = rscrypto::EcdsaP256Keypair::try_generate_with_in(|_| Err("no entropy"), Global);
+  assert_eq!(
+    failed.err(),
+    Some(rscrypto::EcdsaKeyGenerationError::Random("no entropy"))
+  );
+}
+
 macro_rules! curve_tests {
   (
     $module:ident,
     $feature:literal,
+    $import:expr,
     $secret:ident,
     $public:ident,
     $signature:ident,
@@ -125,7 +176,7 @@ macro_rules! curve_tests {
         for scalar in scalar_samples::<$scalar_len>() {
           let oracle = oracle(&scalar);
           let oracle_pkcs8 = oracle.to_pkcs8_der().expect("oracle PKCS #8");
-          let imported = $secret::from_pkcs8_der(oracle_pkcs8.as_bytes()).expect("RustCrypto PKCS #8 import");
+          let imported = $import(oracle_pkcs8.as_bytes()).expect("RustCrypto PKCS #8 import");
           assert_eq!(imported.expose_secret().as_bytes(), &scalar);
           let oracle_sec1 = oracle.to_sec1_der().expect("oracle SEC1");
           let imported = $secret::from_sec1_der(&oracle_sec1).expect("RustCrypto SEC1 import");
@@ -155,7 +206,7 @@ macro_rules! curve_tests {
             .expect("ring key generation");
           let pair = ring_signature::EcdsaKeyPair::from_pkcs8(&ring_signature::$ring_signing, generated.as_ref(), &rng)
             .expect("ring key");
-          let secret = $secret::from_pkcs8_der(generated.as_ref()).expect("ring PKCS #8 import");
+          let secret = $import(generated.as_ref()).expect("ring PKCS #8 import");
           let public = secret.public_key();
           assert_eq!(public.to_sec1_bytes().as_slice(), pair.public_key().as_ref());
 
@@ -220,10 +271,7 @@ macro_rules! curve_tests {
         let identifier = ec_identifier($curve);
         let inner = ec_private_key(1, &scalar, None, Some(&public));
         let valid = one_asymmetric_key(0, &identifier, &inner, &[]);
-        assert_eq!(
-          $secret::from_pkcs8_der(&valid).map(|key| *key.expose_secret().as_bytes()),
-          Ok(scalar)
-        );
+        assert_eq!($import(&valid).map(|key| *key.expose_secret().as_bytes()), Ok(scalar));
 
         let order = decode_hex_vec($order);
         let mut long_scalar = scalar.to_vec();
@@ -388,7 +436,7 @@ macro_rules! curve_tests {
           ),
         ];
         for (name, der, expected) in cases {
-          assert_eq!($secret::from_pkcs8_der(&der).err(), Some(expected), "{name}");
+          assert_eq!($import(&der).err(), Some(expected), "{name}");
         }
 
         for (name, der) in [
@@ -411,7 +459,7 @@ macro_rules! curve_tests {
           ),
         ] {
           assert_eq!(
-            $secret::from_pkcs8_der(&der).map(|key| *key.expose_secret().as_bytes()),
+            $import(&der).map(|key| *key.expose_secret().as_bytes()),
             Ok(scalar),
             "{name}"
           );
@@ -509,7 +557,7 @@ macro_rules! curve_tests {
           openssl(&["pkey", "-in", &key, "-inform", "DER", "-pubout", "-outform", "DER"]).expect("OpenSSL SPKI");
         let sec1 = openssl(&["ec", "-in", &key, "-inform", "DER", "-outform", "DER"]).expect("OpenSSL SEC1");
 
-        let secret = $secret::from_pkcs8_der(&pkcs8).expect("OpenSSL PKCS #8 import");
+        let secret = $import(&pkcs8).expect("OpenSSL PKCS #8 import");
         let from_sec1 = $secret::from_sec1_der(&sec1).expect("OpenSSL SEC1 import");
         assert_eq!(from_sec1.expose_secret().as_bytes(), secret.expose_secret().as_bytes());
         assert_eq!(secret.public_key().to_spki_der().as_slice(), spki.as_slice());
@@ -573,6 +621,7 @@ macro_rules! curve_tests {
 curve_tests!(
   p256_keys,
   "ecdsa-p256",
+  import_p256,
   EcdsaP256SecretKey,
   EcdsaP256PublicKey,
   EcdsaP256Signature,
@@ -589,6 +638,7 @@ curve_tests!(
 curve_tests!(
   p384_keys,
   "ecdsa-p384",
+  EcdsaP384SecretKey::from_pkcs8_der,
   EcdsaP384SecretKey,
   EcdsaP384PublicKey,
   EcdsaP384Signature,

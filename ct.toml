@@ -3707,8 +3707,8 @@ name = "x86_64-unknown-linux-gnu"
 group = "linux"
 backend = "llvm"
 linker = "platform-default-unpinned"
-compiler_api_item_count = 3851
-compiler_api_sha256 = "71b8c60b3d53fc5dbb791d27089c920a9288ab47af8f16cd9a4e8acbde742fd7"
+compiler_api_item_count = 3855
+compiler_api_sha256 = "316c889ca576882b034ab307e414a4a35532e62482dfa97b30f7db380db13aea"
 claim = "ct-intended"
 physical_timing = "required"
 binsec = "required"
@@ -3719,8 +3719,8 @@ name = "aarch64-unknown-linux-gnu"
 group = "linux"
 backend = "llvm"
 linker = "platform-default-unpinned"
-compiler_api_item_count = 3851
-compiler_api_sha256 = "71b8c60b3d53fc5dbb791d27089c920a9288ab47af8f16cd9a4e8acbde742fd7"
+compiler_api_item_count = 3855
+compiler_api_sha256 = "316c889ca576882b034ab307e414a4a35532e62482dfa97b30f7db380db13aea"
 claim = "ct-intended"
 physical_timing = "required"
 binsec = "required"
@@ -3744,8 +3744,8 @@ name = "aarch64-unknown-linux-musl"
 group = "linux"
 backend = "llvm"
 linker = "platform-default-unpinned"
-compiler_api_item_count = 3851
-compiler_api_sha256 = "71b8c60b3d53fc5dbb791d27089c920a9288ab47af8f16cd9a4e8acbde742fd7"
+compiler_api_item_count = 3855
+compiler_api_sha256 = "316c889ca576882b034ab307e414a4a35532e62482dfa97b30f7db380db13aea"
 claim = "ct-intended"
 physical_timing = "unsupported"
 physical_timing_reason = "The AArch64 Linux CT job scans the artifacts of this target without timing. Its code differs from GNU's in 253 functions, because five GNU-only gates select other AES-GCM and clearing paths, so the GNU timing evidence does not cover them."
@@ -3759,8 +3759,8 @@ group = "win"
 backend = "llvm"
 linker = "msvc-link-unpinned"
 claim = "ct-intended"
-compiler_api_item_count = 3851
-compiler_api_sha256 = "71b8c60b3d53fc5dbb791d27089c920a9288ab47af8f16cd9a4e8acbde742fd7"
+compiler_api_item_count = 3855
+compiler_api_sha256 = "316c889ca576882b034ab307e414a4a35532e62482dfa97b30f7db380db13aea"
 physical_timing = "required"
 binsec = "unsupported"
 binsec_reason = "BINSEC PE/Windows evidence is not part of the current release evidence gate."
@@ -3785,8 +3785,8 @@ name = "aarch64-apple-darwin"
 group = "macos"
 backend = "llvm"
 linker = "apple-ld-unpinned"
-compiler_api_item_count = 3851
-compiler_api_sha256 = "71b8c60b3d53fc5dbb791d27089c920a9288ab47af8f16cd9a4e8acbde742fd7"
+compiler_api_item_count = 3855
+compiler_api_sha256 = "316c889ca576882b034ab307e414a4a35532e62482dfa97b30f7db380db13aea"
 claim = "ct-intended"
 physical_timing = "required"
 binsec = "unsupported"
@@ -3799,8 +3799,8 @@ name = "s390x-unknown-linux-gnu"
 group = "ibm"
 backend = "llvm"
 linker = "platform-default-unpinned"
-compiler_api_item_count = 3851
-compiler_api_sha256 = "71b8c60b3d53fc5dbb791d27089c920a9288ab47af8f16cd9a4e8acbde742fd7"
+compiler_api_item_count = 3855
+compiler_api_sha256 = "316c889ca576882b034ab307e414a4a35532e62482dfa97b30f7db380db13aea"
 claim = "ct-intended"
 physical_timing = "required"
 binsec = "unsupported"
@@ -3812,8 +3812,8 @@ name = "powerpc64le-unknown-linux-gnu"
 group = "ibm"
 backend = "llvm"
 linker = "platform-default-unpinned"
-compiler_api_item_count = 3851
-compiler_api_sha256 = "71b8c60b3d53fc5dbb791d27089c920a9288ab47af8f16cd9a4e8acbde742fd7"
+compiler_api_item_count = 3855
+compiler_api_sha256 = "316c889ca576882b034ab307e414a4a35532e62482dfa97b30f7db380db13aea"
 claim = "ct-intended"
 physical_timing = "required"
 binsec = "unsupported"
@@ -3825,8 +3825,8 @@ name = "riscv64gc-unknown-linux-gnu"
 group = "linux"
 backend = "llvm"
 linker = "platform-default-unpinned"
-compiler_api_item_count = 3851
-compiler_api_sha256 = "71b8c60b3d53fc5dbb791d27089c920a9288ab47af8f16cd9a4e8acbde742fd7"
+compiler_api_item_count = 3855
+compiler_api_sha256 = "316c889ca576882b034ab307e414a4a35532e62482dfa97b30f7db380db13aea"
 claim = "ct-intended"
 physical_timing = "required"
 binsec = "unsupported"
@@ -4906,7 +4906,7 @@ limitation = "The DudeCT cases time the sender and receiver setups, which contai
 id = "signature.ed25519_signing"
 api = [
   "rscrypto::Ed25519SecretKey::{public_key,sign}",
-  "rscrypto::Ed25519Keypair::{from_secret_key,sign,try_sign}",
+  "rscrypto::Ed25519Keypair::{from_secret_key,try_generate_with,try_generate_with_in,sign,try_sign}",
 ]
 features = ["ed25519", "os-entropy", "serde-secrets"]
 targets = ["all-supported", "target-selected fixed-base backend"]
@@ -4928,7 +4928,8 @@ limitation = "Target-specific fixed-base kernels require their own release artif
 id = "signature.ecdsa_public_derivation"
 api = [
   "rscrypto::EcdsaP{256,384}SecretKey::{public_key,try_public_key_blinded_with}",
-  "rscrypto::EcdsaP{256,384}Keypair::{from_secret_key,try_from_secret_key_blinded_with}",
+  "rscrypto::EcdsaP{256,384}Keypair::{from_secret_key,try_from_secret_key_blinded_with,try_generate_with}",
+  "rscrypto::EcdsaP256Keypair::try_generate_with_in",
 ]
 features = ["ecdsa-p256", "ecdsa-p384"]
 targets = ["all-supported", "target-selected fixed-base backend"]
@@ -5018,6 +5019,7 @@ id = "signature.classical_private_key_encoding"
 api = [
   "rscrypto::EcdsaP{256,384}SecretKey::{from_pkcs8_der,from_sec1_der,to_pkcs8_der_into}",
   "rscrypto::Ed25519SecretKey::{from_pkcs8_der,to_pkcs8_der_into}",
+  "rscrypto::{Ed25519,EcdsaP256}Keypair::from_pkcs8_der_in",
 ]
 features = ["ecdsa-p256", "ecdsa-p384", "ed25519"]
 targets = ["all-supported"]
@@ -5025,12 +5027,12 @@ secret_inputs = ["private scalar or key bytes", "PKCS #8 and SEC1 private-key co
 public_inputs = ["DER length and structure", "algorithm and curve identifiers", "carried public key"]
 variable_time_components = [
   "public DER structure parsing",
-  "public-key derivation when a public key is carried or exported",
+  "public-key derivation for a keypair, and when a public key is carried or exported",
   "ordinary equality of the carried and derived public keys",
 ]
 permitted_leakage = ["DER length and structure", "structural parse failure", "public key", "opaque secret-key rejection"]
 claim = "best-effort"
-limitation = "No DudeCT or BINSEC case measures PKCS #8 or SEC1 import and export. Parsing reads only public DER structure. ECDSA import checks the scalar range as from_bytes does and, when the encoding carries a public key, derives the public key with the unblinded public_key path; ECDSA export always derives it. Ed25519 import derives the public key only for a version 2 container."
+limitation = "No DudeCT or BINSEC case measures PKCS #8 or SEC1 import and export. Parsing reads only public DER structure. ECDSA import checks the scalar range as from_bytes does and, when the encoding carries a public key, derives the public key with the unblinded public_key path; ECDSA export always derives it. Ed25519 import derives the public key only for a version 2 container. Import into a keypair always derives it."
 
 [[operation]]
 id = "rsa.private_key_import_export_and_generation"

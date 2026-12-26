@@ -676,7 +676,7 @@ Each constructor runs by value and in place.
 `--native-secrets` and `--native-slhdsa` run native code on a private painted stack.
 
 - **Each family under [Dead-stack scrub](#dead-stack-scrub)**, on macOS AArch64, and on Linux x86-64 and AArch64
-  (2026-12-26): 2,278 calls left no 4-byte word that depends on a secret, also after a rejected input. The runs
+  (2026-12-26): 2,282 calls left no 4-byte word that depends on a secret, also after a rejected input. The runs
   cover both dispatch configurations, and each CPU without some of its capabilities, so that each kernel runs.
 - **SLH-DSA-SHA2-128s**, on the same three targets (2026-12-26): signing, key generation, both imports, and each
   failure path leave no SK.seed, SK.prf, or `addrnd`, and no unrevealed WOTS+ chain value or FORS leaf secret.

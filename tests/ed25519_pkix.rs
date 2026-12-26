@@ -2,10 +2,18 @@
 //! Ed25519 keys.
 #![cfg(feature = "ed25519")]
 
+#[cfg(feature = "alloc")]
+extern crate alloc;
+
 #[path = "common/openssl.rs"]
 mod openssl_oracle;
 
+#[cfg(feature = "alloc")]
+use alloc::alloc::Global;
+
 use ring::{rand::SystemRandom, signature as ring_signature, signature::KeyPair as _};
+#[cfg(feature = "alloc")]
+use rscrypto::Ed25519Keypair;
 use rscrypto::{Ed25519KeyError, Ed25519PublicKey, Ed25519SecretKey};
 
 mod common;
@@ -53,6 +61,20 @@ fn spki(identifier: &[u8], unused_bits: u8, key: &[u8]) -> Vec<u8> {
   )
 }
 
+/// Import `der`. The import into an allocated keypair must have the same result.
+fn import(der: &[u8]) -> Result<Ed25519SecretKey, Ed25519KeyError> {
+  let secret = Ed25519SecretKey::from_pkcs8_der(der);
+  #[cfg(feature = "alloc")]
+  assert_eq!(
+    Ed25519Keypair::from_pkcs8_der_in(der, Global).map(|pair| (*pair.secret_key().as_bytes(), pair.public_key())),
+    secret
+      .as_ref()
+      .map(|secret| (*secret.as_bytes(), secret.public_key()))
+      .map_err(|error| *error),
+  );
+  secret
+}
+
 #[test]
 fn rfc8410_examples_round_trip() {
   let spki = decode_hex_vec(RFC8410_SPKI);
@@ -61,7 +83,7 @@ fn rfc8410_examples_round_trip() {
   assert_eq!(Ed25519PublicKey::SPKI_DER_LENGTH, spki.len());
 
   let pkcs8 = decode_hex_vec(RFC8410_PKCS8);
-  let secret = Ed25519SecretKey::from_pkcs8_der(&pkcs8).expect("RFC 8410 private key");
+  let secret = import(&pkcs8).expect("RFC 8410 private key");
   assert_eq!(secret.as_bytes().as_slice(), &pkcs8[16..]);
   // The section 10.3 version 2 example pairs this private key with the
   // section 10.1 public key.
@@ -71,9 +93,31 @@ fn rfc8410_examples_round_trip() {
   assert_eq!(exported.as_slice(), pkcs8.as_slice());
 
   assert_eq!(
-    Ed25519SecretKey::from_pkcs8_der(&decode_hex_vec(RFC8410_PKCS8_ATTRIBUTES)).err(),
+    import(&decode_hex_vec(RFC8410_PKCS8_ATTRIBUTES)).err(),
     Some(Ed25519KeyError::UnsupportedEncoding)
   );
+}
+
+#[test]
+#[cfg(feature = "alloc")]
+fn allocated_generation_fills_the_rfc8410_key() {
+  let secret = decode_hex_vec(RFC8410_PKCS8).split_off(16);
+  let pair = Ed25519Keypair::try_generate_with_in(
+    |out| {
+      out.copy_from_slice(&secret);
+      Ok::<_, ()>(())
+    },
+    Global,
+  )
+  .expect("key generation");
+  assert_eq!(pair.secret_key().as_bytes().as_slice(), secret.as_slice());
+  assert_eq!(
+    pair.public_key().to_spki_der().as_slice(),
+    decode_hex_vec(RFC8410_SPKI).as_slice()
+  );
+
+  let failed = Ed25519Keypair::try_generate_with_in(|_| Err("no entropy"), Global);
+  assert_eq!(failed.err(), Some("no entropy"));
 }
 
 #[test]
@@ -83,7 +127,7 @@ fn keys_match_ring_in_both_directions() {
     // ring writes version 2 with the public key.
     let generated = ring_signature::Ed25519KeyPair::generate_pkcs8(&rng).expect("ring key generation");
     let pair = ring_signature::Ed25519KeyPair::from_pkcs8(generated.as_ref()).expect("ring key");
-    let secret = Ed25519SecretKey::from_pkcs8_der(generated.as_ref()).expect("ring PKCS #8 import");
+    let secret = import(generated.as_ref()).expect("ring PKCS #8 import");
     assert_eq!(secret.public_key().as_bytes().as_slice(), pair.public_key().as_ref());
 
     let mut exported = [0; Ed25519SecretKey::PKCS8_DER_LENGTH];
@@ -187,12 +231,12 @@ fn pkcs8_rejects_each_violation() {
       Ed25519KeyError::MalformedDer,
     ),
   ] {
-    assert_eq!(Ed25519SecretKey::from_pkcs8_der(&der).err(), Some(expected), "{name}");
+    assert_eq!(import(&der).err(), Some(expected), "{name}");
   }
 
   let version_2 = one_asymmetric_key(1, &ed25519, &wrapped, &public_key_field(0, &public));
   assert_eq!(
-    Ed25519SecretKey::from_pkcs8_der(&version_2).map(|secret| *secret.as_bytes()),
+    import(&version_2).map(|secret| *secret.as_bytes()),
     Ok(<[u8; 32]>::try_from(key).expect("key length"))
   );
 }
@@ -268,7 +312,7 @@ fn keys_match_openssl_cli_when_available() {
   let pkcs8 = std::fs::read(&key).expect("OpenSSL key file");
   let spki = openssl(&["pkey", "-in", &key, "-inform", "DER", "-pubout", "-outform", "DER"]).expect("OpenSSL SPKI");
 
-  let secret = Ed25519SecretKey::from_pkcs8_der(&pkcs8).expect("OpenSSL PKCS #8 import");
+  let secret = import(&pkcs8).expect("OpenSSL PKCS #8 import");
   assert_eq!(secret.public_key().to_spki_der().as_slice(), spki.as_slice());
   assert_eq!(
     Ed25519PublicKey::from_spki_der(&spki).map(|public| *public.as_bytes()),

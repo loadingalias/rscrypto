@@ -3,6 +3,10 @@
 //! Signing uses P-256/SHA-256 or P-384/SHA-384. Verification also supports
 //! P-256/SHA-384 and P-384/SHA-256 through explicit hash-specific methods.
 
+#[cfg(feature = "alloc")]
+use alloc::boxed::Box;
+#[cfg(feature = "alloc")]
+use core::alloc::Allocator;
 use core::{
   fmt,
   hash::{Hash, Hasher},
@@ -1148,6 +1152,61 @@ impl_ecdsa_keypair!(
   EcdsaP256Signature,
   64
 );
+
+#[cfg(feature = "alloc")]
+impl EcdsaP256Keypair {
+  /// Like [`Self::try_generate_with`], with the keypair built in a box from `alloc`.
+  ///
+  /// `fill` writes the secret key directly into the box, so moving the box moves
+  /// only a pointer. The box clears the secret key on drop. Allocation failure is
+  /// handled as by [`Box::new_in`].
+  pub fn try_generate_with_in<E, A: Allocator>(
+    fill: impl FnMut(&mut [u8]) -> Result<(), E>,
+    alloc: A,
+  ) -> Result<Box<Self, A>, EcdsaKeyGenerationError<E>> {
+    let mut pair = Box::new_in(Self::zeroed(), alloc);
+    pair.secret.generate_into(fill)?;
+    pair.public = pair.secret.public_key();
+    Ok(pair)
+  }
+
+  /// Import a private key as [`EcdsaP256SecretKey::from_pkcs8_der`] does, with the
+  /// keypair built in a box from `alloc`.
+  ///
+  /// The secret key is copied from `der` directly into the box, as by
+  /// [`Self::try_generate_with_in`]. The caller retains responsibility for
+  /// clearing `der`.
+  ///
+  /// # Errors
+  ///
+  /// Returns the errors of [`EcdsaP256SecretKey::from_pkcs8_der`].
+  pub fn from_pkcs8_der_in<A: Allocator>(der: &[u8], alloc: A) -> Result<Box<Self, A>, EcdsaError> {
+    let (key, container_public) = pkix::decode_pkcs8_ec::<
+      EcdsaError,
+      { EcdsaP256SecretKey::LENGTH },
+      { EcdsaP256PublicKey::SEC1_LENGTH },
+    >(der, ID_EC_PUBLIC_KEY_OID, SECP256R1_OID)?;
+    let mut pair = Box::new_in(Self::zeroed(), alloc);
+    private_operation::<P256_STACK_SCRUB_WORDS, _>(|| {
+      pair.secret.0.copy_from_slice(key.scalar);
+      pair.secret.validate()?;
+      pair.public = pair.secret.public_key();
+      check_carried_public_keys([key.public_key, container_public], || pair.public.to_sec1_bytes())
+    })?;
+    Ok(pair)
+  }
+
+  /// Keypair with zeros that the in-place constructors fill; never returned unfilled.
+  fn zeroed() -> Self {
+    let zero = FieldElement::zero(P256.field_modulus);
+    Self {
+      secret: EcdsaP256SecretKey::zeroed(),
+      public: EcdsaP256PublicKey {
+        point: Affine { x: zero, y: zero },
+      },
+    }
+  }
+}
 
 /// P-384 ECDSA keypair with typed secret and public halves.
 pub struct EcdsaP384Keypair {

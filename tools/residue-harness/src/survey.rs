@@ -1060,6 +1060,13 @@ fn curves(survey: &mut Survey) {
     run.call("key pair try_generate_with", || {
       black_box(&Ed25519Keypair::try_generate_with(&mut random));
     });
+    let mut random = run.random::<()>(1);
+    run.call("key pair try_generate_with_in", || {
+      black_box(&Ed25519Keypair::try_generate_with_in(&mut random, Global));
+    });
+    run.call("key pair from_pkcs8_der_in", || {
+      black_box(&Ed25519Keypair::from_pkcs8_der_in(black_box(&der), Global));
+    });
     let own = Ed25519Keypair::try_generate_with(run.random::<()>(1))
       .expect("a key pair")
       .public_key();
@@ -1068,7 +1075,8 @@ fn curves(survey: &mut Survey) {
   });
 
   macro_rules! ecdsa {
-    ($($name:literal, $secret:ident, $pair:ident, $sec1:literal;)+) => {$(
+    ($($name:literal, $secret:ident, $pair:ident, $sec1:literal
+      $(, $try_generate_with_in:ident, $from_pkcs8_der_in:ident)?;)+) => {$(
       survey.row($name, |run| {
         let mut random = run.random::<()>(0);
         run.call("try_generate_with", || {
@@ -1117,11 +1125,20 @@ fn curves(survey: &mut Survey) {
         run.call("key pair try_generate_with", || {
           black_box(&$pair::try_generate_with(&mut random));
         });
+        $(
+          let mut random = run.random::<()>(0);
+          run.call("key pair try_generate_with_in", || {
+            black_box(&$pair::$try_generate_with_in(&mut random, Global));
+          });
+          run.call("key pair from_pkcs8_der_in", || {
+            black_box(&$pair::$from_pkcs8_der_in(black_box(&der), Global));
+          });
+        )?
       });
     )+};
   }
   ecdsa! {
-    "ecdsa p-256", EcdsaP256SecretKey, EcdsaP256Keypair, 29;
+    "ecdsa p-256", EcdsaP256SecretKey, EcdsaP256Keypair, 29, try_generate_with_in, from_pkcs8_der_in;
     "ecdsa p-384", EcdsaP384SecretKey, EcdsaP384Keypair, 27;
   }
 

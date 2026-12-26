@@ -15,7 +15,7 @@ It does not prove that the compiler erases every copy it makes.
 | Header-protection keys and contexts | No generic copy. | No public export. `Debug` is redacted. |
 | `QuicLbKey`, `QuicLbCipher` (`aead::expert::quic_lb`) | Not `Clone` or `Copy`. | No export of the key or the schedules. The caller owns the buffer that holds the plaintext. Key `Debug` is redacted. Cipher `Debug` shows only the public lengths. |
 | `ChaCha20Rng` | Not `Clone` or `Copy`; a clone would repeat the stream. | The key, the branch key, and unread output have no export; returned output and child generators belong to the caller. `Debug` is redacted. See [ChaCha20 generator](#chacha20-generator). |
-| ECDSA and Ed25519 secret keys and keypairs | Explicit `duplicate_secret`. | Secret-key export is explicit. PKCS #8 export writes into a fixed-size buffer that the caller owns and clears. PKCS #8 and SEC1 import borrow the caller's input and do not clear it. Keypair `Debug` shows only public data. |
+| ECDSA and Ed25519 secret keys and keypairs | Explicit `duplicate_secret`. See [Ed25519 and P-256 allocation](#ed25519-and-p-256-allocation). | Secret-key export is explicit. PKCS #8 export writes into a fixed-size buffer that the caller owns and clears. PKCS #8 and SEC1 import borrow the caller's input and do not clear it. Keypair `Debug` shows only public data. |
 | ML-DSA seeds, expanded secret keys, and prepared secret keys | Not `Clone` or `Copy`. See [ML-DSA storage](#ml-dsa-storage). | Raw export returns `SecretBytes`. PKCS #8 export writes into a fixed-size buffer that the caller owns and clears. Seed, key, handle, and storage `Debug` are redacted. Secret-key serialization needs `serde-secrets`; seeds have no Serde support. |
 | Composite ML-DSA secret keys and prepared secret keys (`MlDsa65Ed25519*`, `MlDsa65EcdsaP256*`) | Not `Clone` or `Copy`. See [composite ML-DSA](#composite-ml-dsa). | Raw export returns `SecretBytes`. PKCS #8 export writes into a fixed-size buffer that the caller owns and clears. Raw and PKCS #8 import borrow the caller's input and do not clear it. `Debug` is redacted. No Serde support. |
 | SLH-DSA secret keys, pure and HashSLH-DSA | Not `Clone` or `Copy`. | Raw export returns `SecretBytes`. PKCS #8 export writes into a fixed-size buffer that the caller owns and clears. Raw and PKCS #8 import borrow the caller's input and do not clear it. `Debug` is redacted. No Serde support. |
@@ -407,6 +407,12 @@ allocation.
 With `alloc`, these functions write the key
 or prepared key directly into an allocation from a caller-selected `Allocator`, and return `Box<_, A>`: `generate_keypair_in`, `generate_prepared_keypair_in`, `try_generate_keypair_in`, `DecapsulationKey::try_from_slice_in`, `DecapsulationKey::from_pkcs8_der_in`, `DecapsulationKey::prepare_in`, and `Seed::keypair_in`.
 PKCS #8 import borrows the caller's DER and does not clear it.
+
+### Ed25519 and P-256 allocation
+
+With `alloc`, `Ed25519Keypair` and `EcdsaP256Keypair` have `try_generate_with_in` and `from_pkcs8_der_in`.
+They write the secret key directly into an allocation from a caller-selected `Allocator`, and return `Box<_, A>`.
+A failure after the allocation clears the secret key before the box is freed.
 
 ### X-Wing allocation
 

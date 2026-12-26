@@ -27,6 +27,10 @@
 //! treating Ed25519 as the end state. The repository roadmap tracks
 //! `ML-DSA` as the post-quantum signature direction.
 
+#[cfg(feature = "alloc")]
+use alloc::boxed::Box;
+#[cfg(feature = "alloc")]
+use core::alloc::Allocator;
 use core::{
   fmt,
   hash::{Hash, Hasher},
@@ -608,13 +612,49 @@ impl Ed25519Keypair {
     Self::try_generate_with(crate::entropy::fill)
   }
 
+  /// Like [`Self::try_generate_with`], with the keypair built in a box from `alloc`.
+  ///
+  /// `fill` writes the secret key directly into the box, so moving the box moves
+  /// only a pointer. The box clears the keypair on drop. Allocation failure is
+  /// handled as by [`Box::new_in`].
+  #[cfg(feature = "alloc")]
+  pub fn try_generate_with_in<E, A: Allocator>(
+    fill: impl FnMut(&mut [u8]) -> Result<(), E>,
+    alloc: A,
+  ) -> Result<Box<Self, A>, E> {
+    let mut keypair = Box::new_in(Self::zeroed(), alloc);
+    keypair.generate_into(fill)?;
+    Ok(keypair)
+  }
+
+  /// Import a private key as [`Ed25519SecretKey::from_pkcs8_der`] does, with the
+  /// keypair built in a box from `alloc`.
+  ///
+  /// The secret key is copied from `der` directly into the box, as by
+  /// [`Self::try_generate_with_in`]. The caller retains responsibility for
+  /// clearing `der`.
+  ///
+  /// # Errors
+  ///
+  /// Returns the errors of [`Ed25519SecretKey::from_pkcs8_der`].
+  #[cfg(feature = "alloc")]
+  pub fn from_pkcs8_der_in<A: Allocator>(der: &[u8], alloc: A) -> Result<Box<Self, A>, Ed25519KeyError> {
+    let (key, public) =
+      pkix::decode_pkcs8_wrapped::<Ed25519KeyError, SECRET_KEY_LENGTH, PUBLIC_KEY_LENGTH>(der, &ED25519_OID)?;
+    let mut keypair = Box::new_in(Self::zeroed(), alloc);
+    keypair.import_into(key);
+    if public.is_some_and(|public| public != keypair.public.as_bytes()) {
+      return Err(Ed25519KeyError::InvalidSecretKey);
+    }
+    Ok(keypair)
+  }
+
   /// Derive a keypair from a secret key.
   #[must_use]
   pub fn from_secret_key(secret: Ed25519SecretKey) -> Self {
     let mut keypair = Self::zeroed();
     // A copy: a moved secret would stay in the memory of the caller.
-    keypair.secret.0 = secret.0;
-    keypair.derive_in_place();
+    keypair.import_into(&secret.0);
     keypair.duplicate_secret()
   }
 
@@ -638,9 +678,7 @@ impl Ed25519Keypair {
     self.expanded.copy_from(&keypair.expanded);
   }
 
-  /// Import the secret key `bytes` into this keypair in place, as
-  /// [`Self::from_secret_key`] does.
-  #[cfg(feature = "mldsa65-ed25519")]
+  /// Import the secret key `bytes` into this keypair in place.
   pub(crate) fn import_into(&mut self, bytes: &[u8; SECRET_KEY_LENGTH]) {
     self.secret.0.copy_from_slice(bytes);
     self.derive_in_place();

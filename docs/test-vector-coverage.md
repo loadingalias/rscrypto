@@ -96,6 +96,7 @@ DER signatures equal RustCrypto's encoding, round-trip through `from_der`, and v
 `tests/ed25519_pkix.rs` round-trips the RFC 8410 section 10 public and private keys and exchanges keys with
 ring 0.17.14 and the OpenSSL CLI.
 Both files have a rejection test for each container, identifier, scalar, and public-key rule.
+Each PKCS #8 import test also imports the key into an allocated keypair and requires the same result.
 The `auth_ecdsa_*` and `auth_ed25519*` fuzz targets judge each encoding with RustCrypto `p256` and `p384`
 and with `ed25519-dalek`.
 The OpenSSL exchanges run only where `openssl` is installed.

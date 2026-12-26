@@ -1,3 +1,5 @@
+extern crate alloc;
+
 use rscrypto_fuzz::{Der, FuzzInput, some_or_return};
 
 /// The oracle computes each public key, verifies each signature, and judges each encoding of a private key.
@@ -58,7 +60,7 @@ fn pkcs8(der: &mut Der, algorithm: &[u8], curve: &[u8], scalar: &[u8], parts: &P
 
 macro_rules! curve_target {
   (
-    $module:ident, $curve:ident::$Curve:ident, $Secret:ident, $Keypair:ident, $blind:literal
+    $module:ident, $curve:ident::$Curve:ident, $Secret:ident, $Keypair:ident, $blind:literal $(, $from_pkcs8_der_in:ident)?
   ) => {
     mod $module {
       use rscrypto::{EcdsaBlindedSigningError, $Keypair, $Secret};
@@ -122,8 +124,14 @@ macro_rules! curve_target {
         let mut encoded = pkcs8(&mut der, algorithm, outer_curve, scalar, &parts);
         mutation.change_any(encoding, noise, &mut encoded);
         for der in [&encoded[..], noise] {
+          let oracle = judge(der, true);
           let ours = $Secret::from_pkcs8_der(der).ok().map(|key| key.as_bytes().to_vec());
-          assert_eq!(ours, judge(der, true), "PKCS #8 {der:02x?}");
+          assert_eq!(ours, oracle, "PKCS #8 {der:02x?}");
+          $(
+            let boxed = $Keypair::$from_pkcs8_der_in(der, super::alloc::alloc::Global).ok();
+            let ours = boxed.map(|pair| pair.secret_key().as_bytes().to_vec());
+            assert_eq!(ours, oracle, "PKCS #8 in one allocation");
+          )?
         }
       }
 
@@ -194,5 +202,12 @@ macro_rules! curve_target {
   };
 }
 
-curve_target!(p256_target, p256::NistP256, EcdsaP256SecretKey, EcdsaP256Keypair, 64);
+curve_target!(
+  p256_target,
+  p256::NistP256,
+  EcdsaP256SecretKey,
+  EcdsaP256Keypair,
+  64,
+  from_pkcs8_der_in
+);
 curve_target!(p384_target, p384::NistP384, EcdsaP384SecretKey, EcdsaP384Keypair, 96);
