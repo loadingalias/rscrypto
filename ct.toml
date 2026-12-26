@@ -5168,7 +5168,7 @@ id = "public.hash_checksum_and_xof"
 api = [
   # Blake2b256::digest_batch and Blake2b512::digest_batch use no key. The message lengths and batch size are public.
   "rscrypto::{Digest,Xof,Checksum,ChecksumCombine,FastHash}::*",
-  "rscrypto::{Sha*,Blake*,AsconHash*,Shake*,Cshake*,Crc*,Adler32*,Xxh*,RapidHash*}::*",
+  "rscrypto::{Sha*,Blake*,AsconHash*,Shake*,Cshake*,Crc*,Adler32*,InternetChecksum,Xxh*,RapidHash*}::*",
 ]
 features = ["hash/checksum algorithm feature", "std/alloc for I/O wrappers"]
 targets = ["all-supported", "backend selected by public target capabilities"]

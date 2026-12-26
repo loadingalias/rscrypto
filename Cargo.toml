@@ -150,6 +150,7 @@ crc24 = []
 crc32 = []
 crc64 = []
 adler32 = []
+internet-checksum = []
 
 sha2 = []
 sha3 = []
@@ -208,7 +209,7 @@ ascon-aead = []
 
 chacha20-rng = []
 
-checksums = ["crc16", "crc24", "crc32", "crc64", "adler32"]
+checksums = ["crc16", "crc24", "crc32", "crc64", "adler32", "internet-checksum"]
 crypto-hashes = ["sha2", "sha3", "blake2b", "blake2s", "blake3", "ascon-hash"]
 fast-hashes = ["xxh3", "xxh32", "xxh64", "rapidhash"]
 hashes = ["crypto-hashes", "fast-hashes"]

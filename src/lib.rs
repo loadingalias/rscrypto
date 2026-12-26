@@ -111,7 +111,7 @@ assert!(
 )]
 //! # Feature Groups
 //!
-//! - `checksums`: CRC families and Adler-32.
+//! - `checksums`: CRC families, Adler-32, and the Internet checksum.
 //! - `hashes`: SHA-2, SHA-3, BLAKE2, BLAKE3, Ascon, XXH3, XXH32, XXH64, RapidHash.
 //! - `auth`: MACs (including SipHash), KDFs, password hashing, ECDSA signing/verification,
 //!   Ed25519, RSA signing/verification/OAEP, ML-DSA, SLH-DSA, composite ML-DSA-65, P-256 and
@@ -373,7 +373,8 @@ pub mod traits;
   feature = "crc24",
   feature = "crc32",
   feature = "crc64",
-  feature = "adler32"
+  feature = "adler32",
+  feature = "internet-checksum"
 ))]
 pub mod checksum;
 
@@ -570,6 +571,8 @@ pub use auth::{
 pub use checksum::Adler32;
 #[cfg(feature = "crc24")]
 pub use checksum::Crc24OpenPgp;
+#[cfg(feature = "internet-checksum")]
+pub use checksum::InternetChecksum;
 #[cfg(feature = "crc16")]
 pub use checksum::{Crc16Ccitt, Crc16Ibm};
 #[cfg(feature = "crc32")]

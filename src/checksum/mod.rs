@@ -1,7 +1,8 @@
-//! High-performance CRC and Adler-32 checksums (**NOT CRYPTO**).
+//! High-performance CRC, Adler-32, and Internet checksums (**NOT CRYPTO**).
 //!
 //! This module provides implementations of common CRC algorithms with automatic
-//! hardware acceleration on supported platforms, and portable Adler-32.
+//! hardware acceleration on supported platforms, Adler-32, and the Internet
+//! checksum of IPv4 and UDP.
 //! Checksums detect accidental corruption only; they give no authentication.
 //!
 //! # Supported Algorithms
@@ -16,6 +17,7 @@
 //! | `Crc64` | 0x42F0E1EBA9EA3693 | `u64` | XZ Utils, 7-Zip |
 //! | `Crc64Nvme` | 0xAD93D23594C93659 | `u64` | NVMe specification |
 //! | `Adler32` | none (sums modulo 65521) | `u32` | zlib (RFC 1950), HTTP `deflate` |
+//! | `InternetChecksum` | none (ones' complement sum) | `u16` | IPv4 headers, UDP (RFC 1071) |
 //!
 //! # Examples
 //!
@@ -57,11 +59,11 @@
 //!
 //! # API Conventions
 //!
-//! - All checksum types implement [`crate::traits::Checksum`] with `new` / `update` / `finalize` /
-//!   `reset`.
-//! - One-shot checksum entry points use `Type::checksum(data)`.
-//! - The CRC families and Adler-32 also implement [`crate::traits::ChecksumCombine`] with
+//! - The CRC families and Adler-32 implement [`crate::traits::Checksum`] with `new` / `update` /
+//!   `finalize` / `reset`, and [`crate::traits::ChecksumCombine`] with
 //!   `Type::combine(left, right, right_len)`.
+//! - Their one-shot checksum entry points use `Type::checksum(data)`.
+//! - `InternetChecksum` computes and verifies the checksum fields of whole packets.
 //!
 //! # Advanced
 //!
@@ -107,6 +109,8 @@ mod crc24;
 mod crc32;
 #[cfg(feature = "crc64")]
 mod crc64;
+#[cfg(feature = "internet-checksum")]
+mod internet;
 pub mod introspect;
 #[cfg(feature = "std")]
 pub mod io;
@@ -136,6 +140,8 @@ pub use crc24::Crc24OpenPgp;
 pub use crc32::{Crc32, Crc32C, Crc32Castagnoli, Crc32Ieee};
 #[cfg(feature = "crc64")]
 pub use crc64::{Crc64, Crc64Nvme, Crc64Xz};
+#[cfg(feature = "internet-checksum")]
+pub use internet::InternetChecksum;
 // Re-export I/O adapters (requires std)
 #[cfg(feature = "std")]
 pub use io::{ChecksumReader, ChecksumWriter};

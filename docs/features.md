@@ -20,7 +20,7 @@ Umbrella features are convenient, but they make the build larger:
 
 | Feature            | Includes |
 | ------------------ | -------- |
-| `checksums`        | CRC-16, CRC-24, CRC-32, CRC-64, and Adler-32 |
+| `checksums`        | CRC-16, CRC-24, CRC-32, CRC-64, Adler-32, and the Internet checksum |
 | `crypto-hashes`    | SHA-2, SHA-3, BLAKE2, BLAKE3, and Ascon-Hash |
 | `fast-hashes`      | XXH3, XXH32, XXH64, and RapidHash |
 | `hashes`           | Cryptographic hashes and fast hashes |
@@ -54,6 +54,10 @@ It is non-cryptographic: it detects accidental corruption and gives no authentic
 It needs neither `alloc` nor `std` and keeps no input in its state.
 It has a portable Rust kernel and per-architecture kernels; [`platforms.md`](platforms.md) lists them.
 `rscrypto` has no zlib parser or inflate; a codec reads the checksum fields and compares them.
+
+`internet-checksum` gives `InternetChecksum`, the [RFC 1071](https://www.rfc-editor.org/rfc/rfc1071.html)
+checksum fields of IPv4 headers and UDP datagrams, for a program that builds or reads whole packets.
+It is non-cryptographic and needs neither `alloc` nor `std`.
 
 `xxh32` and `xxh64` give XXH32 and XXH64 from the
 [xxHash specification](https://github.com/Cyan4973/xxHash/blob/dev/doc/xxhash_spec.md), not XXH3.
