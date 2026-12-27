@@ -392,7 +392,8 @@ One identifier changed. The other 63 RISC-V identifiers stayed the same in that 
 
 The [diagnostic run](https://github.com/loadingalias/rscrypto/actions/runs/52064758115) used the library at `3f17e051`.
 The review compared the saved reports with the disassembly of each measured binary.
-Release qualification runs Memcheck again on the final commit.
+[Release qualification](https://github.com/loadingalias/rscrypto/actions/runs/52101513574) ran Memcheck again at `cc8248f4` and passed.
+v0.16.0 adds only release metadata to that commit.
 
 On IBM Z, all three canaries fired and all 118 roots ran.
 The previous manifest rejected 209 reports from binary `63b50809d3d66161`.
@@ -864,7 +865,7 @@ the SHA-256 block, the digit cursor of `base_2b`, the depth of the tree-hash sta
 The PK.root check compiles to `eor`, `orr`, and a branchless `csinv`. `msr DIT` brackets each call.
 
 The row became `ct-intended` on 2026-12-01. The five cases passed on the six CI timing lanes, and the
-closure scan was clean on all seven CI targets. See [v0.14 release gate 1](#v014-release-gate-1-2026-12-01).
+closure scan was clean on all seven CI targets. See [v0.14 release gate 1](https://github.com/loadingalias/rscrypto/blob/v0.15.0/docs/constant-time.md#v014-release-gate-1-2026-12-01).
 
 ## Native evidence by platform
 

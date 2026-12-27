@@ -1,6 +1,6 @@
 # API compatibility choices
 
-This guide covers the migration from v0.13 and existing caller contracts.
+This guide covers the migrations from v0.13 and v0.15, and existing caller contracts.
 
 ## Checksum dispatch changes since v0.13
 
@@ -44,6 +44,12 @@ To supply the random bytes, call `RsaPrivateKey::try_generate_with`. It does not
 
 `AeadGather` encryption can write plaintext to the output and encrypt it there.
 Do not give it memory that another party can read before the call returns. A failed call leaves no plaintext there.
+
+## Data-independent timing of AEAD calls since v0.15
+
+Gather encryption, segmented decryption, and the AEAD calls into uninitialized output no longer set Arm data-independent timing (DIT) for each call.
+To keep DIT on AArch64, hold one `traits::ct::with_data_independent_timing` scope around these calls.
+[Arm data-independent timing](constant-time.md#arm-data-independent-timing)
 
 ## Hash outputs and collection seeds
 
