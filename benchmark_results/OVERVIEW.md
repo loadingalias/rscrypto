@@ -7,8 +7,9 @@ The survey covers 11,296 comparisons across five platforms, including 2,300 TLS 
 In 933 cases, the rscrypto median exceeded the fastest external median by more than 3%.
 The [operation tables](#ratios-by-operation) list each of these results.
 
-The release adds [changes after the survey](https://github.com/loadingalias/rscrypto/compare/82fc0893d1c07b0a964fb7ab40ed7b90a14194b7...b0f6ad3b).
+The release adds [changes after the survey](https://github.com/loadingalias/rscrypto/compare/82fc0893d1c07b0a964fb7ab40ed7b90a14194b7...v0.16.0).
 These include stack cleanup, more RSA key sizes, caller-owned P-256 and Ed25519 key pairs, certificate error handling and the Internet checksum.
+HMAC and standalone Poly1305 verification also changed how they clear a computed tag.
 The survey gives no timings for these changes.
 
 ### Measurement sources

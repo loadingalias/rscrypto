@@ -396,9 +396,9 @@ Release qualification runs Memcheck again on the final commit.
 
 On IBM Z, all three canaries fired and all 118 roots ran.
 The previous manifest rejected 209 reports from binary `63b50809d3d66161`.
-The updated manifest accounts for all 726 reports in the XML files.
+The manifest at `2d3af035` accounted for all 726 reports in the XML files.
 
-- The HMAC entry points branch on the final tag comparison. The open operations compare both halves of each 16-byte tag.
+- The HMAC entry points branched on the final tag comparison. The open operations compare both halves of each 16-byte tag.
   The X-Wing workers test the X25519 result after the stack scrub.
 - In AES-GCM-SIV, the public chunk length determines the block count in [`ctr32_xor`](../src/aead/aes.rs).
   `TMLL` tests the low four bits of the length.
@@ -416,7 +416,16 @@ The previous manifest rejected 20 reports at 10 instructions in binary `acdc8b6b
 Four instructions test HMAC tags. Three test the full tags for ChaCha20-Poly1305, XChaCha20-Poly1305 and Ascon.
 Two test X25519 results in X-Wing. The last tests the [SLH-DSA key import result](../src/auth/slhdsa.rs) after the stack scrub.
 The AEGIS-256 decision stayed in `ct_entry_aegis256_open`.
-The updated manifest accounts for all 359 reports in the XML files.
+The manifest at `2d3af035` accounted for all 359 reports in the XML files.
+
+[Qualification at `2d3af035`](https://github.com/loadingalias/rscrypto/actions/runs/52070860566) passed Memcheck on IBM Z and POWER but failed HMAC timing.
+The verifier cleared its computed tag only on rejection.
+It now clears the tag before it releases either result. The manifest no longer permits a branch in the four HMAC entry points.
+The timing cases, sample counts and limits stay the same.
+
+That run also identified three locations for existing public decisions.
+On Arm64 musl, `X25519SecretKey::diffie_hellman` tests the all-zero status after the stack scrub.
+On RISC-V, each AES-GCM-SIV open entry point combines both halves of the tag comparison before the final branch.
 
 ### ML-KEM, X-Wing, and HPKE timing
 

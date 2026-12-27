@@ -10769,15 +10769,14 @@ sites = [
   { symbol = "ct_entry_chacha20poly1305_open", kind = "UninitCondition", max_count = 1 },
   { symbol = "ct_entry_xchacha20poly1305_open", kind = "UninitCondition", max_count = 1 },
   { symbol = "ct_entry_hpke_xwing_open", kind = "UninitCondition", max_count = 1 },
+  # CT 52070860566. RISC-V combines both tag halves before the test at +0x242 or +0x2da.
+  { symbol = "ct_entry_aes128gcmsiv_open", kind = "UninitCondition", max_count = 1 },
+  { symbol = "ct_entry_aes256gcmsiv_open", kind = "UninitCondition", max_count = 1 },
 ]
 
-[memcheck.declassified.verify_result]
+[memcheck.declassified.pbkdf2_verify]
 reason = "After a branch-free comparison, verification branches once on its accept or reject decision."
 sites = [
-  { symbol = "ct_entry_hmac_sha256_verify", kind = "UninitCondition", max_count = 1 },
-  { symbol = "ct_entry_hmac_sha256_verify_truncated_64", kind = "UninitCondition", max_count = 1 },
-  { symbol = "ct_entry_hmac_sha384_verify", kind = "UninitCondition", max_count = 1 },
-  { symbol = "ct_entry_hmac_sha512_verify", kind = "UninitCondition", max_count = 1 },
   { symbol = "ct_entry_pbkdf2_sha256_verify", kind = "UninitCondition", max_count = 1 },
   { symbol = "ct_entry_pbkdf2_sha512_verify", kind = "UninitCondition", max_count = 1 },
 ]
@@ -10785,6 +10784,8 @@ sites = [
 [memcheck.declassified.x25519_all_zero]
 reason = "X25519 rejects an all-zero shared secret (RFC 7748, section 6.1). With a clamped scalar, only a public point of small order gives it."
 sites = [
+  # CT 52070860566. Arm64 musl tests the returned status after the stack scrub at +0x88.
+  { symbol = "<rscrypto::auth::x25519::X25519SecretKey>::diffie_hellman", kind = "UninitCondition", caller = "ct_entry_x25519", max_count = 1 },
   # The workers test the X25519 status after the stack scrub.
   { symbol = "rscrypto::backend::stack::scrubbed::worker::<384, core::result::Result<(), rscrypto::auth::xwing::XWingError>, <rscrypto::auth::xwing::XWingPreparedEncapsulationKey>::encapsulate_into<<rscrypto::auth::hpke::xwing_chacha20poly1305::HpkeXWingHkdfSha256ChaCha20Poly1305 as rscrypto::auth::hpke::HpkeSuite>::__encap<rscrypto::ct_tests::operations::hpke_seal<rscrypto::auth::hpke::xwing_chacha20poly1305::HpkeXWingHkdfSha256ChaCha20Poly1305>::{closure#0}>::{closure#0}>::{closure#0}>", kind = "UninitCondition", max_count = 1 },
   { symbol = "rscrypto::backend::stack::scrubbed::worker::<384, core::result::Result<(), rscrypto::auth::xwing::XWingError>, <rscrypto::auth::xwing::XWingPreparedDecapsulationKey>::decapsulate_into::{closure#0}>", kind = "UninitCondition", max_count = 1 },
@@ -11027,25 +11028,25 @@ public = ["equal"]
 root = "ct_entry_hmac_sha256_verify"
 secret = ["key", "expected_tag"]
 public = ["verified"]
-declassified = ["verify_result", "s390x_cpacf"]
+declassified = ["s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_hmac_sha256_verify_truncated_64"
 secret = ["key", "expected_tag"]
 public = ["verified"]
-declassified = ["verify_result", "s390x_cpacf"]
+declassified = ["s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_hmac_sha384_verify"
 secret = ["key", "expected_tag"]
 public = ["verified"]
-declassified = ["verify_result", "s390x_cpacf"]
+declassified = ["s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_hmac_sha512_verify"
 secret = ["key", "expected_tag"]
 public = ["verified"]
-declassified = ["verify_result", "s390x_cpacf"]
+declassified = ["s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_kmac256_verify"
@@ -11202,19 +11203,19 @@ public = ["status"]
 root = "ct_entry_pbkdf2_sha256_verify"
 secret = ["password", "expected_key"]
 public = ["verified"]
-declassified = ["verify_result", "s390x_cpacf"]
+declassified = ["pbkdf2_verify", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_pbkdf2_sha256_verify_full"
 secret = ["password", "expected_key"]
 public = ["verified"]
-declassified = ["verify_result", "s390x_cpacf"]
+declassified = ["pbkdf2_verify", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_pbkdf2_sha512_verify"
 secret = ["password", "expected_key"]
 public = ["verified"]
-declassified = ["verify_result", "s390x_cpacf"]
+declassified = ["pbkdf2_verify", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_argon2i_verify"

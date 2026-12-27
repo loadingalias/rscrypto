@@ -315,8 +315,7 @@ pub mod x25519;
 #[cfg(feature = "x-wing")]
 pub mod xwing;
 
-/// Compares the tag that `compute` writes with `expected`. On a mismatch, clears the computed tag, which is
-/// the valid tag of the rejected message.
+/// Compare the computed tag with `expected` and clear it before releasing the decision.
 #[cfg(any(feature = "hmac", feature = "hmac-sha3", feature = "poly1305"))]
 #[inline(always)]
 fn verify_computed<const N: usize>(
@@ -325,11 +324,13 @@ fn verify_computed<const N: usize>(
 ) -> Result<(), crate::VerificationError> {
   let mut computed = [0; N];
   compute(&mut computed);
-  if crate::traits::ct::fixed_eq(&computed, expected).declassify() {
-    return Ok(());
-  }
+  let verified = crate::traits::ct::fixed_eq(&computed, expected);
   crate::traits::ct::zeroize(&mut computed);
-  Err(crate::VerificationError::new())
+  if verified.declassify() {
+    Ok(())
+  } else {
+    Err(crate::VerificationError::new())
+  }
 }
 
 #[cfg(all(feature = "phc-strings", any(feature = "argon2", feature = "scrypt")))]

@@ -206,7 +206,7 @@ Ratios from 0.95 through 1.05 count as ties.
 
 The [operation tables](benchmark_results/OVERVIEW.md#ratios-by-operation) list 933 medians that missed the stricter 3% target across 11,296 comparisons.
 In 884 cases, the full ratio interval fell below 0.97.
-The survey predates changes to stack cleanup, RSA, key storage, certificate errors and checksums.
+The survey predates changes to stack cleanup, MAC verification, RSA, key storage, certificate errors and checksums.
 The [TLS regression checks](benchmark_results/OVERVIEW.md#tls-regression-checks) cover the first flight and server certificate verification without ranking performance.
 
 ## Project
