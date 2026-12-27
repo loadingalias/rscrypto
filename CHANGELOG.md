@@ -1,6 +1,62 @@
 # Changelog
 
 
+## [0.16.0](https://github.com/loadingalias/rscrypto/compare/v0.15.0...v0.16.0) - 2026-12-27
+- RSA key generation accepts caller randomness and works without `os-entropy`: `RsaPrivateKey::try_generate_with` takes the modulus size, a policy, and a closure that fills the 48-byte seed of the internal HMAC_DRBG.
+  `RsaKeyGenerationError` is now generic over the error of the random source, and `Random(error)` replaces `EntropyUnavailable`. `generate` and `generate_with_policy` return `RsaKeyGenerationError<EntropyError>`.
+
+- AEAD gather encryption, segmented decryption, and the calls into uninitialized output no longer turn Arm data-independent timing (DIT) on and off for each call. The in-place calls never did. To use DIT, hold one `traits::ct::with_data_independent_timing` scope around the calls.
+
+- AES modes take less time on x86-64 and Arm64, above all for short messages and new keys. Measured on Intel, AMD, and Graviton4 against v0.15.0:
+  AES-GCM seals and opens 64 bytes in about half the time. AES-GCM-SIV takes 14% to 58% less time, depending on the size. AES-SIV takes a third of the time for 16 bytes and half for 64 bytes. An AES header-protection mask takes 16% to 45% less time, and a four-pass QUIC-LB block 6% to 19% less.
+  On x86-64 without AVX-512, AES-GCM takes 14% to 85% less time, and AES-GCM-SIV takes a third of the time or less.
+  Ciphertexts, tags, and the public API stay the same.
+
+- An Ed25519 public key that a secret key derives holds only affine coordinates. Before, it kept the projective coordinates of the scalar multiplication. They can show bits of the secret scalar to code that reads the memory of the public key. Encoded keys and signatures stay the same.
+
+- BLAKE3 streaming updates compress the complete blocks of a chunk in one kernel call. On AArch64, short updates no longer make one call for each block.
+
+- BLAKE3 takes less time on AArch64: about half for extendable output of 256 bytes or more, and 20% to 40% less for inputs of 2.3 to 3 KiB. IBM Z, POWER, RISC-V, and WebAssembly SIMD128 now also write extendable output in four vector lanes. Each CPU has one BLAKE3 kernel, and `hashes::introspect` reports it for every input length. Hash outputs stay the same.
+
+- Calls with a secret leave no key material on the stack. Each AEAD, MAC, key derivation, password hash, random generator, key-exchange, and private-key operation now overwrites the stack that it used. Before, many calls left round keys, hash states, parts of a private scalar, secret polynomials, or the correct tag of a rejected message there. A constructor that returns a key by value leaves no second copy. A caller that moves a returned secret still leaves a copy in its own frame.
+  The overwrite costs 2 ns to 41 ns for most calls on Intel, AMD, and Graviton4. An ephemeral P-256 or P-384 key takes 33 ns to 146 ns longer, and a fill of 4 KiB from `ChaCha20Rng` 7% to 14% longer. The preparation of an ML-KEM decapsulation key takes 3% longer on Graviton4 and up to 7% longer on Intel. The other ML-KEM, ML-DSA, X-Wing, and HPKE calls change by about 2% or less on both.
+  ML-KEM, ML-DSA, and X-Wing calls with a secret can use up to 16 KiB more stack. The overwrite has the same size on every target, also on microcontrollers.
+
+- Compile checks now cover the library on Arm64 iOS and Android. They do not run code on a device.
+
+- Composite ML-DSA-65 with P-256 now writes the ECDSA signature directly into the output buffer. The canonical DER encoding stays the same.
+
+- Ed25519 public keys derive faster on Arm64 Linux and macOS, because they use the assembly that signatures already use. The keys and the public API stay the same.
+
+- Ed25519 verifies signatures faster on Arm64 Linux and macOS with both imported and reused public keys. Strict signature checks and the public API stay the same.
+
+- `Ed25519Keypair` and `EcdsaP256Keypair` have `try_generate_with_in` and `from_pkcs8_der_in`. They write the secret key directly into a box from the allocator of the caller, such as an allocator of locked memory.
+
+- Gather encryption copies short slices into the output and seals them there with the in-place kernels. A long AES-GCM slice still goes straight to the kernel.
+  On x86-64 with AVX-512, an AES-GCM record with more than one payload slice stays on the wide kernels. On Linux x86-64 without AVX-512, ChaCha20-Poly1305 records above 1 KiB seal in one pass.
+  On x86-64 with AVX-512 and on AArch64, short AES-GCM messages start sooner: no load waits for the stores before it.
+  The output can hold plaintext until the call returns. A failed seal leaves none of it there.
+
+- HMAC-SHA-2, HMAC-SHA-3 and standalone Poly1305 verification now clear the temporary tag on both success and failure. The verification result and error type stay the same.
+
+- On Arm64, data-independent timing (DIT) covers each RSA private-key call from start to end, and each thread of a parallel Argon2 fill. Before, RSA key import and export, the removal of padding, and the added Argon2 threads ran without it.
+
+- On IBM Z, `Argon2Block` is aligned to 8 bytes, not to 64, and an Argon2 call takes less stack.
+
+- RapidHash takes less time for the keys of hash maps, for inputs above 16 bytes on x86-64, and for long writes to `RapidStreamHasher` on x86-64. Hash outputs and the public API stay the same.
+
+- RSA key generation takes less than half the time. An RSA-3072 key takes 174 ms on Graviton4. It took 395 ms before.
+  Each generated prime passes trial division by 1,024 primes and 5 Miller-Rabin rounds, as FIPS 186-5 Table B.1 asks for 1024-bit primes. It ran 32 rounds before. Import still tests each prime with 32 bases.
+  The rounds run in pairs, and the Montgomery setup of a secret prime uses six squarings, not one step for each bit. Key import uses both.
+
+- RSA keys of each even length from 2048 through 8192 bits work. Before, key generation and import refused about half of these lengths, such as 2112, 3074, and 3136 bits. Signing and decryption failed at random when the length is not a multiple of 8, for example in 40% of the calls at 3138 bits. Keys of 2048, 3072, and 4096 bits had none of these failures.
+  A signature with a caller-supplied random source ignores the bits above the modulus length in each blinding value. Before, it refused a value with one of these bits.
+
+- Short AEGIS-256 messages take 4% to 19% less time. Poly1305 takes 4% to 39% less time up to 256 bytes on x86-64. BLAKE3 takes 4% to 11% less time up to 1 KiB on Arm64. On AMD, AEGIS-256 takes 7% longer to encrypt 16 KiB. Tags, digests, and ciphertexts stay the same.
+
+- The new feature `internet-checksum`, a part of `checksums`, adds `InternetChecksum`. It computes and checks the checksum of an IPv4 header, and computes the checksum of a UDP datagram over IPv4 and IPv6 (RFC 1071). Use it in a program that builds or reads whole packets.
+
+- The [v0.16 development survey](https://github.com/loadingalias/rscrypto/blob/v0.16.0/benchmark_results/OVERVIEW.md#ratios-by-operation) lists 933 medians that missed the 3% target across 11,296 comparisons. In 884 cases the full ratio interval fell below 0.97. The other 49 missed the target on the median alone. The December 25 survey predates stack cleanup, MAC verification changes, RSA changes, caller-owned keys, certificate error handling and the Internet checksum. The separate TLS first-flight and verification checks give no performance ranking.
 ## [0.15.0](https://github.com/loadingalias/rscrypto/compare/v0.14.0...v0.15.0) - 2026-12-15
 - Add direct AEGIS-256 and XChaCha20-Poly1305 seal and open operations for caller-owned buffers.
 

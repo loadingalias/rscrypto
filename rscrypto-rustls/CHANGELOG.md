@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.4.0] - 2026-12-27
+- A prepared verifier rejects each certificate chain with the same error as the rustls verifier, and verifies a rejected chain only once. Before, a chain that a revocation list refused could give `CertificateError::Other`, or the error of its server name, when the chain had a second path.
+
+- Compile checks now cover Arm64 iOS, Arm64 Android, and `wasm32-unknown-unknown`. On this WebAssembly target, disable default features and supply entropy and time.
+
+- Short TLS records take less time, because the nonce and the tag no longer wait for the stores before them. On Intel and AMD, a 64-byte AES-128-GCM record seals in 8% to 27% less time and opens in 21% to 47% less time. A ChaCha20-Poly1305 record of that size takes 6% to 14% less time.
+
+### 📦 Dependencies
+
+- updated rscrypto to 0.16.0
 ## [0.3.0] - 2026-12-15
 - Use a static group list in `post_quantum_required_provider()` to avoid allocating and filtering the default list. The provider still requires `X25519MLKEM768` and uses rustls `=0.24.0-dev.3`.
 
