@@ -325,7 +325,8 @@ if [[ -n "$component_source" ]]; then
   for component in "${components[@]}"; do component_args+=(--component "$component"); done
 fi
 if [[ "$profile" == ci-cross-build ]]; then
-  rustup toolchain install "$channel" --profile minimal --component rustfmt --component clippy --component llvm-tools
+  # CT artifact builds require the pinned standard library sources even on a fresh cross-build host.
+  rustup toolchain install "$channel" --profile minimal --component rustfmt --component clippy --component rust-src --component llvm-tools
   rustup target add --toolchain "$channel" "$cross_target"
 elif [[ "$profile" == ci-cross-run ]]; then
   # No compiler workloads run here; Rust supplies the pinned Nextest launcher

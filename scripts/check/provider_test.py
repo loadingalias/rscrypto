@@ -15,8 +15,16 @@ class Provider(unittest.TestCase):
   def test_std_scope_preserves_core_only_catalog_targets(self):
     targets = json.loads((provider.ROOT / ".config/target-matrix.json").read_text())["targets"]
     excluded = {target for target in targets if not provider.supports_std(target)}
-    self.assertEqual(excluded, {"aarch64-unknown-none", "x86_64-unknown-none", "thumbv6m-none-eabi", "riscv32imac-unknown-none-elf", "wasm32-unknown-unknown"})
-    self.assertTrue(provider.supports_std("wasm32-wasip1"))
+    self.assertEqual(excluded, {"aarch64-unknown-none", "x86_64-unknown-none", "thumbv6m-none-eabi", "riscv32imac-unknown-none-elf"})
+
+  def test_wasm_keeps_caller_entropy_profiles_and_rejects_os_entropy(self):
+    rows = dict(provider.feature_matrix(target="wasm32-unknown-unknown"))
+    self.assertEqual(set(rows["quic-endpoint"]), {"aes-gcm", "hkdf"})
+    self.assertIn("ml-kem", rows["tls-caller-entropy"])
+    self.assertIn("portable-only", rows["all"])
+    for features in rows.values():
+      self.assertFalse({"default", "os-entropy"}.intersection(features))
+    self.assertIn(("default", ["default"]), provider.feature_matrix(target="wasm32-wasip1"))
 
   def test_feature_contract_rejects_msrv_drift_and_extra_forwarding(self):
     with tempfile.TemporaryDirectory() as temporary:

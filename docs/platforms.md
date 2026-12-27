@@ -207,6 +207,7 @@ The [CI workflow](../.github/workflows/ci.yml) and the [repository recipes](../s
 | `just check-macos` | Full local Apple Silicon qualification: native and portable release suites, doctests, internal evidence regressions, and physical RSA assembly checks. `just qualify-macos` queues it in the background before a push or release. |
 | `just test-musl`   | Native and portable suites, plus doctests, on a matching x86-64 or AArch64 Linux host. |
 | CI compatibility   | Feature, MSRV, bare-metal, and MSRV `portable-only` compilation on POWER, IBM Z, RV64, and RV32. Scalar and SIMD vector execution for `wasm32-unknown-unknown` and `wasm32-wasip1` in Wasmtime. |
+| Mobile builds      | CI builds both libraries for `aarch64-apple-ios` and `aarch64-linux-android`. It compiles native and portable code without linking or running an application. |
 
 A configured check is not a passing result for the current revision.
 Inspect the matching run artifacts before you qualify a release.
@@ -235,9 +236,12 @@ and focused portable-versus-accelerated tests.
 For Windows AArch64 runtime evidence, check the `aarch64-win` job for the revision.
 Windows x86-64 has native runtime evidence.
 
-`os-entropy` reads the operating system on each catalog target that has one: Linux, Apple, Windows, and `wasm32-wasip1`.
+`os-entropy` reads the operating system on Linux, Android, macOS, iOS, Windows, and `wasm32-wasip1`.
 It does not compile for the bare-metal targets or `wasm32-unknown-unknown`.
 On those targets, the `*_with` constructors take entropy from the caller.
+
+For `wasm32-unknown-unknown`, [the rustls provider](../rscrypto-rustls/README.md#features) needs caller entropy and disabled default features.
+CI checks provider compilation on this target. The Wasmtime vectors cover the core library only.
 
 Apple Silicon is the only supported macOS architecture.
 `x86_64-apple-darwin` is not in the catalog, and it is not tested or maintained.

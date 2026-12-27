@@ -7,8 +7,10 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 
@@ -16,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 ACTION = "./.github/actions/cross-build/"
 sys.path.insert(0, str(ROOT))
 from scripts.bench import ci as bench_ci
+from scripts.ct import review
 
 
 def read_yaml(path):
@@ -384,6 +387,33 @@ class CrossWorkflow(unittest.TestCase):
           demand["on-demand" if runner["spot"] == "false" else "spot"] += int(runner["cpu"])
         for pool, vcpus in demand.items():
           self.assertLessEqual(vcpus, budget[pool], pool)
+
+  def test_review_builds_cover_every_remote_waiver_and_keep_findings(self):
+    workflow = read_yaml(".github/workflows/ct-review.yml")
+    rows = workflow["jobs"]["build"]["strategy"]["matrix"]["include"]
+    targets = {w["target"] for w in tomllib.loads((ROOT / "ct.toml").read_text())["asm_waiver"]} - {"aarch64-apple-darwin"}
+    script = self.root / "scripts/ct/artifacts.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text(
+      """set -eu
+[[ "$1" == --target ]]
+out="target/ct/$2/release"
+mkdir -p "$out"
+touch "$out/asm-heuristics.json" "$out/provenance.json"
+echo "${CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER:-}" > "$out/linker"
+exit 3
+"""
+    )
+    with patch.object(review, "ROOT", self.root):
+      for row in rows:
+        with patch.object(sys, "argv", ["review.py", row["target"]]):
+          review.main()
+    builds = self.root / "target/ct"
+    self.assertEqual({entry.name for entry in builds.iterdir()}, targets)
+    self.assertEqual((builds / "riscv64gc-unknown-linux-gnu/release/linker").read_text().strip(), "riscv64-linux-gnu-gcc")
+    script.write_text("exit 2\n")
+    with self.assertRaises(subprocess.CalledProcessError):
+      review.build(self.root, "aarch64-unknown-linux-gnu")
 
   def test_every_release_aws_runner_is_explicitly_on_demand(self):
     runners = yaml.safe_load((ROOT / ".github/runs-on.yml").read_text())["runners"]

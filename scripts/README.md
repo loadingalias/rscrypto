@@ -38,8 +38,15 @@ It rejects test-only items outside the test modules.
 
 `check/check.sh` checks rscrypto across the full target catalog. It checks
 `rscrypto-rustls` separately, with the provider's own native and portable features,
-on every catalog target with `std`, including WASI. Bare-metal and browser WASM
-remain rscrypto-only. Workspace documentation and host builds include both crates.
+on every catalog target with `std`, including both WebAssembly targets, iOS, and Android.
+Bare-metal checks cover rscrypto alone. Workspace documentation and host builds include both crates.
+
+The two mobile targets use `cargo build --lib` for native release and portable debug builds.
+The pinned Clippy flags the initializer that Rust generates for Android thread-local storage even when the declaration already uses `const`.
+
+For `wasm32-unknown-unknown`, Clippy and `provider.py features` omit `default` and `os-entropy`.
+CI checks the remaining provider features on the pinned compiler and the MSRV.
+The provider runs its connection tests on the host.
 
 `provider.py features`, `no-c`, and `runtime` check empty, default, each individual feature, all production
 features, and all features on the host and minimum-Rust toolchain. CI runs them in
@@ -416,6 +423,35 @@ A stale waiver fails the verdict; the evidence and timing of the run are still c
 A branch that decides from constants alone needs no waiver
 ([docs/constant-time.md](../docs/constant-time.md#evidence-model)). The verdict reports a waiver of such a branch
 as matching an accepted finding: delete it, do not renew it.
+
+#### Build review inputs without timing
+
+Waiver review needs the linked program, its disassembly, and the compiler files that identify its data and instructions.
+Keep the complete `release/artifacts` directory with its provenance for each reviewed target.
+The [CT review builds](../.github/workflows/ct-review.yml) workflow produces these files on demand.
+It builds the seven Linux and Windows targets with waivers. It cross-compiles POWER, IBM Z, and RISC-V.
+It runs no measurements. Only [Release qualification](../.github/workflows/qualify.yml) can qualify the final commit.
+
+1. Check the retained review files before you start a build.
+   Use the files from the last review if they match the conditions in `ct.toml`.
+2. For a new candidate, run `gh workflow run ct-review.yml --ref main`.
+   If the old files are missing, add `-f rebuild_previous=true` to that command.
+   The same jobs then build the previous core release and compare the two sets of files.
+   The workflow selects the most recent `v[0-9]*` tag on the first-parent history of `main`.
+3. Download the results with `gh run download RUN_ID -p 'review-*' -D target/ct-review/RUN_ID`.
+   GitHub retains these files for 90 days. The Arm64 Linux job includes GNU and musl.
+   With both builds, read `candidate/target/ct/TARGET/release/review/renewal-record.md` in each download.
+   With retained files, run `just ct-renew` as shown below.
+4. On the physical Mac, run `just ct-artifacts --target aarch64-apple-darwin` for each missing build.
+   A separate checkout of the reviewed release can supply the old files.
+   Keep the outputs apart. Each build replaces its own target directory.
+5. Review each changed condition. A missing old condition needs a fresh review.
+   Reserve the full timing, fuzz, and Miri runs for the final commit.
+
+The build script returns 3 when its report contains findings. The workflow keeps those findings for review.
+It cannot update waivers or authorize publication.
+
+#### Compare the two builds
 
 `just ct-renew --target TARGET --reviewed-artifacts REVIEWED --artifacts NEW --out DIR` prepares the review.
 `NEW` is any retained CT artifact directory of the run.

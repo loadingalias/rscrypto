@@ -39,7 +39,7 @@ def portable_targets():
 
 def install():
   channels = {toolchain.channel(): {*targets(), *portable_targets()}}
-  channels.setdefault(toolchain.msrv(), set()).update(["thumbv6m-none-eabi", *portable_targets()])
+  channels.setdefault(toolchain.msrv(), set()).update(["thumbv6m-none-eabi", "wasm32-unknown-unknown", *portable_targets()])
   channels.setdefault(EMBED_CHANNEL, set()).add(toolchain.host())
   for channel, selected in channels.items():
     subprocess.run(["rustup", "toolchain", "install", channel, "--profile", "minimal", "--target", ",".join(sorted(selected))], check=True)

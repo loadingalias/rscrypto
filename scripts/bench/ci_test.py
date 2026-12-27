@@ -163,6 +163,7 @@ class ManualBench(unittest.TestCase):
       return ci.runner.requests(ci.runner.parse(["bench", *args]), catalog)[0]["features"]
 
     self.assertNotIn("openssl-peer", features(families["tls"]["tls-handshake-p256"]))
+    self.assertNotIn("openssl-peer", features(families["tls"]["tls-first-flight"]))
     self.assertIn("openssl-peer", features(["tls-handshake-p256"]))
     self.assertNotIn("openssl-peer", features(["all", "--run-selector", "tls-handshake-p256"]))
     self.assertNotIn("openssl-peer", features(["quic-handshake"]))
@@ -173,7 +174,7 @@ class ManualBench(unittest.TestCase):
       for name in defaults
       if catalog["benches"][name].get("split") == "algorithms"
     }
-    self.assertEqual({name: len(runs) for name, runs in split.items()}, {"slhdsa": 72, "auth": 15, "pbkdf2": 2, "rsa_keygen": 3, "tls_connections": 28, "quic_connections": 4})
+    self.assertEqual({name: len(runs) for name, runs in split.items()}, {"slhdsa": 72, "auth": 15, "pbkdf2": 2, "rsa_keygen": 3, "tls_connections": 29, "quic_connections": 4})
     expected = [run for name in defaults for run in split.get(name, [name])]
     self.assertEqual(sorted(run for runs in families.values() for run in runs), sorted(expected))
     # Slow SLH-DSA runs must not prevent PBKDF2, password hashing, or RSA from starting.

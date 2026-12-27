@@ -5,8 +5,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 # check: local development. Repair (rustfmt and Clippy fixes), then validate this host.
 # native: CI. Validate the runner's host without repairs.
 # target TRIPLE: CI cross build. Validate one cross-built Linux target as its own host.
-# targets: CI. Run Clippy for each catalog target that no other job checks: not this host, not Apple
-# (the Mac checks it), and not a cross-built target (its cross build checks it).
+# targets: CI. Skip the host, macOS, and targets with their own cross-build job.
 usage='usage: scripts/check/check.sh {check|native|targets|target TRIPLE}'
 mode=${1:-}
 case "$mode" in
@@ -82,9 +81,18 @@ run_checks() {
     scope=(--lib)
     [[ "$target" != "$host" ]] || scope=(--all-targets)
     features=$native_features
+    operation=clippy
+    provider_mode=lint
     case "$target" in
+      aarch64-apple-ios|aarch64-linux-android)
+        # Compile both libraries to target code without an application linker.
+        if [[ "$mode" != fix && "$target" != "$host" ]]; then
+          operation=build
+          provider_mode=build
+        fi
+        ;;
       *-none*|wasm32-unknown-unknown)
-        # No OS entropy, threads, or std; full retains alloc-backed primitives.
+        # Check the core crate without OS entropy, threads, or std.
         features=full,rand_core,serde,serde-secrets,websocket-sha1
         ;;
       wasm32-wasip1)
@@ -92,17 +100,17 @@ run_checks() {
         ;;
     esac
     args=(-p rscrypto --locked --target "$target" "${scope[@]}" --no-default-features)
-    echo "Clippy ($mode): $target / $channel / release native"
-    cargo "+$channel" clippy "${args[@]}" --release --features "$features" "${repair[@]:+${repair[@]}}"
-    echo "Clippy ($mode): $target / $channel / debug portable"
-    cargo "+$channel" clippy "${args[@]}" --features "$features,portable-only" "${repair[@]:+${repair[@]}}"
+    echo "$operation ($mode): $target / $channel / release native"
+    cargo "+$channel" "$operation" "${args[@]}" --release --features "$features" "${repair[@]:+${repair[@]}}"
+    echo "$operation ($mode): $target / $channel / debug portable"
+    cargo "+$channel" "$operation" "${args[@]}" --features "$features,portable-only" "${repair[@]:+${repair[@]}}"
     case "$target" in
-      *-none*|wasm32-unknown-unknown) ;;
+      *-none*) ;;
       *)
         provider_args=(--target "$target")
         [[ "$target" != "$host" ]] || provider_args+=(--all-targets)
         [[ "$mode" != fix ]] || provider_args+=(--fix)
-        "$python" scripts/check/provider.py lint "${provider_args[@]}"
+        "$python" scripts/check/provider.py "$provider_mode" "${provider_args[@]}"
         ;;
     esac
   done

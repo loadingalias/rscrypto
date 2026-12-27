@@ -3795,6 +3795,32 @@ memcheck = "unsupported"
 memcheck_reason = "Valgrind 3.28.1 runs macOS only on x86-64, up to macOS 13."
 
 [[target]]
+name = "aarch64-apple-ios"
+group = "mobile"
+backend = "llvm"
+linker = "apple-ld-unpinned"
+claim = "ct-intended"
+physical_timing = "unsupported"
+physical_timing_reason = "CI only checks compilation for iOS. No job scans or measures an iOS binary."
+binsec = "unsupported"
+binsec_reason = "The BINSEC harness requires a Linux executable."
+memcheck = "unsupported"
+memcheck_reason = "No Memcheck job runs on iOS."
+
+[[target]]
+name = "aarch64-linux-android"
+group = "mobile"
+backend = "llvm"
+linker = "platform-default-unpinned"
+claim = "ct-intended"
+physical_timing = "unsupported"
+physical_timing_reason = "CI only checks compilation for Android. No job scans or measures an Android binary."
+binsec = "unsupported"
+binsec_reason = "The BINSEC harness has no Android build."
+memcheck = "unsupported"
+memcheck_reason = "No Memcheck job runs on Android."
+
+[[target]]
 name = "s390x-unknown-linux-gnu"
 group = "ibm"
 backend = "llvm"

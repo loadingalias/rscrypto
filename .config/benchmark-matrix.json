@@ -301,6 +301,7 @@
     "tls12-handshake-rsa3072": { "bench": "tls_connections", "filter": "^tls12/handshake/rsa3072/" },
     "tls12-traffic": { "bench": "tls_connections", "filter": "^tls12/traffic/" },
     "tls12-traffic-bidirectional": { "bench": "tls_connections", "filter": "^tls12/traffic-bidirectional/" },
+    "tls-first-flight": { "bench": "tls_connections", "filter": "^tls13/first-flight/" },
     "tls-handshake-p256": { "bench": "tls_connections", "filter": "^tls13/handshake/p256/" },
     "tls-handshake-p384": { "bench": "tls_connections", "filter": "^tls13/handshake/p384/" },
     "tls-handshake-ed25519": { "bench": "tls_connections", "filter": "^tls13/handshake/ed25519/" },
@@ -506,6 +507,7 @@
       "tls12-handshake-rsa3072",
       "tls12-traffic",
       "tls12-traffic-bidirectional",
+      "tls-first-flight",
       "tls-handshake-p256",
       "tls-handshake-p384",
       "tls-handshake-ed25519",
@@ -830,6 +832,13 @@
       "cases": "^tls12/(?P<variant>traffic|traffic-bidirectional)/(?P<input>[^/]+/[0-9]+)/(?P<implementation>[^/]+)$",
       "headline": false,
       "task": "Encrypt, transport, authenticate and copy application bytes on a reused TLS 1.2 connection; the size is per direction, and bidirectional throughput counts both directions."
+    },
+    "tls-first-flight": {
+      "family": "TLS",
+      "bench": "tls_connections",
+      "cases": "^tls13/first-flight/(?P<input>X25519|X25519MLKEM768)/(?P<variant>plain|ech)/(?P<implementation>rscrypto|aws-lc-rs)$",
+      "headline": false,
+      "task": "Create a TLS 1.3 client, write its initial ClientHello with or without ECH, then drop the connection and output. The client reuses its configuration and disables resumption. No server runs."
     },
     "tls-handshakes": {
       "family": "TLS",

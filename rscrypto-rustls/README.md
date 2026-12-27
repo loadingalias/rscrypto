@@ -143,6 +143,12 @@ profile, check revocation, and leave early data disabled. No constructor install
 The default features enable the TLS 1.3 suites, client ECH support, the default key-exchange groups, classical signatures, and `os-entropy`.
 The `ech` feature selects rscrypto's `hpke`, `x25519`, and `aes-gcm` features.
 
+On `wasm32-unknown-unknown`, set `default-features = false` and select the algorithms you need.
+The `os-entropy` feature fails to compile on this target.
+For a TLS client, pass your `SecureRandom` to `ClientProvider::new` and supply a clock with `ClientConfig::builder_with_details`.
+For QUIC endpoint keys alone, enable `aes-gcm` and `hkdf`.
+The [platform guide](https://github.com/loadingalias/rscrypto/blob/main/docs/platforms.md#supported-targets) describes the compile checks for WebAssembly, iOS, and Android.
+
 | Opt-in feature | Adds |
 | --- | --- |
 | `ml-dsa` | ML-DSA-44, ML-DSA-65, and ML-DSA-87 authentication |

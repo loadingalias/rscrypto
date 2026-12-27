@@ -22,7 +22,7 @@ The twelve prehash identifiers use independent hash oracles.
 Official successful sigGen outputs also supply positive verification cases
 for prehash combinations missing from the sigVer sample corpus.
 
-The 2026-10-16 UTC reconciliation found all 36 parameter-set/prehash combinations
+The 2026-12-27 UTC check found all 36 parameter-set/prehash combinations
 in sigGen, each with deterministic and hedged cases. The sigVer files alone cover
 9 combinations with positive cases and 29 with negative cases.
 [Upstream issue 469](https://github.com/usnistgov/ACVP-Server/issues/469) and its
@@ -37,6 +37,13 @@ public API regressions cover malformed signatures and contexts, but do not repla
 those missing prehash-specific negative vectors. The
 [qualification summary](https://github.com/loadingalias/rscrypto/blob/50c708b29905bb3221e7b22b9c7cce8fcc700818/benchmark_results/OVERVIEW.md#2026-10-16-ml-dsa-optimization-qualification)
 names the local reconciliation record with its per-case coverage map and upstream snapshots.
+
+The [December 2026 ACVP specification](https://pages.nist.gov/ACVP/draft-celi-acvp-ml-dsa.html) retains `FIPS204`.
+It adds the `FIPS204-tr1` signing tests for seed and expanded key inputs. The pinned files cover the original revision.
+The [December sigVer samples](https://github.com/usnistgov/ACVP-Server/tree/3adf0837732eab0f801b387692b2db2166687208/gen-val/json-files/ML-DSA-sigVer-FIPS204)
+cover 28 negative combinations. They add six combinations and omit seven that the pinned files cover.
+The two sets together still lack a negative ML-DSA-87 case with SHA3-224.
+These counts compare the published inputs and expected results. The tests use only the pinned files above.
 
 Vector success proves the covered contracts; timing, cleanup, resource bounds,
 hostile-input coverage beyond these cases,

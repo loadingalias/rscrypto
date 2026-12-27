@@ -17,6 +17,7 @@ Each selector keeps all implementations of a comparison together.
 For example:
 
 ```bash
+just bench tls-first-flight openssl=false
 just bench tls-handshake-p256
 just bench tls12-handshake-p256
 just bench tls12-traffic
@@ -49,6 +50,7 @@ The expanded families vary one workload dimension:
 | `tls12-handshake-p256`, `tls12-handshake-p384`, `tls12-handshake-ed25519`, `tls12-handshake-rsa2048`, `tls12-handshake-rsa3072` | TLS 1.2 mutual authentication with EMS: three classical groups, three AEAD choices, full and session-ID-resumed handshakes, all five backends. Credentials select the ECDHE_ECDSA or ECDHE_RSA suite family, covering all six suites. Ed25519 uses ECDHE_ECDSA. |
 | `tls12-traffic`, `tls12-traffic-bidirectional` | TLS 1.2 application traffic with the same sizes, directions and timed boundaries as the corresponding TLS 1.3 rows. |
 | `tls-key-schedule` | TLS 1.2 key-expansion and Finished PRFs for each suite through rscrypto, AWS-LC and ring, with a retained master-secret owner. Also measures this provider's HMAC `sign_concat` with retained or imported keys and its TLS 1.3 Finished HMAC. These components do not include a connection. |
+| `tls-first-flight` | rscrypto and AWS-LC create a TLS 1.3 client and write its first ClientHello with X25519 or X25519MLKEM768. Each group has a plain row and an ECH row. Timing includes allocation and destruction. It excludes configuration and server work. |
 | `tls-handshake-p256`, `tls-handshake-p384`, `tls-handshake-ed25519`, `tls-handshake-rsa3072`, `tls-handshake-mldsa44`, `tls-handshake-mldsa65`, `tls-handshake-mldsa87` | Original mutual-authentication matrix, split by credential. |
 | `tls-server-auth` | Each original credential, X25519/AES-128-GCM, full handshake with no client certificate or CertificateRequest. Compare with the matching original full row. |
 | `tls-intermediate` | Each original credential, X25519/AES-128-GCM, full mutual authentication; both peers send leaf plus one intermediate and omit the root. Compare with the matching direct-root row. The chain fixtures use fresh keys. |
@@ -74,7 +76,11 @@ Rustls uses its 256-entry server session store with no ticketer.
 OpenSSL uses its 256-entry server cache and `SSL_OP_NO_TICKET`, which selects stateful tickets in TLS 1.3.
 See [OpenSSL's option contract](https://docs.openssl.org/4.0/man3/SSL_CTX_set_options/).
 
-Every TLS 1.3 connection, timed or not, must complete the selected handshake kind in three flights,
+The first-flight rows offer AES-128-GCM and ECDSA P-256 with resumption disabled.
+ECH uses X25519, HKDF-SHA256, and AES-128-GCM for both key exchange groups.
+Before timing, each row checks the ECH offer and the name visible in the ClientHello.
+
+Every complete TLS 1.3 connection must finish the selected handshake kind in three flights,
 or four when a ticket follows.
 The retry case must take exactly five flights and rustls must report `FullWithHelloRetryRequest`.
 Before timing, a check connection verifies accepted ticket count, equal exporters,

@@ -230,7 +230,7 @@ if name == 'cargo' and args[0] == 'deny':
       return expanded
 
     # One canonical toolchain checks every target. `check` repairs and then validates the host; `native`
-    # validates the host without repairs; `targets` runs Clippy for the catalog without the host and Apple.
+    # validates the host without repairs. Other jobs check macOS and the cross-built targets.
     channel = tomllib.loads((root / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
     built = {"riscv64gc-unknown-linux-gnu", "powerpc64le-unknown-linux-gnu", "s390x-unknown-linux-gnu"}
     cross = [t for t in targets if not t.endswith("-apple-darwin") and t not in built]
@@ -240,22 +240,33 @@ if name == 'cargo' and args[0] == 'deny':
       assert "Vector fixtures: 1 payloads verified across 1 manifests" in result.stdout
       inventories = [tuple(c) for c in commands if c[0] == "rustup"]
       assert len(inventories) == len(set(inventories)) == 2, inventories
-      clippy = [c for c in commands if c[0] == "cargo" and "clippy" in c and "rscrypto" in c]
+      mobile = {"aarch64-apple-ios", "aarch64-linux-android"}
+      checks = [c for c in commands if c[0] == "cargo" and ("clippy" in c or "build" in c)]
+      for command in checks:
+        target = command[command.index("--target") + 1]
+        assert command[2] == ("build" if target in mobile else "clippy"), command
+      core = [c for c in checks if "rscrypto" in c]
       expected = cross if mode == "targets" else ["aarch64-apple-darwin"]
+      if mode == "targets":
+        assert mobile <= set(expected)
       passes = 2 if mode == "check" else 1
-      assert len(clippy) == 2 * passes * len(expected), clippy
-      assert sum("--fix" in c for c in clippy) == (2 * len(expected) if mode == "check" else 0)
-      provider = [c for c in commands if c[0] == "cargo" and "clippy" in c and "rscrypto-rustls" in c]
-      std_targets = {t for t in expected if "-none" not in t and t != "wasm32-unknown-unknown"}
+      assert len(core) == 2 * passes * len(expected), core
+      assert sum("--fix" in c for c in core) == (2 * len(expected) if mode == "check" else 0)
+      provider = [c for c in checks if "rscrypto-rustls" in c]
+      std_targets = {t for t in expected if "-none" not in t}
       assert len(provider) == 2 * passes * len(std_targets), provider
       assert {c[c.index("--target") + 1] for c in provider} == std_targets
       for command in provider:
         selected = set(command[command.index("--features") + 1].split(","))
         assert ("--release" in command) != ("portable-only" in selected)
         assert "full" not in selected and "hkdf" in selected
+        if "wasm32-unknown-unknown" in command:
+          assert "--no-default-features" in command and not selected & {"default", "os-entropy"}
+        else:
+          assert "os-entropy" in selected
         assert "--workspace" not in command
       for target in expected:
-        rows = [c for c in clippy if c[c.index("--target") + 1] == target]
+        rows = [c for c in core if c[c.index("--target") + 1] == target]
         assert len(rows) == 2 * passes
         for command in rows:
           selected = set(command[command.index("--features") + 1].split(","))

@@ -185,9 +185,10 @@ jobs:
           source "$HOME/.local/share/rscrypto-tooling/environment.sh"
           scripts/lib/python.sh scripts/check/compat.py
           scripts/lib/python.sh scripts/check/provider.py features
+          scripts/lib/python.sh scripts/check/provider.py features --target wasm32-unknown-unknown
           scripts/lib/python.sh scripts/check/provider.py no-c
           scripts/lib/python.sh scripts/check/provider.py runtime
-          # Clippy for every catalog target that no other leg checks; the Mac checks Apple locally.
+          # The local Mac checks macOS. This job checks iOS.
           channel=$(scripts/lib/toolchain.sh)
           mapfile -t catalog < <(jq -r '.targets[] | select(endswith("-apple-darwin") | not)' .config/target-matrix.json)
           rustup toolchain install "$channel" --profile minimal --component clippy --component rustfmt

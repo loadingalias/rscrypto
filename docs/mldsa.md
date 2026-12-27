@@ -12,8 +12,10 @@ Whole signing is not constant-time. See [the security limits](#security-evidence
 ## Standard and provenance
 
 The arithmetic and encodings come from [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final), final, 2024-08-13.
-The [potential corrections](https://csrc.nist.gov/files/pubs/fips/204/final/docs/fips-204-potential-updates.xlsx), updated 2026-07-31, were checked with the NIST FAQ on 2026-10-16 UTC.
-NIST calls them potential corrections, not an amended final publication.
+On 2026-12-27 UTC, the final PDF and the [potential corrections](https://csrc.nist.gov/files/pubs/fips/204/final/docs/fips-204-potential-updates.xlsx) still matched the hashes below.
+NIST dates the corrections 2026-07-31. The final publication remains unchanged.
+The [NIST FAQ](https://csrc.nist.gov/projects/post-quantum-cryptography/faqs) covers seed storage and
+[external computation of `mu`](https://csrc.nist.gov/csrc/media/Projects/post-quantum-cryptography/documents/faq/fips204-sec6-03192025.pdf).
 
 | Artifact                          | SHA-256 |
 | --------------------------------- | ------- |
@@ -36,7 +38,7 @@ NIST calls them potential corrections, not an amended final publication.
 The [2026-10-16 review](https://github.com/loadingalias/rscrypto/blob/50c708b29905bb3221e7b22b9c7cce8fcc700818/benchmark_results/OVERVIEW.md#2026-10-16-ml-dsa-optimization-qualification)
 compared all twelve rows of the spreadsheet with the source and found no defect. It does not establish module validation.
 
-[The ACVP manifest](../testdata/mldsa/acvp/README.md) describes all 615 retained ACVP cases and their provenance.
+[The ACVP manifest](../testdata/mldsa/acvp/README.md) describes all 615 retained cases and compares their coverage with the December 2026 samples.
 [The Wycheproof manifest](../testdata/mldsa/wycheproof/README.md) describes all 1,138 pinned Wycheproof signing and verification cases.
 No third-party implementation source is copied, translated, or bundled into the primitive.
 

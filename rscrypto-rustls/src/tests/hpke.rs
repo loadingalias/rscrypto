@@ -88,8 +88,8 @@ fn a_server_without_ech_sees_the_public_name_and_the_client_rejects_the_connecti
 
   use super::tls::{self, Credential, FixtureTime, Peer};
 
-  // Public output of OpenSSL 4.0.3: openssl ech -public_name localhost -suite 0x20,1,1.
-  let list = EchConfigListBytes::from_pem_slice(b"-----BEGIN ECHCONFIG-----\nADz+DQA4pwAgACBV8rmx209HPUG0RJp4SbYNL+Hl9ICSCl+0E2LPOb7yHwAEAAEA\nAQAJbG9jYWxob3N0AAA=\n-----END ECHCONFIG-----\n").expect("ECHConfigList");
+  let list = EchConfigListBytes::from_pem_slice(include_bytes!("../../tests/vectors/ech-config-list.txt"))
+    .expect("ECHConfigList");
   let config = EchConfig::new(list, crate::hpke::ALL_SUPPORTED_SUITES)?;
   let provider = crate::default_provider();
   let (root, _, _) = tls::credentials(Credential::P256);

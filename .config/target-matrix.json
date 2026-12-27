@@ -2,6 +2,8 @@
   "schema": 1,
   "targets": [
     "aarch64-apple-darwin",
+    "aarch64-apple-ios",
+    "aarch64-linux-android",
     "aarch64-pc-windows-msvc",
     "aarch64-unknown-linux-gnu",
     "aarch64-unknown-linux-musl",

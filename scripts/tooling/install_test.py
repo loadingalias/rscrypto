@@ -387,7 +387,7 @@ class LinuxInstall(unittest.TestCase):
           installs = [c for c in calls if c[:3] == ["rustup", "toolchain", "install"]]
           self.assertEqual([c[3] for c in installs], [channel])
           components = [c[i + 1] for c in installs for i, arg in enumerate(c) if arg == "--component"]
-          self.assertEqual(components, ["rustfmt", "clippy", "llvm-tools"] if profile.endswith("build") else [])
+          self.assertEqual(components, ["rustfmt", "clippy", "rust-src", "llvm-tools"] if profile.endswith("build") else [])
           if profile.endswith("build"):
             self.assertIn(["rustup", "target", "add", "--toolchain", channel, target], calls)
             archives = [c[-2] for c in python(calls) if "install-archive" in c]

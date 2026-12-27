@@ -1,4 +1,4 @@
-//! Matched TLS handshakes and application traffic through production TLS stacks.
+//! Matched TLS first flights, handshakes, and application traffic through production TLS stacks.
 
 extern crate alloc;
 
@@ -96,6 +96,104 @@ fn connections(c: &mut Criterion) {
           }
         }
       }
+    }
+  }
+}
+
+fn first_flights(c: &mut Criterion) {
+  use alloc::sync::Arc;
+  use rustls::client::{EchConfig, EchStatus, Resumption};
+  use rustls::crypto::hpke::Hpke;
+  use rustls::crypto::kx::NamedGroup;
+  use rustls::crypto::{CipherSuite, SignatureScheme, WebPkiSupportedAlgorithms};
+  use rustls::pki_types::{EchConfigListBytes, ServerName, pem::PemObject};
+  use rustls::{ClientConfig, RootCertStore};
+
+  fn config(backend: &str, group: NamedGroup, ech: bool) -> Arc<ClientConfig> {
+    let (mut provider, hpke, algorithms): (_, &dyn Hpke, _) = if backend == "rscrypto" {
+      (
+        rscrypto_rustls::default_provider(),
+        rscrypto_rustls::hpke::X25519_HKDF_SHA256_AES_128_GCM,
+        rscrypto_rustls::verify::ALL_ALGORITHMS,
+      )
+    } else {
+      (
+        rustls_aws_lc_rs::DEFAULT_TLS13_PROVIDER,
+        rustls_aws_lc_rs::hpke::DH_KEM_X25519_HKDF_SHA256_AES_128,
+        rustls_aws_lc_rs::ALL_VERIFICATION_ALGS,
+      )
+    };
+    provider.kx_groups.to_mut().retain(|entry| entry.name() == group);
+    assert_eq!(provider.kx_groups.len(), 1);
+    // Keep the same ClientHello offers even when the build enables extra signature schemes.
+    provider
+      .tls13_cipher_suites
+      .to_mut()
+      .retain(|entry| entry.common.suite == CipherSuite::TLS13_AES_128_GCM_SHA256);
+    assert_eq!(provider.tls13_cipher_suites.len(), 1);
+    let signature = provider
+      .signature_verification_algorithms
+      .mapping()
+      .iter()
+      .find(|(scheme, _)| *scheme == SignatureScheme::ECDSA_NISTP256_SHA256)
+      .expect("P-256 signature scheme");
+    provider.signature_verification_algorithms =
+      WebPkiSupportedAlgorithms::new(algorithms, core::slice::from_ref(signature)).expect("P-256 verification");
+    let mut builder = ClientConfig::builder(Arc::new(provider));
+    if ech {
+      let list = EchConfigListBytes::from_pem_slice(include_bytes!(
+        "../../../rscrypto-rustls/tests/vectors/ech-config-list.txt"
+      ))
+      .expect("OpenSSL ECH configuration");
+      builder = builder.with_ech(EchConfig::new(list, &[hpke]).expect("matching HPKE suite").into());
+    }
+    let mut client = builder
+      .with_root_certificates(RootCertStore::empty())
+      .with_no_client_auth()
+      .expect("client");
+    client.resumption = Resumption::disabled();
+    Arc::new(client)
+  }
+
+  let origin = ServerName::try_from("private.example").expect("DNS name");
+  let flight = |client: &Arc<ClientConfig>| {
+    let mut output = Vec::new();
+    let connection = client.connect(origin.clone()).build(&mut output).expect("ClientHello");
+    (connection, output)
+  };
+  for group in [NamedGroup::X25519, NamedGroup::X25519MLKEM768] {
+    for (mode, ech) in [("plain", false), ("ech", true)] {
+      let name = format!("tls13/first-flight/{group:?}/{mode}");
+      if !bench_config::selected(&name) {
+        continue;
+      }
+      let mut measured = c.benchmark_group(name);
+      measured.throughput(Throughput::Elements(1));
+      for backend in ["rscrypto", "aws-lc-rs"] {
+        measured.bench_function(
+          backend,
+          checked_routine(
+            None,
+            |fixture| {
+              let client = config(backend, group, ech);
+              let (connection, output) = flight(&client);
+              assert_eq!(
+                connection.side().ech_status(),
+                if ech { EchStatus::Offered } else { EchStatus::NotOffered }
+              );
+              let contains = |name: &[u8]| output.windows(name.len()).any(|bytes| bytes == name);
+              assert_eq!(contains(b"localhost"), ech);
+              assert_eq!(contains(b"private.example"), !ech);
+              *fixture = Some(client);
+            },
+            |b, fixture| {
+              let client = fixture.as_ref().expect("checked client");
+              b.iter(|| drop(black_box(flight(client))));
+            },
+          ),
+        );
+      }
+      measured.finish();
     }
   }
 }
@@ -750,6 +848,7 @@ fn main() {
     );
   }
   bench_config::run(&[
+    first_flights,
     connections,
     composite_connections,
     opt_in_groups,

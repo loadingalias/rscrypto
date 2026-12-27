@@ -36,7 +36,7 @@ def runtime_matrix():
   ]
 
 
-def feature_matrix(root=ROOT):
+def feature_matrix(root=ROOT, *, target=None):
   core = tomllib.loads((root / "Cargo.toml").read_text())
   provider = tomllib.loads((root / PACKAGE / "Cargo.toml").read_text())
   if provider["package"]["rust-version"] != core["package"]["rust-version"]:
@@ -49,12 +49,13 @@ def feature_matrix(root=ROOT):
     expected = ["rscrypto/" + name for name in primitives]
     if edges != expected or any(name not in core["features"] for name in primitives):
       raise ValueError(f"provider feature {feature} must enable {expected}")
-  native = sorted(set(graph) - {"default", "portable-only"})
-  return [
+  excluded = {"default", "os-entropy"} if target == "wasm32-unknown-unknown" else set()
+  available = set(graph) - excluded
+  rows = [
     ("empty", []),
     ("default", ["default"]),
-    ("native", native),
-    ("all", sorted(graph)),
+    ("native", sorted(available - {"default", "portable-only"})),
+    ("all", sorted(available)),
     *[("kx-" + feature, ["os-entropy", feature]) for feature in ("x25519", "p256-ecdh", "p384-ecdh")],
     ("kx-hybrid", ["os-entropy", "x25519", "ml-kem"]),
     # Opt-in groups: each NIST-curve hybrid and pure ML-KEM alone.
@@ -65,6 +66,7 @@ def feature_matrix(root=ROOT):
     *runtime_matrix(),
     *[(feature, [feature]) for feature in sorted(set(graph) - {"default"})],
   ]
+  return [(name, features) for name, features in rows if excluded.isdisjoint(features)]
 
 
 def rustls_pins(manifest):
@@ -103,7 +105,7 @@ def feature_args(features):
 
 
 def supports_std(target):
-  return "-none" not in target and target != "wasm32-unknown-unknown"
+  return "-none" not in target
 
 
 def run(command, root=ROOT):
@@ -179,13 +181,13 @@ def getrandom_dependents(features, root=ROOT):
 
 def main():
   parser = argparse.ArgumentParser(description=__doc__)
-  parser.add_argument("mode", choices=("lint", "features", "runtime", "no-c"))
+  parser.add_argument("mode", choices=("lint", "build", "features", "runtime", "no-c"))
   parser.add_argument("--target")
   parser.add_argument("--fix", action="store_true")
   parser.add_argument("--all-targets", action="store_true")
   parser.add_argument("--list", action="store_true")
   args = parser.parse_args()
-  matrix = feature_matrix()
+  matrix = feature_matrix(target=args.target if args.mode != "no-c" else None)
   check_tool_pins()
   if args.list:
     print(json.dumps(matrix, indent=2))
@@ -226,13 +228,15 @@ def main():
           ]
         )
     return
-  if args.mode == "lint":
-    for name, features in matrix[2:4]:
+  if args.mode in ("lint", "build"):
+    for name, features in matrix:
+      if name not in ("native", "all"):
+        continue
       run(
         [
           "cargo",
           "+" + toolchain.channel(),
-          "clippy",
+          "clippy" if args.mode == "lint" else "build",
           "--locked",
           "-p",
           PACKAGE,
