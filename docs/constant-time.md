@@ -825,6 +825,8 @@ The composite builds its message representative from public data and calls the M
 signing operations, whose own primitives carry their claims and evidence.
 Two DudeCT cases sign with a fixed ML-DSA-65 key, randomness, and message, and compare a fixed with a random
 Ed25519 or P-256 secret.
+Both cases consume the complete signature. The P-256 case supplies fresh blinding for each sample.
+The P-256 signer writes the public DER directly after the ML-DSA signature. The DER length can vary.
 No linked-root closure, BINSEC kernel, or key-generation or import timing case covers the composite entry points.
 Standard ML-DSA signing has variable retries, so composite signing has no whole-signing timing claim.
 

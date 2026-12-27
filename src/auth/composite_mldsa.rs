@@ -1457,12 +1457,12 @@ pub(crate) mod ecdsa_p256_composite {
 
     /// The ML-DSA-65 signature followed by the canonical DER of `ecdsa`.
     fn assemble(ml_dsa: &MlDsa65Signature, ecdsa: &EcdsaP256Signature) -> Self {
-      let mut der = [0; EcdsaP256Signature::DER_MAX_LENGTH];
-      let der = ecdsa.to_der_into(&mut der);
       let mut bytes = [0; Self::MAX_LENGTH];
-      bytes[..MlDsa65Signature::LENGTH].copy_from_slice(ml_dsa.as_bytes());
-      let len = MlDsa65Signature::LENGTH.strict_add(der.len());
-      bytes[MlDsa65Signature::LENGTH..len].copy_from_slice(der);
+      let (prefix, der) = bytes
+        .split_last_chunk_mut::<{ EcdsaP256Signature::DER_MAX_LENGTH }>()
+        .expect("the composite reserves the maximum DER length");
+      prefix.copy_from_slice(ml_dsa.as_bytes());
+      let len = prefix.len().strict_add(ecdsa.to_der_into(der).len());
       Self { bytes, len }
     }
   }

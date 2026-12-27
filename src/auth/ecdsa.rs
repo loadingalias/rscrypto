@@ -4378,15 +4378,14 @@ fn encode_signature_der<'a, const MAX: usize>(r: &[u8], s: &[u8], out: &'a mut [
     // Signatures reject zero r and s, so the magnitude is never empty.
     let leading_zeros = scalar.iter().take_while(|&&byte| byte == 0).count();
     let magnitude = scalar.get(leading_zeros..).unwrap_or_default();
-    let sign_octet = magnitude.first().is_some_and(|&byte| byte & 0x80 != 0);
-    let contents = magnitude.len().strict_add(usize::from(sign_octet));
+    let sign_octet = usize::from(magnitude.first().is_some_and(|&byte| byte & 0x80 != 0));
+    let contents = magnitude.len().strict_add(sign_octet);
     out[at] = TAG_INTEGER;
     out[at.strict_add(1)] = short_der_length(contents);
     at = at.strict_add(2);
-    if sign_octet {
-      out[at] = 0;
-      at = at.strict_add(1);
-    }
+    // The nonempty magnitude overwrites the zero when it needs no sign octet.
+    out[at] = 0;
+    at = at.strict_add(sign_octet);
     let end = at.strict_add(magnitude.len());
     out[at..end].copy_from_slice(magnitude);
     at = end;

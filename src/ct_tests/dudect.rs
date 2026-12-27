@@ -2596,7 +2596,7 @@ fn composite_mldsa65_ed25519_sign_fixed_vs_random_traditional(runner: &mut CtRun
 }
 
 fn composite_mldsa65_ecdsa_p256_sign_fixed_vs_random_traditional(runner: &mut CtRunner, rng: &mut BenchRng) {
-  // ECPrivateKey around the scalar, as the draft encodes it.
+  // ECPrivateKey around the scalar.
   const PREFIX: [u8; 7] = [0x30, 0x31, 0x02, 0x01, 0x01, 0x04, 0x20];
   const SUFFIX: [u8; 12] = [0xa0, 0x0a, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
   let mut inputs = Vec::with_capacity(samples());
@@ -2620,17 +2620,14 @@ fn composite_mldsa65_ecdsa_p256_sign_fixed_vs_random_traditional(runner: &mut Ct
     // the P-256 component takes fresh blinding, as in its own case.
     let mut random = [0u8; 96];
     random[32..].copy_from_slice(&blind);
+    // The runner consumes the complete signature, including the variable-length DER.
     runner.run_one(class, || {
-      core::hint::black_box(
-        key
-          .sign_with(MESSAGE, b"", |out| {
-            out.copy_from_slice(&random);
-            Ok(())
-          })
-          .expect("valid composite key must sign")
-          .as_bytes()
-          .len(),
-      );
+      key
+        .sign_with(MESSAGE, b"", |out| {
+          out.copy_from_slice(&random);
+          Ok(())
+        })
+        .expect("valid composite key must sign")
     });
   }
 }
