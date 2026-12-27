@@ -1833,6 +1833,9 @@ def riscv_reference_identities(target: str, rows: list[DecodedLine], body: Funct
     # placement leaves the low part zero. It is the same low part, so it keeps the `addi` identity.
     if row.mnemonic == "mv" and row.length == 4 and (match := RISCV_MOVE.match(operands)) and match.group("src") == register:
       return high, lambda d: ("addi", f"{match.group('dst')}, {register}, <{d}>"), match.group("dst"), 0
+    # At a zero displacement LLVM prints the target of JALR as a bare register.
+    if row.mnemonic in {"jalr", "jr"} and row.length == 4 and operands.split(", ")[-1] == register:
+      operands = operands.removesuffix(register) + f"0({register})"
     memory = [match for match in RISCV_MEMORY.finditer(operands) if match.group("base") == register]
     if len(memory) != 1 or operands[memory[0].end() :].strip():
       return None

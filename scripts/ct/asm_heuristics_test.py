@@ -1434,6 +1434,15 @@ def riscv_zero_low_part_regression() -> None:
   body, image = build(0x50000, 0x90FF0)
   assert "mv" not in "\n".join(instruction_identities(target, body, {body.symbol}, image).values())
 
+  def call(low: int, callee: str) -> str:
+    operand = f"0x{low:x}(ra)" if low else "ra"
+    body, image = linked_fixture(0x1000, ["1000: 00001097\tauipc\tra, 0x1", f"1004: {low:03x}080e7\tjalr\t{operand} <{callee}>", "1008: 8082\tret"], {})
+    image.set_functions([(0x1000, 0x100A, body.symbol), (0x2000 + low, 0x2010 + low, callee)])
+    return fixture_hash(target, (body, image))
+
+  assert call(0, "mont_square_in_place") == call(0x100, "mont_square_in_place")
+  assert call(0, "mont_square_in_place") != call(0, "mont_mul")
+
 
 def riscv_annotated_jump_table_regression() -> None:
   """A linked `auipc` that llvm-objdump annotates with a nearby symbol still forms its table address.

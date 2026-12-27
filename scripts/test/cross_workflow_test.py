@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -390,7 +391,7 @@ class CrossWorkflow(unittest.TestCase):
 
   def test_review_builds_cover_every_remote_waiver_and_keep_findings(self):
     workflow = read_yaml(".github/workflows/ct-review.yml")
-    rows = workflow["jobs"]["build"]["strategy"]["matrix"]["include"]
+    rows = review.plan(workflow["on"]["workflow_dispatch"]["inputs"]["architectures"]["default"], "42")["include"]
     targets = {w["target"] for w in tomllib.loads((ROOT / "ct.toml").read_text())["asm_waiver"]} - {"aarch64-apple-darwin"}
     script = self.root / "scripts/ct/artifacts.sh"
     script.parent.mkdir(parents=True)
@@ -404,7 +405,11 @@ echo "${CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER:-}" > "$out/linker"
 exit 3
 """
     )
-    with patch.object(review, "ROOT", self.root):
+    # Simulate the WSL launcher taking precedence over Git Bash.
+    launcher = self.root / "bash"
+    launcher.write_text("#!/bin/sh\nexit 1\n")
+    launcher.chmod(0o755)
+    with patch.object(review, "ROOT", self.root), patch.dict(os.environ, RSCRYPTO_BASH=shutil.which("bash"), PATH=f"{self.root}{os.pathsep}{os.environ['PATH']}"):
       for row in rows:
         with patch.object(sys, "argv", ["review.py", row["target"]]):
           review.main()
@@ -414,6 +419,22 @@ exit 3
     script.write_text("exit 2\n")
     with self.assertRaises(subprocess.CalledProcessError):
       review.build(self.root, "aarch64-unknown-linux-gnu")
+
+  def test_review_rebuilds_only_missing_platforms(self):
+    rows = review.plan("x86_64-win,s390x-linux", "42")["include"]
+    self.assertEqual(
+      [(row["target"], row["runner"]) for row in rows],
+      [
+        ("x86_64-pc-windows-msvc", "runs-on=42/runner=ct-x86_64-win-intel/env=production"),
+        ("s390x-unknown-linux-gnu", "runs-on=42-s390x-unknown-linux-gnu/runner=ct-cross-build/env=production"),
+      ],
+    )
+
+  def test_memcheck_review_requires_native_linux(self):
+    rows = review.plan("s390x-linux,powerpc64le-linux", "42", memcheck_only=True)["include"]
+    self.assertEqual([(row["platform"], row["runner"]) for row in rows], [("s390x-linux", "ubuntu-24.04-s390x"), ("powerpc64le-linux", "ubuntu-24.04-ppc64le-p10")])
+    with self.assertRaises(ValueError):
+      review.plan("x86_64-win", "42", memcheck_only=True)
 
   def test_every_release_aws_runner_is_explicitly_on_demand(self):
     runners = yaml.safe_load((ROOT / ".github/runs-on.yml").read_text())["runners"]

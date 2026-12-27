@@ -146,6 +146,8 @@ X86_ZERO_IDIOM = re.compile(r"v?pxor[dq]?|v?xorp[sd]")
 # it only when it accumulates (X86_VECTOR_ACCUMULATE) or merges under a mask register.
 X86_VECTOR = re.compile(
   r"v?p(?:add|sub)[bwdq]|v?p(?:and|andn|or|xor)[dq]?|v?(?:and|andn|or|xor)p[sd]|v?pcmp(?:eq|gt)[bwdq]"
+  # Legacy SSE keeps the upper vector bits. MOVSS loads four bytes and clears the rest of the low XMM lane.
+  r"|movss|unpcklps|movlhps"
   r"|vpcmp(?:eq|lt|le|neq|nlt|nle)u[bwdq]|v?ps(?:ll|rl|ra)[wdq]|v?ps(?:ll|rl)dq|v?punpck[lh](?:bw|wd|dq|qdq)"
   r"|v?pack[us]s(?:wb|dw)|v?pshuf(?:b|d|lw|hw)|v?palignr|v?pblendw|v?shufp[sd]|valign[dq]|vpternlog[dq]"
   r"|vpmadd52[lh]uq|v?pinsr[bwdq]|vinsert[if](?:128|32x4|64x2|32x8|64x4)|v?pextr[bwdq]|v?pmovmskb"
@@ -884,6 +886,12 @@ def s390x_effects(row: scanner.DecodedLine, identity: str) -> Effects:
   if mnemonic == "ipm":
     return effects({"cc"} | set(first), set(first))
   if mnemonic.startswith("v") and registers:
+    # z/Architecture Principles of Operation, chapter 22. VECL compares one element.
+    # VCHL with the S bit also writes the comparison mask to its first operand.
+    if mnemonic == "veclg":
+      return effects(set(registers), {"cc"})
+    if mnemonic == "vchlgs":
+      return effects(set(registers[1:]), set(first) | {"cc"})
     address = set(s390x_registers("".join(operand for operand in operands if "(" in operand)))
     if mnemonic in S390X_VECTOR_STORES:
       return effects(set(registers), set())

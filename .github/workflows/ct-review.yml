@@ -1,11 +1,20 @@
 name: CT review builds
-run-name: Review assembly for ${{ github.sha }}
+run-name: Review ${{ inputs.memcheck_only && 'Memcheck' || 'assembly' }} for ${{ github.sha }}
 
 on:
   workflow_dispatch:
     inputs:
+      architectures:
+        description: all, or comma-separated x86_64-linux,aarch64-linux,x86_64-win,s390x-linux,powerpc64le-linux,riscv64-linux
+        type: string
+        required: true
+        default: all
       rebuild_previous:
         description: Also build the previous release if its review files are missing
+        type: boolean
+        default: false
+      memcheck_only:
+        description: Check the candidate's Memcheck sites on the selected Linux hosts instead of building assembly
         type: boolean
         default: false
 
@@ -13,18 +22,28 @@ permissions:
   contents: read
 
 jobs:
-  previous:
-    if: github.ref == 'refs/heads/main' && inputs.rebuild_previous
+  plan:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
       sha: ${{ steps.resolve.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: ${{ inputs.rebuild_previous && '0' || '1' }}
+      - name: Install the pinned uv
+        run: scripts/tooling/uv.sh x86_64-linux >>"$GITHUB_PATH"
+      - id: select
+        env:
+          INPUT_ARCHITECTURES: ${{ inputs.architectures }}
+          MEMCHECK_ONLY: ${{ inputs.memcheck_only }}
+          REBUILD_PREVIOUS: ${{ inputs.rebuild_previous }}
+        run: scripts/lib/python.sh scripts/ct/review.py plan >>"$GITHUB_OUTPUT"
       - name: Resolve the last core release on main
+        if: inputs.rebuild_previous
         id: resolve
         shell: bash
         run: |
@@ -34,20 +53,13 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
   build:
-    needs: previous
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (!inputs.rebuild_previous || needs.previous.outputs.sha != '') }}
+    needs: plan
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { runner: ct-x86_64-linux-intel, platform: x86_64-linux, target: x86_64-unknown-linux-gnu }
-          - { runner: ct-aarch64-linux, platform: aarch64-linux, target: aarch64-unknown-linux-gnu }
-          - { runner: ct-x86_64-win-intel, platform: x86_64-win, target: x86_64-pc-windows-msvc }
-          - { runner: ct-cross-build, target: powerpc64le-unknown-linux-gnu }
-          - { runner: ct-cross-build, target: s390x-unknown-linux-gnu }
-          - { runner: ct-cross-build, target: riscv64gc-unknown-linux-gnu }
-    runs-on: runs-on=${{ github.run_id }}-${{ matrix.target }}/runner=${{ matrix.runner }}/env=production
-    timeout-minutes: 45
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    name: Review ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ inputs.memcheck_only && matrix.timeout || 45 }}
     env:
       TARGET: ${{ matrix.target }}
       PLATFORM: ${{ matrix.platform }}
@@ -61,9 +73,23 @@ jobs:
         with:
           persist-credentials: false
           path: reviewed
-          ref: ${{ needs.previous.outputs.sha }}
+          ref: ${{ needs.plan.outputs.sha }}
+      - name: Check Memcheck sites on the native host
+        if: inputs.memcheck_only
+        working-directory: candidate
+        shell: bash
+        run: |
+          scripts/tooling/"$PLATFORM.sh" --ci-ct
+          source "$HOME/.local/share/rscrypto-tooling/environment.sh"
+          if [[ "$PLATFORM" == s390x-linux ]]; then
+            export CARGO_TARGET_S390X_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C target-feature=+vector"
+          fi
+          out="$PWD/target/ct/$TARGET/release"
+          mkdir -p "$out"
+          scripts/ct/dudect.sh --prepare-only --target "$TARGET" --shared-dir "$out/shared"
+          scripts/lib/python.sh scripts/ct/memcheck.py --prepared "$out/shared/prepared.json" --manifest ct.toml --target "$TARGET" --out "$out/memcheck"
       - name: Build linked review files on Linux
-        if: runner.os == 'Linux'
+        if: ${{ runner.os == 'Linux' && !inputs.memcheck_only }}
         working-directory: candidate
         shell: bash
         run: |
@@ -82,9 +108,10 @@ jobs:
           ./scripts/tooling/x86_64-win.ps1 -CiCt
           & $env:RSCRYPTO_BASH scripts/lib/python.sh scripts/ct/review.py $env:TARGET ${{ inputs.rebuild_previous && '--previous ../reviewed' || '' }}
       - name: Retain review inputs separately from qualification
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: review-${{ matrix.target }}
+          name: ${{ inputs.memcheck_only && 'memcheck' || 'review' }}-${{ matrix.target }}
           path: |
             candidate/target/ct/*/release/
             reviewed/target/ct/*/release/

@@ -435,11 +435,13 @@ It runs no measurements. Only [Release qualification](../.github/workflows/quali
 1. Check the retained review files before you start a build.
    Use the files from the last review if they match the conditions in `ct.toml`.
 2. For a new candidate, run `gh workflow run ct-review.yml --ref main`.
+   To rebuild only missing inputs, add a list such as `-f architectures=x86_64-linux,x86_64-win,s390x-linux`.
    If the old files are missing, add `-f rebuild_previous=true` to that command.
    The same jobs then build the previous core release and compare the two sets of files.
    The workflow selects the most recent `v[0-9]*` tag on the first-parent history of `main`.
 3. Download the results with `gh run download RUN_ID -p 'review-*' -D target/ct-review/RUN_ID`.
    GitHub retains these files for 90 days. The Arm64 Linux job includes GNU and musl.
+   Failed jobs keep partial files for diagnosis. Check the report and provenance before use.
    With both builds, read `candidate/target/ct/TARGET/release/review/renewal-record.md` in each download.
    With retained files, run `just ct-renew` as shown below.
 4. On the physical Mac, run `just ct-artifacts --target aarch64-apple-darwin` for each missing build.
@@ -450,6 +452,10 @@ It runs no measurements. Only [Release qualification](../.github/workflows/quali
 
 The build script returns 3 when its report contains findings. The workflow keeps those findings for review.
 It cannot update waivers or authorize publication.
+
+To check changed Memcheck sites separately, use `-f memcheck_only=true` with a list of Linux platforms.
+Each native job builds the candidate harness, runs Memcheck and keeps the report and XML files in `memcheck-TARGET`.
+This mode runs no timing cases. It cannot supply qualification evidence.
 
 #### Compare the two builds
 

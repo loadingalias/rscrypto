@@ -635,6 +635,11 @@ def effect_rule_regressions() -> None:
     (x86, "62 f2 ed 48 7e c8\tvpermt2q\t%zmm0, %zmm2, %zmm1", {"v0", "v1", "v2"}, {"v1"}),
     (x86, "62 f3 fd 48 00 c1 4e\tvpermq\t$0x4e, %zmm1, %zmm0", {"v1"}, {"v0"}),
     (x86, "62 03 7d 28 39 c1 01\tvextracti32x4\t$0x1, %ymm24, %xmm25", {"v24"}, {"v25"}),
+    (x86, "f3 0f 10 c8\tmovss\t%xmm0, %xmm1", {"v0", "v1"}, {"v1"}),
+    (x86, "0f 14 d8\tunpcklps\t%xmm0, %xmm3", {"v0", "v3"}, {"v3"}),
+    (x86, "0f 16 da\tmovlhps\t%xmm2, %xmm3", {"v2", "v3"}, {"v3"}),
+    ("s390x-unknown-linux-gnu", "e7 23 00 00 30 d9\tveclg\t%v2, %v3", {"v2", "v3"}, {"cc"}),
+    ("s390x-unknown-linux-gnu", "e7 13 20 10 30 f9\tvchlgs\t%v1, %v3, %v2", {"v3", "v2"}, {"v1", "cc"}),
     ("aarch64-unknown-linux-gnu", "ce7e83a3\tsha512h\tq3, q29, v30.2d", {"v3", "v29", "v30"}, {"v3"}),
     ("aarch64-unknown-linux-gnu", "cec08230\tsha512su0\tv16.2d, v17.2d", {"v16", "v17"}, {"v16"}),
   ]:
@@ -650,6 +655,9 @@ def effect_rule_regressions() -> None:
   assert x86_memory(store).accesses == (Access(True, "rbx", displacement=64, width=16),)
   assert x86_memory(broadcast).accesses == (Access(False, "r15", "rdx", width=16),)
   assert isa_effects(x86)(broadcast, "") == Effects(frozenset({"r15", "rdx"}), frozenset({"v24"}), load=True)
+  (scalar,) = decode_lines(body(["1000: f3 0f 10 84 24 14 01 00 00\tmovss\t0x114(%rsp), %xmm0"]))
+  assert x86_memory(scalar).accesses == (Access(False, "rsp", displacement=0x114, width=4),)
+  assert isa_effects(x86)(scalar, "") == Effects(frozenset({"rsp", "v0"}), frozenset({"v0"}), load=True)
 
   # RV64 Zknh reads rs1 and writes rd. A write to x0 cannot change the branch input.
   for opcode, mnemonic in enumerate(("sha512sum0", "sha512sum1", "sha512sig0", "sha512sig1"), 0x104):
