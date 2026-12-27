@@ -27,11 +27,11 @@ third-party security audit. See [Limits](#limits).
 
 ```toml
 [dependencies]
-rscrypto-rustls = "0.3"
+rscrypto-rustls = "0.4"
 rustls = "=0.24.0-dev.3"
 ```
 
-The provider uses rscrypto 0.15. Use the same rustls version as the provider so that the configuration types match.
+The provider uses rscrypto 0.16. Use the same rustls version as the provider so that the configuration types match.
 The crate needs `std` and Rust 1.100.0 or later.
 
 ## Quick start

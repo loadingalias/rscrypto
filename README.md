@@ -36,7 +36,7 @@ Use SHA-256 for a complete message or feed it one chunk at a time.
 
 ```toml
 [dependencies]
-rscrypto = { version = "0.15", default-features = false, features = ["sha2"] }
+rscrypto = { version = "0.16", default-features = false, features = ["sha2"] }
 ```
 
 ```rust
@@ -58,7 +58,7 @@ Messages can have different lengths. The operation needs neither `alloc` nor `st
 
 ```toml
 [dependencies]
-rscrypto = { version = "0.15", default-features = false, features = ["blake2b"] }
+rscrypto = { version = "0.16", default-features = false, features = ["blake2b"] }
 ```
 
 ```rust
@@ -83,7 +83,7 @@ This example uses the operating system to generate a key and a random nonce.
 
 ```toml
 [dependencies]
-rscrypto = { version = "0.15", features = ["xchacha20poly1305", "os-entropy"] }
+rscrypto = { version = "0.16", features = ["xchacha20poly1305", "os-entropy"] }
 ```
 
 ```rust
@@ -145,7 +145,7 @@ The [API compatibility notes](docs/api-compatibility.md) cover the migration fro
 
 ## TLS and QUIC provider
 
-Use [`rscrypto-rustls` 0.3](rscrypto-rustls/README.md#install) with `rscrypto` 0.15 and `std`.
+Use [`rscrypto-rustls` 0.4](rscrypto-rustls/README.md#install) with `rscrypto` 0.16 and `std`.
 If you depend on rustls directly, pin it to `=0.24.0-dev.3` so the configuration types match the [provider](rscrypto-rustls/Cargo.toml).
 The [provider quick start](rscrypto-rustls/README.md#quick-start) shows how to prefer or require hybrid key exchange.
 
@@ -198,15 +198,16 @@ See the [threat model](THREAT_MODEL.md), [test evidence](docs/test-vector-covera
 
 ## Performance
 
-The [v0.15 benchmark run](https://github.com/loadingalias/rscrypto/actions/runs/49602534486) covered Intel and AMD on Linux and Windows, and Graviton5 on Linux.
-Across 5,160 [primary comparisons](benchmark_results/OVERVIEW.md#primary-operations), `rscrypto` was faster in 3,585, tied in 1,224 and slower in 351.
+The [December 25 survey](benchmark_results/OVERVIEW.md#v016-development-measurements) measured [`82fc0893`](https://github.com/loadingalias/rscrypto/commit/82fc0893d1c07b0a964fb7ab40ed7b90a14194b7) during v0.16 development.
+It covered Intel and AMD on Linux and Windows, and Arm64 on Linux.
+Across 5,160 [primary comparisons](benchmark_results/OVERVIEW.md#primary-operations), `rscrypto` was faster in 3,601, tied in 1,242 and slower in 317.
 The ratio divides the fastest external median time by the `rscrypto` median for [equivalent work](docs/benchmarking.md#comparison-rules).
 Ratios from 0.95 through 1.05 count as ties.
 
-The [full survey](benchmark_results/OVERVIEW.md#v015-release-measurements) covered 11,186 comparisons.
-The [operation tables](benchmark_results/OVERVIEW.md#ratios-by-operation) list all 1,165 medians that missed the stricter 3% target.
-In 1,113 cases, the full ratio interval fell below 0.97.
-During v0.15 development, BLAKE3 losses fell from 825 to 75. TLS 1.3 handshake losses rose from 39 to 55.
+The [operation tables](benchmark_results/OVERVIEW.md#ratios-by-operation) list 933 medians that missed the stricter 3% target across 11,296 comparisons.
+In 884 cases, the full ratio interval fell below 0.97.
+The survey predates changes to stack cleanup, RSA, key storage, certificate errors and checksums.
+The [TLS regression checks](benchmark_results/OVERVIEW.md#tls-regression-checks) cover the first flight and server certificate verification without ranking performance.
 
 ## Project
 

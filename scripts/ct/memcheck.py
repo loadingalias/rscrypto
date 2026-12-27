@@ -59,6 +59,12 @@ def errors(path: Path) -> list[dict]:
   return rows
 
 
+def ip_deltas(ips: set[str]) -> list[int]:
+  """Keep instruction spacing independent of the load address."""
+  addresses = sorted(int(ip, 16) for ip in ips)
+  return [address - addresses[0] for address in addresses]
+
+
 def accepted(errors: list[dict], sites: list[dict]) -> tuple[list[dict], list[dict]]:
   """Split the reports into those at a declared site, within its count, and the rest.
 
@@ -75,24 +81,27 @@ def accepted(errors: list[dict], sites: list[dict]) -> tuple[list[dict], list[di
       if error["kind"] == site["kind"]
       and error["frames"][0]["fn"] == site["symbol"]
       and error["origin"] == site.get("origin", "secret")
+      and ("what" not in site or error["what"] == site["what"])
       and ("operand" not in site or error["what"] == f"Syscall param {site['operand']} points to uninitialised byte(s)")
     ]
     if not rows:
       continue
     limit = site["max_count"]
     if "caller" in site:
-      # Bind a shared operation to one reviewed call.
+      # Bind a shared operation to one call, or to the exact spacing of the reviewed calls.
       stacks = [row["frames"] for row in rows]
       if any(len(s) < 2 or s[1]["fn"] != site["caller"] or not s[1]["ip"] or not s[0]["obj"] for s in stacks):
         failed.extend(rows)
         continue
-      calls = {(s[1]["ip"], s[0]["obj"]) for s in stacks}
-      if len(calls) != 1:
+      objects = {s[0]["obj"] for s in stacks}
+      if len(objects) != 1 or ip_deltas({s[1]["ip"] for s in stacks}) != site.get("caller_deltas", [0]):
         failed.extend(rows)
         continue
-      ((_, obj),) = calls
+      (obj,) = objects
       limit = site.get("max_count_by_object", {}).get(Path(obj).name, limit)
-    (passed if len({row["frames"][0]["ip"] for row in rows}) <= limit else failed).extend(rows)
+    ips = {row["frames"][0]["ip"] for row in rows}
+    matches = len(ips) <= limit and ("ip_deltas" not in site or ip_deltas(ips) == site["ip_deltas"])
+    (passed if matches else failed).extend(rows)
   failed += [error for error in errors if error not in passed and error not in failed]
   return passed, failed
 

@@ -66,11 +66,12 @@ downstream_limitation = "Evidence binds this final linked harness executable and
 [[asm_public_operand]]
 primitives = ["password.argon2i"]
 roots = ["ct_entry_argon2i_hash", "ct_entry_argon2i_verify"]
-symbol = "rscrypto::auth::argon2::argon2_hash_with_context"
+targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "aarch64-unknown-linux-musl"]
+symbol = "rscrypto::backend::stack::scrubbed::worker::<1024, core::result::Result<(), rscrypto::auth::argon2::Argon2Error>, rscrypto::auth::argon2::argon2_hash_with_context::{closure#0}>"
 kind = "variable_latency_division"
 max_count = 3
 source = "src/auth/argon2/mod.rs argon2_hash_with_context"
-rationale = "The divisions derive matrix dimensions and iteration bounds from validated public Argon2Params, the caller-visible output length, and the target's public vector length. Password and salt contents do not feed the divisors."
+rationale = "The stack worker derives the matrix size and lane length from the public memory cost and lane count. Allocation and matrix construction divide by four times the lane count. The final division gives the number of blocks per lane."
 
 [[asm_public_operand]]
 primitives = ["password.argon2i"]
@@ -6978,7 +6979,7 @@ claim = "best-effort"
 evidence = ["primitive:signature.composite_mldsa", "dudect:composite_mldsa65_ed25519_sign_fixed_vs_random_traditional", "dudect:composite_mldsa65_ecdsa_p256_sign_fixed_vs_random_traditional", "primitive:signature.mldsa", "primitive:signature.ed25519_sign", "primitive:signature.ecdsa_p256_sign"]
 limitation = "The composite inherits its components' boundaries: ML-DSA whole signing has variable retries and no strict CT claim, and the Ed25519 and P-256 claims cover only their own operations. Key generation and secret-key import have no composite timing case. Deterministic signing can reveal message information through timing; callers needing randomized signing must use sign_with or try_sign."
 
-# RISC-V RSA public conditions traced after the module split.
+# Each review binds a condition in a linked function. Shared reviews name each covered primitive.
 [[asm_waiver]]
 target = "riscv64gc-unknown-linux-gnu"
 primitive = "rsa.private_ops"
@@ -7015,54 +7016,53 @@ rationale = "s6 holds eight times out.len() from a6. s7 holds em_bits from a4. E
 reviewer = "rscrypto RISC-V linked assembly review, run 46038951597"
 reviewed_at = "2026-11-27"
 
-# Exact P-256 public-condition reviews; a changed condition requires renewed review.
 [[asm_waiver]]
 target = "aarch64-apple-darwin"
 primitive = "kx.p256_ecdh"
-symbol = "<rscrypto::auth::p256_ecdh::P256EphemeralSecret>::public_key"
+symbol = "ct_entry_p256_ecdh_public_key"
 kind = "select_branch"
 slice_sha256 = "bcc7d1064d38a8e6c5c4af492871a8697cb0314c71c307b5b55a73de3bd9e67d"
-source = "src/auth/p256_ecdh.rs public_key, src/traits/ct.rs DataIndependentTiming::enter"
+source = "src/traits/ct.rs DataIndependentTiming::state_if_supported, enter and drop"
 classification = "public"
-rationale = "At +0x34, cbnz x8 skips enabling DIT when mrs x8, DIT reads an already enabled processor state."
-reviewer = "rscrypto Apple linked assembly review at 20b6b03e"
-reviewed_at = "2026-12-12"
+rationale = "MRS reads the public DIT state into x8. The branch skips enabling DIT when the caller already enabled it."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 8cdbff8592099b17"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-apple-darwin"
 primitive = "kx.p256_ecdh"
-symbol = "<rscrypto::auth::p256_ecdh::P256EphemeralSecret>::public_key"
-kind = "select_branch"
-slice_sha256 = "15fe58d4ec5e5518b77fbca1b2bc76e87626d6a976f006376d5eb5587e172212"
-source = "src/auth/p256_ecdh.rs public_key, src/traits/ct.rs DataIndependentTiming::drop"
-classification = "public"
-rationale = "At +0x2c, mrs reads DIT into x8. The store at +0x30 saves it at sp+0x20 below the multiplication buffers. The load at +0x1bc restores x8. At +0x1c0, cbnz skips clearing DIT if it was already set."
-reviewer = "rscrypto Apple linked assembly review, disassembly d4d7c63cfd2c6946"
-reviewed_at = "2026-12-14"
-
-[[asm_waiver]]
-target = "aarch64-apple-darwin"
-primitive = "kx.p256_ecdh"
-symbol = "<rscrypto::auth::p256_ecdh::P256EphemeralSecret>::diffie_hellman"
-kind = "select_branch"
-slice_sha256 = "bcc7d1064d38a8e6c5c4af492871a8697cb0314c71c307b5b55a73de3bd9e67d"
-source = "src/auth/p256_ecdh.rs diffie_hellman, src/traits/ct.rs DataIndependentTiming::enter"
-classification = "public"
-rationale = "At +0x30, cbnz x8 skips enabling DIT when mrs x8, DIT reads an already enabled processor state."
-reviewer = "rscrypto Apple linked assembly review at 20b6b03e"
-reviewed_at = "2026-12-12"
-
-[[asm_waiver]]
-target = "aarch64-apple-darwin"
-primitive = "kx.p256_ecdh"
-symbol = "<rscrypto::auth::p256_ecdh::P256EphemeralSecret>::diffie_hellman"
+symbol = "ct_entry_p256_ecdh_public_key"
 kind = "select_branch"
 slice_sha256 = "3a57519724d9e5ca46be88556428061fecd0ae2fc32f072476957822aecb1963"
-source = "src/auth/p256_ecdh.rs diffie_hellman, src/traits/ct.rs DataIndependentTiming::drop"
+source = "src/traits/ct.rs DataIndependentTiming::state_if_supported, enter and drop"
 classification = "public"
-rationale = "At +0x14c, x20 holds entry DIT across the point conversions and scalar multiplication. The callees preserve x20. The branch skips clearing DIT when it was set on entry."
-reviewer = "rscrypto Apple linked assembly review at 20b6b03e"
-reviewed_at = "2026-12-12"
+rationale = "x20 saves the caller's DIT state from MRS x8 across the call. The branch skips disabling DIT if the caller enabled it."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 8cdbff8592099b17"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-apple-darwin"
+primitive = "kx.p256_ecdh"
+symbol = "ct_entry_p256_ecdh_agree"
+kind = "select_branch"
+slice_sha256 = "bcc7d1064d38a8e6c5c4af492871a8697cb0314c71c307b5b55a73de3bd9e67d"
+source = "src/traits/ct.rs DataIndependentTiming::state_if_supported, enter and drop"
+classification = "public"
+rationale = "MRS reads the public DIT state into x8. The branch skips enabling DIT when the caller already enabled it."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 8cdbff8592099b17"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-apple-darwin"
+primitive = "kx.p256_ecdh"
+symbol = "ct_entry_p256_ecdh_agree"
+kind = "select_branch"
+slice_sha256 = "aa75df52b5ce76550e97caaf2e3bdfae1a0b63d30f75955531dc613e7d74016f"
+source = "src/traits/ct.rs DataIndependentTiming::state_if_supported, enter and drop"
+classification = "public"
+rationale = "x19 saves the caller's DIT state from MRS x8 across the call. The branch skips disabling DIT if the caller enabled it."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 8cdbff8592099b17"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-apple-darwin"
@@ -7081,36 +7081,36 @@ target = "aarch64-apple-darwin"
 primitive = "kx.p256_ecdh"
 symbol = "ct_entry_p256_ecdh_agree"
 kind = "select_branch"
-slice_sha256 = "1a3dbc511af9da9dbd14859c4d3787ec1e8bb184fee40d067cda75343a98c804"
+slice_sha256 = "2f81b20b3f67a83b76b2376b6201823ce6fba4669e6dc84a305c18de598964cd"
 source = "src/ct_tests/operations.rs ct_entry_p256_ecdh_agree"
 classification = "public"
-rationale = "At +0x1d4, cbz x19 tests the output pointer saved from entry x0. Agreement preserves x19 and writes the shared bytes to a separate local."
-reviewer = "rscrypto Apple linked assembly review at 20b6b03e"
-reviewed_at = "2026-12-12"
+rationale = "x21 preserves the public output pointer from entry x0. The null check guards the output stores."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 8cdbff8592099b17"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-apple-darwin"
 primitive = "rsa.private_ops"
-symbol = "<rscrypto::auth::rsa::RsaPrivateKey as rscrypto::auth::rsa::expert::RsaPkcs1v15Decrypt>::decrypt_pkcs1v15_with_blinding_factor_and_scratch"
+symbol = "ct_entry_rsa_pkcs1v15_decrypt_fixed_blinding"
 kind = "select_branch"
 slice_sha256 = "bcc7d1064d38a8e6c5c4af492871a8697cb0314c71c307b5b55a73de3bd9e67d"
-source = "src/auth/rsa.rs RsaPkcs1v15Decrypt::decrypt_pkcs1v15_with_blinding_factor_and_scratch, src/traits/ct.rs DataIndependentTiming::enter"
+source = "src/traits/ct.rs DataIndependentTiming::state_if_supported, enter and drop"
 classification = "public"
-rationale = "At +0x38, cbnz x8 skips enabling DIT when mrs x8, DIT reads an already enabled processor state."
-reviewer = "rscrypto Apple linked assembly review at 20b6b03e"
-reviewed_at = "2026-12-12"
+rationale = "MRS reads the public DIT state into x8. The branch skips enabling DIT when the caller already enabled it."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 8cdbff8592099b17"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-apple-darwin"
 primitive = "rsa.private_ops"
-symbol = "<rscrypto::auth::rsa::RsaPrivateKey as rscrypto::auth::rsa::expert::RsaPkcs1v15Decrypt>::decrypt_pkcs1v15_with_blinding_factor_and_scratch"
+symbol = "ct_entry_rsa_pkcs1v15_decrypt_fixed_blinding"
 kind = "select_branch"
-slice_sha256 = "3a57519724d9e5ca46be88556428061fecd0ae2fc32f072476957822aecb1963"
-source = "src/auth/rsa.rs RsaPkcs1v15Decrypt::decrypt_pkcs1v15_with_blinding_factor_and_scratch, src/traits/ct.rs DataIndependentTiming::drop"
+slice_sha256 = "aa75df52b5ce76550e97caaf2e3bdfae1a0b63d30f75955531dc613e7d74016f"
+source = "src/traits/ct.rs DataIndependentTiming::state_if_supported, enter and drop"
 classification = "public"
-rationale = "At +0x3d4, x20 saves entry DIT before decryption. Private arithmetic, implicit rejection and scratch clearing preserve this callee-saved register. The branch skips clearing DIT when it was set on entry."
-reviewer = "rscrypto Apple linked assembly review at 20b6b03e"
-reviewed_at = "2026-12-12"
+rationale = "x19 saves the caller's DIT state from MRS x8 across the call. The branch skips disabling DIT if the caller enabled it."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 8cdbff8592099b17"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-apple-darwin"
@@ -7141,12 +7141,12 @@ target = "aarch64-apple-darwin"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::arithmetic::private_product_add_unsigned_be_to_fixed"
 kind = "select_branch"
-slice_sha256 = "e82d9b0868b0928629a7e9e1c76ead3cf239483201ae5b3dabbc98ceca830d7b"
-source = "src/auth/rsa/arithmetic.rs private_product_add_unsigned_be_to_fixed, src/auth/rsa/keys.rs validate_private_key_import"
+slice_sha256 = "de20efab6f3c24bd6c2012da78f77d0a16267ae5cb0f409bda88e85c5e391f56"
+source = "src/auth/rsa/arithmetic.rs private_product_add_unsigned_be_to_fixed"
 classification = "public"
-rationale = "At +0x2a0, x9 reloads the CRT addend width from entry x5 at sp. Key validation fixes that width from the modulus. The reverse index x8 advances independently of carry."
-reviewer = "rscrypto Apple linked assembly review at 20b6b03e"
-reviewed_at = "2026-12-12"
+rationale = "The store at sp saves entry x5, the public addend length. x9 reloads that length. The branch compares it with the reverse byte index in x11."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 8cdbff8592099b17"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-apple-darwin"
@@ -7163,134 +7163,86 @@ reviewed_at = "2026-10-15"
 [[asm_waiver]]
 target = "aarch64-apple-darwin"
 primitive = "rsa.private_ops"
-symbol = "rscrypto::auth::rsa::exponentiation::private_exponentiate_crt_with_scratch"
+symbol = "rscrypto::auth::rsa::rsa_aarch64_pair::exponentiate_pair"
 kind = "select_branch"
-slice_sha256 = "bcc7d1064d38a8e6c5c4af492871a8697cb0314c71c307b5b55a73de3bd9e67d"
-source = "src/auth/rsa/exponentiation.rs private_exponentiate_crt_pair_neon, src/traits/ct.rs DataIndependentTiming::enter"
+slice_sha256 = "7fbc4b186021856cc643a9424749465d8bddf978799637a9084a6a8a246a8d37"
+source = "src/auth/rsa_aarch64_pair.rs digit, to_pair and exponentiate_pair"
 classification = "public"
-rationale = "At +0x16c, cbnz x8 skips enabling DIT when mrs x8, DIT reads an already enabled processor state."
-reviewer = "rscrypto Apple linked assembly review at 20b6b03e"
-reviewed_at = "2026-12-12"
-
-[[asm_waiver]]
-target = "aarch64-apple-darwin"
-primitive = "rsa.private_ops"
-symbol = "rscrypto::auth::rsa::exponentiation::private_exponentiate_crt_with_scratch"
-kind = "select_branch"
-slice_sha256 = "3cfa21a59d35cfc5f1ab02ced3d55342cbc38d39f25b940118b1da5f3fe9c7c7"
-source = "src/auth/rsa/exponentiation.rs private_exponentiate_crt_pair_neon, src/traits/ct.rs DataIndependentTiming::drop"
-classification = "public"
-rationale = "At +0x168, mrs reads DIT into x8. Early exits retain it. The store at +0x1b8 saves it at sp+0xb8 below the operands and workspace. Reloads at +0x2a4, +0x33c and +0x420 supply x8. At +0x434, cbnz skips clearing DIT if it was already set."
-reviewer = "rscrypto Apple linked assembly review, disassembly d4d7c63cfd2c6946"
-reviewed_at = "2026-12-14"
-
-[[asm_waiver]]
-target = "aarch64-apple-darwin"
-primitive = "rsa.private_ops"
-symbol = "rscrypto::auth::rsa::exponentiation::private_exponentiate_representative_with_scratch"
-kind = "select_branch"
-slice_sha256 = "bcc7d1064d38a8e6c5c4af492871a8697cb0314c71c307b5b55a73de3bd9e67d"
-source = "src/auth/rsa/exponentiation.rs private_exponentiate_representative_with_scratch, src/traits/ct.rs DataIndependentTiming::enter"
-classification = "public"
-rationale = "At +0x34, cbnz x8 skips enabling DIT when mrs x8, DIT reads an already enabled processor state."
-reviewer = "rscrypto Apple linked assembly review at 20b6b03e"
-reviewed_at = "2026-12-12"
-
-[[asm_waiver]]
-target = "aarch64-apple-darwin"
-primitive = "rsa.private_ops"
-symbol = "rscrypto::auth::rsa::exponentiation::private_exponentiate_representative_with_scratch"
-kind = "select_branch"
-slice_sha256 = "20b6c021785bbea8846ee305f61915128e83f9b99bce21204306fc90ffd68c8f"
-source = "src/auth/rsa/exponentiation.rs private_exponentiate_representative_with_scratch, src/traits/ct.rs DataIndependentTiming::drop"
-classification = "public"
-rationale = "At +0x30, mrs reads DIT into x8. Early exits retain it. The store at +0x74 saves it at sp+0xa0, outside the operand and result slots. Reloads at +0x11c and +0x360 supply x8. At +0x1c0, cbnz skips clearing DIT if it was already set."
-reviewer = "rscrypto Apple linked assembly review, disassembly d4d7c63cfd2c6946"
-reviewed_at = "2026-12-14"
+rationale = "x22 holds the public modulus limb count from operands+0x38. The bit position starts at zero and advances by 28. The branch tests whether the next limb exists for this digit."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 8cdbff8592099b17"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-apple-darwin"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::rsa_aarch64_pair::exponentiate_pair"
 kind = "select_branch"
-slice_sha256 = "27b8e51fe4cc3c67f37b739a943232c8e66e81c58400734a3f94b8132ea97557"
-source = "src/auth/rsa_aarch64_pair.rs digit; src/auth/rsa_aarch64_pair.rs to_pair; src/auth/rsa_aarch64_pair.rs exponentiate_pair"
+slice_sha256 = "7ae48c9c413b4901ee27371de7723545a46c926dde8e0a17886222eb80390c91"
+source = "src/auth/rsa_aarch64_pair.rs digit, to_pair and exponentiate_pair"
 classification = "public"
-rationale = "Bounds test of a digit() limb read in to_pair: x23 = x21 + 1 (+0x1d0), x21 = lsr x2,#6 at +0x1a0, is the digit's limb index (lsr #6 of the bit position that starts at 0 and steps by 28) plus one; the bit position starts at mov x2,#0 at +0x170 and steps at add x2,#0x1c at +0x180. Bound: x25 = ldr [x0,#0x38] at +0x44 is p.m.len, which +0x4c requires to equal q.m.len ([x0,#0x90] at +0x48). b.hs takes the zero digit beyond the limbs. Only the public loop position and the public slice length feed the condition; the limb values do not. Renewed 2026-11-21 against the local Apple artifact at 1d0409e5."
-reviewer = "rscrypto CT waiver renewal review"
-reviewed_at = "2026-11-21"
+rationale = "x22 holds the public modulus limb count from operands+0x38. The bit position starts at zero and advances by 28. The branch tests whether the next limb exists for this digit."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 8cdbff8592099b17"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-apple-darwin"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::rsa_aarch64_pair::exponentiate_pair"
 kind = "select_branch"
-slice_sha256 = "dc2c97c278fbc900c4e16d2e72dc9f43fa2dd27d57f12d13a23781048f0eff2d"
-source = "src/auth/rsa_aarch64_pair.rs digit; src/auth/rsa_aarch64_pair.rs to_pair; src/auth/rsa_aarch64_pair.rs exponentiate_pair"
+slice_sha256 = "dabd284f7614af7ee5e7bffb88f2680cb3dceb6c4ce7fc72464f2ba8f911af48"
+source = "src/auth/rsa_aarch64_pair.rs digit, to_pair and exponentiate_pair"
 classification = "public"
-rationale = "Bounds test of a digit() limb read in to_pair: x21 = x21 + 1 (+0x214), x21 = lsr x2,#6 at +0x1a0, is the digit's limb index (lsr #6 of the bit position that starts at 0 and steps by 28) plus one; the bit position starts at mov x2,#0 at +0x170 and steps at add x2,#0x1c at +0x180. Bound: x25 = ldr [x0,#0x38] at +0x44 is p.m.len (equal to q.m.len by +0x4c). b.hs takes the zero digit beyond the limbs. Only the public loop position and the public slice length feed the condition; the limb values do not. Renewed 2026-11-21 against the local Apple artifact at 1d0409e5."
-reviewer = "rscrypto CT waiver renewal review"
-reviewed_at = "2026-11-21"
+rationale = "x22 holds the public modulus limb count at operands+0x38. The zero test guards the first digit reads."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 8cdbff8592099b17"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-apple-darwin"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::rsa_aarch64_pair::exponentiate_pair"
 kind = "select_branch"
-slice_sha256 = "c4180a100f60350900bf26e28e93acd51f26c10e2076bc2cb83d7def2e1e97cd"
-source = "src/auth/rsa_aarch64_pair.rs digit; src/auth/rsa_aarch64_pair.rs to_pair; src/auth/rsa_aarch64_pair.rs exponentiate_pair"
+slice_sha256 = "4d61cb7e1556027c51e6c93ac45defa5487a974d1270fa4211df076426bc9a3b"
+source = "src/auth/rsa_aarch64_pair.rs digit, to_pair and exponentiate_pair"
 classification = "public"
-rationale = "cbz x25 tests p.m.len (ldr x25,[x0,#0x38] at +0x44) for the digit(m, 0) / digit(m, 1) reads that build the Montgomery parameters; an empty limb slice yields zero digits. Only the public slice length feeds the condition. Renewed 2026-11-21 against the local Apple artifact at 1d0409e5."
-reviewer = "rscrypto CT waiver renewal review"
-reviewed_at = "2026-11-21"
+rationale = "x13 holds the public first R² limb count from operands+0x48. The bit position starts at zero and advances by 28. The branch tests whether the next limb exists for this digit."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 8cdbff8592099b17"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-apple-darwin"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::rsa_aarch64_pair::exponentiate_pair"
 kind = "select_branch"
-slice_sha256 = "0338c6cec8acc51511ffb13672aa731ac301fa9213734bc64281d7514b6aadc4"
-source = "src/auth/rsa_aarch64_pair.rs digit; src/auth/rsa_aarch64_pair.rs to_pair; src/auth/rsa_aarch64_pair.rs exponentiate_pair"
+slice_sha256 = "f6f66e5bfe7c3d8e729bd9204550001ff851efc654bf198362db018f00b42a43"
+source = "src/auth/rsa_aarch64_pair.rs digit, to_pair and exponentiate_pair"
 classification = "public"
-rationale = "Bounds test of a digit() limb read in to_pair: x5 = x4 + 1 (+0x34c), x4 = lsr x16,#6 at +0x31c, is the digit's limb index (lsr #6 of the bit position that starts at 0 and steps by 28) plus one; the bit position starts at mov x16,#0 at +0x2d8 and steps at add x16,#0x1c at +0x2fc. Bound: x13, the second register of ldp x12,x13,[x0,#0x40] at +0x120, is p.r2.len, for the R² pair. b.hs takes the zero digit beyond the limbs. Only the public loop position and the public slice length feed the condition; the limb values do not. Renewed 2026-11-21 against the local Apple artifact at 1d0409e5."
-reviewer = "rscrypto CT waiver renewal review"
-reviewed_at = "2026-11-21"
+rationale = "x15 holds the public second R² limb count from operands+0xa0. The bit position starts at zero and advances by 28. The branch tests whether the next limb exists for this digit."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 8cdbff8592099b17"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-apple-darwin"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::rsa_aarch64_pair::exponentiate_pair"
 kind = "select_branch"
-slice_sha256 = "34a913a3f84872e7a2e98d97ffe60cd3c5c41c40315c57c8979b9a555d0ebab4"
-source = "src/auth/rsa_aarch64_pair.rs digit; src/auth/rsa_aarch64_pair.rs to_pair; src/auth/rsa_aarch64_pair.rs exponentiate_pair"
+slice_sha256 = "d2267d85939d9786af57a0184caac484b38c1771dafb826467b81a8222453968"
+source = "src/auth/rsa_aarch64_pair.rs digit, to_pair and exponentiate_pair"
 classification = "public"
-rationale = "Bounds test of a digit() limb read in to_pair: x4 = x4 + 1 (+0x390), x4 = lsr x16,#6 at +0x31c, is the digit's limb index (lsr #6 of the bit position that starts at 0 and steps by 28) plus one; the bit position starts at mov x16,#0 at +0x2d8 and steps at add x16,#0x1c at +0x2fc. Bound: x15, the second register of ldp x14,x15,[x0,#0x98] at +0x144, is q.r2.len, for the R² pair. b.hs takes the zero digit beyond the limbs. Only the public loop position and the public slice length feed the condition; the limb values do not. Renewed 2026-11-21 against the local Apple artifact at 1d0409e5."
-reviewer = "rscrypto CT waiver renewal review"
-reviewed_at = "2026-11-21"
+rationale = "x9 holds the public first base limb count from operands+0x18. The bit position starts at zero and advances by 28. The branch tests whether the next limb exists for this digit."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 8cdbff8592099b17"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-apple-darwin"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::rsa_aarch64_pair::exponentiate_pair"
 kind = "select_branch"
-slice_sha256 = "adf394954d7dd047cdf0925a6289d8a3d5e4ba9dab8a2526c4d1730ba2739081"
-source = "src/auth/rsa_aarch64_pair.rs digit; src/auth/rsa_aarch64_pair.rs to_pair; src/auth/rsa_aarch64_pair.rs exponentiate_pair"
+slice_sha256 = "2592216fce16674f03350bd8165d800590b15c73ec2790493c7bc471d3abfd0b"
+source = "src/auth/rsa_aarch64_pair.rs digit, to_pair and exponentiate_pair"
 classification = "public"
-rationale = "Bounds test of a digit() limb read in to_pair: x1 = x0 + 1 (+0x424), x0 = lsr x12,#6 at +0x3f4, is the digit's limb index (lsr #6 of the bit position that starts at 0 and steps by 28) plus one; the bit position starts at mov x12,#0 at +0x3b0 and steps at add x12,#0x1c at +0x3d4. Bound: x9, the second register of ldp x8,x9,[x0,#0x10] at +0x110, is p.base.len, for the base pair. b.hs takes the zero digit beyond the limbs. Only the public loop position and the public slice length feed the condition; the limb values do not. Renewed 2026-11-21 against the local Apple artifact at 1d0409e5."
-reviewer = "rscrypto CT waiver renewal review"
-reviewed_at = "2026-11-21"
-
-[[asm_waiver]]
-target = "aarch64-apple-darwin"
-primitive = "rsa.private_ops"
-symbol = "rscrypto::auth::rsa::rsa_aarch64_pair::exponentiate_pair"
-kind = "select_branch"
-slice_sha256 = "36682d5da099fce2b41b9dc9c9a0ce401e6708cda574aab2552c6e25f1f4ca25"
-source = "src/auth/rsa_aarch64_pair.rs digit; src/auth/rsa_aarch64_pair.rs to_pair; src/auth/rsa_aarch64_pair.rs exponentiate_pair"
-classification = "public"
-rationale = "Bounds test of a digit() limb read in to_pair: x0 = x0 + 1 (+0x468), x0 = lsr x12,#6 at +0x3f4, is the digit's limb index (lsr #6 of the bit position that starts at 0 and steps by 28) plus one; the bit position starts at mov x12,#0 at +0x3b0 and steps at add x12,#0x1c at +0x3d4. Bound: x11, the second register of ldp x10,x11,[x0,#0x68] at +0x12c, is q.base.len, for the base pair. b.hs takes the zero digit beyond the limbs. Only the public loop position and the public slice length feed the condition; the limb values do not. Renewed 2026-11-21 against the local Apple artifact at 1d0409e5."
-reviewer = "rscrypto CT waiver renewal review"
-reviewed_at = "2026-11-21"
+rationale = "x11 holds the public second base limb count from operands+0x70. The bit position starts at zero and advances by 28. The branch tests whether the next limb exists for this digit."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 8cdbff8592099b17"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-unknown-linux-gnu"
@@ -7321,60 +7273,60 @@ target = "powerpc64le-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::arithmetic::private_product_add_unsigned_be_to_fixed"
 kind = "select_branch"
-slice_sha256 = "fda63de20834fd22b732969348e9ebeb266ce76e749cc94f62c89739e4a25e70"
+slice_sha256 = "b9278ec407b5817bc8821dd19e68329cfbc9adc4990f3f41349e991eac89d6e6"
 source = "src/auth/rsa/arithmetic.rs private_product_add_unsigned_be_to_fixed"
 classification = "public"
-rationale = "The condition compares the public reverse-byte index with the fixed-width CRT addend length before loading a byte or supplying zero. It does not test the byte value or addition carry."
-reviewer = "Codex RSA task 2 review"
-reviewed_at = "2026-10-21"
+rationale = "Entry r8 supplies the public addend length through r21 and r4. The other operand counts reverse byte positions in groups of four and then singly. This test selects a byte or zero."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly d87c38b0e9d12748"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "powerpc64le-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::arithmetic::private_product_add_unsigned_be_to_fixed"
 kind = "select_branch"
-slice_sha256 = "eecca7f3250a191d7675537bda4c44054cedc397d08afede9755f1657234caee"
+slice_sha256 = "e76ad4857290c8d102871268e8831ce5a0826c6ab29016d05c194308519284b4"
 source = "src/auth/rsa/arithmetic.rs private_product_add_unsigned_be_to_fixed"
 classification = "public"
-rationale = "The condition compares the public reverse-byte index with the fixed-width CRT addend length before loading a byte or supplying zero. It does not test the byte value or addition carry."
-reviewer = "Codex RSA task 2 review"
-reviewed_at = "2026-10-21"
+rationale = "Entry r8 supplies the public addend length through r21 and r4. The other operand counts reverse byte positions in groups of four and then singly. This test selects a byte or zero."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly d87c38b0e9d12748"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "powerpc64le-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::arithmetic::private_product_add_unsigned_be_to_fixed"
 kind = "select_branch"
-slice_sha256 = "d18c5e67d4f82b33843f2f616902103e333637506526ce9fab6d65fc80a171db"
+slice_sha256 = "5d2098509f59ee83e167e8935f4126aebfbf4b8829d099c1b3e411e6c0c24b44"
 source = "src/auth/rsa/arithmetic.rs private_product_add_unsigned_be_to_fixed"
 classification = "public"
-rationale = "The condition compares the public reverse-byte index with the fixed-width CRT addend length before loading a byte or supplying zero. It does not test the byte value or addition carry."
-reviewer = "Codex RSA task 2 review"
-reviewed_at = "2026-10-21"
+rationale = "Entry r8 supplies the public addend length through r21 and r4. The other operand counts reverse byte positions in groups of four and then singly. This test selects a byte or zero."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly d87c38b0e9d12748"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "powerpc64le-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::arithmetic::private_product_add_unsigned_be_to_fixed"
 kind = "select_branch"
-slice_sha256 = "d9698940df796deb7a8d36db9b455b93f7a8c2f0f5767415e0b8d5285e25fffc"
+slice_sha256 = "f470851050fdf192280a9b26f8f2622edcd4df38732b384703dd4d0448e9f490"
 source = "src/auth/rsa/arithmetic.rs private_product_add_unsigned_be_to_fixed"
 classification = "public"
-rationale = "The condition compares the public reverse-byte index with the fixed-width CRT addend length before loading a byte or supplying zero. It does not test the byte value or addition carry."
-reviewer = "Codex RSA task 2 review"
-reviewed_at = "2026-10-21"
+rationale = "Entry r8 supplies the public addend length through r21 and r4. The other operand counts reverse byte positions in groups of four and then singly. This test selects a byte or zero."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly d87c38b0e9d12748"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "powerpc64le-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::arithmetic::private_product_add_unsigned_be_to_fixed"
 kind = "select_branch"
-slice_sha256 = "8426bf8651a6167d41c6ff0acaca8b7dd357338533385e5f1cfe85fbe66516c1"
+slice_sha256 = "241d5801806066c4d62c19a2369d8202b8f9c29c9dd5d901bce00f9c8b098b43"
 source = "src/auth/rsa/arithmetic.rs private_product_add_unsigned_be_to_fixed"
 classification = "public"
-rationale = "The condition compares the public reverse-byte index with the fixed-width CRT addend length before loading a byte or supplying zero. It does not test the byte value or addition carry."
-reviewer = "Codex RSA task 2 review"
-reviewed_at = "2026-10-21"
+rationale = "Entry r8 supplies the public addend length through r21 and r4. The other operand counts reverse byte positions in groups of four and then singly. This test selects a byte or zero."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly d87c38b0e9d12748"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "riscv64gc-unknown-linux-gnu"
@@ -7573,36 +7525,36 @@ target = "x86_64-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::arithmetic::private_product_add_unsigned_be_to_fixed"
 kind = "select_branch"
-slice_sha256 = "c6e2fb9bad728aa47d71acaac8f381812df573161914ec471cd489bd537403eb"
+slice_sha256 = "298eee356019ddc77bd6e9798a39f129add62825213a9f3d973df7df3dca0765"
 source = "src/auth/rsa/arithmetic.rs private_product_add_unsigned_be_to_fixed"
 classification = "public"
-rationale = "The condition compares the public reverse-byte index with the fixed-width CRT addend length before loading a byte or supplying zero. It does not test the byte value or addition carry."
-reviewer = "Codex RSA task 2 review"
-reviewed_at = "2026-10-15"
+rationale = "Entry r9 supplies the public addend length through rsp+0x30. rdx reloads it. The comparison tests the reverse byte index for each pair of positions and the final byte."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 359684591d154d64"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "x86_64-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::arithmetic::private_product_add_unsigned_be_to_fixed"
 kind = "select_branch"
-slice_sha256 = "3ae324cde034d6ff74c8ff9787bd937fe4c2203b8cf2d022a7b51d4483af61f2"
+slice_sha256 = "38627f0e6a87ea50afdcfac8d29853752adf69fdc0dee6efc88e208c6ddb3fdc"
 source = "src/auth/rsa/arithmetic.rs private_product_add_unsigned_be_to_fixed"
 classification = "public"
-rationale = "The condition compares the public reverse-byte index with the fixed-width CRT addend length before loading a byte or supplying zero. It does not test the byte value or addition carry."
-reviewer = "Codex RSA task 2 review"
-reviewed_at = "2026-10-15"
+rationale = "Entry r9 supplies the public addend length through rsp+0x30. rdx reloads it. The comparison tests the reverse byte index for each pair of positions and the final byte."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 359684591d154d64"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "x86_64-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::arithmetic::private_product_add_unsigned_be_to_fixed"
 kind = "select_branch"
-slice_sha256 = "5cc1acd7b80c712d37b39e1b6c8ecd7ce21f8e71bc832d7f2b0fe7f6ba425e61"
+slice_sha256 = "6c3efe8c23f3e50a08bc829a14c584aa544015babafdf0b19375d94b09e17188"
 source = "src/auth/rsa/arithmetic.rs private_product_add_unsigned_be_to_fixed"
 classification = "public"
-rationale = "The condition compares the public reverse-byte index with the fixed-width CRT addend length before loading a byte or supplying zero. It does not test the byte value or addition carry."
-reviewer = "Codex RSA task 2 review"
-reviewed_at = "2026-10-15"
+rationale = "Entry r9 supplies the public addend length through rsp+0x30. rdx reloads it. The comparison tests the reverse byte index for each pair of positions and the final byte."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 359684591d154d64"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "x86_64-unknown-linux-gnu"
@@ -7753,120 +7705,108 @@ target = "aarch64-apple-darwin"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::pss::encode_pss_with_mask::<rscrypto::hashes::crypto::sha256::Sha256>"
 kind = "select_branch"
-slice_sha256 = "202aa8364861b8f7c6c9ed42ef308843e6c00611bf8837c545299fdd191c6205"
+slice_sha256 = "639bcf2b3f8db4cebd73faa339a4110be13677b1c1d41281f2d55088caf25ca0"
 source = "src/auth/rsa/pss.rs encode_pss_with_mask"
 classification = "public"
-rationale = "At +0x2c, x26 takes eight times the public output length in x6. The store at +0x74 saves em_bits from x4 at sp. Reloads at +0x268 and +0x274 give x8 that public width. At +0x33c, equality skips masking the first byte."
-reviewer = "rscrypto Apple linked assembly review, disassembly d4d7c63cfd2c6946"
-reviewed_at = "2026-12-14"
+rationale = "x26 holds eight times the output length from x6. The stack slot at sp saves the public bit count x4. Only x8 reloads this count for the comparison. Calls and output stores leave this slot intact. The branch skips the mask when the two counts match."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 8cdbff8592099b17"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-apple-darwin"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::pss::encode_pss_with_mask::<rscrypto::hashes::crypto::sha384::Sha384>"
 kind = "select_branch"
-slice_sha256 = "e9d1d3e1554f8d5ff6c74a7c388923aec3de6d642c2c787cc056470294ed96af"
+slice_sha256 = "554d2563b9e22bdfd4eb7b61476cde0ca7f4913e8c001d1206a849fc37c91749"
 source = "src/auth/rsa/pss.rs encode_pss_with_mask"
 classification = "public"
-rationale = "At +0x2c, x26 takes eight times the public output length in x6. The store at +0x64 saves em_bits from x4 at sp. Reloads at +0x1e0 and +0x1ec give x8 that public width. At +0x2b4, equality skips masking the first byte."
-reviewer = "rscrypto Apple linked assembly review, disassembly d4d7c63cfd2c6946"
-reviewed_at = "2026-12-14"
+rationale = "x26 holds eight times the output length from x6. The stack slot at sp saves the public bit count x4. Only x8 reloads this count for the comparison. Calls and output stores leave this slot intact. The branch skips the mask when the two counts match."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 8cdbff8592099b17"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-apple-darwin"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::rsa_aarch64_pair::exponentiate_pair"
 kind = "select_branch"
-slice_sha256 = "c26cd5a95908baa928c4a64d684ff4ad6596a639d0e437a77488c10060cefd0e"
+slice_sha256 = "5095944db8d1d5d4b81d33027b43987dfca6f825fb51a548f7ab5cf630b10136"
 source = "src/auth/rsa_aarch64_pair.rs from_pair"
 classification = "public"
-rationale = "At +0xad8, x14 holds 28*j >> 6 for public digit index j. x20 holds lane p output length at operands+0x8. The slot at sp+0x38 preserves the entry operand pointer across the kernels."
-reviewer = "rscrypto Apple linked assembly review at 20b6b03e"
-reviewed_at = "2026-12-12"
+rationale = "The slot at sp+0x38 preserves the entry operand pointer across the kernels. x22 loads the public output length at operands+0x8. The bit position advances by 28. x13 holds the limb index for the bounds check."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 8cdbff8592099b17"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-apple-darwin"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::rsa_aarch64_pair::exponentiate_pair"
 kind = "select_branch"
-slice_sha256 = "c32b0494cf592031d7c8804ffdb1e157a9d7065a25e7c3b9785af98ef9f241f4"
+slice_sha256 = "4201f84d75822d1ddf8684ee07cb25dd992b3d76c69c958234024133f52f176e"
 source = "src/auth/rsa_aarch64_pair.rs from_pair"
 classification = "public"
-rationale = "At +0xafc, x14 holds (28*j >> 6) + 1 for public digit index j. x20 holds lane p output length at operands+0x8. The slot at sp+0x38 preserves the entry operand pointer across the kernels."
-reviewer = "rscrypto Apple linked assembly review at 20b6b03e"
-reviewed_at = "2026-12-12"
+rationale = "The slot at sp+0x38 preserves the entry operand pointer across the kernels. x22 loads the public output length at operands+0x8. The bit position advances by 28. x13 holds the next limb index for the bounds check."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 8cdbff8592099b17"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-apple-darwin"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::rsa_aarch64_pair::exponentiate_pair"
 kind = "select_branch"
-slice_sha256 = "37e2165ef44c6a9277272467339241290b41c43718412572f20f6a08f04e5cc0"
+slice_sha256 = "088b44bf18f3aa4d0891bc340f8b9817c674fee456c9b2e200d8294bb6522ed1"
 source = "src/auth/rsa_aarch64_pair.rs from_pair"
 classification = "public"
-rationale = "At +0xbf4, x11 holds 28*j >> 6 for public digit index j. x19 holds lane q output length at operands+0x60. The slot at sp+0x38 preserves the entry operand pointer across the kernels."
-reviewer = "rscrypto Apple linked assembly review at 20b6b03e"
-reviewed_at = "2026-12-12"
+rationale = "The slot at sp+0x38 preserves the entry operand pointer across the kernels. x19 loads the public output length at operands+0x60. The bit position advances by 28. x11 holds the limb index for the bounds check."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 8cdbff8592099b17"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-apple-darwin"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::rsa_aarch64_pair::exponentiate_pair"
 kind = "select_branch"
-slice_sha256 = "bc12eda8c1e3e859fc80a89d52d763361d8a637b243556f33bafd76264208127"
+slice_sha256 = "0d70cf9c2d05f28e340eda0a750eba5b614c3ef21e952ea1a7f6976d31f75b05"
 source = "src/auth/rsa_aarch64_pair.rs from_pair"
 classification = "public"
-rationale = "At +0xc18, x11 holds (28*j >> 6) + 1 for public digit index j. x19 holds lane q output length at operands+0x60. The slot at sp+0x38 preserves the entry operand pointer across the kernels."
-reviewer = "rscrypto Apple linked assembly review at 20b6b03e"
-reviewed_at = "2026-12-12"
+rationale = "The slot at sp+0x38 preserves the entry operand pointer across the kernels. x19 loads the public output length at operands+0x60. The bit position advances by 28. x11 holds the next limb index for the bounds check."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 8cdbff8592099b17"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::exponentiation::private_exponentiate_representative_with_scratch"
 kind = "select_branch"
-slice_sha256 = "10343c2d26ac89eeb0b53804643dafe72dacf6868e2a8dbb2964708f4c3ea159"
-source = "src/traits/ct.rs DataIndependentTiming::enter; src/traits/ct.rs enter restore_disabled; src/traits/ct.rs DataIndependentTiming::drop; src/auth/rsa/exponentiation.rs private_exponentiate_representative_with_scratch"
+slice_sha256 = "d5989fc890f2be4b696dfaea6a9afcaf4249d5c360efb76efa3f51aad801d915"
+source = "src/auth/rsa/exponentiation.rs private_exponentiate_five_bit in private_exponentiate_representative_with_scratch"
 classification = "public"
-rationale = "Saved-DIT restore of the DataIndependentTiming guard. +0x34 loads the owned FEAT_DIT cache byte (probed at +0x574 when zero), and +0x40 reads PSTATE.DIT. w25 is 0 on the absent or already-set path (+0x48); the enable path runs msr DIT,#0x1 (+0x21c) and sets w25=1 (+0x220). cbz w25 at +0x1f4 skips msr DIT,#0x0 when w25=0. x25 is callee-saved, and the slice holds only those two constants. The flag records the public CPU state, not key or message data."
-reviewer = "rscrypto CT waiver renewal review"
-reviewed_at = "2026-11-21"
-
-[[asm_waiver]]
-target = "aarch64-unknown-linux-gnu"
-primitive = "rsa.private_ops"
-symbol = "rscrypto::auth::rsa::exponentiation::private_exponentiate_five_bit"
-kind = "select_branch"
-slice_sha256 = "75e5040c6cdc4e371ad991731b575d99d5853c38de389583f9cc4d0835f9c3bd"
-source = "src/auth/rsa/exponentiation.rs private_exponentiate_five_bit exponent.get(index + 1) (rsa.rs:11458)"
-classification = "public"
-rationale = "Next-byte test of the five-bit window loop. mov x19,x3 (+0x28) keeps entry x3=exponent.len(), and lsl x25,x3,#3 (+0x24) forms bits. +0x38..+0x74 form the first window end x26=(bits-1)-5*((bits-1)/5)+1 from bits alone, and +0xc0 advances it by five per window. lsr x0,x26,#3 (+0xcc) forms the byte index and add x8,x0,#1 (+0xd8) the next index. cmp x8,x19 at +0xdc and the branch at +0xe0 test whether exponent[index+1] exists. The slice is closed on entry x3."
-reviewer = "rscrypto CT waiver renewal review"
-reviewed_at = "2026-11-21"
+rationale = "x20 saves the public exponent length from x2. x23 starts at the leading window width and advances by five. The branch compares the next byte index in x8 with x20."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly f1a4f5a7aa57403f"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "powerpc64le-unknown-linux-gnu"
 primitive = "rsa.private_ops"
-symbol = "rscrypto::auth::rsa::exponentiation::private_exponentiate_five_bit"
+symbol = "rscrypto::auth::rsa::exponentiation::private_exponentiate_representative_with_scratch"
 kind = "select_branch"
-slice_sha256 = "04a71d814212f1b087723c248f74af764d667f8747b7edfccb04cd3da560c12b"
-source = "src/auth/rsa/exponentiation.rs private_exponentiate_five_bit exponent.get(index + 1) (rsa.rs:11458)"
+slice_sha256 = "4d3ac1569c58a8f4576da002130e69d591f94f8a7983894a8985103e40d98cea"
+source = "src/auth/rsa/exponentiation.rs private_exponentiate_five_bit in private_exponentiate_representative_with_scratch"
 classification = "public"
-rationale = "Next-byte test of the five-bit window loop. bf 0 at +0x15c consumes CR0 from cmpld r3,r23 at +0x150. r23=len-1 (+0xcc) and r30 is entry r6=exponent.len() (+0x4c). r3 is the window bit counter r24 shifted right by three (+0x140), so r3 is the byte index. r24 starts at (8*len-1)-((8*len-1) mod 5)+1 (+0x50..+0xa8), using only r6, and advances by five per window (+0x130). li r5,0 and lbzux r4,r6,r3 between the compare and the branch do not change CR0. The slice is closed on entry r6. The loaded exponent byte feeds only the window value passed to fixed table selection. The branch tests whether exponent[index+1] exists."
-reviewer = "rscrypto CT waiver renewal review"
-reviewed_at = "2026-11-21"
+rationale = "r17 saves the public exponent length from entry r5. r28 starts at the leading window width and advances by five. The branch compares r28 divided by eight with the length minus one before reading the next byte."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly d87c38b0e9d12748"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "riscv64gc-unknown-linux-gnu"
 primitive = "rsa.private_ops"
-symbol = "rscrypto::auth::rsa::exponentiation::private_exponentiate_five_bit"
+symbol = "rscrypto::auth::rsa::exponentiation::private_exponentiate_representative_with_scratch"
 kind = "select_branch"
-slice_sha256 = "80f7dd30b790e216fe9a91c4ac83545e86caf72740e2bd0b7095abd43458e00b"
-source = "src/auth/rsa/exponentiation.rs private_exponentiate_five_bit exponent.get(index + 1) (rsa.rs:11458)"
+slice_sha256 = "16f490920aee2f3415514094738de957321c7ebfca2a9e9f1c79b30d5bf0348f"
+source = "src/auth/rsa/exponentiation.rs private_exponentiate_five_bit in private_exponentiate_representative_with_scratch"
 classification = "public"
-rationale = "Next-byte test of the five-bit window loop. mv s0,a3 (+0x1e) keeps entry a3=exponent.len(), and slli s6,a3,3 (+0x20) forms bits. +0x3e..+0x5a form the first window end s7=(bits-1)-5*((bits-1)/5)+1 from bits alone, and +0xa8 advances it by five per window. srli a0,s7,3 (+0xae) forms the byte index and addi a1,a0,1 (+0xb6) the next index. bltu at +0xba tests whether exponent[index+1] exists. The slice is closed on entry a3; no loaded exponent byte supplies the condition."
-reviewer = "rscrypto CT waiver renewal review"
-reviewed_at = "2026-11-21"
+rationale = "s9 saves the public exponent length from entry a2. s4 starts at the leading window width and advances by five. The branch checks whether the byte after index s4 / 8 exists."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 0d4ab303fcb459c3"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "s390x-unknown-linux-gnu"
@@ -8303,14 +8243,14 @@ reviewed_at = "2026-12-12"
 [[asm_waiver]]
 target = "aarch64-unknown-linux-musl"
 primitive = "rsa.private_ops"
-symbol = "rscrypto::auth::rsa::exponentiation::private_exponentiate_five_bit"
+symbol = "rscrypto::auth::rsa::exponentiation::private_exponentiate_representative_with_scratch"
 kind = "select_branch"
-slice_sha256 = "75e5040c6cdc4e371ad991731b575d99d5853c38de389583f9cc4d0835f9c3bd"
-source = "src/auth/rsa/exponentiation.rs private_exponentiate_five_bit exponent.get(index + 1) (rsa.rs:11458)"
+slice_sha256 = "d5989fc890f2be4b696dfaea6a9afcaf4249d5c360efb76efa3f51aad801d915"
+source = "src/auth/rsa/exponentiation.rs private_exponentiate_five_bit in private_exponentiate_representative_with_scratch"
 classification = "public"
-rationale = "Next-byte test of the five-bit window loop. mov x19,x3 (+0x28) keeps entry x3=exponent.len(), and lsl x25,x3,#3 (+0x24) forms bits. +0x38..+0x74 form the first window end x26=(bits-1)-5*((bits-1)/5)+1 from bits alone, and +0xc0 advances it by five per window. lsr x0,x26,#3 (+0xcc) forms the byte index and add x8,x0,#1 (+0xd8) the next index. cmp x8,x19 at +0xdc and the branch at +0xe0 test whether exponent[index+1] exists. The slice is closed on entry x3. The MUSL function is the GNU function: the same instructions at the same offsets."
-reviewer = "rscrypto exact-artifact condition review"
-reviewed_at = "2026-11-21"
+rationale = "x20 saves the public exponent length from x2. x23 starts at the leading window width and advances by five. The branch compares the next byte index in x8 with x20."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 70d862f24c85752d"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-unknown-linux-musl"
@@ -8324,55 +8264,42 @@ rationale = "The condition selects the final byte of a public slice-length remai
 reviewer = "rscrypto exact-artifact condition review"
 reviewed_at = "2026-11-21"
 
-[[asm_waiver]]
-target = "aarch64-unknown-linux-musl"
-primitive = "rsa.private_ops"
-symbol = "rscrypto::auth::rsa::exponentiation::private_exponentiate_representative_with_scratch"
-kind = "select_branch"
-slice_sha256 = "10343c2d26ac89eeb0b53804643dafe72dacf6868e2a8dbb2964708f4c3ea159"
-source = "src/traits/ct.rs DataIndependentTiming::enter; src/traits/ct.rs enter restore_disabled; src/traits/ct.rs DataIndependentTiming::drop; src/auth/rsa/exponentiation.rs private_exponentiate_representative_with_scratch"
-classification = "public"
-rationale = "Saved-DIT restore of the DataIndependentTiming guard. +0x34 loads the owned FEAT_DIT cache byte (probed at +0x574 when zero), and +0x40 reads PSTATE.DIT. w25 is 0 on the absent or already-set path (+0x48); the enable path runs msr DIT,#0x1 (+0x21c) and sets w25=1 (+0x220). cbz w25 at +0x1f4 skips msr DIT,#0x0 when w25=0. x25 is callee-saved, and the slice holds only those two constants. The flag records the public CPU state, not key or message data. On MUSL, every instruction this rationale cites is the same at the same offset; only the address of the DIT cache byte differs."
-reviewer = "rscrypto exact-artifact condition review"
-reviewed_at = "2026-11-21"
-
-# Branch conditions reviewed on the linked binaries from CT run 46073157179.
-
-[[asm_waiver]]
-target = "aarch64-unknown-linux-gnu"
-primitive = "kx.p256_ecdh"
-symbol = "<rscrypto::auth::p256_ecdh::P256EphemeralSecret>::diffie_hellman"
-kind = "select_branch"
-slice_sha256 = "74037042118646c8280f179c110f5e2d248cb677a5e6e6ebc84ad24d552bc0b5"
-source = "src/auth/p256_ecdh.rs P256EphemeralSecret::diffie_hellman"
-classification = "public"
-rationale = "W21 records whether this scope enabled DIT. The CPU capability and the saved DIT register select zero or one. The branch decides whether to restore DIT."
-reviewer = "rscrypto linked assembly review, run 46073157179"
-reviewed_at = "2026-11-27"
 
 [[asm_waiver]]
 target = "aarch64-unknown-linux-gnu"
 primitive = "kx.p256_ecdh"
 symbol = "ct_entry_p256_ecdh_agree"
 kind = "select_branch"
-slice_sha256 = "0d2456eea3c0a23611a3ff5e70c23ad3c75472903e72fa19a7e15ab1083bdead"
+slice_sha256 = "a87b33e6688dd9c1c68866d93a2b5a67f2c06dc854c7b5ac58e1729febbc26e6"
+source = "src/traits/ct.rs DataIndependentTiming::state_if_supported, enter and drop"
+classification = "public"
+rationale = "The CPU capability and the prior DIT state select zero or one in w26. The branch skips the DIT restore if this scope did not enable it."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly f1a4f5a7aa57403f"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-unknown-linux-gnu"
+primitive = "kx.p256_ecdh"
+symbol = "ct_entry_p256_ecdh_agree"
+kind = "select_branch"
+slice_sha256 = "00b06d2296a1094462c79cb774d8e49cdd4399f51199ac6404d46521f33194d7"
 source = "src/ct_tests/operations.rs ct_entry_p256_ecdh_agree"
 classification = "public"
-rationale = "X19 preserves the output pointer from entry X0. CBZ tests whether the caller supplied a null output pointer."
-reviewer = "rscrypto linked assembly review, run 46073157179"
-reviewed_at = "2026-11-27"
+rationale = "x20 preserves the public output pointer from entry x0. The null check guards the output stores."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly f1a4f5a7aa57403f"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::arithmetic::private_product_add_unsigned_be_to_fixed"
 kind = "select_branch"
-slice_sha256 = "ef37b6811323bb9d24e549428ec82ec082c416c4faca2f79224aee7910721488"
+slice_sha256 = "24b07b7fa15aa55012fc346aba9f04936dffe000ebcbdb0b2f8a28e9902d90db"
 source = "src/auth/rsa/arithmetic.rs private_product_add_unsigned_be_to_fixed"
 classification = "public"
-rationale = "X10 reloads the addend length that entry X5 stored at stack offset zero. X9 counts bytes from the end. The comparison checks the public byte index against that length."
-reviewer = "rscrypto linked assembly review, run 46073157179"
-reviewed_at = "2026-11-27"
+rationale = "The store at sp saves entry x5, the public addend length. x9 reloads that length. The branch compares it with the reverse byte index in x11."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly f1a4f5a7aa57403f"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-unknown-linux-gnu"
@@ -8401,38 +8328,38 @@ reviewed_at = "2026-12-04"
 [[asm_waiver]]
 target = "aarch64-unknown-linux-musl"
 primitive = "kx.p256_ecdh"
-symbol = "<rscrypto::auth::p256_ecdh::P256EphemeralSecret>::diffie_hellman"
+symbol = "ct_entry_p256_ecdh_agree"
 kind = "select_branch"
-slice_sha256 = "74037042118646c8280f179c110f5e2d248cb677a5e6e6ebc84ad24d552bc0b5"
-source = "src/auth/p256_ecdh.rs P256EphemeralSecret::diffie_hellman"
+slice_sha256 = "a87b33e6688dd9c1c68866d93a2b5a67f2c06dc854c7b5ac58e1729febbc26e6"
+source = "src/traits/ct.rs DataIndependentTiming::state_if_supported, enter and drop"
 classification = "public"
-rationale = "W21 records whether this scope enabled DIT. The CPU capability and the saved DIT register select zero or one. The branch decides whether to restore DIT."
-reviewer = "rscrypto linked assembly review, run 46073157179"
-reviewed_at = "2026-11-27"
+rationale = "The CPU capability and the prior DIT state select zero or one in w26. The branch skips the DIT restore if this scope did not enable it."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 70d862f24c85752d"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-unknown-linux-musl"
 primitive = "kx.p256_ecdh"
 symbol = "ct_entry_p256_ecdh_agree"
 kind = "select_branch"
-slice_sha256 = "0d2456eea3c0a23611a3ff5e70c23ad3c75472903e72fa19a7e15ab1083bdead"
+slice_sha256 = "00b06d2296a1094462c79cb774d8e49cdd4399f51199ac6404d46521f33194d7"
 source = "src/ct_tests/operations.rs ct_entry_p256_ecdh_agree"
 classification = "public"
-rationale = "X19 preserves the output pointer from entry X0. CBZ tests whether the caller supplied a null output pointer."
-reviewer = "rscrypto linked assembly review, run 46073157179"
-reviewed_at = "2026-11-27"
+rationale = "x20 preserves the public output pointer from entry x0. The null check guards the output stores."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 70d862f24c85752d"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-unknown-linux-musl"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::arithmetic::private_product_add_unsigned_be_to_fixed"
 kind = "select_branch"
-slice_sha256 = "89fdfd95e0e10e327272b4ec4c3840cebfeb081e7398ac9189a4305e608f5342"
+slice_sha256 = "24b07b7fa15aa55012fc346aba9f04936dffe000ebcbdb0b2f8a28e9902d90db"
 source = "src/auth/rsa/arithmetic.rs private_product_add_unsigned_be_to_fixed"
 classification = "public"
-rationale = "X10 reloads the addend length that entry X5 stored at stack offset zero. X9 counts bytes from the end. The comparison checks the public byte index against that length."
-reviewer = "rscrypto linked assembly review, run 46073157179"
-reviewed_at = "2026-11-27"
+rationale = "The store at sp saves entry x5, the public addend length. x9 reloads that length. The branch compares it with the reverse byte index in x11."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 70d862f24c85752d"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-unknown-linux-musl"
@@ -8463,38 +8390,38 @@ target = "x86_64-unknown-linux-gnu"
 primitives = ["kdf.hkdf", "kdf.pbkdf2", "mac.hmac_verify", "rsa.private_ops", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign"]
 symbol = "<rscrypto::backend::cache::OnceCache<rscrypto::hashes::crypto::sha512::dispatch::Entry>>::initialize::<rscrypto::hashes::crypto::sha512::dispatch::active::{closure#0}>"
 kind = "select_branch"
-slice_sha256 = "2d3e7f5c8d222fa736a6477fcf603b004a6e73e86e7b58055ea834e2188283f3"
+slice_sha256 = "203637b125390aa2b1736f879986c8999bf892bcf1ac9784a887b17c3a277d54"
 source = "src/hashes/crypto/sha512/dispatch_policy.rs select_runtime_kernel and src/backend/cache.rs initialize"
 classification = "public"
-rationale = "Both JS instructions read the sign flag from TEST AL,AL. Each reaching load into RAX reads the hardware capability word from atomic_cache::CACHE. The initializer selects a SHA-512 kernel using bit seven of that word."
-reviewer = "rscrypto linked assembly review, run 46073157179"
-reviewed_at = "2026-11-27"
+rationale = "Both loads into rax read the hardware capability cache, including after its initializer returns. The branch compares the bits under mask 0x200000000c000 with 0xc000 to select a SHA-512 kernel."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 359684591d154d64"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "x86_64-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "ct_entry_rsa_oaep_decrypt_fixed_blinding"
 kind = "select_branch"
-slice_sha256 = "31246c6a75a0cb9a2a1e5570643e1df78530bb093cbc208aede9dff5282e7d73"
+slice_sha256 = "7ad85ecccb644ce643484df60085d898c3758207dff5d78c326ba6459eb82210"
 source = "src/ct_tests/operations.rs ct_entry_rsa_oaep_decrypt_fixed_blinding unwrap_or"
 classification = "allowed-disclosure"
 contract = "primitive:rsa.private_ops:may_leak:opaque_success_or_failure"
-rationale = "The decrypt call at +0x154 returns its Result into the caller's stack. The byte at RSP+0x28 is its tag. The branch selects usize::MAX on failure or the returned length at RSP+0x30."
-reviewer = "rscrypto linked assembly review, run 46073157179"
-reviewed_at = "2026-11-27"
+rationale = "The worker returns its Result at rsp+0x30. The dead stack scrub leaves the result intact. The branch tests only the result tag. Success selects the length at rsp+0x38. Failure selects usize::MAX."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 359684591d154d64"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "x86_64-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "ct_entry_rsa_pkcs1v15_decrypt_fixed_blinding"
 kind = "select_branch"
-slice_sha256 = "cf43f20c5a23c92d0ba59d99a07728b3162d4f257d2ee2794474058ae63891ab"
+slice_sha256 = "45df36ceb5f757419d644309fcc0eddeeb8641d08f8c60461e1ee478d10252d2"
 source = "src/ct_tests/operations.rs ct_entry_rsa_pkcs1v15_decrypt_fixed_blinding unwrap_or"
 classification = "allowed-disclosure"
 contract = "primitive:rsa.private_ops:may_leak:opaque_success_or_failure"
-rationale = "The decrypt call at +0x109 writes its Result into the caller's stack. The byte at RSP+0x18 is its tag. The branch selects usize::MAX on failure or the returned length at RSP+0x20. Invalid PKCS padding follows the ordinary implicit-rejection success path."
-reviewer = "rscrypto linked assembly review, run 46073157179"
-reviewed_at = "2026-11-27"
+rationale = "The worker returns its Result at rsp+0x18. The dead stack scrub leaves the result intact. The branch tests only the result tag. Success selects the length at rsp+0x20. Failure selects usize::MAX. Invalid padding uses the implicit rejection success path."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 359684591d154d64"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "x86_64-unknown-linux-gnu"
@@ -8741,60 +8668,60 @@ target = "riscv64gc-unknown-linux-gnu"
 primitives = ["hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "mac.hmac_verify", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.slhdsa.sha2_128s"]
 symbol = "<rscrypto::backend::cache::OnceCache<rscrypto::hashes::crypto::sha256::dispatch::Entry>>::initialize::<rscrypto::hashes::crypto::sha256::dispatch::active::{closure#0}>"
 kind = "select_branch"
-slice_sha256 = "1d57862385d8da33cce26f574ad47c1de5a5ae13be4a634ea689d817dc22ccdb"
+slice_sha256 = "99095b6bd4b0c215af51e35aeec6941bbb0fc8f9a10e9d3085329b2fa994ff13"
 source = "src/hashes/crypto/sha256/dispatch_policy.rs select_runtime_kernel and src/backend/cache.rs initialize"
 classification = "public"
-rationale = "The argument-free kernel initializer loads the published capability word from s0+0x30 after checking the READY byte at s0+0x48. At +0x56 it masks bit 0x400. The branch at +0x5c selects the kernel name from this hardware bit."
-reviewer = "rscrypto linked assembly review, run 46073157179"
-reviewed_at = "2026-11-27"
+rationale = "After the READY check at s0+0x48, a3 loads the published capability word at s0+0x30. The cold path initializes that cache and rejoins the load. The branch tests bit 0x400 to select a kernel."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 0d4ab303fcb459c3"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "riscv64gc-unknown-linux-gnu"
 primitives = ["kdf.hkdf", "kdf.pbkdf2", "mac.hmac_verify", "rsa.private_ops", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign"]
 symbol = "<rscrypto::backend::cache::OnceCache<rscrypto::hashes::crypto::sha512::dispatch::Entry>>::initialize::<rscrypto::hashes::crypto::sha512::dispatch::active::{closure#0}>"
 kind = "select_branch"
-slice_sha256 = "5327cfddad271d2d0c3247676cf6d720c8aa8c9476f4c765940144d463861e3e"
+slice_sha256 = "a35a2c6585059bf931acec5e8e47138f6bd13e4724808a4f05db707beafb6235"
 source = "src/hashes/crypto/sha512/dispatch_policy.rs select_runtime_kernel and src/backend/cache.rs initialize"
 classification = "public"
-rationale = "The argument-free kernel initializer loads the published capability word from s0+0x30 after checking the READY byte at s0+0x48. At +0x56 it masks bit 0x400. The branch at +0x5c selects the kernel name from this hardware bit."
-reviewer = "rscrypto linked assembly review, run 46073157179"
-reviewed_at = "2026-11-27"
+rationale = "After the READY check at s0+0x48, a3 loads the published capability word at s0+0x30. The cold path initializes that cache and rejoins the load. The branch tests bit 0x400 to select a kernel."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 0d4ab303fcb459c3"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "riscv64gc-unknown-linux-gnu"
 primitives = ["hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "mac.hmac_verify", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.slhdsa.sha2_128s"]
-symbol = "<rscrypto::hashes::crypto::sha256::Sha256>::update_with_fn::<<rscrypto::hashes::crypto::sha256::Sha256>::update_with::{closure#0}>"
+symbol = "<rscrypto::hashes::crypto::sha256::Sha256>::update_with"
 kind = "select_branch"
 slice_sha256 = "d5d7ff22793bc5974772f44a537bcf47e87cd9c0bb00eee5ed2a7c871a0baf9f"
 source = "src/hashes/crypto/sha256/mod.rs update_with"
 classification = "public"
-rationale = "Entry a2 supplies input length. The other operand subtracts the buffered byte count at self+0x60 from 64. This comparison selects how many input bytes fill the current block."
-reviewer = "rscrypto linked assembly review, run 46073157179"
-reviewed_at = "2026-11-27"
+rationale = "s0 receives the public input length from entry a2. s4 subtracts the buffered count at self+0x60 from 64. The branch selects the byte count for this block."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 0d4ab303fcb459c3"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "riscv64gc-unknown-linux-gnu"
 primitives = ["kdf.hkdf", "mac.hmac_verify", "rsa.private_ops", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign"]
-symbol = "<rscrypto::hashes::crypto::sha384::Sha384 as rscrypto::traits::digest::Digest>::update"
+symbol = "<rscrypto::hashes::crypto::sha384::Sha384>::update_with"
 kind = "select_branch"
-slice_sha256 = "19b73785cec2c67733a22df5a9e5ab8ef1b79123d990d2be598be3ed33b3e9f7"
-source = "src/hashes/crypto/sha512/mod.rs update"
+slice_sha256 = "f9dc2dcca4d79a1ed3abdb3775f62758306951ace03bbf3eff97fd6d62453af6"
+source = "src/hashes/crypto/sha512/mod.rs update_with"
 classification = "public"
-rationale = "s0 tracks the remaining length from entry a2. s3 is 128 minus the buffered count at self+0xd0. The loop advances these public counts by the number of bytes absorbed."
-reviewer = "rscrypto linked assembly review, run 46073157179"
-reviewed_at = "2026-11-27"
+rationale = "s0 receives the public input length from entry a2. s4 subtracts the buffered count at self+0xd0 from 128. The branch selects the byte count for this block."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 0d4ab303fcb459c3"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "riscv64gc-unknown-linux-gnu"
 primitives = ["kdf.pbkdf2", "mac.hmac_verify", "rsa.private_ops", "signature.ed25519_sign"]
-symbol = "<rscrypto::hashes::crypto::sha512::Sha512 as rscrypto::traits::digest::Digest>::update"
+symbol = "<rscrypto::hashes::crypto::sha512::Sha512>::update_with"
 kind = "select_branch"
-slice_sha256 = "09abaca92e78d34dbbd043465da5d7cab74fe74c538e584376f79645672fab6d"
-source = "src/hashes/crypto/sha512/mod.rs update"
+slice_sha256 = "f9dc2dcca4d79a1ed3abdb3775f62758306951ace03bbf3eff97fd6d62453af6"
+source = "src/hashes/crypto/sha512/mod.rs update_with"
 classification = "public"
-rationale = "s0 tracks the remaining length from entry a2. s3 is 128 minus the buffered count at self+0xd0. The loop advances these public counts by the number of bytes absorbed."
-reviewer = "rscrypto linked assembly review, run 46073157179"
-reviewed_at = "2026-11-27"
+rationale = "s0 receives the public input length from entry a2. s4 subtracts the buffered count at self+0xd0 from 128. The branch selects the byte count for this block."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 0d4ab303fcb459c3"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "riscv64gc-unknown-linux-gnu"
@@ -8813,12 +8740,12 @@ target = "riscv64gc-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::arithmetic::private_product_add_unsigned_be_to_fixed"
 kind = "select_branch"
-slice_sha256 = "17bc09d7087454af37b93d7fc7523f291a27d8a7b773271ecf3a84b083906ad5"
+slice_sha256 = "bf8bb1317d0637ecae416c534bc8da938bd65db4a1d20a5cfe4aee6537da1771"
 source = "src/auth/rsa/arithmetic.rs private_product_add_unsigned_be_to_fixed"
 classification = "public"
-rationale = "a0 counts reverse byte positions from zero. The sole store to sp+8 saves entry a5, addend.len. The branch selects whether that public position has an addend byte."
-reviewer = "rscrypto linked assembly review, run 46073157179"
-reviewed_at = "2026-11-27"
+rationale = "s11 saves the public addend length from entry a5. a0 takes that length. The branch compares the reverse byte index in a1 against a0."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 0d4ab303fcb459c3"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "riscv64gc-unknown-linux-gnu"
@@ -8885,12 +8812,12 @@ target = "riscv64gc-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::exponentiation::private_exponentiate_representative_with_scratch"
 kind = "select_branch"
-slice_sha256 = "f902b9a3807faf7bb1785b469f8001d5c25ddf3083d58dd62501dbdc0afa2c75"
+slice_sha256 = "2eb88c4c0ce26281921988d293ca6a773cbacb1485b58e628724e59b754f845c"
 source = "src/auth/rsa/exponentiation.rs private_exponentiate_representative_with_scratch"
 classification = "public"
-rationale = "s8 loads the modulus limb count from self+0x18. s7 loads the workspace's representative slice length at sp+0xb0. The branch selects the number of limbs to compare."
-reviewer = "rscrypto linked assembly review, run 47452166960"
-reviewed_at = "2026-12-04"
+rationale = "s6 loads the public modulus limb count at self+0x18. The workspace constructor supplies the representative length at sp+0xe8. s2 takes that length or the modulus limb count. The comparison bounds the limb loop."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 0d4ab303fcb459c3"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "riscv64gc-unknown-linux-gnu"
@@ -9101,60 +9028,60 @@ target = "s390x-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::arithmetic::private_product_add_unsigned_be_to_fixed"
 kind = "select_branch"
-slice_sha256 = "aaf4136b76b81a9e3c65029d0264a98f85befc0fb7b3ff7a08b2517ebeb480ea"
+slice_sha256 = "0034f0e3e78412370da26761c82876eb204496bae66f29100ab08b215467fb51"
 source = "src/auth/rsa/arithmetic.rs private_product_add_unsigned_be_to_fixed"
 classification = "public"
-rationale = "Frame slot 416 holds the incoming addend byte length. Each comparison bounds a reverse byte index against this length. The four unrolled indices and the remainder counter advance independently of the product and carry."
-reviewer = "rscrypto linked assembly review, run 46073157179"
-reviewed_at = "2026-11-27"
+rationale = "The public addend length comes from frame offset 408. The reverse byte index advances by four, then by one for the tail. The comparison selects the addend byte or zero."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "s390x-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::arithmetic::private_product_add_unsigned_be_to_fixed"
 kind = "select_branch"
-slice_sha256 = "f71b07577a048e46c29c658ab1f5893bfba6971800cb0ed1b1276aafab6a6df1"
+slice_sha256 = "a82eadfade7eb70ee21b4218db6da54b4ef34827e9982a70cb61422fa852ef03"
 source = "src/auth/rsa/arithmetic.rs private_product_add_unsigned_be_to_fixed"
 classification = "public"
-rationale = "Frame slot 416 holds the incoming addend byte length. Each comparison bounds a reverse byte index against this length. The four unrolled indices and the remainder counter advance independently of the product and carry."
-reviewer = "rscrypto linked assembly review, run 46073157179"
-reviewed_at = "2026-11-27"
+rationale = "The public addend length comes from frame offset 408. The reverse byte index advances by four, then by one for the tail. The comparison selects the addend byte or zero."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "s390x-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::arithmetic::private_product_add_unsigned_be_to_fixed"
 kind = "select_branch"
-slice_sha256 = "50a827735550e2159a50dcc9b198da9d133756cce3ba97f228d04962029db9d8"
+slice_sha256 = "3caef78baa636d28c3e7c4b6d1e26ba674a44bb2744e7f3e977420079a8af146"
 source = "src/auth/rsa/arithmetic.rs private_product_add_unsigned_be_to_fixed"
 classification = "public"
-rationale = "Frame slot 416 holds the incoming addend byte length. Each comparison bounds a reverse byte index against this length. The four unrolled indices and the remainder counter advance independently of the product and carry."
-reviewer = "rscrypto linked assembly review, run 46073157179"
-reviewed_at = "2026-11-27"
+rationale = "The public addend length comes from frame offset 408. The reverse byte index advances by four, then by one for the tail. The comparison selects the addend byte or zero."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "s390x-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::arithmetic::private_product_add_unsigned_be_to_fixed"
 kind = "select_branch"
-slice_sha256 = "c8e2533ca5c1a571498e1e9ddb8e511f3ef13abba6c52860196281a86afe516d"
+slice_sha256 = "7b95d7aa63ec2d1e9320c72bd72b73b51bbd54be42b757eebb54e25e92727754"
 source = "src/auth/rsa/arithmetic.rs private_product_add_unsigned_be_to_fixed"
 classification = "public"
-rationale = "Frame slot 416 holds the incoming addend byte length. Each comparison bounds a reverse byte index against this length. The four unrolled indices and the remainder counter advance independently of the product and carry."
-reviewer = "rscrypto linked assembly review, run 46073157179"
-reviewed_at = "2026-11-27"
+rationale = "The public addend length comes from frame offset 408. The reverse byte index advances by four, then by one for the tail. The comparison selects the addend byte or zero."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "s390x-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::arithmetic::private_product_add_unsigned_be_to_fixed"
 kind = "select_branch"
-slice_sha256 = "11667d67a87121de9ddace517c79b8ef40551549462711403af6f7f5920efed2"
+slice_sha256 = "3a0c00536a8e4be4505f128968577dc69659fb922bab92603491834dc195449e"
 source = "src/auth/rsa/arithmetic.rs private_product_add_unsigned_be_to_fixed"
 classification = "public"
-rationale = "Frame slot 416 holds the incoming addend byte length. Each comparison bounds a reverse byte index against this length. The four unrolled indices and the remainder counter advance independently of the product and carry."
-reviewer = "rscrypto linked assembly review, run 46073157179"
-reviewed_at = "2026-11-27"
+rationale = "The public addend length comes from frame offset 408. The reverse byte index advances by four, then by one for the tail. The comparison selects the addend byte or zero."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "s390x-unknown-linux-gnu"
@@ -9219,14 +9146,14 @@ reviewed_at = "2026-12-12"
 [[asm_waiver]]
 target = "s390x-unknown-linux-gnu"
 primitive = "rsa.private_ops"
-symbol = "rscrypto::auth::rsa::exponentiation::private_exponentiate_five_bit"
+symbol = "rscrypto::auth::rsa::exponentiation::private_exponentiate_representative_with_scratch"
 kind = "select_branch"
-slice_sha256 = "732537fa01084820985d17f79889b013befbf481f23199d9c592b631f144fa82"
-source = "src/auth/rsa/exponentiation.rs private_exponentiate_five_bit"
+slice_sha256 = "35831f2d1287d252c2d9d31f14fe39d02b3303d077c1f42d41281b3a865c15fb"
+source = "src/auth/rsa/exponentiation.rs private_exponentiate_five_bit in private_exponentiate_representative_with_scratch"
 classification = "public"
-rationale = "r13 holds the exponent byte length from entry r5. The candidate byte index derives from the initial public bit count and advances by five bits per window. The branch checks whether the next exponent byte exists before fetching it."
-reviewer = "rscrypto linked assembly review, run 46073157179"
-reviewed_at = "2026-11-27"
+rationale = "On the five-bit path r11 saves the exponent length from entry r4. r13 holds eight times that length. The high product with the constant computes the initial window width. r12 advances by five bits. The branch compares the next byte index with r11."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "s390x-unknown-linux-gnu"
@@ -9281,52 +9208,51 @@ target = "s390x-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::pss::encode_pss_with_mask::<rscrypto::hashes::crypto::sha256::Sha256>"
 kind = "select_branch"
-slice_sha256 = "2c1d29faf8c68033dbdab34bee4f49a8d08adc84bb0d9850a387d6b1dce925d4"
+slice_sha256 = "6d83046adf9289cb87c6807a200eb02ff267fa57366ef6a8d2b07fa79b7f8baf"
 source = "src/auth/rsa/pss.rs encode_pss_with_mask"
 classification = "public"
-rationale = "The branch compares the encoded bit width with eight times the output slice length. The shift count is three. The comparison controls whether the high byte needs a mask."
-reviewer = "rscrypto linked assembly review, run 46073157179"
-reviewed_at = "2026-11-27"
+rationale = "r13 takes the output length from frame offset 512. The branch compares that length times eight in r10 with the public bit count in r6. Equality skips the mask."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
 
-# Branch conditions reviewed on the linked binaries from CT run 46088642577.
 
 [[asm_waiver]]
 target = "x86_64-pc-windows-msvc"
 primitives = ["kdf.hkdf", "kdf.pbkdf2", "mac.hmac_verify", "rsa.private_ops", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign"]
 symbol = "<rscrypto::backend::cache::OnceCache<rscrypto::hashes::crypto::sha512::dispatch::Entry>>::initialize::<rscrypto::hashes::crypto::sha512::dispatch::active::{closure#0}>"
 kind = "select_branch"
-slice_sha256 = "20087b858dfca52fd8c9ac0c4b881cf138eed4fe89a4220477408fa3107242f4"
+slice_sha256 = "ab7f47ac23b15d0779110b8730908ac80eaa5a797d19cd258480608eb8350e20"
 source = "src/hashes/crypto/sha512/dispatch_policy.rs select_runtime_kernel"
 classification = "public"
-rationale = "TEST AL reads the low byte of the cached processor capabilities. Its sign bit controls SHA-512 kernel selection."
-reviewer = "rscrypto linked assembly review, run 46308138890"
-reviewed_at = "2026-11-29"
+rationale = "Both loads into rax read the hardware capability cache, including after its initializer returns. The branch compares the bits under mask 0x200000000c000 with 0xc000 to select a SHA-512 kernel."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a86820e6c964a24"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "x86_64-pc-windows-msvc"
 primitive = "rsa.private_ops"
 symbol = "ct_entry_rsa_oaep_decrypt_fixed_blinding"
 kind = "select_branch"
-slice_sha256 = "07e96a8f2570eadb846710e7b69fd63fbbd2d218663dea56d02246758978f2f9"
+slice_sha256 = "b2e4f95dc0254333b27b9db01bd8d0ec02ef3a1af138ccddacd15af94b84ea6a"
 source = "src/ct_tests/operations.rs ct_entry_rsa_oaep_decrypt_fixed_blinding"
 classification = "allowed-disclosure"
 contract = "primitive:rsa.private_ops:may_leak:opaque_success_or_failure"
-rationale = "The decrypt call at +0x184 writes the Result tag at RSP+0x78. The wrapper returns its opaque failure or reads the successful length at RSP+0x80."
-reviewer = "rscrypto linked assembly review, run 46088642577"
-reviewed_at = "2026-11-28"
+rationale = "The worker returns its Result at rsp+0x40. The dead stack scrub leaves the result intact. The branch tests only the result tag. Success selects the length at rsp+0x48. Failure selects usize::MAX."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a86820e6c964a24"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "x86_64-pc-windows-msvc"
 primitive = "rsa.private_ops"
 symbol = "ct_entry_rsa_pkcs1v15_decrypt_fixed_blinding"
 kind = "select_branch"
-slice_sha256 = "e24fcb7c83f6d3fd3fc3d145034ee50b458baaf863069e216650c0c848044793"
+slice_sha256 = "fd7f42770c6a93425267da64b57e12e7d1a8d59efb4e19771824d4d886941417"
 source = "src/ct_tests/operations.rs ct_entry_rsa_pkcs1v15_decrypt_fixed_blinding"
 classification = "allowed-disclosure"
 contract = "primitive:rsa.private_ops:may_leak:opaque_success_or_failure"
-rationale = "The decrypt call at +0x125 writes the Result tag at RSP+0x48. Implicit rejection returns success for invalid padding. The wrapper reads the length at RSP+0x50 on success."
-reviewer = "rscrypto linked assembly review, run 46088642577"
-reviewed_at = "2026-11-28"
+rationale = "The worker returns its Result at rsp+0x28. The dead stack scrub leaves the result intact. The branch tests only the result tag. Success selects the length at rsp+0x30. Failure selects usize::MAX. Invalid padding uses the implicit rejection success path."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a86820e6c964a24"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "x86_64-pc-windows-msvc"
@@ -9405,36 +9331,36 @@ target = "x86_64-pc-windows-msvc"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::arithmetic::private_product_add_unsigned_be_to_fixed"
 kind = "select_branch"
-slice_sha256 = "06ae7783d859a359beecb2f805213be109b540671fd214b86a172022681bfbe6"
+slice_sha256 = "aa5c4e68d651dcdffa2013ffa9b57272f6f71b34dd42baa1824afb676d177d7a"
 source = "src/auth/rsa/arithmetic.rs private_product_add_unsigned_be_to_fixed"
 classification = "public"
-rationale = "R15 loads the addend byte length from RSP+0xa8. The comparison with the output byte index in R11 determines whether an addend byte exists."
-reviewer = "rscrypto linked assembly review, run 46088642577"
-reviewed_at = "2026-11-28"
+rationale = "r15 takes the public addend length from rsp+0xb8. The comparison tests the reverse byte index for each pair of positions and the final byte."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a86820e6c964a24"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "x86_64-pc-windows-msvc"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::arithmetic::private_product_add_unsigned_be_to_fixed"
 kind = "select_branch"
-slice_sha256 = "40c8e28ef0a44d97e77160a39cd10bca0fd78059af21161663dd750a0c11f4bf"
+slice_sha256 = "cb639ccb045120edca9a5d893b4c7bd440f59687baaf1f4f3f170393d3158d03"
 source = "src/auth/rsa/arithmetic.rs private_product_add_unsigned_be_to_fixed"
 classification = "public"
-rationale = "R15 loads the addend byte length from RSP+0xa8. The comparison with the output byte index in R11 determines whether an addend byte exists."
-reviewer = "rscrypto linked assembly review, run 46088642577"
-reviewed_at = "2026-11-28"
+rationale = "r15 takes the public addend length from rsp+0xb8. The comparison tests the reverse byte index for each pair of positions and the final byte."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a86820e6c964a24"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "x86_64-pc-windows-msvc"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::arithmetic::private_product_add_unsigned_be_to_fixed"
 kind = "select_branch"
-slice_sha256 = "fc257dded8f31c3c8bc0b8bd7f51ffe64d39c3e879202bf420ad0af32bb7279e"
+slice_sha256 = "de29c092b5d57d561ad3d4136f9e1ea23425085cde9ca9c77a05c26b1dbc904f"
 source = "src/auth/rsa/arithmetic.rs private_product_add_unsigned_be_to_fixed"
 classification = "public"
-rationale = "R15 loads the addend byte length from RSP+0xa8. The comparison with the output byte index in RCX determines whether an addend byte exists."
-reviewer = "rscrypto linked assembly review, run 46088642577"
-reviewed_at = "2026-11-28"
+rationale = "r15 takes the public addend length from rsp+0xb8. The comparison tests the reverse byte index for each pair of positions and the final byte."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a86820e6c964a24"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "x86_64-pc-windows-msvc"
@@ -9633,217 +9559,204 @@ target = "aarch64-apple-darwin"
 primitive = "kx.p256_ecdh"
 symbol = "ct_entry_p256_ecdh_public_key"
 kind = "select_branch"
-slice_sha256 = "64693e6d2f242101cf95c1214dba70da6230fb49f269a96602f1bf73af768491"
-source = "src/ct_tests/operations.rs ct_entry_p256_ecdh_public_key, write_array"
+slice_sha256 = "1a3dbc511af9da9dbd14859c4d3787ec1e8bb184fee40d067cda75343a98c804"
+source = "src/ct_tests/operations.rs ct_entry_p256_ecdh_public_key"
 classification = "public"
-rationale = "At +0xd8, x20 takes the public output pointer from entry x0. The call at +0xe4 preserves x20. At +0xe8, cbz guards the 65 output bytes written at +0xf0 through +0x100."
-reviewer = "rscrypto Apple linked assembly review, disassembly d4d7c63cfd2c6946"
-reviewed_at = "2026-12-14"
-
-# Linked branches after the bulk clear change. Each review identifies the disassembly from CT run 49438418622.
-[[asm_waiver]]
-target = "aarch64-unknown-linux-gnu"
-primitive = "kx.p256_ecdh"
-symbol = "<rscrypto::auth::p256_ecdh::P256EphemeralSecret>::public_key"
-kind = "select_branch"
-slice_sha256 = "15d4780937771e61b1077c599a3c25f548199f006b7a5614d80237e83f1ff765"
-source = "src/auth/p256_ecdh.rs P256EphemeralSecret::public_key"
-classification = "public"
-rationale = "The feature test and MRS DIT at +0x38 and +0x3c select the restore flag. Only +0x44 and +0x1fc write sp+0x24, with zero or one. At +0x1c8, w8 reloads that flag. The branch at +0x1cc skips the DIT restore."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 733ebf6f07bdbe25"
-reviewed_at = "2026-12-14"
-
-[[asm_waiver]]
-target = "aarch64-unknown-linux-gnu"
-primitive = "rsa.private_ops"
-symbol = "<rscrypto::auth::rsa::RsaPrivateKey as rscrypto::auth::rsa::expert::RsaPkcs1v15Decrypt>::decrypt_pkcs1v15_with_blinding_factor_and_scratch"
-kind = "select_branch"
-slice_sha256 = "657959ec6b347a13de8d2e39b6d6cd0240c2e6e8eb7959f8f7bcc08d982a4760"
-source = "src/auth/rsa.rs RsaPkcs1v15Decrypt::decrypt_pkcs1v15_with_blinding_factor_and_scratch"
-classification = "public"
-rationale = "The public DIT capability and MRS DIT at +0x44 select the restore flag. Only +0x4c and +0x190 set w27, to zero or one. Calls preserve x27. The branch at +0x200 skips the DIT restore."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 733ebf6f07bdbe25"
-reviewed_at = "2026-12-14"
-
-[[asm_waiver]]
-target = "aarch64-unknown-linux-gnu"
-primitive = "rsa.private_ops"
-symbol = "<rscrypto::auth::rsa::RsaPrivateKeyComponents>::private_operation_from_scratch_encoded"
-kind = "select_branch"
-slice_sha256 = "33aafcaa158b0b1177799b3158e8e986b2a8eb0e992b54e59fb39975717d1ce8"
-source = "src/auth/rsa/private.rs private_operation_from_scratch_encoded, src/traits/ct.rs public_len_eq"
-classification = "public"
-rationale = "At +0xdc, x24 takes the checked buffer length from scratch+0xd0. The public modulus size fixes this length. At +0x118, x8 takes its low three bits. The branch at +0x2d0 uses CMP x8, 6 at +0x2c4. EOR and ORR preserve the condition flags."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 733ebf6f07bdbe25"
-reviewed_at = "2026-12-14"
-
-[[asm_waiver]]
-target = "aarch64-unknown-linux-gnu"
-primitive = "rsa.private_ops"
-symbol = "<rscrypto::auth::rsa::RsaPrivateKeyComponents>::private_operation_from_scratch_encoded"
-kind = "select_branch"
-slice_sha256 = "d852adead898067f0b34451c8580cb521bd2400c9155d1981a4f9d67b37c3d90"
-source = "src/auth/rsa/private.rs private_operation_from_scratch_encoded, src/traits/ct.rs public_len_eq"
-classification = "public"
-rationale = "At +0x3b8, x9 loads the checked buffer length from scratch+0xd0. The public modulus size fixes this length. At +0x3d4, x8 takes its low three bits. The branch at +0x530 uses CMP x8, 6 at +0x524. EOR and ORR preserve the condition flags."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 733ebf6f07bdbe25"
-reviewed_at = "2026-12-14"
+rationale = "x19 preserves the public output pointer from entry x0. The null check guards the output stores."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 8cdbff8592099b17"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-unknown-linux-gnu"
 primitive = "kx.p256_ecdh"
 symbol = "ct_entry_p256_ecdh_public_key"
 kind = "select_branch"
-slice_sha256 = "00b06d2296a1094462c79cb774d8e49cdd4399f51199ac6404d46521f33194d7"
-source = "src/ct_tests/operations.rs ct_entry_p256_ecdh_public_key, write_array"
+slice_sha256 = "657959ec6b347a13de8d2e39b6d6cd0240c2e6e8eb7959f8f7bcc08d982a4760"
+source = "src/traits/ct.rs DataIndependentTiming::state_if_supported, enter and drop"
 classification = "public"
-rationale = "At +0xd4, x20 takes the incoming output pointer in x0. The public-key call preserves x20. The branch at +0xe8 checks the pointer for null before the output stores."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 733ebf6f07bdbe25"
-reviewed_at = "2026-12-14"
+rationale = "The CPU capability and the prior DIT state select zero or one in w27. The branch skips the DIT restore if this scope did not enable it."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly f1a4f5a7aa57403f"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-unknown-linux-gnu"
+primitive = "rsa.private_ops"
+symbol = "ct_entry_rsa_pkcs1v15_decrypt_fixed_blinding"
+kind = "select_branch"
+slice_sha256 = "b4f598f34ddb0148c655bb56ab7cdb1323759d6f70f1d654d38fb37d44583b7a"
+source = "src/traits/ct.rs DataIndependentTiming::state_if_supported, enter and drop"
+classification = "public"
+rationale = "The CPU capability and the prior DIT state select zero or one in w20. The branch skips the DIT restore if this scope did not enable it."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly f1a4f5a7aa57403f"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-unknown-linux-gnu"
+primitive = "rsa.private_ops"
+symbol = "<rscrypto::auth::rsa::RsaPrivateKeyComponents>::private_operation_from_scratch_encoded"
+kind = "select_branch"
+slice_sha256 = "1d2775df63f04395a5ea06a0f352da4a2312fb1390ab9d7c89133f64d03e2ccb"
+source = "src/auth/rsa/private.rs private_operation_from_scratch_encoded, src/traits/ct.rs public_len_eq"
+classification = "public"
+rationale = "x19 holds the public modulus length from x0+8. The comparison tests the low three bits in x16 against six for the equality tail."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly f1a4f5a7aa57403f"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-unknown-linux-gnu"
+primitive = "rsa.private_ops"
+symbol = "<rscrypto::auth::rsa::RsaPrivateKeyComponents>::private_operation_from_scratch_encoded"
+kind = "select_branch"
+slice_sha256 = "f288f9971c5979aac21a85ba31e893d271bbe90615c97b971a2fe006ebe8869a"
+source = "src/auth/rsa/private.rs private_operation_from_scratch_encoded, src/traits/ct.rs public_len_eq"
+classification = "public"
+rationale = "x19 holds the public modulus length from x0+8. The comparison tests the low three bits in x12 against six for the equality tail."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly f1a4f5a7aa57403f"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-unknown-linux-gnu"
+primitive = "kx.p256_ecdh"
+symbol = "ct_entry_p256_ecdh_public_key"
+kind = "select_branch"
+slice_sha256 = "0d2456eea3c0a23611a3ff5e70c23ad3c75472903e72fa19a7e15ab1083bdead"
+source = "src/ct_tests/operations.rs ct_entry_p256_ecdh_public_key"
+classification = "public"
+rationale = "x19 preserves the public output pointer from entry x0. The null check guards the output stores."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly f1a4f5a7aa57403f"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::pss::encode_pss_with_mask::<rscrypto::hashes::crypto::sha256::Sha256>"
 kind = "select_branch"
-slice_sha256 = "36c2655656e8f6e464e53d1cb41e7781010a8b09e17fafb7795beaf47e205835"
+slice_sha256 = "c18be2029d4b192f127021eb3e3011d5cd0c7a8ef800e1fc920a663827bdb739"
 source = "src/auth/rsa/pss.rs encode_pss_with_mask"
 classification = "public"
-rationale = "At +0x2c, x26 takes the public output length x6 times eight. The store at +0x7c saves the public em_bits argument x4 at sp. At +0x260 or +0x26c, x8 reloads it. The comparison at +0x328 skips the mask when no bits are unused."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 733ebf6f07bdbe25"
-reviewed_at = "2026-12-14"
+rationale = "x26 holds eight times the output length from x6. The stack slot at sp saves the public bit count x4. Only x8 reloads this count for the comparison. Calls and output stores leave this slot intact. The branch skips the mask when the two counts match."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly f1a4f5a7aa57403f"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::pss::encode_pss_with_mask::<rscrypto::hashes::crypto::sha384::Sha384>"
 kind = "select_branch"
-slice_sha256 = "2e7a10ca09cefad1426fa24b18a0394d0bc4971ec3972b137cb97a5e8e82b675"
+slice_sha256 = "fd75f34f1617f92225d97af094422ae33040dcb32959de22c4d9761ef89c2082"
 source = "src/auth/rsa/pss.rs encode_pss_with_mask"
 classification = "public"
-rationale = "At +0x2c, x26 takes the public output length x6 times eight. The store at +0x80 saves the public em_bits argument x4 at sp. At +0x1e0 or +0x1ec, x8 reloads it. The comparison at +0x2a8 skips the mask when no bits are unused."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 733ebf6f07bdbe25"
-reviewed_at = "2026-12-14"
-
-[[asm_waiver]]
-target = "aarch64-unknown-linux-musl"
-primitive = "kx.p256_ecdh"
-symbol = "<rscrypto::auth::p256_ecdh::P256EphemeralSecret>::public_key"
-kind = "select_branch"
-slice_sha256 = "15d4780937771e61b1077c599a3c25f548199f006b7a5614d80237e83f1ff765"
-source = "src/auth/p256_ecdh.rs P256EphemeralSecret::public_key"
-classification = "public"
-rationale = "The feature test and MRS DIT at +0x38 and +0x3c select the restore flag. Only +0x44 and +0x1fc write sp+0x24, with zero or one. At +0x1c8, w8 reloads that flag. The branch at +0x1cc skips the DIT restore."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly f06a9817aab8d929"
-reviewed_at = "2026-12-14"
-
-[[asm_waiver]]
-target = "aarch64-unknown-linux-musl"
-primitive = "rsa.private_ops"
-symbol = "<rscrypto::auth::rsa::RsaPrivateKey as rscrypto::auth::rsa::expert::RsaPkcs1v15Decrypt>::decrypt_pkcs1v15_with_blinding_factor_and_scratch"
-kind = "select_branch"
-slice_sha256 = "657959ec6b347a13de8d2e39b6d6cd0240c2e6e8eb7959f8f7bcc08d982a4760"
-source = "src/auth/rsa.rs RsaPkcs1v15Decrypt::decrypt_pkcs1v15_with_blinding_factor_and_scratch"
-classification = "public"
-rationale = "The public DIT capability and MRS DIT at +0x44 select the restore flag. Only +0x4c and +0x190 set w27, to zero or one. Calls preserve x27. The branch at +0x200 skips the DIT restore."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly f06a9817aab8d929"
-reviewed_at = "2026-12-14"
-
-[[asm_waiver]]
-target = "aarch64-unknown-linux-musl"
-primitive = "rsa.private_ops"
-symbol = "<rscrypto::auth::rsa::RsaPrivateKeyComponents>::private_operation_from_scratch_encoded"
-kind = "select_branch"
-slice_sha256 = "5385b16394fcf44f5e8c26bf4e8ee8a2a3bcd18ba9bbfd0417d5bef39b8c1f2a"
-source = "src/auth/rsa/private.rs private_operation_from_scratch_encoded, src/traits/ct.rs public_len_eq"
-classification = "public"
-rationale = "At +0x3b8, x9 loads the checked buffer length from scratch+0xd0. The public modulus size fixes this length. At +0x3d4, x8 takes its low three bits. The branch at +0x530 uses CMP x8, 6 at +0x524. EOR and ORR preserve the condition flags."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly f06a9817aab8d929"
-reviewed_at = "2026-12-14"
-
-[[asm_waiver]]
-target = "aarch64-unknown-linux-musl"
-primitive = "rsa.private_ops"
-symbol = "<rscrypto::auth::rsa::RsaPrivateKeyComponents>::private_operation_from_scratch_encoded"
-kind = "select_branch"
-slice_sha256 = "96110b2c2166483bd63a053df91a1321a7fd7e9fb9c5bb4b24de0fd0b1e19e75"
-source = "src/auth/rsa/private.rs private_operation_from_scratch_encoded, src/traits/ct.rs public_len_eq"
-classification = "public"
-rationale = "At +0xdc, x24 takes the checked buffer length from scratch+0xd0. The public modulus size fixes this length. At +0x118, x8 takes its low three bits. The branch at +0x2d0 uses CMP x8, 6 at +0x2c4. EOR and ORR preserve the condition flags."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly f06a9817aab8d929"
-reviewed_at = "2026-12-14"
+rationale = "x26 holds eight times the output length from x6. The stack slot at sp saves the public bit count x4. Only x8 reloads this count for the comparison. Calls and output stores leave this slot intact. The branch skips the mask when the two counts match."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly f1a4f5a7aa57403f"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-unknown-linux-musl"
 primitive = "kx.p256_ecdh"
 symbol = "ct_entry_p256_ecdh_public_key"
 kind = "select_branch"
-slice_sha256 = "00b06d2296a1094462c79cb774d8e49cdd4399f51199ac6404d46521f33194d7"
-source = "src/ct_tests/operations.rs ct_entry_p256_ecdh_public_key, write_array"
+slice_sha256 = "657959ec6b347a13de8d2e39b6d6cd0240c2e6e8eb7959f8f7bcc08d982a4760"
+source = "src/traits/ct.rs DataIndependentTiming::state_if_supported, enter and drop"
 classification = "public"
-rationale = "At +0xd4, x20 takes the incoming output pointer in x0. The public-key call preserves x20. The branch at +0xe8 checks the pointer for null before the output stores."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly f06a9817aab8d929"
-reviewed_at = "2026-12-14"
+rationale = "The CPU capability and the prior DIT state select zero or one in w27. The branch skips the DIT restore if this scope did not enable it."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 70d862f24c85752d"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-unknown-linux-musl"
+primitive = "rsa.private_ops"
+symbol = "ct_entry_rsa_pkcs1v15_decrypt_fixed_blinding"
+kind = "select_branch"
+slice_sha256 = "b4f598f34ddb0148c655bb56ab7cdb1323759d6f70f1d654d38fb37d44583b7a"
+source = "src/traits/ct.rs DataIndependentTiming::state_if_supported, enter and drop"
+classification = "public"
+rationale = "The CPU capability and the prior DIT state select zero or one in w20. The branch skips the DIT restore if this scope did not enable it."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 70d862f24c85752d"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-unknown-linux-musl"
+primitive = "rsa.private_ops"
+symbol = "<rscrypto::auth::rsa::RsaPrivateKeyComponents>::private_operation_from_scratch_encoded"
+kind = "select_branch"
+slice_sha256 = "1d2775df63f04395a5ea06a0f352da4a2312fb1390ab9d7c89133f64d03e2ccb"
+source = "src/auth/rsa/private.rs private_operation_from_scratch_encoded, src/traits/ct.rs public_len_eq"
+classification = "public"
+rationale = "x19 holds the public modulus length from x0+8. The comparison tests the low three bits in x16 against six for the equality tail."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 70d862f24c85752d"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-unknown-linux-musl"
+primitive = "rsa.private_ops"
+symbol = "<rscrypto::auth::rsa::RsaPrivateKeyComponents>::private_operation_from_scratch_encoded"
+kind = "select_branch"
+slice_sha256 = "f288f9971c5979aac21a85ba31e893d271bbe90615c97b971a2fe006ebe8869a"
+source = "src/auth/rsa/private.rs private_operation_from_scratch_encoded, src/traits/ct.rs public_len_eq"
+classification = "public"
+rationale = "x19 holds the public modulus length from x0+8. The comparison tests the low three bits in x12 against six for the equality tail."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 70d862f24c85752d"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-unknown-linux-musl"
+primitive = "kx.p256_ecdh"
+symbol = "ct_entry_p256_ecdh_public_key"
+kind = "select_branch"
+slice_sha256 = "0d2456eea3c0a23611a3ff5e70c23ad3c75472903e72fa19a7e15ab1083bdead"
+source = "src/ct_tests/operations.rs ct_entry_p256_ecdh_public_key"
+classification = "public"
+rationale = "x19 preserves the public output pointer from entry x0. The null check guards the output stores."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 70d862f24c85752d"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-unknown-linux-musl"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::pss::encode_pss_with_mask::<rscrypto::hashes::crypto::sha256::Sha256>"
 kind = "select_branch"
-slice_sha256 = "cf356dad79b1c2c76b67c502c02a955195d821474fc889368090710ad51e666c"
+slice_sha256 = "2d1f85d5b9e0f7d46831c8556e10f3ad12a6f8b06a8817541cf9bc17d9028253"
 source = "src/auth/rsa/pss.rs encode_pss_with_mask"
 classification = "public"
-rationale = "At +0x2c, x26 takes the public output length x6 times eight. The store at +0x7c saves the public em_bits argument x4 at sp. At +0x260 or +0x26c, x8 reloads it. The comparison at +0x328 skips the mask when no bits are unused."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly f06a9817aab8d929"
-reviewed_at = "2026-12-14"
+rationale = "x26 holds eight times the output length from x6. The stack slot at sp saves the public bit count x4. Only x8 reloads this count for the comparison. Calls and output stores leave this slot intact. The branch skips the mask when the two counts match."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 70d862f24c85752d"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "aarch64-unknown-linux-musl"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::pss::encode_pss_with_mask::<rscrypto::hashes::crypto::sha384::Sha384>"
 kind = "select_branch"
-slice_sha256 = "106c253995c3b5c067c43a129cd359a1ae53f6668dffa4790b82f08f3e4359e4"
+slice_sha256 = "5532840266f953def944be8e310fd8b1d3c1e72634e26b7ed214bebe2b9345bc"
 source = "src/auth/rsa/pss.rs encode_pss_with_mask"
 classification = "public"
-rationale = "At +0x2c, x26 takes the public output length x6 times eight. The store at +0x80 saves the public em_bits argument x4 at sp. At +0x1e0 or +0x1ec, x8 reloads it. The comparison at +0x2a8 skips the mask when no bits are unused."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly f06a9817aab8d929"
-reviewed_at = "2026-12-14"
+rationale = "x26 holds eight times the output length from x6. The stack slot at sp saves the public bit count x4. Only x8 reloads this count for the comparison. Calls and output stores leave this slot intact. The branch skips the mask when the two counts match."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 70d862f24c85752d"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "powerpc64le-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "<rscrypto::auth::rsa::RsaPrivateKeyComponents>::private_operation_from_scratch_encoded"
 kind = "select_branch"
-slice_sha256 = "886483e5912f5948a4c90d2d53fbc5fec452178a97f3c5967b20a332286b5994"
+slice_sha256 = "d12f1f5b62ef5910fc8846cb38c05e7476abf7126297f5ba867dc231878f49c7"
 source = "src/auth/rsa/private.rs private_operation_from_scratch_encoded, src/traits/ct.rs public_len_eq"
 classification = "public"
-rationale = "At +0x44, r30 loads the public modulus length at r3+8. At +0x548, r4 takes its low three bits. The branch at +0x81c uses the comparison with six at +0x810. The intervening XOR and OR do not set CR0."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly fb49eec44b3c11e5"
-reviewed_at = "2026-12-14"
-
-[[asm_waiver]]
-target = "powerpc64le-unknown-linux-gnu"
-primitive = "rsa.private_ops"
-symbol = "<rscrypto::auth::rsa::RsaPrivateKeyComponents>::private_operation_from_scratch_encoded"
-kind = "select_branch"
-slice_sha256 = "e16194018664dd76b3e76fa6a0a58cc0ae5f633285ad18b7d447a60343368a10"
-source = "src/auth/rsa/private.rs private_operation_from_scratch_encoded, src/traits/ct.rs public_len_eq"
-classification = "public"
-rationale = "At +0x44, r30 loads the public modulus length at r3+8. At +0x168, r3 takes its low three bits. The branch at +0x42c uses the comparison with six at +0x420. The intervening XOR and OR do not set CR0."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly fb49eec44b3c11e5"
-reviewed_at = "2026-12-14"
+rationale = "Both branches compare the low three bits of the public modulus length with six. r30 loads the length from r3+8. r21 holds the remainder."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly d87c38b0e9d12748"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "powerpc64le-unknown-linux-gnu"
 primitive = "kx.p256_ecdh"
 symbol = "ct_entry_p256_ecdh_public_key"
 kind = "select_branch"
-slice_sha256 = "1b77c5b8851511b4817c1f3d37974ac57578a49636025462eb3bd4b7c547c3c4"
+slice_sha256 = "93d79b7c8bb251eece372a6bd84303c3b0674218682e4d37a0c87b99f1f7c39f"
 source = "src/ct_tests/operations.rs ct_entry_p256_ecdh_public_key, write_array"
 classification = "public"
-rationale = "At +0x168, r28 takes the public output pointer from entry r3. The call at +0x170 preserves r28. At +0x178, the null check guards the output stores through +0x1ac."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly fb49eec44b3c11e5"
-reviewed_at = "2026-12-14"
+rationale = "r30 holds the output address from entry r3 across the call. The null check guards the public key stores."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly d87c38b0e9d12748"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "powerpc64le-unknown-linux-gnu"
@@ -9922,73 +9835,73 @@ target = "s390x-unknown-linux-gnu"
 primitive = "kx.p256_ecdh"
 symbol = "ct_entry_p256_ecdh_agree"
 kind = "select_branch"
-slice_sha256 = "62d7d50fc3f7331de1c309cf4a6dffe5efd5e73d8b0f71c2dffed7c556ba7b71"
+slice_sha256 = "325fcc61e9d9c5359c21addca6c3702333164921fc945fd3141b9e0b127c9935"
 source = "src/ct_tests/operations.rs ct_entry_p256_ecdh_agree"
 classification = "public"
-rationale = "At +0x2c, r11 saves the output pointer from entry r2. Moves at +0x8a, +0x3c6 and +0x4cc restore it. The null test at +0x3e0 guards the 32-byte copy at +0x3e6."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 1b687b145b597a8d"
-reviewed_at = "2026-12-14"
+rationale = "r12 preserves the public output pointer from entry r2. The null test guards the output copy."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "s390x-unknown-linux-gnu"
 primitive = "kx.p256_ecdh"
 symbol = "ct_entry_p256_ecdh_public_key"
 kind = "select_branch"
-slice_sha256 = "ecf9fee02864ea25bcad17c52f3c5800befc7b5a3ac5b59091e9c9563d9b84cc"
+slice_sha256 = "0258203d2ca432a6fa3853fbaeb8c6b41f384d0e595e20751bc71fb4840b55e2"
 source = "src/ct_tests/operations.rs ct_entry_p256_ecdh_public_key"
 classification = "public"
-rationale = "Stores at +0x190 and +0x482 save the public output pointer from r2 at frame offset 4568. The detection call preserves it in r12. The PCC query uses 16 bytes at 280. The last 32-byte field ends at 4568, exclusive. LTG at +0x306 tests the pointer. JE at +0x30c skips the SEC1 stores for null."
-reviewer = "rscrypto linked assembly review, CT 49460165448, disassembly a726150850997da2"
-reviewed_at = "2026-12-15"
+rationale = "r13 preserves the public output pointer from entry r2. The null test guards the output copy."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "s390x-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "ct_entry_rsa_oaep_decrypt_fixed_blinding"
 kind = "select_branch"
-slice_sha256 = "0e60f2484ad2bc401314ca78855533254ddb9793c6b129d92fd694a8db774ba2"
+slice_sha256 = "939c4db5d24ea3d0607e52fe61b30b41379b1a1d44464e1694363b960349153b"
 source = "src/ct_tests/operations.rs input_slice"
 classification = "public"
-rationale = "The incoming blinding factor pointer at frame offset 1384 supplies r8. CGIJLH at +0x9c tests that public address for null before slice construction. No buffer contents enter the comparison."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 1b687b145b597a8d"
-reviewed_at = "2026-12-14"
+rationale = "r14 takes the blinding inverse pointer from frame offset 1416. The branch checks the public address for null before constructing the slice."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "s390x-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "ct_entry_rsa_oaep_decrypt_fixed_blinding"
 kind = "select_branch"
-slice_sha256 = "84b6e7e9f83658f3a7c1f0e62f48481033794325a8cc71550c0094d6907d2de8"
+slice_sha256 = "e44e839b924b595fd3740b94655cf868d1e31c4a943c25ddfbda6d4d4d8e7b4c"
 source = "src/ct_tests/operations.rs ct_entry_rsa_oaep_decrypt_fixed_blinding unwrap_or"
 classification = "allowed-disclosure"
-rationale = "Frame offset 208 holds the result tag. Errors set it at +0x378, +0x382 or +0x5e8. The decoder at +0x12c0 receives that slot at +0x129e. LLC at +0xeaa loads the tag into r0. At +0xf22, an error retains usize::MAX. Only success selects the length at +0xf28."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 1b687b145b597a8d"
-reviewed_at = "2026-12-14"
 contract = "primitive:rsa.private_ops:may_leak:opaque_success_or_failure"
+rationale = "The decrypt worker returns its Result at frame offset 272. The dead stack scrub leaves the caller's result intact. CLI checks only the success tag. Success selects the length at offset 280. Failure returns usize::MAX."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "s390x-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "ct_entry_rsa_oaep_decrypt_fixed_blinding"
 kind = "select_branch"
-slice_sha256 = "b106f6e1aa9c8e2ecb39ea92833f05e1efb41140a63fcc78928839c38fe01f5b"
+slice_sha256 = "2540b4111ba038ecbcfd49bb3913a5e3095f63ec23878b6f0f799c825782bd87"
 source = "src/ct_tests/operations.rs input_slice"
 classification = "public"
-rationale = "The incoming ciphertext pointer at frame offset 1368 supplies r13. CGIJLH at +0x70 tests that public address for null before slice construction. No buffer contents enter the comparison."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 1b687b145b597a8d"
-reviewed_at = "2026-12-14"
+rationale = "r12 takes the ciphertext pointer from frame offset 1384. The branch checks the public address for null before constructing the slice."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "s390x-unknown-linux-gnu"
 primitive = "rsa.private_ops"
-symbol = "ct_entry_rsa_oaep_decrypt_fixed_blinding"
+symbol = "rscrypto::backend::stack::scrubbed::worker::<640, core::result::Result<usize, rscrypto::auth::rsa::RsaPrivateOpError>, <rscrypto::auth::rsa::RsaPrivateKey>::decrypt_oaep_with_blinding_factor_and_scratch::{closure#0}>"
 kind = "select_branch"
-slice_sha256 = "cf9479c55723b57f2e3d06d3bae5a907b9b5b9a5ab380b718495feff3246cd02"
+slice_sha256 = "d50bae590db52947e50d92f0e7c7d2679507103addb5cbda1cdc05612a9bbf34"
 source = "src/auth/rsa/private.rs reject_short_decryption_output"
 classification = "public"
-rationale = "The store at +0xfe saves the key pointer from entry r4 at frame offset 1176. Loads at +0x10a and +0x110 fetch the public modulus length at key+8. JLE at +0x124 follows subtraction of the 66-byte SHA-256 OAEP overhead."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 1b687b145b597a8d"
-reviewed_at = "2026-12-14"
+rationale = "The worker loads the public modulus length from key+8. The public OAEP profile selects the hash length. The subtraction of twice that length plus two bounds the required output length."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "s390x-unknown-linux-gnu"
@@ -10007,122 +9920,109 @@ target = "s390x-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "ct_entry_rsa_pkcs1v15_decrypt_fixed_blinding"
 kind = "select_branch"
-slice_sha256 = "0ee0917e8ff04ea67f468ffce7c2346551d0c08e98a113355368f836839f7bd4"
+slice_sha256 = "1eb00341b277d34d3fed6a7a906c39629d5d8ceb5f6eaffdbf742f971fa8077a"
 source = "src/ct_tests/operations.rs input_slice"
 classification = "public"
-rationale = "The incoming blinding inverse pointer at frame offset 1368 supplies r12. CGIJLH at +0x98 tests that public address for null before slice construction. No buffer contents enter the comparison."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 1b687b145b597a8d"
-reviewed_at = "2026-12-14"
+rationale = "r14 takes the blinding inverse pointer from frame offset 1352. The branch checks the public address for null before constructing the slice."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "s390x-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "ct_entry_rsa_pkcs1v15_decrypt_fixed_blinding"
-kind = "select_branch"
-slice_sha256 = "2a7d1e705c7efd58ef460d03e358cd16ac47f1b117d28ac1a7c86f579686406c"
-source = "src/ct_tests/operations.rs input_slice"
-classification = "public"
-rationale = "The incoming blinding factor pointer at frame offset 1352 supplies r11. CGIJLH at +0x6c tests that public address for null before slice construction. No buffer contents enter the comparison."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 1b687b145b597a8d"
-reviewed_at = "2026-12-14"
-
-[[asm_waiver]]
-target = "s390x-unknown-linux-gnu"
-primitive = "rsa.private_ops"
-symbol = "ct_entry_rsa_pkcs1v15_decrypt_fixed_blinding"
-kind = "select_branch"
-slice_sha256 = "70ee6ca95476a97edc687bda5f5bdd367107a2000b1ea4e52e8cf67a87b94115"
-source = "src/ct_tests/operations.rs ct_entry_rsa_pkcs1v15_decrypt_fixed_blinding unwrap_or"
-classification = "allowed-disclosure"
-rationale = "At +0x10f2, r13 takes the error tag one. The other error path loads the decoder tag at +0x1240 and branches at +0x180a. Success bypasses this test. After clearing output, TMLL at +0x118a tests only the tag. JNE at +0x118e selects usize::MAX at +0x1114."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 1b687b145b597a8d"
-reviewed_at = "2026-12-14"
-contract = "primitive:rsa.private_ops:may_leak:opaque_success_or_failure"
-
-[[asm_waiver]]
-target = "s390x-unknown-linux-gnu"
-primitive = "rsa.private_ops"
-symbol = "ct_entry_rsa_pkcs1v15_decrypt_fixed_blinding"
-kind = "select_branch"
-slice_sha256 = "acb2e260aa3702f5c67c6b1bd3546c010eb5a6c88ce3e0861defe01974cbc31b"
-source = "src/auth/rsa/private.rs reject_short_decryption_output"
-classification = "public"
-rationale = "The store at +0xce saves the key pointer from entry r4 at frame offset 1176. Loads at +0xda and +0xe0 fetch the public modulus length at key+8. JLE at +0xf4 follows subtraction of the 11-byte PKCS #1 v1.5 overhead."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 1b687b145b597a8d"
-reviewed_at = "2026-12-14"
-
-[[asm_waiver]]
-target = "s390x-unknown-linux-gnu"
-primitive = "rsa.private_ops"
-symbol = "ct_entry_rsa_pkcs1v15_decrypt_fixed_blinding"
-kind = "select_branch"
-slice_sha256 = "afe6c074c4f1e43765782178093b93765f437b5b59d59fe3b53f5daa627669fe"
-source = "src/ct_tests/operations.rs ct_entry_rsa_pkcs1v15_decrypt_fixed_blinding unwrap_or"
-classification = "allowed-disclosure"
-rationale = "At +0x10f2, r13 takes the error tag one. The other error path loads the decoder tag at +0x1240 and branches at +0x180a. Success bypasses this test. TMLL at +0x110c tests only the low tag bit. Failure selects usize::MAX at +0x1114."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 1b687b145b597a8d"
-reviewed_at = "2026-12-14"
-contract = "primitive:rsa.private_ops:may_leak:opaque_success_or_failure"
-
-[[asm_waiver]]
-target = "s390x-unknown-linux-gnu"
-primitive = "rsa.private_ops"
-symbol = "ct_entry_rsa_pkcs1v15_sign_fixed_blinding"
-kind = "select_branch"
-slice_sha256 = "5bca4cbd24da6c4da7b15915feb6a58f9aab2c4b9038082b6b436cbbc209e3da"
-source = "src/ct_tests/operations.rs input_slice"
-classification = "public"
-rationale = "The incoming blinding inverse pointer at frame offset 1352 supplies r13. CGIJLH at +0x98 tests that public address for null before slice construction. No buffer contents enter the comparison."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 1b687b145b597a8d"
-reviewed_at = "2026-12-14"
-
-[[asm_waiver]]
-target = "s390x-unknown-linux-gnu"
-primitive = "rsa.private_ops"
-symbol = "ct_entry_rsa_pkcs1v15_sign_fixed_blinding"
 kind = "select_branch"
 slice_sha256 = "943961d311d9029225c081f1a67c2eb5c6e216b1cef99c498206aac03b6d94d9"
 source = "src/ct_tests/operations.rs input_slice"
 classification = "public"
-rationale = "The incoming blinding factor pointer at frame offset 1336 supplies r12. CGIJLH at +0x6c tests that public address for null before slice construction. No buffer contents enter the comparison."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 1b687b145b597a8d"
-reviewed_at = "2026-12-14"
+rationale = "r12 takes the blinding factor pointer from frame offset 1336. The branch checks the public address for null before constructing the slice."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "s390x-unknown-linux-gnu"
+primitive = "rsa.private_ops"
+symbol = "ct_entry_rsa_pkcs1v15_decrypt_fixed_blinding"
+kind = "select_branch"
+slice_sha256 = "accb7c20b3792b53e0bfdff17d4e543bb7b4c642a9c770f478655141320df979"
+source = "src/ct_tests/operations.rs ct_entry_rsa_pkcs1v15_decrypt_fixed_blinding unwrap_or"
+classification = "allowed-disclosure"
+contract = "primitive:rsa.private_ops:may_leak:opaque_success_or_failure"
+rationale = "The decrypt worker returns its Result at frame offset 224. The dead stack scrub leaves the caller's result intact. CLI checks only the success tag. Success selects the length at offset 232. Failure returns usize::MAX."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "s390x-unknown-linux-gnu"
+primitive = "rsa.private_ops"
+symbol = "rscrypto::backend::stack::scrubbed::worker::<640, core::result::Result<usize, rscrypto::auth::rsa::RsaPrivateOpError>, <rscrypto::auth::rsa::RsaPrivateKey as rscrypto::auth::rsa::expert::RsaPkcs1v15Decrypt>::decrypt_pkcs1v15_with_blinding_factor_and_scratch::{closure#0}>"
+kind = "select_branch"
+slice_sha256 = "fd71df70060d390ef40bae26169b9ed4c184b7d6f2e7f21cd7ecd2093aecf6cc"
+source = "src/auth/rsa/private.rs reject_short_decryption_output"
+classification = "public"
+rationale = "The worker loads the public modulus length from key+8 through the saved key pointer. Subtraction of the fixed 11-byte PKCS #1 overhead bounds the required output length."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "s390x-unknown-linux-gnu"
+primitive = "rsa.private_ops"
+symbol = "ct_entry_rsa_pkcs1v15_sign_fixed_blinding"
+kind = "select_branch"
+slice_sha256 = "464854777edc3b2f3987b7f8ead417c5738ced81c0653b83ea30b7efebbe23dc"
+source = "src/ct_tests/operations.rs input_slice"
+classification = "public"
+rationale = "r11 takes the blinding factor pointer from frame offset 1336. The branch checks the public address for null before constructing the slice."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "s390x-unknown-linux-gnu"
+primitive = "rsa.private_ops"
+symbol = "ct_entry_rsa_pkcs1v15_sign_fixed_blinding"
+kind = "select_branch"
+slice_sha256 = "4188cfb947577fb57f3b5035e91d876f2c0eea97432706eccefb29c85890da55"
+source = "src/ct_tests/operations.rs input_slice"
+classification = "public"
+rationale = "r1 takes the blinding inverse pointer from frame offset 1352. The branch checks the public address for null before constructing the slice."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "s390x-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "ct_entry_rsa_pss_sign_fixed_blinding"
 kind = "select_branch"
-slice_sha256 = "15d25030bf60a3d53c3616371958fee0d5b2e8049623c9f7e96e94f01b33e834"
+slice_sha256 = "0403ef20ce54c7b509c70879474629e60de64eb82c44f4ed7f25f7a6de2b7ef6"
 source = "src/ct_tests/operations.rs input_slice"
 classification = "public"
-rationale = "The incoming salt pointer at frame offset 1312 supplies r8. CGIJLH at +0x6c tests that public address for null before slice construction. No buffer contents enter the comparison."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 1b687b145b597a8d"
-reviewed_at = "2026-12-14"
+rationale = "r11 takes the salt pointer from frame offset 1368. The branch checks the public address for null before constructing the slice."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "s390x-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "ct_entry_rsa_pss_sign_fixed_blinding"
 kind = "select_branch"
-slice_sha256 = "690e3beec8df90579fe02f2f17a4d351c4c6ef8f5acbceaea7f52ed72f1821a3"
+slice_sha256 = "f3e476c3e53d232f7fd0f960613ee4d40804b5126f83e83156f1ddb061c72b73"
 source = "src/ct_tests/operations.rs input_slice"
 classification = "public"
-rationale = "The incoming blinding inverse pointer at frame offset 1344 supplies r1. CGIJLH at +0xc4 tests that public address for null before slice construction. No buffer contents enter the comparison."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 1b687b145b597a8d"
-reviewed_at = "2026-12-14"
+rationale = "r9 takes the blinding factor pointer from frame offset 1384. The branch checks the public address for null before constructing the slice."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "s390x-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "ct_entry_rsa_pss_sign_fixed_blinding"
 kind = "select_branch"
-slice_sha256 = "cfa9f3d2b96e7d002648909d03d4016cfbdb19493b281d8808609a3dd830fac3"
+slice_sha256 = "88ac9e7329c3e49eb10533194493ef213617aaad42b4bdbc34075fa8d27014cf"
 source = "src/ct_tests/operations.rs input_slice"
 classification = "public"
-rationale = "The incoming blinding factor pointer at frame offset 1328 supplies r14. CGIJLH at +0x98 tests that public address for null before slice construction. No buffer contents enter the comparison."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 1b687b145b597a8d"
-reviewed_at = "2026-12-14"
+rationale = "r1 takes the blinding inverse pointer from frame offset 1400. The branch checks the public address for null before constructing the slice."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "s390x-unknown-linux-gnu"
@@ -10177,96 +10077,96 @@ target = "s390x-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::implicit_rejection::implicit_rejection_prf"
 kind = "select_branch"
-slice_sha256 = "d7afadd4a7cc1c184e98bf392f1af037ca267c832f7b4d021af03740340d61d7"
+slice_sha256 = "2ff456d9253f57d8c83430611884f4ab62430702987dde176b0facad8f67f081"
 source = "src/auth/rsa/implicit_rejection.rs implicit_rejection_prf"
 classification = "public"
-rationale = "Entry r6 holds the public output length. The subtraction at +0x160 advances it by the previous copy count. At +0x170, the comparison limits r10 to the remaining length or 32 bytes."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 1b687b145b597a8d"
-reviewed_at = "2026-12-14"
+rationale = "Entry r6 holds the public output length. The previous copy removes 32 bytes. The comparison limits the next copy to 32 bytes or the public remainder."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "s390x-unknown-linux-gnu"
 primitives = ["rsa.private_ops", "signature.slhdsa.sha2_128s"]
 symbol = "rscrypto::backend::mgf1::mgf1::<rscrypto::hashes::crypto::sha256::Sha256>"
 kind = "select_branch"
-slice_sha256 = "0aa3a676d87c61cfeb1e313669acc067fb55b5fed2eaff77bbb2d3ec3e43f3b5"
+slice_sha256 = "8751908166cc6d14cbaa72bee7502bbf0e392fd1e7d60951c93eccdaa4d36671"
 source = "src/backend/mgf1.rs mgf1"
 classification = "public"
-rationale = "At +0x16, r13 takes the public output length from r5. The offset r7 starts at zero and advances at +0x1cc. The comparison at +0x164 bounds the next SHA-256 block by the public remainder from +0x15a."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 1b687b145b597a8d"
-reviewed_at = "2026-12-14"
+rationale = "r13 saves the public output length from r5. The offset starts at zero and advances by the digest width. The branch bounds the next copy by 32 bytes or the remaining public length."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "x86_64-pc-windows-msvc"
 primitive = "kx.p256_ecdh"
 symbol = "ct_entry_p256_ecdh_agree"
 kind = "select_branch"
-slice_sha256 = "d4a706a2bb88c772e07dde17a2a5cb295ea42ba9e50d661456b234c86f25dfca"
+slice_sha256 = "b2d4ef37ef88899cd93a6d730a6475d60813c77e60c0b2bb2414b1653b77bbe4"
 source = "src/ct_tests/operations.rs ct_entry_p256_ecdh_agree, write_array"
 classification = "public"
-rationale = "At +0x39, rcx saves the public output pointer at rsp+0x68. The point and agreement results at rsp+0x20 end before that slot. At +0x245, rsi reloads it. The test at +0x24a guards the 32-byte output stores at +0x259 and +0x25d."
-reviewer = "rscrypto linked assembly review, CT 49460165448, disassembly bcfb7b9c09db7b41"
-reviewed_at = "2026-12-15"
+rationale = "rdi preserves the output pointer from rcx. The branch tests the public address for null before the output copy."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a86820e6c964a24"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "x86_64-pc-windows-msvc"
 primitive = "kx.p256_ecdh"
 symbol = "ct_entry_p256_ecdh_public_key"
 kind = "select_branch"
-slice_sha256 = "e157135e0a80561396a4ce4febeaea445c0cc8fc786a0fb392e51430077bcc6b"
+slice_sha256 = "59e85d358db638d1c338a1f424141345d0765fd4af301829c8c1bc6a83d33660"
 source = "src/ct_tests/operations.rs ct_entry_p256_ecdh_public_key, write_array"
 classification = "public"
-rationale = "At +0x1c, rcx saves the public output pointer at rsp+0x48. The public key call uses rsp+0x50 and rsp+0x70. At +0x12b, rax reloads the pointer. The test at +0x130 guards the 65-byte SEC1 output."
-reviewer = "rscrypto linked assembly review, CT 49460165448, disassembly bcfb7b9c09db7b41"
-reviewed_at = "2026-12-15"
+rationale = "rsi preserves the output pointer from rcx. The branch tests the public address for null before the output copy."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a86820e6c964a24"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "x86_64-pc-windows-msvc"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::pss::encode_pss_with_mask::<rscrypto::hashes::crypto::sha256::Sha256>"
 kind = "select_branch"
-slice_sha256 = "6b6256b75d8da5c7cf2a27f8b0d87cc4a3b3bcd7d063940bbdb426e18401ff4b"
+slice_sha256 = "cf6e10bf2e28b9bdaad35f5d26e4778dbb91cb4c35470930b6aba8d9f0884ebe"
 source = "src/auth/rsa/pss.rs encode_pss_with_mask"
 classification = "public"
-rationale = "The public output length at rsp+0x170 enters rsi at +0x1b. At +0x32, rbp takes eight times that length. The loads at +0x1fc and +0x20d take em_bits from rsp+0x160. Only the panic exits overwrite r8 before +0x2cf compares the public bit counts."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 3d1b08b97eb5ecdf"
-reviewed_at = "2026-12-14"
+rationale = "rsi holds the public output length from rsp+0x160. rbp holds eight times that length. r13 holds the bit count from rsp+0x150. Equality skips the mask."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a86820e6c964a24"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "x86_64-pc-windows-msvc"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::pss::encode_pss_with_mask::<rscrypto::hashes::crypto::sha384::Sha384>"
 kind = "select_branch"
-slice_sha256 = "063329299aea9aa8e0d691602802c1ee0babe1a20bfb249d25bef8c02b78ecf9"
+slice_sha256 = "ec2810d2e1e88ec77278b1b7e8f921a252332775170b81cea3e45be89e448ed6"
 source = "src/auth/rsa/pss.rs encode_pss_with_mask"
 classification = "public"
-rationale = "The public output length at rsp+0x1f0 enters rsi at +0x1b. At +0x32, rbp takes eight times that length. The loads at +0x27d and +0x28e take em_bits from rsp+0x1e0. Only the panic exits overwrite r8 before +0x34f compares the public bit counts."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 3d1b08b97eb5ecdf"
-reviewed_at = "2026-12-14"
+rationale = "rsi holds the public output length from rsp+0x1f0. rbp holds eight times that length. r13 holds the bit count from rsp+0x1e0. Equality skips the mask."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a86820e6c964a24"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "x86_64-unknown-linux-gnu"
 primitive = "kx.p256_ecdh"
 symbol = "ct_entry_p256_ecdh_agree"
 kind = "select_branch"
-slice_sha256 = "73c8fa4d85980f0d383b444bf4a486f57600c19fab9ef5cf8c4a7ccab86a862b"
+slice_sha256 = "f92fe9e6a4824bd6f9acc6ccdc4c375339c23c66bef6f1cb85a88435b796c674"
 source = "src/ct_tests/operations.rs ct_entry_p256_ecdh_agree, write_array"
 classification = "public"
-rationale = "At +0x34, rdi saves the public output pointer at rsp+0x48. Neither the point nor the agreement result at rsp reaches this slot. At +0x21c, rbx reloads the pointer. The test at +0x221 guards the output stores at +0x22f and +0x233."
-reviewer = "rscrypto linked assembly review, CT 49460165448, disassembly d40c71f0e82c3335"
-reviewed_at = "2026-12-15"
+rationale = "r14 preserves the output pointer from rdi. The branch tests the public address for null before the output copy."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 359684591d154d64"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "x86_64-unknown-linux-gnu"
 primitive = "kx.p256_ecdh"
 symbol = "ct_entry_p256_ecdh_public_key"
 kind = "select_branch"
-slice_sha256 = "e139cbb5532f4e418b63a1eb59a6daece980ccc1d51b9c25abad50baba571554"
+slice_sha256 = "f454161ca037ceefc5a0b0924d348c7a8830fc5e7b95e8b38f6e0725c63ce4ad"
 source = "src/ct_tests/operations.rs ct_entry_p256_ecdh_public_key, write_array"
 classification = "public"
-rationale = "At +0x1a, rdi saves the public output pointer at rsp+0x28. The public key call uses rsp+0x30 and rsp+0x50. At +0x127, rax reloads the pointer. The test at +0x12c guards the 65-byte SEC1 output."
-reviewer = "rscrypto linked assembly review, CT 49460165448, disassembly d40c71f0e82c3335"
-reviewed_at = "2026-12-15"
+rationale = "rbx preserves the output pointer from rdi. The branch tests the public address for null before the output copy."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 359684591d154d64"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "x86_64-unknown-linux-gnu"
@@ -10285,24 +10185,540 @@ target = "x86_64-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::pss::encode_pss_with_mask::<rscrypto::hashes::crypto::sha256::Sha256>"
 kind = "select_branch"
-slice_sha256 = "c42b1dbc72194e156ffbd09b5e9175958bd389c8657eab6f80a8604bd0ea690c"
+slice_sha256 = "427ffcdfab7042f0d1e03d9cee7a1ef6b9b91d0b43c8bf18e1172544ea95aadb"
 source = "src/auth/rsa/pss.rs encode_pss_with_mask"
 classification = "public"
-rationale = "At +0x11, rbx loads the public output length from rsp+0x110. At +0x28, rbp takes eight times that length. The store at +0x46 saves em_bits at rsp+8. At +0x206 or +0x214, rcx reloads it. The comparison at +0x2bc skips masking when the public bit counts match."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 276eb8133a01e4aa"
-reviewed_at = "2026-12-14"
+rationale = "rbx loads the public output length from rsp+0x110. r15 holds eight times that length. The slot at rsp+0x90 preserves the bit count from r8 across calls and output stores. rax reloads the count. Equality skips the mask."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 359684591d154d64"
+reviewed_at = "2026-12-27"
 
 [[asm_waiver]]
 target = "x86_64-unknown-linux-gnu"
 primitive = "rsa.private_ops"
 symbol = "rscrypto::auth::rsa::pss::encode_pss_with_mask::<rscrypto::hashes::crypto::sha384::Sha384>"
 kind = "select_branch"
-slice_sha256 = "0046fb42a4f01fe0689d22a57e2ca76d0fe4e2589820759f17949c7cd7b5069f"
+slice_sha256 = "8bbdb8346c2adf8b929dd6a700c9ab8a647d19eb546f4b04cf3a62793a536777"
 source = "src/auth/rsa/pss.rs encode_pss_with_mask"
 classification = "public"
-rationale = "At +0x11, rbx loads the public output length from rsp+0x1a0. At +0x28, rbp takes eight times that length. The store at +0x46 saves em_bits at rsp+0x10. At +0x28d or +0x29b, rcx reloads it. The comparison at +0x34c skips masking when the public bit counts match."
-reviewer = "rscrypto linked assembly review, CT 49438418622, disassembly 276eb8133a01e4aa"
-reviewed_at = "2026-12-14"
+rationale = "rbx loads the public output length from rsp+0x1a0. r15 holds eight times that length. The slot at rsp+0x18 preserves the bit count from r8 across calls and output stores. rax reloads the count. Equality skips the mask."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 359684591d154d64"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "powerpc64le-unknown-linux-gnu"
+primitive = "rsa.private_ops"
+symbol = "rscrypto::auth::rsa::pss::encode_pss_with_mask::<rscrypto::hashes::crypto::sha512::Sha512>"
+kind = "select_branch"
+slice_sha256 = "9c55c863b20f84dddbaf266e87c821b125c53407c9b7f86e26b3a02ea0ee6603"
+source = "src/auth/rsa/pss.rs encode_pss_with_mask"
+classification = "public"
+rationale = "CR2 compares entry r9 times eight with entry r7. The public encoded length and bit count determine whether the first byte needs a mask."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly d87c38b0e9d12748"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "riscv64gc-unknown-linux-gnu"
+primitive = "rsa.private_ops"
+symbol = "rscrypto::auth::rsa::arithmetic::mul_limbs"
+kind = "select_branch"
+slice_sha256 = "694b5ec0a7886ad084712ed8fed28e6162ef5488e773e4f78892f4bcb92cf6d7"
+source = "src/auth/rsa/arithmetic.rs mul_limbs"
+classification = "public"
+rationale = "s2 saves the right slice length from a3. s0 saves the product length from a5. Each branch compares the public right length with the product length minus the loop index."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 0d4ab303fcb459c3"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "riscv64gc-unknown-linux-gnu"
+primitive = "rsa.private_ops"
+symbol = "rscrypto::auth::rsa::arithmetic::mul_limbs"
+kind = "select_branch"
+slice_sha256 = "7800a019f2d3527eb57491c70382a16277d5ca91dd3b0788a9e03c5dc6498df2"
+source = "src/auth/rsa/arithmetic.rs mul_limbs"
+classification = "public"
+rationale = "s2 saves the right slice length from a3. s0 saves the product length from a5. Each branch compares the public right length with the product length minus the loop index."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 0d4ab303fcb459c3"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "riscv64gc-unknown-linux-gnu"
+primitive = "rsa.private_ops"
+symbol = "rscrypto::auth::rsa::pss::encode_pss_with_mask::<rscrypto::hashes::crypto::sha512::Sha512>"
+kind = "select_branch"
+slice_sha256 = "338a512005c57ed4cfd27ba789d483fd2d75a21b7ab53efb97f24328534ac150"
+source = "src/auth/rsa/pss.rs encode_pss_with_mask"
+classification = "public"
+rationale = "s6 holds entry a6 times eight. s7 holds entry a4. The public encoded length and bit count determine whether the first byte needs a mask."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 0d4ab303fcb459c3"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-unknown-linux-gnu"
+primitive = "kx.p256_ecdh"
+symbol = "ct_entry_p256_ecdh_agree"
+kind = "select_branch"
+slice_sha256 = "552b8387502109bd0bd7ecbad60d8963450f17c42cd8af9b5a5362f222ee8ea2"
+source = "src/traits/ct.rs DataIndependentTiming::state_if_supported, enter and drop"
+classification = "public"
+rationale = "The CPU capability and the prior DIT state select zero or one in w19. The branch skips the DIT restore if this scope did not enable it."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly f1a4f5a7aa57403f"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-unknown-linux-gnu"
+primitive = "kx.p256_ecdh"
+symbol = "ct_entry_p256_ecdh_public_key"
+kind = "select_branch"
+slice_sha256 = "df82d8b7ad0e961a99bacaab1126636677d1df5a03baf8f31fc17a0c135ca6d5"
+source = "src/traits/ct.rs DataIndependentTiming::state_if_supported, enter and drop"
+classification = "public"
+rationale = "The CPU capability and the prior DIT state select zero or one in w20. The branch skips the DIT restore if this scope did not enable it."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly f1a4f5a7aa57403f"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-unknown-linux-gnu"
+primitive = "rsa.private_ops"
+symbol = "ct_entry_rsa_oaep_decrypt_fixed_blinding"
+kind = "select_branch"
+slice_sha256 = "552b8387502109bd0bd7ecbad60d8963450f17c42cd8af9b5a5362f222ee8ea2"
+source = "src/traits/ct.rs DataIndependentTiming::state_if_supported, enter and drop"
+classification = "public"
+rationale = "The CPU capability and the prior DIT state select zero or one in w19. The branch skips the DIT restore if this scope did not enable it."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly f1a4f5a7aa57403f"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-unknown-linux-gnu"
+primitive = "rsa.private_ops"
+symbol = "ct_entry_rsa_pkcs1v15_decrypt_fixed_blinding"
+kind = "select_branch"
+slice_sha256 = "b0f889adbc0efd352c0f7dface35e26a47d70f1a9426d529704496a0883d5f97"
+source = "src/traits/ct.rs DataIndependentTiming::state_if_supported, enter and drop"
+classification = "public"
+rationale = "MRS reads the current DIT state into x8. The branch enables DIT only if the caller entered with DIT disabled."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly f1a4f5a7aa57403f"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-unknown-linux-gnu"
+primitive = "rsa.private_ops"
+symbol = "ct_entry_rsa_pkcs1v15_sign_fixed_blinding"
+kind = "select_branch"
+slice_sha256 = "df82d8b7ad0e961a99bacaab1126636677d1df5a03baf8f31fc17a0c135ca6d5"
+source = "src/traits/ct.rs DataIndependentTiming::state_if_supported, enter and drop"
+classification = "public"
+rationale = "The CPU capability and the prior DIT state select zero or one in w20. The branch skips the DIT restore if this scope did not enable it."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly f1a4f5a7aa57403f"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-unknown-linux-gnu"
+primitive = "rsa.private_ops"
+symbol = "ct_entry_rsa_pss_sign_fixed_blinding"
+kind = "select_branch"
+slice_sha256 = "df82d8b7ad0e961a99bacaab1126636677d1df5a03baf8f31fc17a0c135ca6d5"
+source = "src/traits/ct.rs DataIndependentTiming::state_if_supported, enter and drop"
+classification = "public"
+rationale = "The CPU capability and the prior DIT state select zero or one in w20. The branch skips the DIT restore if this scope did not enable it."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly f1a4f5a7aa57403f"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-unknown-linux-gnu"
+primitive = "rsa.private_ops"
+symbol = "rscrypto::auth::rsa::pss::encode_pss_with_mask::<rscrypto::hashes::crypto::sha512::Sha512>"
+kind = "select_branch"
+slice_sha256 = "4e9b24ede270cdc0efd8b9c166a312cda10f69b17ee6669c2f593ceb55fdfa8c"
+source = "src/auth/rsa/pss.rs encode_pss_with_mask"
+classification = "public"
+rationale = "x26 holds eight times the output length from x6. The stack slot at sp saves the public bit count x4. Only x8 reloads this count for the comparison. Calls and output stores leave this slot intact. The branch skips the mask when the two counts match."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly f1a4f5a7aa57403f"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-unknown-linux-musl"
+primitive = "kx.p256_ecdh"
+symbol = "ct_entry_p256_ecdh_agree"
+kind = "select_branch"
+slice_sha256 = "552b8387502109bd0bd7ecbad60d8963450f17c42cd8af9b5a5362f222ee8ea2"
+source = "src/traits/ct.rs DataIndependentTiming::state_if_supported, enter and drop"
+classification = "public"
+rationale = "The CPU capability and the prior DIT state select zero or one in w19. The branch skips the DIT restore if this scope did not enable it."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 70d862f24c85752d"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-unknown-linux-musl"
+primitive = "kx.p256_ecdh"
+symbol = "ct_entry_p256_ecdh_public_key"
+kind = "select_branch"
+slice_sha256 = "df82d8b7ad0e961a99bacaab1126636677d1df5a03baf8f31fc17a0c135ca6d5"
+source = "src/traits/ct.rs DataIndependentTiming::state_if_supported, enter and drop"
+classification = "public"
+rationale = "The CPU capability and the prior DIT state select zero or one in w20. The branch skips the DIT restore if this scope did not enable it."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 70d862f24c85752d"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-unknown-linux-musl"
+primitive = "rsa.private_ops"
+symbol = "ct_entry_rsa_oaep_decrypt_fixed_blinding"
+kind = "select_branch"
+slice_sha256 = "552b8387502109bd0bd7ecbad60d8963450f17c42cd8af9b5a5362f222ee8ea2"
+source = "src/traits/ct.rs DataIndependentTiming::state_if_supported, enter and drop"
+classification = "public"
+rationale = "The CPU capability and the prior DIT state select zero or one in w19. The branch skips the DIT restore if this scope did not enable it."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 70d862f24c85752d"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-unknown-linux-musl"
+primitive = "rsa.private_ops"
+symbol = "ct_entry_rsa_pkcs1v15_decrypt_fixed_blinding"
+kind = "select_branch"
+slice_sha256 = "b0f889adbc0efd352c0f7dface35e26a47d70f1a9426d529704496a0883d5f97"
+source = "src/traits/ct.rs DataIndependentTiming::state_if_supported, enter and drop"
+classification = "public"
+rationale = "MRS reads the current DIT state into x8. The branch enables DIT only if the caller entered with DIT disabled."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 70d862f24c85752d"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-unknown-linux-musl"
+primitive = "rsa.private_ops"
+symbol = "ct_entry_rsa_pkcs1v15_sign_fixed_blinding"
+kind = "select_branch"
+slice_sha256 = "df82d8b7ad0e961a99bacaab1126636677d1df5a03baf8f31fc17a0c135ca6d5"
+source = "src/traits/ct.rs DataIndependentTiming::state_if_supported, enter and drop"
+classification = "public"
+rationale = "The CPU capability and the prior DIT state select zero or one in w20. The branch skips the DIT restore if this scope did not enable it."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 70d862f24c85752d"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-unknown-linux-musl"
+primitive = "rsa.private_ops"
+symbol = "ct_entry_rsa_pss_sign_fixed_blinding"
+kind = "select_branch"
+slice_sha256 = "df82d8b7ad0e961a99bacaab1126636677d1df5a03baf8f31fc17a0c135ca6d5"
+source = "src/traits/ct.rs DataIndependentTiming::state_if_supported, enter and drop"
+classification = "public"
+rationale = "The CPU capability and the prior DIT state select zero or one in w20. The branch skips the DIT restore if this scope did not enable it."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 70d862f24c85752d"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-unknown-linux-musl"
+primitive = "rsa.private_ops"
+symbol = "rscrypto::auth::rsa::pss::encode_pss_with_mask::<rscrypto::hashes::crypto::sha512::Sha512>"
+kind = "select_branch"
+slice_sha256 = "9c444ee909e86f1b7e61e166606058e03438bfab1a4af9327b01fbe132d5f99a"
+source = "src/auth/rsa/pss.rs encode_pss_with_mask"
+classification = "public"
+rationale = "x26 holds eight times the output length from x6. The stack slot at sp saves the public bit count x4. Only x8 reloads this count for the comparison. Calls and output stores leave this slot intact. The branch skips the mask when the two counts match."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 70d862f24c85752d"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-apple-darwin"
+primitive = "rsa.private_ops"
+symbol = "ct_entry_rsa_oaep_decrypt_fixed_blinding"
+kind = "select_branch"
+slice_sha256 = "bcc7d1064d38a8e6c5c4af492871a8697cb0314c71c307b5b55a73de3bd9e67d"
+source = "src/traits/ct.rs DataIndependentTiming::state_if_supported, enter and drop"
+classification = "public"
+rationale = "MRS reads the public DIT state into x8. The branch skips enabling DIT when the caller already enabled it."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 8cdbff8592099b17"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-apple-darwin"
+primitive = "rsa.private_ops"
+symbol = "ct_entry_rsa_oaep_decrypt_fixed_blinding"
+kind = "select_branch"
+slice_sha256 = "aa75df52b5ce76550e97caaf2e3bdfae1a0b63d30f75955531dc613e7d74016f"
+source = "src/traits/ct.rs DataIndependentTiming::state_if_supported, enter and drop"
+classification = "public"
+rationale = "x19 saves the caller's DIT state from MRS x8 across the call. The branch skips disabling DIT if the caller enabled it."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 8cdbff8592099b17"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-apple-darwin"
+primitive = "rsa.private_ops"
+symbol = "ct_entry_rsa_pkcs1v15_sign_fixed_blinding"
+kind = "select_branch"
+slice_sha256 = "bcc7d1064d38a8e6c5c4af492871a8697cb0314c71c307b5b55a73de3bd9e67d"
+source = "src/traits/ct.rs DataIndependentTiming::state_if_supported, enter and drop"
+classification = "public"
+rationale = "MRS reads the public DIT state into x8. The branch skips enabling DIT when the caller already enabled it."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 8cdbff8592099b17"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-apple-darwin"
+primitive = "rsa.private_ops"
+symbol = "ct_entry_rsa_pkcs1v15_sign_fixed_blinding"
+kind = "select_branch"
+slice_sha256 = "aa75df52b5ce76550e97caaf2e3bdfae1a0b63d30f75955531dc613e7d74016f"
+source = "src/traits/ct.rs DataIndependentTiming::state_if_supported, enter and drop"
+classification = "public"
+rationale = "x19 saves the caller's DIT state from MRS x8 across the call. The branch skips disabling DIT if the caller enabled it."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 8cdbff8592099b17"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-apple-darwin"
+primitive = "rsa.private_ops"
+symbol = "ct_entry_rsa_pss_sign_fixed_blinding"
+kind = "select_branch"
+slice_sha256 = "bcc7d1064d38a8e6c5c4af492871a8697cb0314c71c307b5b55a73de3bd9e67d"
+source = "src/traits/ct.rs DataIndependentTiming::state_if_supported, enter and drop"
+classification = "public"
+rationale = "MRS reads the public DIT state into x8. The branch skips enabling DIT when the caller already enabled it."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 8cdbff8592099b17"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-apple-darwin"
+primitive = "rsa.private_ops"
+symbol = "ct_entry_rsa_pss_sign_fixed_blinding"
+kind = "select_branch"
+slice_sha256 = "aa75df52b5ce76550e97caaf2e3bdfae1a0b63d30f75955531dc613e7d74016f"
+source = "src/traits/ct.rs DataIndependentTiming::state_if_supported, enter and drop"
+classification = "public"
+rationale = "x19 saves the caller's DIT state from MRS x8 across the call. The branch skips disabling DIT if the caller enabled it."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 8cdbff8592099b17"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "aarch64-apple-darwin"
+primitive = "rsa.private_ops"
+symbol = "rscrypto::auth::rsa::pss::encode_pss_with_mask::<rscrypto::hashes::crypto::sha512::Sha512>"
+kind = "select_branch"
+slice_sha256 = "dd4cc2c8a85c83cc734f47c1f949304f9573b269cbf363b324f3cb1fba925230"
+source = "src/auth/rsa/pss.rs encode_pss_with_mask"
+classification = "public"
+rationale = "x26 holds eight times the output length from x6. The stack slot at sp saves the public bit count x4. Only x8 reloads this count for the comparison. Calls and output stores leave this slot intact. The branch skips the mask when the two counts match."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 8cdbff8592099b17"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "s390x-unknown-linux-gnu"
+primitives = ["kdf.hkdf", "kdf.pbkdf2", "mac.hmac_verify", "rsa.private_ops", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign"]
+symbol = "<rscrypto::backend::cache::OnceCache<rscrypto::hashes::crypto::sha512::dispatch::Entry>>::initialize::<rscrypto::hashes::crypto::sha512::dispatch::active::{closure#0}>"
+kind = "select_branch"
+slice_sha256 = "4ee8a470ed334d91b6337faab3a20cba173e2c22295c4df017920ce2cdf4a565"
+source = "src/hashes/crypto/sha512/dispatch_policy.rs select_runtime_kernel and src/backend/cache.rs initialize"
+classification = "public"
+rationale = "r13 addresses the CPU capability cache. Its initializer at +0x108 publishes the hardware word at r13+24. TMHL tests bit 256 of the high halfword in r0 to select the SHA-512 kernel."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "s390x-unknown-linux-gnu"
+primitive = "rsa.private_ops"
+symbol = "<rscrypto::hashes::crypto::sha384::Sha384 as rscrypto::traits::digest::Digest>::finalize"
+kind = "select_branch"
+slice_sha256 = "22923b501d5959a1e3ce96649cb9a709f64b3ba0e1d86cc4515cb364ab8c1286"
+source = "src/hashes/crypto/sha512/mod.rs finalize_state_words_in_place"
+classification = "public"
+rationale = "The vector addition combines the byte count at r3+192 with the buffered length at r3+208. VECLG compares the public total with a fixed length bound."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "s390x-unknown-linux-gnu"
+primitives = ["kdf.hkdf", "mac.hmac_verify", "rsa.private_ops", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign"]
+symbol = "<rscrypto::hashes::crypto::sha384::Sha384>::update_with"
+kind = "select_branch"
+slice_sha256 = "8785ffd31ed950050d7494b706476e77dadc98a41dde0f6e0ace56cca4a183e6"
+source = "src/hashes/crypto/sha512/mod.rs update_with and checked_total_len"
+classification = "public"
+rationale = "The two vector additions use the byte count at r2+192, the buffered length at r2+208 and the input length in r4. VECLG checks the public total against a constant."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "s390x-unknown-linux-gnu"
+primitives = ["kdf.hkdf", "mac.hmac_verify", "rsa.private_ops", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign"]
+symbol = "<rscrypto::hashes::crypto::sha384::Sha384>::update_with"
+kind = "select_branch"
+slice_sha256 = "12412e9e27cd169c73d9b66dae012afaecc61a2008477b99c2520ddca5ca3019"
+source = "src/hashes/crypto/sha512/mod.rs update_with"
+classification = "public"
+rationale = "r12 preserves the state pointer from r2. The block copy and compression update the buffer and chaining state. The vector load at r12+192 reads the public byte count. VECLG compares that count with the fixed limit for adding a block."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "s390x-unknown-linux-gnu"
+primitive = "rsa.private_ops"
+symbol = "<rscrypto::hashes::crypto::sha512::Sha512 as rscrypto::traits::digest::Digest>::finalize"
+kind = "select_branch"
+slice_sha256 = "22923b501d5959a1e3ce96649cb9a709f64b3ba0e1d86cc4515cb364ab8c1286"
+source = "src/hashes/crypto/sha512/mod.rs finalize_state_words_in_place"
+classification = "public"
+rationale = "The vector addition combines the byte count at r3+192 with the buffered length at r3+208. VECLG compares the public total with a fixed length bound."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "s390x-unknown-linux-gnu"
+primitives = ["kdf.pbkdf2", "mac.hmac_verify", "rsa.private_ops", "signature.ed25519_sign"]
+symbol = "<rscrypto::hashes::crypto::sha512::Sha512>::update_with"
+kind = "select_branch"
+slice_sha256 = "8785ffd31ed950050d7494b706476e77dadc98a41dde0f6e0ace56cca4a183e6"
+source = "src/hashes/crypto/sha512/mod.rs update_with and checked_total_len"
+classification = "public"
+rationale = "The two vector additions use the byte count at r2+192, the buffered length at r2+208 and the input length in r4. VECLG checks the public total against a constant."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "s390x-unknown-linux-gnu"
+primitives = ["kdf.pbkdf2", "mac.hmac_verify", "rsa.private_ops", "signature.ed25519_sign"]
+symbol = "<rscrypto::hashes::crypto::sha512::Sha512>::update_with"
+kind = "select_branch"
+slice_sha256 = "24ad492556bdd5b8903cbd2871a046a2178fbb05f2520c2696e2e3528c1eaa89"
+source = "src/hashes/crypto/sha512/mod.rs update_with"
+classification = "public"
+rationale = "r12 preserves the state pointer from r2. The block copy and compression update the buffer and chaining state. The vector load at r12+192 reads the public byte count. VECLG compares that count with the fixed limit for adding a block."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "s390x-unknown-linux-gnu"
+primitive = "rsa.private_ops"
+symbol = "rscrypto::auth::rsa::arithmetic::private_product_add_unsigned_be_to_fixed"
+kind = "select_branch"
+slice_sha256 = "131a7635cd306cbf254314ad4233abe8c1fe69484265e1b3f889dcc1f83ade69"
+source = "src/auth/rsa/arithmetic.rs mul_limbs in private_product_add_unsigned_be_to_fixed"
+classification = "public"
+rationale = "Frame offset 224 saves the public right length in limbs, rounded up from entry r5 bytes. r10 holds the product capacity from scratch+16. The subtraction and comparisons bound the product suffix by those lengths and the loop index."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "s390x-unknown-linux-gnu"
+primitive = "rsa.private_ops"
+symbol = "rscrypto::auth::rsa::arithmetic::private_product_add_unsigned_be_to_fixed"
+kind = "select_branch"
+slice_sha256 = "10bf0647c2b306ef33f453069e8c47c34a3a8936196610b719c83c7ae4d94588"
+source = "src/auth/rsa/arithmetic.rs mul_limbs in private_product_add_unsigned_be_to_fixed"
+classification = "public"
+rationale = "Frame offset 224 saves the public right length in limbs, rounded up from entry r5 bytes. r10 holds the product capacity from scratch+16. The subtraction and comparisons bound the product suffix by those lengths and the loop index."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "s390x-unknown-linux-gnu"
+primitive = "rsa.private_ops"
+symbol = "rscrypto::auth::rsa::arithmetic::private_product_add_unsigned_be_to_fixed"
+kind = "select_branch"
+slice_sha256 = "410afeebf62c1e70c7b71eea57fd358f72a3965af5e13f8b19106b3d1d1cfce7"
+source = "src/auth/rsa/arithmetic.rs mul_limbs in private_product_add_unsigned_be_to_fixed"
+classification = "public"
+rationale = "Frame offset 224 saves the public right length in limbs, rounded up from entry r5 bytes. r10 holds the product capacity from scratch+16. The subtraction and comparisons bound the product suffix by those lengths and the loop index."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "s390x-unknown-linux-gnu"
+primitive = "rsa.private_ops"
+symbol = "rscrypto::auth::rsa::pss::encode_pss_with_mask::<rscrypto::hashes::crypto::sha384::Sha384>"
+kind = "select_branch"
+slice_sha256 = "0fe752e982bcd0aeb493d78ea46e1addae63dce9e599a3d6ffeba2206e15016f"
+source = "src/auth/rsa/pss.rs encode_pss_with_mask"
+classification = "public"
+rationale = "r13 takes the output length from frame offset 648. The branch compares that length times eight in r10 with the public bit count in r6. Equality skips the mask."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "s390x-unknown-linux-gnu"
+primitive = "rsa.private_ops"
+symbol = "rscrypto::auth::rsa::pss::encode_pss_with_mask::<rscrypto::hashes::crypto::sha512::Sha512>"
+kind = "select_branch"
+slice_sha256 = "15a2d3c25391e6760bc6bf2473509baf8b97200aebb7c9b7b402820e60d98c6a"
+source = "src/auth/rsa/pss.rs encode_pss_with_mask"
+classification = "public"
+rationale = "r13 takes the output length from frame offset 680. The branch compares that length times eight in r10 with the public bit count in r6. Equality skips the mask."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "s390x-unknown-linux-gnu"
+primitive = "rsa.private_ops"
+symbol = "rscrypto::backend::mgf1::mgf1::<rscrypto::hashes::crypto::sha384::Sha384>"
+kind = "select_branch"
+slice_sha256 = "7b1aaab873b5607980d864eb3902e926db49a12dcc51f856f7290700efb6c242"
+source = "src/backend/mgf1.rs mgf1"
+classification = "public"
+rationale = "r13 saves the public output length from r5. The offset starts at zero and advances by the digest width. The branch bounds the next copy by 48 bytes or the remaining public length."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "s390x-unknown-linux-gnu"
+primitive = "rsa.private_ops"
+symbol = "rscrypto::backend::mgf1::mgf1::<rscrypto::hashes::crypto::sha512::Sha512>"
+kind = "select_branch"
+slice_sha256 = "5bbbad29ef454c628ffdb7208c363e2d5662d7fda32079c5bc622178ec09c3aa"
+source = "src/backend/mgf1.rs mgf1"
+classification = "public"
+rationale = "r13 saves the public output length from r5. The offset starts at zero and advances by the digest width. The branch bounds the next copy by 64 bytes or the remaining public length."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a4edb525d520780"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "x86_64-unknown-linux-gnu"
+primitive = "rsa.private_ops"
+symbol = "rscrypto::auth::rsa::arithmetic::private_product_add_unsigned_be_to_fixed"
+kind = "select_branch"
+slice_sha256 = "247e57251c70bdf1e76ab2bb75091e36089b95db1cdd2eab2798d08b36e2ec2a"
+source = "src/auth/rsa/arithmetic.rs mul_limbs in private_product_add_unsigned_be_to_fixed"
+classification = "public"
+rationale = "r14 holds the public right length in limbs, rounded up from rcx bytes. r11 counts the product slots left from scratch+16. The branch tests the low bit of the shorter length in r15 for the loop tail."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 359684591d154d64"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "x86_64-unknown-linux-gnu"
+primitive = "rsa.private_ops"
+symbol = "rscrypto::auth::rsa::pss::encode_pss_with_mask::<rscrypto::hashes::crypto::sha512::Sha512>"
+kind = "select_branch"
+slice_sha256 = "d541c7dc16307ce23bd484075ae1bbdf40fc76faa7e65ef1d3f8e66573a12f66"
+source = "src/auth/rsa/pss.rs encode_pss_with_mask"
+classification = "public"
+rationale = "rbx loads the public output length from rsp+0x1c0. r15 holds eight times that length. The slot at rsp+0x18 preserves the bit count from r8 across calls and output stores. rax reloads the count. Equality skips the mask."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 359684591d154d64"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "x86_64-pc-windows-msvc"
+primitive = "rsa.private_ops"
+symbol = "rscrypto::auth::rsa::arithmetic::private_product_add_unsigned_be_to_fixed"
+kind = "select_branch"
+slice_sha256 = "c6fa80309c17da7534344cc2c9ba38ada7fb28a3d518d6b05782e78fa7c038ea"
+source = "src/auth/rsa/arithmetic.rs mul_limbs in private_product_add_unsigned_be_to_fixed"
+classification = "public"
+rationale = "rbx holds the public right length in limbs, rounded up from r9 bytes. rdi counts the product slots left from scratch+16. The branch tests the low bit of the shorter length in rbp for the loop tail."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a86820e6c964a24"
+reviewed_at = "2026-12-27"
+
+[[asm_waiver]]
+target = "x86_64-pc-windows-msvc"
+primitive = "rsa.private_ops"
+symbol = "rscrypto::auth::rsa::pss::encode_pss_with_mask::<rscrypto::hashes::crypto::sha512::Sha512>"
+kind = "select_branch"
+slice_sha256 = "7b743012fbfc740a87a62ed184bd06f70e9b89cb7fdaba18714a6a9c4eaddb89"
+source = "src/auth/rsa/pss.rs encode_pss_with_mask"
+classification = "public"
+rationale = "rsi holds the public output length from rsp+0x210. rbp holds eight times that length. r13 holds the bit count from rsp+0x200. Equality skips the mask."
+reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a86820e6c964a24"
+reviewed_at = "2026-12-27"
 
 # Valgrind Memcheck runs each root below with its secret inputs marked undefined. A report of a
 # branch, address, or system-call argument on a secret fails the lane, except at a declared site.
@@ -10327,6 +10743,10 @@ public = { equal = "CtDecision::declassify releases the equality result by contr
 [memcheck.declassified.aead_open]
 reason = "After a branch-free tag comparison, open branches once on the accept or reject decision."
 sites = [
+  # The stack workers compare both halves of the 16-byte tag before they branch.
+  { symbol = "rscrypto::backend::stack::scrubbed::worker::<256, core::result::Result<(), rscrypto::aead::OpenError>, <rscrypto::aead::chacha20poly1305::ChaCha20Poly1305>::decrypt_in_place_owned_unchecked::{closure#0}>", kind = "UninitCondition", max_count = 1 },
+  { symbol = "rscrypto::backend::stack::scrubbed::worker::<256, core::result::Result<(), rscrypto::aead::OpenError>, <rscrypto::aead::xchacha20poly1305::XChaCha20Poly1305 as rscrypto::traits::aead::Aead>::decrypt_in_place::{closure#0}>", kind = "UninitCondition", max_count = 1 },
+  { symbol = "rscrypto::backend::stack::scrubbed::worker::<72, core::result::Result<(), rscrypto::aead::OpenError>, <rscrypto::aead::ascon128::AsconAead128 as rscrypto::traits::aead::Aead>::decrypt_in_place::{closure#0}>", kind = "UninitCondition", max_count = 1 },
   { symbol = "<rscrypto::aead::aes_gcm::Aes128Gcm as rscrypto::traits::aead::Aead>::decrypt_in_place", kind = "UninitCondition", max_count = 1 },
   { symbol = "<rscrypto::aead::aes_gcm::Aes256Gcm as rscrypto::traits::aead::Aead>::decrypt_in_place", kind = "UninitCondition", max_count = 1 },
   { symbol = "<rscrypto::aead::aes_gcm_siv::Aes128GcmSiv as rscrypto::traits::aead::Aead>::decrypt_in_place", kind = "UninitCondition", max_count = 1 },
@@ -10335,8 +10755,8 @@ sites = [
   { symbol = "<rscrypto::aead::ascon128::AsconAead128 as rscrypto::traits::aead::Aead>::decrypt_in_place", kind = "UninitCondition", max_count = 1 },
   { symbol = "<rscrypto::aead::chacha20poly1305::ChaCha20Poly1305 as rscrypto::traits::aead::Aead>::decrypt_in_place", kind = "UninitCondition", max_count = 1 },
   { symbol = "<rscrypto::aead::chacha20poly1305::ChaCha20Poly1305>::decrypt_in_place_owned_unchecked", kind = "UninitCondition", max_count = 1 },
-  { symbol = "<rscrypto::aead::chacha20poly1305::ChaCha20Poly1305>::decrypt_short_text_power_fast", kind = "UninitCondition", max_count = 1 },
-  { symbol = "<rscrypto::aead::chacha20poly1305::ChaCha20Poly1305>::decrypt_short_text_power_fast", kind = "UninitCondition", origin = "uninitialized", max_count = 1 },
+  { symbol = "rscrypto::backend::stack::scrubbed::worker::<112, core::result::Result<(), rscrypto::aead::OpenError>, <rscrypto::aead::chacha20poly1305::ChaCha20Poly1305>::decrypt_short_text_power_fast::{closure#0}>", kind = "UninitCondition", max_count = 1 },
+  { symbol = "rscrypto::backend::stack::scrubbed::worker::<96, core::result::Result<(), rscrypto::aead::OpenError>, <rscrypto::aead::ascon128::AsconAead128 as rscrypto::traits::aead::Aead>::decrypt_in_place::{closure#0}>", kind = "UninitCondition", max_count = 1 },
   { symbol = "<rscrypto::aead::xchacha20poly1305::XChaCha20Poly1305 as rscrypto::traits::aead::Aead>::decrypt_in_place", kind = "UninitCondition", max_count = 1 },
   { symbol = "<rscrypto::aead::xchacha20poly1305::XChaCha20Poly1305 as rscrypto::traits::aead::Aead>::decrypt_in_place", kind = "UninitCondition", origin = "uninitialized", max_count = 1 },
   { symbol = "<rscrypto::aead::xchacha20poly1305::XChaCha20Poly1305>::decrypt_in_place", kind = "UninitCondition", max_count = 1 },
@@ -10351,9 +10771,13 @@ sites = [
   { symbol = "ct_entry_hpke_xwing_open", kind = "UninitCondition", max_count = 1 },
 ]
 
-[memcheck.declassified.pbkdf2_verify]
+[memcheck.declassified.verify_result]
 reason = "After a branch-free comparison, verification branches once on its accept or reject decision."
 sites = [
+  { symbol = "ct_entry_hmac_sha256_verify", kind = "UninitCondition", max_count = 1 },
+  { symbol = "ct_entry_hmac_sha256_verify_truncated_64", kind = "UninitCondition", max_count = 1 },
+  { symbol = "ct_entry_hmac_sha384_verify", kind = "UninitCondition", max_count = 1 },
+  { symbol = "ct_entry_hmac_sha512_verify", kind = "UninitCondition", max_count = 1 },
   { symbol = "ct_entry_pbkdf2_sha256_verify", kind = "UninitCondition", max_count = 1 },
   { symbol = "ct_entry_pbkdf2_sha512_verify", kind = "UninitCondition", max_count = 1 },
 ]
@@ -10361,6 +10785,9 @@ sites = [
 [memcheck.declassified.x25519_all_zero]
 reason = "X25519 rejects an all-zero shared secret (RFC 7748, section 6.1). With a clamped scalar, only a public point of small order gives it."
 sites = [
+  # The workers test the X25519 status after the stack scrub.
+  { symbol = "rscrypto::backend::stack::scrubbed::worker::<384, core::result::Result<(), rscrypto::auth::xwing::XWingError>, <rscrypto::auth::xwing::XWingPreparedEncapsulationKey>::encapsulate_into<<rscrypto::auth::hpke::xwing_chacha20poly1305::HpkeXWingHkdfSha256ChaCha20Poly1305 as rscrypto::auth::hpke::HpkeSuite>::__encap<rscrypto::ct_tests::operations::hpke_seal<rscrypto::auth::hpke::xwing_chacha20poly1305::HpkeXWingHkdfSha256ChaCha20Poly1305>::{closure#0}>::{closure#0}>::{closure#0}>", kind = "UninitCondition", max_count = 1 },
+  { symbol = "rscrypto::backend::stack::scrubbed::worker::<384, core::result::Result<(), rscrypto::auth::xwing::XWingError>, <rscrypto::auth::xwing::XWingPreparedDecapsulationKey>::decapsulate_into::{closure#0}>", kind = "UninitCondition", max_count = 1 },
   { symbol = "<rscrypto::auth::hpke::HpkeReceiver<rscrypto::auth::hpke::x25519_aes128gcm::HpkeX25519HkdfSha256Aes128Gcm>>::set_up", kind = "UninitCondition", max_count = 1 },
   { symbol = "<rscrypto::auth::xwing::XWingPreparedDecapsulationKey>::decapsulate_into", kind = "UninitCondition", max_count = 1 },
   # CT 49460165448. The receiver tests the result of X25519SharedSecret::diffie_hellman_into.
@@ -10441,6 +10868,7 @@ sites = [
 [memcheck.declassified.slhdsa_key_check]
 reason = "Key import recomputes PK.root from SK.seed and rejects a mismatch. PK.root is public, so the decision is public."
 sites = [
+  { symbol = "rscrypto::backend::stack::scrubbed::worker::<464, core::result::Result<(), rscrypto::auth::slhdsa::SlhDsaKeyError>, <rscrypto::auth::slhdsa::SlhDsaSha2_128sSecretKey>::pkcs8_into::{closure#0}>", kind = "UninitCondition", max_count = 1 },
   { symbol = "<rscrypto::auth::slhdsa::HashSlhDsaSha2_128sWithSha256SecretKey>::try_from_slice", kind = "UninitCondition", max_count = 1 },
   { symbol = "<rscrypto::auth::slhdsa::SlhDsaSha2_128sSecretKey>::pkcs8_into", kind = "UninitCondition", max_count = 1 },
   { symbol = "ct_entry_slhdsa_sha2_128s_sign", kind = "UninitCondition", max_count = 1 },
@@ -10495,50 +10923,57 @@ sites = [
   { symbol = "rscrypto::auth::rsa::oaep::decode_oaep_with_masks::<rscrypto::hashes::crypto::sha256::Sha256>", kind = "UninitValue", max_count = 1 },
 ]
 
+# Native review 52064758115, s390x binary 63b50809d3d66161.
 [memcheck.declassified.s390x_cpacf]
-reason = "On IBM Z, KM, KMA, KIMD, and PCC take the key, the message, and the scalar from memory. Valgrind checks those operands as it checks system-call arguments; the instructions process them as data, and the scans and DudeCT cover their timing."
+reason = "KM, KIMD and PCC take their parameter blocks and input data from memory. Valgrind reports these operands as system-call arguments. The instruction scans and DudeCT cover timing."
 sites = [
-  { symbol = "<rscrypto::aead::aes::AesEncKey<11>>::encrypt_blocks_ecb", kind = "SyscallParam", max_count = 1 },
-  { symbol = "<rscrypto::aead::aes::AesEncKey<15>>::encrypt_blocks_ecb", kind = "SyscallParam", max_count = 1 },
-  { symbol = "<rscrypto::aead::aes_gcm::Aes128Gcm as rscrypto::traits::aead::Aead>::decrypt_in_place", kind = "SyscallParam", max_count = 1 },
-  { symbol = "<rscrypto::aead::aes_gcm::Aes256Gcm as rscrypto::traits::aead::Aead>::decrypt_in_place", kind = "SyscallParam", max_count = 1 },
-  { symbol = "<rscrypto::aead::aes_gcm::Gcm<11>>::init", kind = "SyscallParam", max_count = 1 },
-  { symbol = "<rscrypto::aead::aes_gcm::Gcm<15>>::init", kind = "SyscallParam", max_count = 1 },
-  { symbol = "<rscrypto::aead::aes_gcm_siv::Aes128GcmSiv as rscrypto::traits::aead::Aead>::decrypt_in_place", kind = "SyscallParam", max_count = 1 },
-  { symbol = "<rscrypto::aead::aes_gcm_siv::Aes256GcmSiv as rscrypto::traits::aead::Aead>::decrypt_in_place", kind = "SyscallParam", operand = "KM(parms)", max_count = 1 },
-  # CT 49460165448. KM encrypts a 16-byte block at cmac+0x192/+0x296 and s2v+0x436/+0xba4.
-  { symbol = "<rscrypto::aead::aes_siv_cmac256::AesSivCmac256>::cmac", kind = "SyscallParam", operand = "KM(parms)", max_count = 2 },
-  { symbol = "<rscrypto::aead::aes_siv_cmac256::AesSivCmac256>::s2v", kind = "SyscallParam", operand = "KM(parms)", max_count = 2 },
-  { symbol = "<rscrypto::auth::p256_ecdh::P256EphemeralSecret>::diffie_hellman", kind = "SyscallParam", max_count = 1 },
-  { symbol = "<rscrypto::auth::p384_ecdh::P384EphemeralSecret>::diffie_hellman", kind = "SyscallParam", max_count = 1 },
-  { symbol = "<rscrypto::auth::p384_ecdh::P384EphemeralSecret>::public_key", kind = "SyscallParam", max_count = 1 },
-  { symbol = "ct_entry_aes128gcm_open", kind = "SyscallParam", operand = "KM(parms)", max_count = 1 },
-  { symbol = "ct_entry_aes256gcm_open", kind = "SyscallParam", operand = "KM(parms)", max_count = 1 },
-  { symbol = "ct_entry_aes_siv_cmac256_open", kind = "SyscallParam", max_count = 1 },
-  { symbol = "ct_entry_p256_ecdh_agree", kind = "SyscallParam", operand = "PCC(parms)", max_count = 1 },
-  { symbol = "ct_entry_p256_ecdh_public_key", kind = "SyscallParam", max_count = 1 },
-  { symbol = "rscrypto::aead::aes::aes128_serial_worker::<rscrypto::aead::quic_lb::Feistel>", kind = "SyscallParam", max_count = 2 },
-  { symbol = "rscrypto::aead::aes::aes128_xor_encrypt_blocks", kind = "SyscallParam", max_count = 1 },
-  { symbol = "rscrypto::aead::aes_gcm_siv::s390x_ctr32_le_xor_raw::<11>", kind = "SyscallParam", max_count = 1 },
-  { symbol = "rscrypto::aead::aes_gcm_siv::s390x_ctr32_le_xor_raw::<15>", kind = "SyscallParam", max_count = 1 },
-  { symbol = "rscrypto::auth::ecdsa::scalar_mul_basepoint_affine_backend::<4>", kind = "SyscallParam", max_count = 1 },
-  { symbol = "rscrypto::auth::ecdsa::scalar_mul_basepoint_affine_backend::<6>", kind = "SyscallParam", max_count = 1 },
-  { symbol = "rscrypto::hashes::crypto::keccak::oneshot_fixed::<136, 32>", kind = "SyscallParam", max_count = 1 },
-  { symbol = "rscrypto::hashes::crypto::keccak::s390x::absorb_blocks_kimd", kind = "SyscallParam", max_count = 1 },
-  { symbol = "rscrypto::hashes::crypto::sha256::kernels::compress_blocks_s390x_kimd", kind = "SyscallParam", max_count = 1 },
-  { symbol = "rscrypto::hashes::crypto::sha512::kernels::compress_blocks_s390x_kimd", kind = "SyscallParam", max_count = 1 },
+  { symbol = "<rscrypto::aead::aes::AesEncKey<11>>::rekey_gcm::<<rscrypto::aead::aes_gcm::Gcm<11>>::init::{closure#0}>", kind = "SyscallParam", operand = "KM(parms)", max_count = 1 },
+  { symbol = "<rscrypto::aead::aes::AesEncKey<15>>::rekey_gcm::<<rscrypto::aead::aes_gcm::Gcm<15>>::init::{closure#0}>", kind = "SyscallParam", operand = "KM(parms)", max_count = 1 },
+  { symbol = "<rscrypto::aead::aes::AesEncKey<11>>::ctr32_encrypt_be", kind = "SyscallParam", operand = "KM(parms)", max_count = 1 },
+  { symbol = "<rscrypto::aead::aes::AesEncKey<15>>::ctr32_encrypt_be", kind = "SyscallParam", operand = "KM(parms)", max_count = 1 },
+  { symbol = "<rscrypto::aead::aes_gcm::Gcm<11>>::hash", kind = "SyscallParam", operand = "KM(parms)", max_count = 1 },
+  { symbol = "<rscrypto::aead::aes_gcm::Gcm<15>>::hash", kind = "SyscallParam", operand = "KM(parms)", max_count = 1 },
+  { symbol = "rscrypto::aead::aes_gcm_siv::crypt_s390x::<11, true>", kind = "SyscallParam", operand = "KM(parms)", max_count = 1 },
+  { symbol = "rscrypto::aead::aes_gcm_siv::crypt_s390x::<15, true>", kind = "SyscallParam", operand = "KM(parms)", max_count = 1 },
+  { symbol = "rscrypto::aead::aes_gcm_siv::s390x_ctr32_le_xor_raw::<11>", kind = "SyscallParam", operand = "KM(op2)", max_count = 1 },
+  { symbol = "rscrypto::aead::aes_gcm_siv::s390x_ctr32_le_xor_raw::<15>", kind = "SyscallParam", operand = "KM(op2)", max_count = 1 },
+  { symbol = "rscrypto::aead::aes::aes128_serial_worker::<rscrypto::aead::aes_siv_cmac256::Constants>", kind = "SyscallParam", operand = "KM(parms)", ip_deltas = [0, 0xca], max_count = 2 },
+  { symbol = "rscrypto::aead::aes::aes128_serial_worker::<rscrypto::aead::aes_siv_cmac256::S2v>", kind = "SyscallParam", operand = "KM(parms)", ip_deltas = [0, 0x25a, 0x656, 0x7d0, 0xa80], max_count = 5 },
+  { symbol = "<rscrypto::aead::aes_siv_cmac256::AesSivCmac256>::ctr_xor_batches::<8>", kind = "SyscallParam", operand = "KM(parms)", max_count = 1 },
+  { symbol = "<rscrypto::aead::aes_siv_cmac256::AesSivCmac256>::ctr_xor_batches::<8>", kind = "SyscallParam", operand = "KM(op2)", max_count = 1 },
+  { symbol = "rscrypto::aead::aes::aes128_serial_worker::<rscrypto::aead::quic_lb::Feistel>", kind = "SyscallParam", operand = "KM(parms)", ip_deltas = [0, 0x72], max_count = 2 },
+  { symbol = "rscrypto::aead::aes::aes128_serial_worker::<rscrypto::aead::quic_lb::Feistel>", kind = "SyscallParam", operand = "KM(op2)", ip_deltas = [0, 0x72], max_count = 2 },
+  { symbol = "rscrypto::backend::stack::scrubbed::worker::<832, rscrypto::auth::p256_ecdh::P256PublicKey, <rscrypto::auth::p256_ecdh::P256EphemeralSecret>::public_key::{closure#0}>", kind = "SyscallParam", operand = "PCC(parms)", max_count = 1 },
+  { symbol = "rscrypto::backend::stack::scrubbed::worker::<832, rscrypto::auth::p256_ecdh::P256SharedSecret, <rscrypto::auth::p256_ecdh::P256EphemeralSecret>::diffie_hellman::{closure#0}>", kind = "SyscallParam", operand = "PCC(parms)", max_count = 1 },
+  { symbol = "rscrypto::backend::stack::scrubbed::worker::<1664, rscrypto::auth::p384_ecdh::P384PublicKey, <rscrypto::auth::p384_ecdh::P384EphemeralSecret>::public_key::{closure#0}>", kind = "SyscallParam", operand = "PCC(parms)", max_count = 1 },
+  { symbol = "rscrypto::backend::stack::scrubbed::worker::<1664, rscrypto::auth::p384_ecdh::P384SharedSecret, <rscrypto::auth::p384_ecdh::P384EphemeralSecret>::diffie_hellman::{closure#0}>", kind = "SyscallParam", operand = "PCC(parms)", max_count = 1 },
+  { symbol = "rscrypto::auth::ecdsa::scalar_mul_basepoint_affine_backend::<4>", kind = "SyscallParam", operand = "PCC(parms)", max_count = 1 },
+  { symbol = "rscrypto::auth::ecdsa::scalar_mul_basepoint_affine_backend::<6>", kind = "SyscallParam", operand = "PCC(parms)", max_count = 1 },
+  { symbol = "rscrypto::hashes::crypto::keccak::oneshot_fixed::<136, 32>", kind = "SyscallParam", operand = "KIMD(op2)", max_count = 1 },
+  { symbol = "rscrypto::hashes::crypto::keccak::s390x::absorb_blocks_kimd", kind = "SyscallParam", operand = "KIMD(parms)", max_count = 1 },
+  { symbol = "rscrypto::hashes::crypto::sha256::kernels::compress_blocks_s390x_kimd", kind = "SyscallParam", operand = "KIMD(op2)", max_count = 1 },
+  { symbol = "rscrypto::hashes::crypto::sha512::kernels::compress_blocks_s390x_kimd", kind = "SyscallParam", operand = "KIMD(op2)", max_count = 1 },
+]
+
+[memcheck.declassified.s390x_gcm_siv_length]
+reason = "TMLL tests the public chunk length modulo 16. IPM replaces the high byte of the low word. Adding 0x70000000 and extracting bit 32 discards all counter bits. The six checks and the KM byte count use only the rounded public length."
+sites = [
+  { symbol = "rscrypto::aead::aes_gcm_siv::s390x_ctr32_le_xor_raw::<11>", kind = "UninitCondition", ip_deltas = [0, 0x2c, 0x56, 0x5e, 0x6e, 0x82], max_count = 6 },
+  { symbol = "rscrypto::aead::aes_gcm_siv::s390x_ctr32_le_xor_raw::<11>", kind = "SyscallParam", what = "Syscall param KM(op2_len) contains uninitialised byte(s)", max_count = 1 },
+  { symbol = "rscrypto::aead::aes_gcm_siv::s390x_ctr32_le_xor_raw::<15>", kind = "UninitCondition", ip_deltas = [0, 0x2c, 0x56, 0x5e, 0x6e, 0x82], max_count = 6 },
+  { symbol = "rscrypto::aead::aes_gcm_siv::s390x_ctr32_le_xor_raw::<15>", kind = "SyscallParam", what = "Syscall param KM(op2_len) contains uninitialised byte(s)", max_count = 1 },
 ]
 
 [memcheck.declassified.s390x_xwing_hmac]
-reason = "The X-Wing shared secret enters both initialized HMAC pads. Memcheck traces the KIMD message operand to the ML-KEM comparison frame. The instruction hashes each full pad as data."
+reason = "In HPKE open, both fused HMAC calls hash initialized 128-byte buffers. KIMD reads the inner and outer messages at mac_with_kernel+0xea0 and +0x10c8."
 sites = [
-  { symbol = "rscrypto::hashes::crypto::sha256::kernels::compress_blocks_s390x_kimd", kind = "SyscallParam", origin = "uninitialized", operand = "KIMD(op2)", caller = "<rscrypto::hashes::crypto::sha256::Sha256>::update_with_fn::<<rscrypto::hashes::crypto::sha256::Sha256>::update_with::{closure#0}>", max_count = 1 },
+  { symbol = "rscrypto::hashes::crypto::sha256::kernels::compress_blocks_s390x_kimd", kind = "SyscallParam", origin = "uninitialized", operand = "KIMD(op2)", caller = "<rscrypto::auth::hmac::HmacSha256>::mac_with_kernel", caller_deltas = [0, 0x228], max_count = 1 },
 ]
 
 [memcheck.declassified.s390x_vperm]
-reason = "The IBM Z AES round of AEGIS-256 uses VPERM with secret byte indices. VPERM permutes vector registers and reads no memory; Memcheck reports it because it cannot follow a two-source permutation with undefined indices."
+reason = "AEGIS-256 permutes vector registers with VPERM. Memcheck reports the 16-byte index vectors. The indices select bytes in registers and address no memory."
 sites = [
-  { symbol = "rscrypto::aead::aegis256::s390x_vperm::update_regs", kind = "UninitValue", max_count = 15 },
+  { symbol = "rscrypto::aead::aegis256::s390x_vperm::crypt::<true>", kind = "UninitValue", what = "Use of uninitialised value of size 16", max_count = 163 },
 ]
 
 [memcheck.declassified.mldsa_rejection_limit]
@@ -10592,25 +11027,25 @@ public = ["equal"]
 root = "ct_entry_hmac_sha256_verify"
 secret = ["key", "expected_tag"]
 public = ["verified"]
-declassified = ["s390x_cpacf"]
+declassified = ["verify_result", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_hmac_sha256_verify_truncated_64"
 secret = ["key", "expected_tag"]
 public = ["verified"]
-declassified = ["s390x_cpacf"]
+declassified = ["verify_result", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_hmac_sha384_verify"
 secret = ["key", "expected_tag"]
 public = ["verified"]
-declassified = ["s390x_cpacf"]
+declassified = ["verify_result", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_hmac_sha512_verify"
 secret = ["key", "expected_tag"]
 public = ["verified"]
-declassified = ["s390x_cpacf"]
+declassified = ["verify_result", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_kmac256_verify"
@@ -10678,13 +11113,13 @@ declassified = ["aead_open", "s390x_cpacf"]
 root = "ct_entry_aes128gcmsiv_open"
 secret = ["key", "expected_tag"]
 public = ["verified"]
-declassified = ["aead_open", "s390x_cpacf"]
+declassified = ["s390x_gcm_siv_length", "aead_open", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_aes256gcmsiv_open"
 secret = ["key", "expected_tag"]
 public = ["verified"]
-declassified = ["aead_open", "s390x_cpacf"]
+declassified = ["s390x_gcm_siv_length", "aead_open", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_aes_siv_cmac256_open"
@@ -10767,19 +11202,19 @@ public = ["status"]
 root = "ct_entry_pbkdf2_sha256_verify"
 secret = ["password", "expected_key"]
 public = ["verified"]
-declassified = ["pbkdf2_verify", "s390x_cpacf"]
+declassified = ["verify_result", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_pbkdf2_sha256_verify_full"
 secret = ["password", "expected_key"]
 public = ["verified"]
-declassified = ["pbkdf2_verify", "s390x_cpacf"]
+declassified = ["verify_result", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_pbkdf2_sha512_verify"
 secret = ["password", "expected_key"]
 public = ["verified"]
-declassified = ["pbkdf2_verify", "s390x_cpacf"]
+declassified = ["verify_result", "s390x_cpacf"]
 
 [[memcheck_root]]
 root = "ct_entry_argon2i_verify"

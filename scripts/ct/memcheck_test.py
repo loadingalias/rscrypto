@@ -44,6 +44,30 @@ class Accepted(unittest.TestCase):
     state = {**message, "what": "Syscall param KIMD(parms) points to uninitialised byte(s)"}
     self.assertEqual(memcheck.accepted([message, state], [site]), ([message], [state]))
 
+  def test_fused_hmac_requires_both_compression_calls_at_the_reviewed_distance(self):
+    site = {"kind": "SyscallParam", "symbol": "compress", "caller": "mac_with_kernel", "caller_deltas": [0, 0x228], "max_count": 1}
+    inner, outer = [report("SyscallParam", "compress", "0x446325E") for _ in range(2)]
+    inner["frames"].append({"fn": "mac_with_kernel", "ip": "0x42D91C5"})
+    outer["frames"].append({"fn": "mac_with_kernel", "ip": "0x42D93ED"})
+    self.assertEqual(memcheck.accepted([outer, inner], [site]), ([outer, inner], []))
+    self.assertEqual(memcheck.accepted([inner], [site]), ([], [inner]))
+    outer["frames"][1]["ip"] = "0x42D921F"
+    self.assertEqual(memcheck.accepted([inner, outer], [site]), ([], [inner, outer]))
+
+  def test_a_different_branch_cannot_replace_a_reviewed_length_check(self):
+    site = {**SITE, "max_count": 2, "ip_deltas": [0, 0x2C]}
+    first, second = [report("UninitCondition", "decrypt_in_place", ip) for ip in ("0xF5E46", "0xF5E72")]
+    self.assertEqual(memcheck.accepted([first, second], [site]), ([first, second], []))
+    second["frames"][0]["ip"] = "0xF5E74"
+    self.assertEqual(memcheck.accepted([first, second], [site]), ([], [first, second]))
+
+  def test_a_vector_index_does_not_cover_an_address(self):
+    site = {"kind": "UninitValue", "symbol": "crypt", "what": "Use of uninitialised value of size 16", "max_count": 2}
+    index, address = [report("UninitValue", "crypt", ip) for ip in ("0x10", "0x20")]
+    index["what"] = "Use of uninitialised value of size 16"
+    address["what"] = "Use of uninitialised value of size 8"
+    self.assertEqual(memcheck.accepted([index, address], [site]), ([index], [address]))
+
   def test_a_copy_count_belongs_to_one_caller_and_object(self):
     site = {"kind": "UninitCondition", "symbol": "memmove", "caller": "decode", "max_count": 1, "max_count_by_object": {"copy.so": 2}}
     first, second, third = [report("UninitCondition", "memmove", ip) for ip in ("0x10", "0x20", "0x30")]
