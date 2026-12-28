@@ -1,6 +1,8 @@
 # Changelog
 
 ## [0.4.1] - 2026-12-28
+- TLS works on x86-64 processors with the SHA-512 instructions, for example Intel Arrow Lake-S and Lunar Lake. Before, rscrypto gave wrong SHA-384 and SHA-512 digests there. So the provider refused valid certificates that use these hashes or Ed25519, and a handshake with a SHA-384 cipher suite failed against a correct peer.
+
 - The TLS 1.2 PRF takes 18% to 49% less time on Intel and AMD Zen 5. The provider keeps the keyed HMAC state of a secret, not the secret, and runs its key schedule once.
 
 ### 📦 Dependencies

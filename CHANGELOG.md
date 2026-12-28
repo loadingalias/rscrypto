@@ -6,16 +6,20 @@
 
 - BLAKE3 takes less time on x86-64 CPUs with AVX-512. On AMD Zen 5, one thread takes 15% to 44% less time for up to 4 KiB, 2% less for 16 KiB, and 28% less from 64 KiB. On Intel, one thread takes up to 28% less time for up to 4 KiB, and the same time for longer inputs.
   `Blake3::update_reader` on one thread takes 22% to 26% less time on Zen 5. It uses a stack buffer of at most 64 KiB and does not allocate.
+  Above 16 KiB on Zen 5, the gain depends on the program. In one of four benchmark programs, on Windows, inputs from 64 KiB to 1 MiB take 19% to 25% longer than in 0.16.0. The cause is not known.
   Hash outputs and the public API stay the same.
 
-- SHA-384, SHA-512, and SHA-512/256 are correct on x86-64 processors with the SHA-512 instructions, for example Intel Arrow Lake-S and Lunar Lake. Each release from 0.1.0 to 0.16.0 used an incorrect word order there and gave wrong digests. HMAC, HKDF, PBKDF2, Ed25519, P-384, and RSA with these hashes were also wrong, so valid certificate signatures failed.
-  Values that such a processor made with an earlier release do not match the new ones. Make these digests, tags, derived keys, Ed25519 public keys, and signatures again.
+- SHA-384, SHA-512, and SHA-512/256 are correct on x86-64 processors with the SHA-512 instructions, for example Intel Arrow Lake-S and Lunar Lake. Each release from 0.1.0 to 0.16.0 used an incorrect word order there and gave wrong digests. HMAC, HKDF, PBKDF2, Ed25519, P-384, and RSA with these hashes were also wrong, so valid certificate signatures failed. SLH-DSA with the SHA2-192 and SHA2-256 sets and composite ML-DSA-65 were wrong too.
+  Values that such a processor made with an earlier release do not match the new ones. Make these digests, tags, derived keys, Ed25519 public keys, SLH-DSA key pairs, and signatures again: see the [migration steps](https://github.com/loadingalias/rscrypto/blob/main/docs/api-compatibility.md#sha-384-and-sha-512-values-before-v0161).
+  bobcat88 reported this defect in [Subrosa issue 12](https://github.com/rebasedinc/subrosa/issues/12).
 
 - `HmacSha256`, `HmacSha384`, and `HmacSha512` have `compute_into`. It writes the tag of a message in parts and does not change the keyed value. So one key schedule serves many messages, also from more than one thread at a time.
 
 - SHA-384 and SHA-512 take 16% to 30% less time on x86-64 CPUs that have AVX-512 but no SHA-512 instructions, measured on Intel and AMD Zen 5. HMAC with these hashes takes 12% to 29% less time. CPUs with AVX2 also have a new kernel. Digests and tags stay the same.
 
 - The feature `crc32` has the new type `Crc32Bzip2`. It computes CRC-32/BZIP2, the checksum of each bzip2 block, with the carry-less multiply kernels of the other CRCs. The other checksums stay the same.
+
+- The [v0.16.1 survey](https://github.com/loadingalias/rscrypto/blob/fd71ece60c15c63e7b1193b7b179842bc458effc/benchmark_results/OVERVIEW.md#ratios-by-operation) lists 748 medians that missed the 3% target across 11,316 comparisons. In 722 cases the full ratio interval fell below 0.97, against 884 cases in the survey of December 25. The other 26 missed the target on the median alone. No host of the survey has the x86-64 SHA-512 instructions, so the survey gives no time for the corrected kernel.
 ## [0.16.0](https://github.com/loadingalias/rscrypto/compare/v0.15.0...v0.16.0) - 2026-12-27
 - RSA key generation accepts caller randomness and works without `os-entropy`: `RsaPrivateKey::try_generate_with` takes the modulus size, a policy, and a closure that fills the 48-byte seed of the internal HMAC_DRBG.
   `RsaKeyGenerationError` is now generic over the error of the random source, and `Random(error)` replaces `EntropyUnavailable`. `generate` and `generate_with_policy` return `RsaKeyGenerationError<EntropyError>`.
