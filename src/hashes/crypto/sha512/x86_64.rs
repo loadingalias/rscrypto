@@ -4,16 +4,7 @@
 //! `_mm256_sha512msg1_epi64`, `_mm256_sha512msg2_epi64`) for
 //! hardware-accelerated compression.
 //!
-//! **First pure-Rust crate with this backend.**
-//!
-//! Supported: Intel Arrow Lake-S (desktop), Lunar Lake (mobile),
-//! Clearwater Forest (Atom server), Panther Lake (2025+).
-//! Not supported on any AMD CPU (Zen 5/6 confirmed no SHA-512 NI).
-//!
-//! # Safety
-//!
-//! All functions require `sha512` and `avx2` target features.
-//! Callers must verify CPU capabilities before calling.
+//! Compression requires both `sha512` and `avx2`.
 
 #[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
@@ -175,6 +166,24 @@ unsafe fn extract_w_tm7(a: __m256i, b: __m256i) -> __m256i {
   }
 }
 
+/// VSHA512RNDS2 reads CDGH and ABEF from the highest word down.
+/// In low-to-high order, ABCD and EFGH become HGDC and FEBA.
+/// The same permutation restores the original order after compression.
+///
+/// # Safety
+///
+/// The caller must ensure that AVX2 is available.
+#[inline]
+#[target_feature(enable = "avx2")]
+fn transpose_state(first: __m256i, second: __m256i) -> [__m256i; 2] {
+  let first = _mm256_shuffle_epi32(first, 0x4e);
+  let second = _mm256_shuffle_epi32(second, 0x4e);
+  [
+    _mm256_permute2x128_si256(second, first, 0x31),
+    _mm256_permute2x128_si256(second, first, 0x20),
+  ]
+}
+
 /// SHA-512 multi-block compression using SHA-512 NI instructions.
 ///
 /// Processes one or more consecutive 128-byte blocks, updating the 8-word
@@ -197,18 +206,9 @@ pub(crate) unsafe fn compress_blocks_sha512_ni(state: &mut [u64; 8], blocks: &[u
   unsafe {
     let bswap = _mm256_loadu_si256(BSWAP64_MASK.as_ptr().cast());
 
-    // State layout:
-    //   ABEF = [A, B, E, F]  (__m256i, 4 × u64)
-    //   CDGH = [C, D, G, H]  (__m256i, 4 × u64)
-    //
-    // Load state [A,B,C,D,E,F,G,H] and rearrange.
-    let abcd = _mm256_loadu_si256(state.as_ptr().cast()); // [A, B, C, D]
-    let efgh = _mm256_loadu_si256(state.as_ptr().add(4).cast()); // [E, F, G, H]
-
-    // ABEF = [A, B, E, F]: lo←abcd_lo, hi←efgh_lo
-    let mut abef = _mm256_permute2x128_si256(abcd, efgh, 0x20);
-    // CDGH = [C, D, G, H]: lo←abcd_hi, hi←efgh_hi
-    let mut cdgh = _mm256_permute2x128_si256(abcd, efgh, 0x31);
+    let abcd = _mm256_loadu_si256(state.as_ptr().cast());
+    let efgh = _mm256_loadu_si256(state.as_ptr().add(4).cast());
+    let [mut cdgh, mut abef] = transpose_state(abcd, efgh);
 
     let num_blocks = blocks.len() / 128;
     let mut ptr = blocks.as_ptr();
@@ -310,10 +310,22 @@ pub(crate) unsafe fn compress_blocks_sha512_ni(state: &mut [u64; 8], blocks: &[u
       ptr = ptr.add(128);
     }
 
-    // Store state back: convert from ABEF/CDGH to [A,B,C,D,E,F,G,H].
-    let abcd_out = _mm256_permute2x128_si256(abef, cdgh, 0x20); // [A,B,C,D]
-    let efgh_out = _mm256_permute2x128_si256(abef, cdgh, 0x31); // [E,F,G,H]
+    let [abcd_out, efgh_out] = transpose_state(cdgh, abef);
     _mm256_storeu_si256(state.as_mut_ptr().cast(), abcd_out);
     _mm256_storeu_si256(state.as_mut_ptr().add(4).cast(), efgh_out);
   } // unsafe
+}
+
+#[test]
+fn sha512_round_operands_follow_intel_word_order() {
+  // Check the instruction boundary even on AVX2 hosts without SHA-512 instructions.
+  if !crate::platform::caps().has(crate::platform::caps::x86::AVX2) {
+    return;
+  }
+  // SAFETY: AVX2 is available. The two vectors contain eight initialized u64 words.
+  let words = unsafe {
+    let operands = transpose_state(_mm256_setr_epi64x(0, 1, 2, 3), _mm256_setr_epi64x(4, 5, 6, 7));
+    core::mem::transmute::<[__m256i; 2], [u64; 8]>(operands)
+  };
+  assert_eq!(words, [7, 6, 3, 2, 5, 4, 1, 0]);
 }
