@@ -1,6 +1,27 @@
 # API compatibility choices
 
-This guide covers the migrations from v0.13 and v0.15, and existing caller contracts.
+This guide covers the values that v0.16.1 corrects, the migrations from v0.13 and v0.15, and existing caller contracts.
+
+## SHA-384 and SHA-512 values before v0.16.1
+
+Releases 0.1.0 to 0.16.0 give wrong SHA-384, SHA-512, and SHA-512/256 digests on x86-64 CPUs with the SHA-512 instructions.
+Examples are Intel Arrow Lake-S, Lunar Lake, Panther Lake, and Clearwater Forest.
+Other CPUs gave correct digests, and SHA-224 and SHA-256 were correct on every CPU.
+To test a CPU, call `hashes::introspect::kernel_for::<Sha512>(128)` in v0.16.1. It returns `x86-sha512` on an affected CPU.
+
+Each operation that uses one of these hashes was wrong there too:
+
+- HMAC, HKDF, and PBKDF2 with SHA-384 or SHA-512
+- Ed25519, and ECDSA and RSA with one of these hashes
+- SLH-DSA with a SHA2-192 or SHA2-256 parameter set, and composite ML-DSA-65
+- TLS cipher suites with SHA-384, and the verification of certificates signed with one of these hashes
+
+After the update, make each value again that an affected CPU made with an earlier release:
+digests, tags, derived keys, password verifiers, signatures, Ed25519 public keys, and key pairs of these SLH-DSA sets.
+An Ed25519 secret key stays valid, but its public key changes. A PKCS #8 file that holds the old public key fails to import with `InvalidSecretKey`.
+An SLH-DSA private key holds its public root. v0.16.1 computes another root and refuses the old key with `InvalidSecretKey`, so generate a new key pair.
+If a derived key encrypts data, decrypt the data with the earlier release first. Then encrypt it again with a new key.
+[SHA-512 backends](platforms.md#notes-by-primitive)
 
 ## Checksum dispatch changes since v0.13
 

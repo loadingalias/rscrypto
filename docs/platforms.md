@@ -76,6 +76,16 @@ A restored virtual-machine snapshot or another copied memory image is not detect
 - **SHA-224 and SHA-256** use the same SHA-256 compression capability policy.
   The x86-64 SHA-NI backend needs both `sha` and `sse4.1`.
   Other CPUs use the portable fallback.
+- **SHA-384, SHA-512, and SHA-512/256** use one compression capability policy.
+  - x86-64 selects, by cached runtime detection, the first kernel that the CPU supports among the SHA-512 instructions
+    (with AVX2), AVX-512VL, and AVX2. The last two also need BMI1 and BMI2. AMD CPUs skip the AVX-512VL kernel,
+    because they run the AVX2 kernel faster.
+  - AArch64 uses `FEAT_SHA512`, IBM Z uses CPACF KIMD, and RISC-V uses Zknh. wasm32 with `simd128` uses a SIMD128 kernel.
+  - Other CPUs use the portable kernel.
+  - No CI host has the x86-64 SHA-512 instructions, so CI does not run that kernel. An AVX2 test checks its word order.
+    On 2026-12-27, the kernel gave the published digests of `abc`, verified three certificates, and completed one TLS
+    handshake on Intel SDE with the Arrow Lake model. Before v0.16.1, it gave
+    [wrong digests](api-compatibility.md#sha-384-and-sha-512-values-before-v0161).
 - **Adler-32** has a portable Rust kernel on every target: zlib's scalar loop, which reduces both
   sums once per 5,552 bytes.
   - Inputs shorter than 16 bytes run the portable kernel inline on every target, without a kernel

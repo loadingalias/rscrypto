@@ -19,6 +19,8 @@ Neither shipped crate compiles C or C++.
 
 Use Rust 1.100 or later. Some accelerated backends on POWER, IBM Z, and RISC-V [require nightly Rust](docs/platforms.md#toolchain).
 
+Use version 0.16.1 or later. On some Intel CPUs, earlier versions give [wrong SHA-384 and SHA-512 values](docs/api-compatibility.md#sha-384-and-sha-512-values-before-v0161).
+
 The default feature, `std`, enables `alloc` but no cryptographic primitives, hashes, or checksums.
 
 - Choose a single feature such as `sha2` or a [family](#primitives-and-features) such as `crypto-hashes`.
@@ -182,6 +184,7 @@ A security claim applies only while its evidence passes. Missing or stale eviden
   Tests replay minimized inputs. A separate job runs them with sanitizers.
 - **Backends.** Differential tests compare accelerated backends with portable Rust on native targets.
   They cover lengths, alignments, tails, state transitions, dispatch, and fallback.
+  One backend has no CI host: SHA-512 with the [x86-64 SHA-512 instructions](docs/platforms.md#notes-by-primitive).
 - **TLS and QUIC.** Provider tests compare results with ring and AWS-LC.
   [Interoperability tests](scripts/README.md#test-entry-points) use OpenSSL, Go TLS, quic-go, and a defined BoGo TLS 1.2/1.3 profile.
 - **Constant time.** [`ct.toml`](ct.toml) lists the operations under test.
@@ -198,16 +201,21 @@ See the [threat model](THREAT_MODEL.md), [test evidence](docs/test-vector-covera
 
 ## Performance
 
-The [December 25 survey](benchmark_results/OVERVIEW.md#v016-development-measurements) measured [`82fc0893`](https://github.com/loadingalias/rscrypto/commit/82fc0893d1c07b0a964fb7ab40ed7b90a14194b7) during v0.16 development.
-It covered Intel and AMD on Linux and Windows, and Arm64 on Linux.
-Across 5,160 [primary comparisons](benchmark_results/OVERVIEW.md#primary-operations), `rscrypto` was faster in 3,601, tied in 1,242 and slower in 317.
+The [v0.16.1 survey](benchmark_results/OVERVIEW.md#v0161-release-measurements) covers Intel and AMD on Linux and Windows, and Arm64 on Linux.
+Across 5,160 [primary comparisons](benchmark_results/OVERVIEW.md#primary-operations), `rscrypto` was faster in 3,785, tied in 1,090 and slower in 285.
 The ratio divides the fastest external median time by the `rscrypto` median for [equivalent work](docs/benchmarking.md#comparison-rules).
 Ratios from 0.95 through 1.05 count as ties.
 
-The [operation tables](benchmark_results/OVERVIEW.md#ratios-by-operation) list 933 medians that missed the stricter 3% target across 11,296 comparisons.
-In 884 cases, the full ratio interval fell below 0.97.
-The survey predates changes to stack cleanup, MAC verification, RSA, key storage, certificate errors and checksums.
-The [TLS regression checks](benchmark_results/OVERVIEW.md#tls-regression-checks) cover the first flight and server certificate verification without ranking performance.
+Three groups of operations take [less time than in v0.16.0](benchmark_results/OVERVIEW.md#faster-operations-in-v0161) on x86-64 Linux:
+
+| Operation | Intel | AMD Zen 5 |
+| --- | ---: | ---: |
+| BLAKE3 on one thread, up to 4 KiB | 8% less | 32% less |
+| SHA-384 and SHA-512, from 256 B | 29% less | 28% less |
+| First TLS 1.3 flight with X25519MLKEM768 | 18% less | 26% less |
+
+The [operation tables](benchmark_results/OVERVIEW.md#ratios-by-operation) list 748 medians that missed the stricter 3% target across 11,316 comparisons.
+In 722 cases, the full ratio interval fell below 0.97.
 
 ## Project
 

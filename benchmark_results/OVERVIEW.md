@@ -1,22 +1,20 @@
 # Benchmark overview
 
-## v0.16 development measurements
+## v0.16.1 release measurements
 
-[Bench 51848772062](https://github.com/loadingalias/rscrypto/actions/runs/51848772062) measured [`82fc0893`](https://github.com/loadingalias/rscrypto/commit/82fc0893d1c07b0a964fb7ab40ed7b90a14194b7) on 2026-12-25.
-The survey covers 11,296 comparisons across five platforms, including 2,300 TLS and QUIC provider comparisons.
-In 933 cases, the rscrypto median exceeded the fastest external median by more than 3%.
+[Bench 52380440709](https://github.com/loadingalias/rscrypto/actions/runs/52380440709) measured [v0.16.1](https://github.com/loadingalias/rscrypto/releases/tag/v0.16.1) on 2026-12-28.
+The survey covers 11,316 comparisons across five platforms, including 2,320 TLS and QUIC provider comparisons.
+In 748 cases, the rscrypto median exceeded the fastest external median by more than 3%.
 The [operation tables](#ratios-by-operation) list each of these results.
 
-The release adds [changes after the survey](https://github.com/loadingalias/rscrypto/compare/82fc0893d1c07b0a964fb7ab40ed7b90a14194b7...v0.16.0).
-These include stack cleanup, more RSA key sizes, caller-owned P-256 and Ed25519 key pairs, certificate error handling and the Internet checksum.
-HMAC and standalone Poly1305 verification also changed how they clear a computed tag.
-The survey gives no timings for these changes.
+No host in the survey has the x86-64 SHA-512 instructions.
+So the survey gives no time for the [SHA-512 kernel](../docs/platforms.md#notes-by-primitive) that v0.16.1 corrects.
 
 ### Measurement sources
 
-The campaign used the [default catalog](https://github.com/loadingalias/rscrypto/blob/82fc0893d1c07b0a964fb7ab40ed7b90a14194b7/.config/benchmark-matrix.json) and `nightly-2026-10-24`.
-The [settings](https://github.com/loadingalias/rscrypto/blob/82fc0893d1c07b0a964fb7ab40ed7b90a14194b7/.config/criterion.json) specify 20 samples, 100 ms of warm-up and 400 ms of measurement per case.
-The [scorecard](https://github.com/loadingalias/rscrypto/actions/runs/51848772062/artifacts/17875327269) compares medians for [equivalent operations](../docs/benchmarking.md#comparison-rules).
+The campaign used the [default catalog](https://github.com/loadingalias/rscrypto/blob/v0.16.1/.config/benchmark-matrix.json) and `nightly-2026-10-24`.
+The [settings](https://github.com/loadingalias/rscrypto/blob/v0.16.1/.config/criterion.json) specify 20 samples, 100 ms of warm-up and 400 ms of measurement per case.
+The [scorecard](https://github.com/loadingalias/rscrypto/actions/runs/52380440709/artifacts/18088139098) compares medians for [equivalent operations](../docs/benchmarking.md#comparison-rules).
 GitHub retains the scorecard for 30 days.
 
 Each ratio divides the fastest external median by the rscrypto median. At 0.80, rscrypto took 25% longer.
@@ -30,42 +28,90 @@ The remaining ratios count as ties. The final column gives the geometric mean of
 
 | Platform | Primary points | Faster | Tie | Slower | Geometric mean |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Intel Linux | 1,032 | 707 | 243 | 82 | 1.44 |
-| AMD Linux | 1,032 | 699 | 285 | 48 | 1.45 |
-| Intel Windows | 1,032 | 760 | 200 | 72 | 1.53 |
-| AMD Windows | 1,032 | 770 | 204 | 58 | 1.52 |
-| Arm64 Linux | 1,032 | 665 | 310 | 57 | 1.43 |
-| Total | 5,160 | 3,601 | 1,242 | 317 | 1.47 |
+| Intel Linux | 1,032 | 735 | 242 | 55 | 1.46 |
+| AMD Linux | 1,032 | 768 | 217 | 47 | 1.47 |
+| Intel Windows | 1,032 | 795 | 175 | 62 | 1.55 |
+| AMD Windows | 1,032 | 827 | 140 | 65 | 1.55 |
+| Arm64 Linux | 1,032 | 660 | 316 | 56 | 1.42 |
+| Total | 5,160 | 3,785 | 1,090 | 285 | 1.49 |
 
 ### All operations
 
 The [3% target](../docs/specs/promises.md#the-promises) applies to every comparison, including setup, streaming and batch operations.
 The [scorer](../docs/benchmarking.md#scorecard) derives ratio bounds from the two medians’ confidence intervals.
-In 884 comparisons, the upper ratio bound was below 0.97. These count as losses.
-Another 49 medians missed the target with an upper bound of at least 0.97.
+In 722 comparisons, the upper ratio bound was below 0.97. These count as losses.
+Another 26 medians missed the target with an upper bound of at least 0.97.
 
 | Platform | Comparisons | Losses | Median only | Lowest ratio |
 | --- | ---: | ---: | ---: | ---: |
-| Intel Linux | 2,266 | 188 | 12 | 0.547 |
-| AMD Linux | 2,266 | 164 | 4 | 0.416 |
-| Intel Windows | 2,266 | 200 | 8 | 0.532 |
-| AMD Windows | 2,266 | 148 | 17 | 0.151 |
-| Arm64 Linux | 2,232 | 184 | 8 | 0.177 |
-| Total | 11,296 | 884 | 49 | 0.151 |
+| Intel Linux | 2,270 | 130 | 4 | 0.148 |
+| AMD Linux | 2,270 | 115 | 6 | 0.150 |
+| Intel Windows | 2,270 | 144 | 6 | 0.273 |
+| AMD Windows | 2,270 | 160 | 5 | 0.151 |
+| Arm64 Linux | 2,236 | 173 | 5 | 0.150 |
+| Total | 11,316 | 722 | 26 | 0.148 |
 
-### Changes since v0.15
+### Faster operations in v0.16.1
 
-This table compares [v0.15](https://github.com/loadingalias/rscrypto/blob/v0.15.0/benchmark_results/OVERVIEW.md#v015-release-measurements) with the December 25 survey.
+v0.16.1 made three groups of operations faster on x86-64:
+
+- BLAKE3 on CPUs with AVX-512
+- SHA-384, SHA-512, SHA-512/256 and HMAC with these hashes on CPUs with AVX-512 or AVX2
+- Key generation for prepared ML-KEM keys
+
+Each cell gives the change in the rscrypto time, then the ratio before and after the change.
+[Bench 52157911665](https://github.com/loadingalias/rscrypto/actions/runs/52157911665) measured v0.16.0 on 2026-12-27 as the baseline.
+The row for the resumed handshakes starts from the [December 25 survey](https://github.com/loadingalias/rscrypto/blob/v0.16.0/benchmark_results/OVERVIEW.md#v016-development-measurements), so it also includes the changes of v0.16.0.
+Each value is the geometric mean over the inputs of its row.
+
+| Workload | Intel Linux | AMD Linux | Intel Windows | AMD Windows | Arm64 Linux |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| BLAKE3 up to 4 KiB | −8%, 1.04 → 1.14 | −32%, 1.05 → 1.56 | −10%, 1.00 → 1.11 | −35%, 1.14 → 1.74 | +2%, 1.15 → 1.13 |
+| BLAKE3 of 16 KiB | 0%, 1.01 → 1.02 | −2%, 0.99 → 1.02 | −1%, 0.99 → 1.00 | −4%, 0.98 → 1.02 | −1%, 1.74 → 1.75 |
+| BLAKE3 from 64 KiB to 1 MiB | 0%, 1.00 → 1.01 | −27%, 1.00 → 1.38 | −1%, 1.00 → 1.00 | +22%, 1.00 → 0.81 | 0%, 1.77 → 1.77 |
+| `Blake3::update_reader` | 0%, 1.18 → 1.20 | −23%, 1.01 → 1.33 | −4%, 1.16 → 1.20 | +9%, 0.99 → 0.91 | 0%, 1.73 → 1.73 |
+| SHA-384 and SHA-512 up to 112 B | −20%, 1.09 → 1.35 | −17%, 1.17 → 1.42 | −19%, 1.12 → 1.38 | −24%, 1.08 → 1.41 | 0%, 1.12 → 1.11 |
+| SHA-384 and SHA-512 from 256 B | −29%, 0.94 → 1.30 | −28%, 0.98 → 1.45 | −28%, 0.99 → 1.37 | −27%, 1.02 → 1.39 | 0%, 1.04 → 1.04 |
+| HMAC-SHA-384 and HMAC-SHA-512 up to 64 B | −18%, 1.06 → 1.31 | −15%, 1.13 → 1.32 | −19%, 1.07 → 1.31 | −14%, 1.12 → 1.33 | 0%, 1.11 → 1.10 |
+| HMAC-SHA-384 and HMAC-SHA-512 from 256 B | −27%, 0.94 → 1.29 | −28%, 0.99 → 1.36 | −26%, 0.95 → 1.28 | −27%, 1.00 → 1.40 | 0%, 1.02 → 1.03 |
+| First flight with X25519MLKEM768 | −18%, 0.83 → 1.01 | −26%, 0.93 → 1.26 | −16%, 3.63 → 4.33 | −27%, 3.44 → 4.65 | −6%, 1.00 → 1.06 |
+| TLS 1.2 key derivation (PRF) | −32%, 1.09 → 1.60 | −30%, 1.10 → 1.63 | −30%, 1.09 → 1.60 | −34%, 1.02 → 1.56 | −27%, 1.09 → 1.49 |
+| TLS 1.2 resumed handshakes | −9%, 0.95 → 1.04 | −8%, 0.95 → 1.04 | −8%, 0.94 → 1.02 | −8%, 1.01 → 1.10 | −7%, 1.04 → 1.11 |
+
+The BLAKE3 rows cover plain, keyed and key-derivation hashes on one thread.
+The first flight with X25519MLKEM768 generates one prepared ML-KEM-768 key pair from fresh randomness.
+The `mlkem-ephemeral-share` operation uses one fixed seed, and its times changed by less than 4% since December 25.
+The likely reason is that the processor learns the branches of the old sampler for one seed. So those rows do not show the gain.
+TLS 1.2 gains because the provider keeps the keyed HMAC state and runs its key schedule once.
+The external libraries did not change between the runs, but their times moved by up to 7% in these rows.
+Do not read a smaller change as a result.
+
+One group became slower. On AMD Windows, BLAKE3 takes longer from 64 KiB than in v0.16.0 in the benchmark program for one thread: 8.87 µs for `update_reader` of 64 KiB, against 7.36 µs.
+On the same host, the program with threads enabled runs the same path on one thread, and takes less time than before: 5.74 µs, against 7.33 µs.
+So the speed of the new kernel for more than 16 chunks on Zen 5 depends on the program. The cause is not known.
+
+### Changes since December 25
+
+This table compares the December 25 survey of [`82fc0893`](https://github.com/loadingalias/rscrypto/commit/82fc0893d1c07b0a964fb7ab40ed7b90a14194b7) with v0.16.1.
 Each pair has the same platform, operation, input and set of peers.
-The new survey adds 110 comparisons. Differences between runs do not identify a cause.
+The new survey adds 20 comparisons. Differences between runs do not identify a cause.
 
-| Workload | Matched points | v0.15 losses | December 25 losses |
+| Workload | Matched points | December 25 losses | v0.16.1 losses |
 | --- | ---: | ---: | ---: |
-| BLAKE3 | 1,585 | 75 | 35 |
-| AEAD | 1,045 | 57 | 34 |
-| RSA | 235 | 36 | 34 |
-| TLS and QUIC providers | 2,300 | 230 | 184 |
-| All matched operations | 11,186 | 1,113 | 884 |
+| BLAKE3 | 1,585 | 35 | 38 |
+| SHA-2 and HMAC-SHA-2 | 610 | 74 | 0 |
+| AEAD | 1,045 | 34 | 15 |
+| RSA | 235 | 34 | 34 |
+| Checksums and fast hashes | 1,701 | 388 | 400 |
+| TLS and QUIC providers | 2,300 | 184 | 64 |
+| All matched operations | 11,296 | 884 | 722 |
+
+v0.16.0 overwrites the used stack after each call with a secret ([`163c2450`](https://github.com/loadingalias/rscrypto/commit/163c2450)).
+Three groups became slower with that change and lose now:
+
+- Key generation for P-256 and P-384 ECDH, on each platform: 31 ns to 93 ns, against 3 ns to 5 ns. The rows time only the range check of a secret scalar. A key agreement takes 27 µs or more.
+- Poly1305 on x86-64: 3 ns to 4 ns more for an empty message, and 24 ns to 33 ns more for 1 KiB.
+- BLAKE2b with a key on Intel: 5 ns to 21 ns more for up to 256 B. Eight of these rows lose.
 
 ### TLS and QUIC provider
 
@@ -74,37 +120,28 @@ The full survey includes those primitives.
 
 | Workload | Comparisons | Losses | Median only | Lowest ratio |
 | --- | ---: | ---: | ---: | ---: |
-| TLS 1.3 handshakes | 1,140 | 29 | 0 | 0.935 |
-| TLS 1.2 handshakes | 450 | 134 | 1 | 0.892 |
-| TLS traffic | 360 | 0 | 0 | 1.005 |
-| TLS verification, records and key schedule | 245 | 9 | 0 | 0.767 |
-| QUIC handshakes and packets | 75 | 0 | 0 | 0.998 |
-| QUIC header protection | 30 | 12 | 0 | 0.617 |
-| Total | 2,300 | 184 | 1 | 0.617 |
+| TLS 1.3 handshakes | 1,140 | 29 | 0 | 0.933 |
+| TLS 1.2 handshakes | 450 | 18 | 0 | 0.939 |
+| TLS traffic | 360 | 0 | 0 | 0.998 |
+| TLS first flight | 20 | 0 | 0 | 1.011 |
+| TLS verification, records and key schedule | 245 | 4 | 1 | 0.951 |
+| QUIC handshakes and packets | 75 | 0 | 0 | 1.001 |
+| QUIC header protection | 30 | 13 | 0 | 0.603 |
+| Total | 2,320 | 64 | 1 | 0.603 |
 
 ### TLS first flight
 
-[Bench 52157911665](https://github.com/loadingalias/rscrypto/actions/runs/52157911665) measured v0.16.0 on 2026-12-27.
 A TLS 1.3 client writes its first ClientHello, with and without Encrypted Client Hello (ECH).
 AWS-LC is the only external provider, because ring has no HPKE.
 Each cell gives the rscrypto median and the ratio.
 
 | Platform | X25519 | X25519, ECH | X25519MLKEM768 | X25519MLKEM768, ECH |
 | --- | ---: | ---: | ---: | ---: |
-| Intel Linux | 8.38 µs, 1.058 | 39.70 µs, 1.072 | 24.84 µs, 0.834 | 58.02 µs, 0.955 |
-| AMD Linux | 5.68 µs, 1.143 | 29.18 µs, 1.096 | 20.18 µs, 0.934 | 44.31 µs, 1.019 |
-| Intel Windows | 8.44 µs, 5.689 | 41.08 µs, 5.823 | 24.63 µs, 3.630 | 58.59 µs, 4.836 |
-| AMD Windows | 5.75 µs, 5.829 | 30.53 µs, 5.454 | 20.68 µs, 3.440 | 45.85 µs, 4.461 |
-| Arm64 Linux | 7.95 µs, 1.194 | 41.02 µs, 1.113 | 19.81 µs, 0.995 | 53.79 µs, 1.053 |
-
-ML-KEM key generation causes the three losses, all on x86-64 Linux.
-
-### TLS regression checks
-
-[Quick validation 52057753599](https://github.com/loadingalias/rscrypto/actions/runs/52057753599) ran on Arm64 Linux at [`b0f6ad3b`](https://github.com/loadingalias/rscrypto/commit/b0f6ad3b).
-It covered 62 cases and 14 comparison points for TLS 1.3 first flights and server certificate verification.
-The client wrote a ClientHello with and without Encrypted Client Hello (ECH).
-Quick mode checks that each case runs. It gives no performance ranking.
+| Intel Linux | 8.35 µs, 1.059 | 39.63 µs, 1.070 | 20.39 µs, 1.011 | 53.20 µs, 1.034 |
+| AMD Linux | 5.71 µs, 1.160 | 29.27 µs, 1.099 | 14.93 µs, 1.265 | 39.10 µs, 1.156 |
+| Intel Windows | 8.56 µs, 5.700 | 41.62 µs, 5.867 | 20.73 µs, 4.334 | 54.49 µs, 5.279 |
+| AMD Windows | 5.81 µs, 5.785 | 29.74 µs, 5.679 | 15.16 µs, 4.645 | 39.42 µs, 5.252 |
+| Arm64 Linux | 7.95 µs, 1.196 | 41.05 µs, 1.112 | 18.66 µs, 1.063 | 52.67 µs, 1.076 |
 
 ### Ratios by operation
 
@@ -114,483 +151,413 @@ A dash means the median met the target or the comparison does not apply to that 
 The tables round ratios to three decimal places after classification.
 
 <details>
-<summary>TLS and QUIC (193 ratios)</summary>
+<summary>TLS and QUIC (74 ratios)</summary>
 
 | Comparison | Intel Linux | AMD Linux | Intel Windows | AMD Windows | Arm64 Linux |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `header-protection-construct/aes128` | — | — | — | 0.857 | — |
-| `header-protection-construct/aes256` | — | — | — | 0.867 | — |
-| `header-protection-construct/chacha20` | — | 0.668 | 0.714 | 0.574 | 0.707 |
-| `header-protection-mask/chacha20` | 0.918 | — | 0.916 | — | — |
-| `quic-headers/header-protect/AES128-GCM-SHA256/short-pn4` | — | — | 0.644 | 0.617 | — |
-| `quic-headers/header-protect/AES256-GCM-SHA384/short-pn4` | — | — | 0.680 | 0.735 | — |
-| `quic-headers/header-protect/CHACHA20-POLY1305-SHA256/short-pn4` | 0.947 | — | 0.910 | — | — |
-| `quic-headers/header-unprotect/AES128-GCM-SHA256/short-pn4` | — | — | 0.659 | 0.651 | — |
-| `quic-headers/header-unprotect/AES256-GCM-SHA384/short-pn4` | — | — | 0.694 | 0.773 | — |
-| `quic-headers/header-unprotect/CHACHA20-POLY1305-SHA256/short-pn4` | 0.945 | — | 0.915 | — | — |
-| `tls-handshakes/handshake/rsa3072/X25519/AES128-GCM-SHA256/full` | — | — | — | — | 0.944 |
+| `header-protection-construct/aes128` | — | — | — | 0.858 | — |
+| `header-protection-construct/aes256` | — | — | — | 0.869 | — |
+| `header-protection-construct/chacha20` | — | 0.668 | 0.433 | 0.574 | 0.910 |
+| `header-protection-mask/aes256` | — | — | — | — | 0.407 |
+| `header-protection-mask/chacha20` | 0.884 | — | 0.884 | — | — |
+| `quic-headers/header-protect/AES128-GCM-SHA256/short-pn4` | — | — | 0.644 | 0.603 | — |
+| `quic-headers/header-protect/AES256-GCM-SHA384/short-pn4` | — | — | 0.679 | 0.766 | — |
+| `quic-headers/header-protect/CHACHA20-POLY1305-SHA256/short-pn4` | 0.947 | — | 0.882 | — | 0.963 |
+| `quic-headers/header-unprotect/AES128-GCM-SHA256/short-pn4` | — | — | 0.659 | 0.646 | — |
+| `quic-headers/header-unprotect/AES256-GCM-SHA384/short-pn4` | — | — | 0.694 | 0.771 | — |
+| `quic-headers/header-unprotect/CHACHA20-POLY1305-SHA256/short-pn4` | 0.956 | — | 0.888 | — | — |
+| `tls-handshakes/handshake/rsa3072/X25519/AES128-GCM-SHA256/full` | — | — | — | — | 0.942 |
 | `tls-handshakes/handshake/rsa3072/X25519/AES256-GCM-SHA384/full` | — | — | — | — | 0.943 |
 | `tls-handshakes/handshake/rsa3072/X25519/CHACHA20-POLY1305-SHA256/full` | — | — | — | — | 0.941 |
-| `tls-handshakes/handshake/rsa3072/X25519MLKEM768/AES128-GCM-SHA256/full` | — | — | — | — | 0.940 |
-| `tls-handshakes/handshake/rsa3072/X25519MLKEM768/AES256-GCM-SHA384/full` | — | — | — | — | 0.943 |
-| `tls-handshakes/handshake/rsa3072/X25519MLKEM768/CHACHA20-POLY1305-SHA256/full` | — | — | — | — | 0.941 |
-| `tls-handshakes/handshake/rsa3072/secp256r1/AES128-GCM-SHA256/full` | — | — | — | — | 0.941 |
-| `tls-handshakes/handshake/rsa3072/secp256r1/AES256-GCM-SHA384/full` | — | — | — | — | 0.942 |
-| `tls-handshakes/handshake/rsa3072/secp256r1/CHACHA20-POLY1305-SHA256/full` | — | — | — | — | 0.943 |
+| `tls-handshakes/handshake/rsa3072/X25519MLKEM768/AES128-GCM-SHA256/full` | — | — | — | — | 0.942 |
+| `tls-handshakes/handshake/rsa3072/X25519MLKEM768/AES256-GCM-SHA384/full` | — | — | — | — | 0.944 |
+| `tls-handshakes/handshake/rsa3072/X25519MLKEM768/CHACHA20-POLY1305-SHA256/full` | — | — | — | — | 0.942 |
+| `tls-handshakes/handshake/rsa3072/secp256r1/AES128-GCM-SHA256/full` | — | — | — | — | 0.940 |
+| `tls-handshakes/handshake/rsa3072/secp256r1/AES256-GCM-SHA384/full` | — | — | — | — | 0.943 |
+| `tls-handshakes/handshake/rsa3072/secp256r1/CHACHA20-POLY1305-SHA256/full` | — | — | — | — | 0.942 |
 | `tls-handshakes/handshake/rsa3072/secp384r1/AES128-GCM-SHA256/full` | — | — | — | — | 0.948 |
 | `tls-handshakes/handshake/rsa3072/secp384r1/AES256-GCM-SHA384/full` | — | — | — | — | 0.950 |
 | `tls-handshakes/handshake/rsa3072/secp384r1/CHACHA20-POLY1305-SHA256/full` | — | — | — | — | 0.948 |
 | `tls-handshakes/intermediate/rsa3072/X25519/AES128-GCM-SHA256/full` | — | — | — | — | 0.945 |
-| `tls-handshakes/rsa/rsa3072-sha384/X25519/AES128-GCM-SHA256/full` | — | — | — | — | 0.942 |
-| `tls-handshakes/rsa/rsa3072-sha384/X25519/AES256-GCM-SHA384/full` | — | — | — | — | 0.943 |
+| `tls-handshakes/rsa/rsa3072-sha384/X25519/AES128-GCM-SHA256/full` | — | — | — | — | 0.940 |
+| `tls-handshakes/rsa/rsa3072-sha384/X25519/AES256-GCM-SHA384/full` | — | — | — | — | 0.944 |
 | `tls-handshakes/rsa/rsa3072-sha384/X25519/CHACHA20-POLY1305-SHA256/full` | — | — | — | — | 0.942 |
-| `tls-handshakes/rsa/rsa3072-sha512/X25519/AES128-GCM-SHA256/full` | — | — | — | — | 0.941 |
-| `tls-handshakes/rsa/rsa3072-sha512/X25519/AES256-GCM-SHA384/full` | — | — | — | — | 0.944 |
+| `tls-handshakes/rsa/rsa3072-sha512/X25519/AES128-GCM-SHA256/full` | — | — | — | — | 0.942 |
+| `tls-handshakes/rsa/rsa3072-sha512/X25519/AES256-GCM-SHA384/full` | — | — | — | — | 0.943 |
 | `tls-handshakes/rsa/rsa3072-sha512/X25519/CHACHA20-POLY1305-SHA256/full` | — | — | — | — | 0.942 |
-| `tls-handshakes/rsa/rsa4096-sha384/X25519/AES128-GCM-SHA256/full` | — | — | — | — | 0.935 |
+| `tls-handshakes/rsa/rsa4096-sha384/X25519/AES128-GCM-SHA256/full` | — | — | — | — | 0.937 |
 | `tls-handshakes/rsa/rsa4096-sha384/X25519/AES256-GCM-SHA384/full` | — | — | — | — | 0.936 |
-| `tls-handshakes/rsa/rsa4096-sha384/X25519/CHACHA20-POLY1305-SHA256/full` | — | — | — | — | 0.936 |
+| `tls-handshakes/rsa/rsa4096-sha384/X25519/CHACHA20-POLY1305-SHA256/full` | — | — | — | — | 0.934 |
 | `tls-handshakes/rsa/rsa4096-sha512/X25519/AES128-GCM-SHA256/full` | — | — | — | — | 0.935 |
-| `tls-handshakes/rsa/rsa4096-sha512/X25519/AES256-GCM-SHA384/full` | — | — | — | — | 0.936 |
+| `tls-handshakes/rsa/rsa4096-sha512/X25519/AES256-GCM-SHA384/full` | — | — | — | — | 0.935 |
 | `tls-handshakes/rsa/rsa4096-sha512/X25519/CHACHA20-POLY1305-SHA256/full` | — | — | — | — | 0.935 |
 | `tls-handshakes/rsa/rsa4096/X25519/AES128-GCM-SHA256/full` | — | — | — | — | 0.935 |
-| `tls-handshakes/rsa/rsa4096/X25519/AES256-GCM-SHA384/full` | — | — | — | — | 0.938 |
-| `tls-handshakes/rsa/rsa4096/X25519/CHACHA20-POLY1305-SHA256/full` | — | — | — | — | 0.935 |
-| `tls-handshakes/server-auth/rsa3072/X25519/AES128-GCM-SHA256/full` | — | — | — | — | 0.951 |
-| `tls-server-verifier/verify/github.com/debian` | — | 0.962 | — | — | — |
-| `tls-server-verifier/verify/github.com/fedora` | — | 0.958 | — | — | — |
-| `tls12-handshakes/handshake/ed25519/X25519/AES128-GCM-SHA256/resumed` | 0.965 | 0.953 | 0.957 | — | — |
-| `tls12-handshakes/handshake/ed25519/X25519/AES256-GCM-SHA384/resumed` | 0.907 | 0.941 | 0.898 | — | — |
-| `tls12-handshakes/handshake/ed25519/X25519/CHACHA20-POLY1305-SHA256/resumed` | — | 0.969† | 0.954 | — | — |
-| `tls12-handshakes/handshake/ed25519/secp256r1/AES128-GCM-SHA256/resumed` | 0.967 | 0.935 | 0.952 | — | — |
-| `tls12-handshakes/handshake/ed25519/secp256r1/AES256-GCM-SHA384/resumed` | 0.900 | 0.953 | 0.903 | — | — |
-| `tls12-handshakes/handshake/ed25519/secp256r1/CHACHA20-POLY1305-SHA256/resumed` | — | 0.969 | 0.953 | — | — |
-| `tls12-handshakes/handshake/ed25519/secp384r1/AES128-GCM-SHA256/resumed` | 0.965 | 0.952 | 0.951 | — | — |
-| `tls12-handshakes/handshake/ed25519/secp384r1/AES256-GCM-SHA384/resumed` | 0.906 | 0.942 | 0.898 | — | — |
-| `tls12-handshakes/handshake/ed25519/secp384r1/CHACHA20-POLY1305-SHA256/resumed` | — | — | 0.952 | — | — |
-| `tls12-handshakes/handshake/p256/X25519/AES128-GCM-SHA256/resumed` | 0.964 | 0.936 | 0.948 | — | — |
-| `tls12-handshakes/handshake/p256/X25519/AES256-GCM-SHA384/resumed` | 0.903 | 0.943 | 0.900 | — | — |
-| `tls12-handshakes/handshake/p256/X25519/CHACHA20-POLY1305-SHA256/resumed` | — | 0.962 | 0.953 | — | — |
-| `tls12-handshakes/handshake/p256/secp256r1/AES128-GCM-SHA256/resumed` | 0.964 | 0.933 | 0.950 | — | — |
-| `tls12-handshakes/handshake/p256/secp256r1/AES256-GCM-SHA384/resumed` | 0.898 | 0.948 | 0.897 | — | — |
-| `tls12-handshakes/handshake/p256/secp256r1/CHACHA20-POLY1305-SHA256/resumed` | — | 0.965 | 0.949 | — | — |
-| `tls12-handshakes/handshake/p256/secp384r1/AES128-GCM-SHA256/resumed` | 0.965 | 0.937 | 0.940 | — | — |
-| `tls12-handshakes/handshake/p256/secp384r1/AES256-GCM-SHA384/resumed` | 0.904 | 0.946 | 0.904 | — | — |
-| `tls12-handshakes/handshake/p256/secp384r1/CHACHA20-POLY1305-SHA256/resumed` | — | 0.959 | 0.953 | — | — |
-| `tls12-handshakes/handshake/p384/X25519/AES128-GCM-SHA256/resumed` | — | 0.943 | 0.955 | — | — |
-| `tls12-handshakes/handshake/p384/X25519/AES256-GCM-SHA384/resumed` | 0.895 | 0.938 | 0.897 | — | — |
-| `tls12-handshakes/handshake/p384/X25519/CHACHA20-POLY1305-SHA256/resumed` | — | 0.951 | 0.957 | — | — |
-| `tls12-handshakes/handshake/p384/secp256r1/AES128-GCM-SHA256/resumed` | — | 0.943 | 0.958 | — | — |
-| `tls12-handshakes/handshake/p384/secp256r1/AES256-GCM-SHA384/resumed` | 0.892 | 0.942 | 0.902 | — | — |
-| `tls12-handshakes/handshake/p384/secp256r1/CHACHA20-POLY1305-SHA256/resumed` | — | 0.959 | 0.956 | — | — |
-| `tls12-handshakes/handshake/p384/secp384r1/AES128-GCM-SHA256/resumed` | 0.964 | 0.948 | 0.953 | — | — |
-| `tls12-handshakes/handshake/p384/secp384r1/AES256-GCM-SHA384/resumed` | 0.900 | 0.960 | 0.897 | — | — |
-| `tls12-handshakes/handshake/p384/secp384r1/CHACHA20-POLY1305-SHA256/resumed` | — | 0.959 | 0.953 | — | — |
-| `tls12-handshakes/handshake/rsa2048/X25519/AES128-GCM-SHA256/full` | — | — | — | — | 0.946 |
-| `tls12-handshakes/handshake/rsa2048/X25519/AES128-GCM-SHA256/resumed` | 0.966 | 0.952 | 0.948 | — | — |
-| `tls12-handshakes/handshake/rsa2048/X25519/AES256-GCM-SHA384/full` | — | — | — | — | 0.946 |
-| `tls12-handshakes/handshake/rsa2048/X25519/AES256-GCM-SHA384/resumed` | 0.905 | 0.943 | 0.899 | — | — |
-| `tls12-handshakes/handshake/rsa2048/X25519/CHACHA20-POLY1305-SHA256/full` | — | — | — | — | 0.945 |
-| `tls12-handshakes/handshake/rsa2048/X25519/CHACHA20-POLY1305-SHA256/resumed` | — | 0.953 | 0.955 | — | — |
-| `tls12-handshakes/handshake/rsa2048/secp256r1/AES128-GCM-SHA256/full` | — | — | — | — | 0.949 |
-| `tls12-handshakes/handshake/rsa2048/secp256r1/AES128-GCM-SHA256/resumed` | 0.959 | 0.933 | 0.948 | — | — |
-| `tls12-handshakes/handshake/rsa2048/secp256r1/AES256-GCM-SHA384/full` | — | — | — | — | 0.948 |
-| `tls12-handshakes/handshake/rsa2048/secp256r1/AES256-GCM-SHA384/resumed` | 0.904 | 0.952 | 0.905 | — | — |
-| `tls12-handshakes/handshake/rsa2048/secp256r1/CHACHA20-POLY1305-SHA256/full` | — | — | — | — | 0.948 |
-| `tls12-handshakes/handshake/rsa2048/secp256r1/CHACHA20-POLY1305-SHA256/resumed` | 0.965 | 0.959 | 0.953 | — | — |
+| `tls-handshakes/rsa/rsa4096/X25519/AES256-GCM-SHA384/full` | — | — | — | — | 0.935 |
+| `tls-handshakes/rsa/rsa4096/X25519/CHACHA20-POLY1305-SHA256/full` | — | — | — | — | 0.933 |
+| `tls-handshakes/server-auth/rsa3072/X25519/AES128-GCM-SHA256/full` | — | — | — | — | 0.950 |
+| `tls-record-gather/record-gather/AES128-GCM-SHA256/16384B/64-chunks` | 0.970† | — | — | — | — |
+| `tls-record/record-open/CHACHA20-POLY1305-SHA256/1024` | — | 0.962 | — | 0.951 | — |
+| `tls-server-verifier/verify/github.com/debian` | — | 0.955 | — | — | — |
+| `tls-server-verifier/verify/github.com/fedora` | — | 0.954 | — | — | — |
+| `tls12-handshakes/handshake/rsa2048/X25519/AES128-GCM-SHA256/full` | — | — | — | — | 0.947 |
+| `tls12-handshakes/handshake/rsa2048/X25519/AES256-GCM-SHA384/full` | — | — | — | — | 0.947 |
+| `tls12-handshakes/handshake/rsa2048/X25519/CHACHA20-POLY1305-SHA256/full` | — | — | — | — | 0.946 |
+| `tls12-handshakes/handshake/rsa2048/secp256r1/AES128-GCM-SHA256/full` | — | — | — | — | 0.948 |
+| `tls12-handshakes/handshake/rsa2048/secp256r1/AES256-GCM-SHA384/full` | — | — | — | — | 0.949 |
+| `tls12-handshakes/handshake/rsa2048/secp256r1/CHACHA20-POLY1305-SHA256/full` | — | — | — | — | 0.949 |
 | `tls12-handshakes/handshake/rsa2048/secp384r1/AES128-GCM-SHA256/full` | — | — | — | — | 0.962 |
-| `tls12-handshakes/handshake/rsa2048/secp384r1/AES128-GCM-SHA256/resumed` | 0.955 | 0.930 | 0.959 | — | — |
 | `tls12-handshakes/handshake/rsa2048/secp384r1/AES256-GCM-SHA384/full` | — | — | — | — | 0.963 |
-| `tls12-handshakes/handshake/rsa2048/secp384r1/AES256-GCM-SHA384/resumed` | 0.899 | 0.933 | 0.902 | — | — |
 | `tls12-handshakes/handshake/rsa2048/secp384r1/CHACHA20-POLY1305-SHA256/full` | — | — | — | — | 0.962 |
-| `tls12-handshakes/handshake/rsa2048/secp384r1/CHACHA20-POLY1305-SHA256/resumed` | — | 0.946 | 0.961 | — | — |
 | `tls12-handshakes/handshake/rsa3072/X25519/AES128-GCM-SHA256/full` | — | — | — | — | 0.939 |
-| `tls12-handshakes/handshake/rsa3072/X25519/AES128-GCM-SHA256/resumed` | — | 0.950 | 0.955 | — | — |
-| `tls12-handshakes/handshake/rsa3072/X25519/AES256-GCM-SHA384/full` | — | — | — | — | 0.939 |
-| `tls12-handshakes/handshake/rsa3072/X25519/AES256-GCM-SHA384/resumed` | 0.903 | 0.947 | 0.896 | — | — |
-| `tls12-handshakes/handshake/rsa3072/X25519/CHACHA20-POLY1305-SHA256/full` | — | — | — | — | 0.939 |
-| `tls12-handshakes/handshake/rsa3072/X25519/CHACHA20-POLY1305-SHA256/resumed` | — | 0.967 | 0.955 | — | — |
-| `tls12-handshakes/handshake/rsa3072/secp256r1/AES128-GCM-SHA256/full` | — | — | — | — | 0.941 |
-| `tls12-handshakes/handshake/rsa3072/secp256r1/AES128-GCM-SHA256/resumed` | 0.964 | 0.951 | 0.951 | — | — |
-| `tls12-handshakes/handshake/rsa3072/secp256r1/AES256-GCM-SHA384/full` | — | — | — | — | 0.940 |
-| `tls12-handshakes/handshake/rsa3072/secp256r1/AES256-GCM-SHA384/resumed` | 0.907 | 0.949 | 0.902 | — | — |
-| `tls12-handshakes/handshake/rsa3072/secp256r1/CHACHA20-POLY1305-SHA256/full` | — | — | — | — | 0.940 |
-| `tls12-handshakes/handshake/rsa3072/secp256r1/CHACHA20-POLY1305-SHA256/resumed` | — | 0.967 | 0.959 | — | — |
+| `tls12-handshakes/handshake/rsa3072/X25519/AES256-GCM-SHA384/full` | — | — | — | — | 0.940 |
+| `tls12-handshakes/handshake/rsa3072/X25519/CHACHA20-POLY1305-SHA256/full` | — | — | — | — | 0.940 |
+| `tls12-handshakes/handshake/rsa3072/secp256r1/AES128-GCM-SHA256/full` | — | — | — | — | 0.942 |
+| `tls12-handshakes/handshake/rsa3072/secp256r1/AES256-GCM-SHA384/full` | — | — | — | — | 0.941 |
+| `tls12-handshakes/handshake/rsa3072/secp256r1/CHACHA20-POLY1305-SHA256/full` | — | — | — | — | 0.941 |
 | `tls12-handshakes/handshake/rsa3072/secp384r1/AES128-GCM-SHA256/full` | — | — | — | — | 0.946 |
-| `tls12-handshakes/handshake/rsa3072/secp384r1/AES128-GCM-SHA256/resumed` | 0.960 | 0.931 | 0.956 | — | — |
-| `tls12-handshakes/handshake/rsa3072/secp384r1/AES256-GCM-SHA384/full` | — | — | — | — | 0.949 |
-| `tls12-handshakes/handshake/rsa3072/secp384r1/AES256-GCM-SHA384/resumed` | 0.902 | 0.946 | 0.900 | — | — |
-| `tls12-handshakes/handshake/rsa3072/secp384r1/CHACHA20-POLY1305-SHA256/full` | — | — | — | — | 0.948 |
-| `tls12-handshakes/handshake/rsa3072/secp384r1/CHACHA20-POLY1305-SHA256/resumed` | — | 0.962 | 0.952 | — | — |
-| `tls12-prf/prf/AES256-GCM-SHA384/finished` | 0.778 | 0.877 | 0.767 | 0.865 | 0.828 |
-| `tls12-prf/prf/AES256-GCM-SHA384/key-expansion` | 0.946 | — | 0.933 | — | — |
+| `tls12-handshakes/handshake/rsa3072/secp384r1/AES256-GCM-SHA384/full` | — | — | — | — | 0.947 |
+| `tls12-handshakes/handshake/rsa3072/secp384r1/CHACHA20-POLY1305-SHA256/full` | — | — | — | — | 0.947 |
 
 </details>
 
 <details>
-<summary>BLAKE3 (50 ratios)</summary>
+<summary>BLAKE3 (41 ratios)</summary>
 
 | Comparison | Intel Linux | AMD Linux | Intel Windows | AMD Windows | Arm64 Linux |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `blake3-derive-key/1` | — | — | 0.939 | — | — |
-| `blake3-keyed/1` | — | — | 0.961 | 0.966 | — |
-| `blake3-keyed/32` | — | — | — | 0.967 | 0.964 |
-| `blake3-merge-level/1` | 0.943 | 0.961 | 0.935 | 0.916 | 0.918 |
-| `blake3-ordered/derive-context/oneshot/bulk-4096-suffix-60` | — | — | — | 0.964† | — |
-| `blake3-ordered/plain/oneshot/prefix-1-bulk-1024` | — | — | — | 0.971† | — |
-| `blake3-ordered/plain/single-update/chunks-4-tail-70` | — | 0.962 | — | 0.966† | — |
-| `blake3-ordered/plain/two-update/prefix-1023-bulk-1024` | — | — | — | 0.963† | — |
-| `blake3-parallel-derive-key/1` | — | — | 0.939 | 0.965 | — |
-| `blake3-parallel-derive-key/1048576` | — | — | 0.969† | — | — |
-| `blake3-parallel-derive-key/32` | — | — | — | 0.969† | — |
-| `blake3-parallel-derive-key/65536` | — | — | — | 0.763† | — |
-| `blake3-parallel-hash/65536` | — | — | — | 0.886† | — |
-| `blake3-parallel-keyed/1` | — | — | 0.968 | 0.962 | — |
-| `blake3-parallel-keyed/1025` | 0.967† | — | — | — | — |
-| `blake3-parallel-keyed/262144` | — | — | 0.968† | — | — |
-| `blake3-parallel-keyed/32` | — | — | — | 0.960 | — |
-| `blake3-parallel-keyed/65` | — | — | — | 0.969† | — |
-| `blake3-parallel-keyed/65536` | — | — | — | 0.887† | — |
-| `blake3-parallel-update-reader/65536` | — | 0.953 | — | 0.948 | — |
-| `blake3-parallel-update-reader/65537` | — | 0.951 | — | 0.969† | — |
-| `blake3-parallel-update-reader/8388608` | — | — | 0.877 | 0.917 | — |
-| `blake3-parallel-xof/0` | 0.943 | — | — | 0.513 | 0.952 |
-| `blake3-parallel-xof/65536` | — | — | — | 0.852† | — |
-| `blake3-subtree-update-reader/65536` | — | 0.952 | — | 0.963 | — |
-| `blake3-update-reader/65536` | — | 0.953 | — | 0.964 | — |
-| `blake3-update-reader/65537` | — | 0.951 | — | 0.965 | — |
-| `blake3-update-reader/8388608` | — | — | 0.896 | 0.916 | — |
-| `blake3-xof-output/1024` | 0.968† | — | — | — | — |
-| `blake3-xof/0` | 0.938 | — | — | 0.511 | 0.964 |
+| `blake3-derive-key-prepared/1048576` | — | — | — | 0.803 | — |
+| `blake3-derive-key-prepared/262144` | — | — | — | 0.819 | — |
+| `blake3-derive-key-prepared/65536` | — | — | — | 0.816 | — |
+| `blake3-derive-key/1048576` | — | — | — | 0.808 | — |
+| `blake3-derive-key/262144` | — | — | — | 0.820 | — |
+| `blake3-derive-key/65536` | — | — | — | 0.819 | — |
+| `blake3-hash/1048576` | — | — | — | 0.805 | — |
+| `blake3-hash/262144` | — | — | — | 0.818 | — |
+| `blake3-hash/65536` | — | — | — | 0.817 | — |
+| `blake3-keyed/1048576` | — | — | — | 0.809 | — |
+| `blake3-keyed/262144` | — | — | — | 0.820 | — |
+| `blake3-keyed/65536` | — | — | — | 0.814 | — |
+| `blake3-ordered/plain/oneshot/prefix-1-bulk-32768` | — | — | — | 0.855 | — |
+| `blake3-ordered/plain/oneshot/prefix-1-bulk-65536` | — | — | — | 0.814 | — |
+| `blake3-ordered/plain/oneshot/prefix-1023-bulk-65536` | — | — | — | 0.882 | — |
+| `blake3-ordered/plain/oneshot/prefix-24-bulk-32768` | — | — | — | 0.853 | — |
+| `blake3-ordered/plain/oneshot/prefix-24-bulk-65536` | — | — | — | 0.815 | — |
+| `blake3-ordered/plain/oneshot/prefix-70-bulk-32768` | — | — | — | 0.859 | — |
+| `blake3-ordered/plain/oneshot/prefix-70-bulk-65536` | — | — | — | 0.813 | — |
+| `blake3-parallel-derive-key/1048576` | — | — | 0.885 | — | — |
+| `blake3-parallel-derive-key/262144` | — | — | 0.878 | — | — |
+| `blake3-parallel-derive-key/65536` | — | 0.968† | — | — | — |
+| `blake3-parallel-hash/1048576` | — | — | 0.917 | — | — |
+| `blake3-parallel-hash/262144` | — | — | 0.949 | — | — |
+| `blake3-parallel-keyed/1048576` | — | — | 0.883 | — | — |
+| `blake3-parallel-keyed/262144` | — | — | 0.869 | — | — |
+| `blake3-parallel-keyed/65536` | — | 0.952 | — | — | — |
+| `blake3-parallel-xof/1048576` | — | — | 0.928 | — | — |
+| `blake3-parallel-xof/262144` | — | — | 0.958† | — | — |
+| `blake3-subtree-update-reader/1048576` | — | — | — | 0.839 | — |
+| `blake3-subtree-update-reader/65536` | — | — | — | 0.801 | — |
+| `blake3-update-reader/1048576` | — | — | — | 0.840 | — |
+| `blake3-update-reader/131072` | — | — | — | 0.819 | — |
+| `blake3-update-reader/65536` | — | — | — | 0.800 | — |
+| `blake3-update-reader/65537` | — | — | — | 0.807 | — |
+| `blake3-update-reader/8388608` | — | — | — | 0.843 | — |
+| `blake3-xof-output/1024` | 0.920 | — | — | — | — |
+| `blake3-xof/1048576` | — | — | — | 0.817 | — |
+| `blake3-xof/262144` | — | — | — | 0.825 | — |
+| `blake3-xof/32` | 0.969† | — | — | — | — |
+| `blake3-xof/65536` | — | — | — | 0.838 | — |
 
 </details>
 
 <details>
-<summary>Checksums and fast hashes (411 ratios)</summary>
+<summary>Checksums and fast hashes (416 ratios)</summary>
 
 | Comparison | Intel Linux | AMD Linux | Intel Windows | AMD Windows | Arm64 Linux |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `adler32/0` | — | — | 0.850 | — | — |
-| `adler32/1024` | 0.962 | 0.866 | 0.823 | 0.900 | 0.769 |
-| `adler32/1048576` | — | 0.946 | — | 0.966 | — |
-| `adler32/128` | 0.966 | 0.761 | 0.959 | 0.751 | 0.646 |
-| `adler32/15` | — | 0.840 | — | 0.882 | 0.759 |
+| `adler32/0` | — | — | 0.828 | — | — |
+| `adler32/1024` | 0.943 | 0.913 | 0.867 | 0.898 | 0.769 |
+| `adler32/1048576` | — | — | — | 0.943 | — |
+| `adler32/128` | 0.951 | 0.763 | 0.910 | 0.753 | 0.642 |
+| `adler32/15` | — | 0.840 | — | 0.887 | 0.759 |
 | `adler32/16` | — | — | — | 0.961 | 0.780 |
-| `adler32/16384` | — | 0.816 | — | 0.808 | — |
-| `adler32/256` | — | — | 0.864 | 0.776 | 0.776 |
-| `adler32/262144` | — | 0.823 | — | 0.832 | — |
-| `adler32/32` | 0.821 | 0.836 | 0.771 | 0.831 | — |
-| `adler32/4096` | 0.889 | 0.803 | 0.931 | 0.790 | 0.969† |
-| `adler32/512` | 0.926 | — | 0.927 | — | 0.784 |
-| `adler32/64` | — | 0.834 | — | 0.926 | 0.598 |
-| `adler32/65536` | — | 0.795 | — | 0.814 | — |
-| `crc-streaming/crc32/64B` | — | — | — | — | 0.770 |
-| `crc-streaming/crc32c/4096B` | — | 0.971† | — | — | — |
-| `crc-streaming/crc32c/64B` | — | — | — | — | 0.681 |
-| `crc/crc32/1024` | 0.934 | 0.892 | 0.933 | 0.882 | 0.859 |
-| `crc/crc32/256` | 0.896 | 0.751 | 0.908 | 0.831 | 0.739 |
-| `crc/crc32/32` | 0.696 | 0.592 | 0.731 | 0.593 | — |
-| `crc/crc32/4096` | — | 0.967 | — | 0.963 | 0.851 |
-| `crc/crc32/64` | 0.762 | 0.532 | 0.691 | 0.540 | 0.697 |
-| `crc/crc32c/1024` | — | 0.827 | — | 0.701 | — |
-| `crc/crc32c/16384` | 0.970† | — | — | — | — |
-| `crc/crc32c/256` | — | 0.823 | — | 0.607 | — |
-| `crc/crc32c/262144` | 0.722 | — | — | — | — |
-| `crc/crc32c/32` | — | — | — | 0.822 | — |
-| `crc/crc32c/4096` | — | 0.857 | — | 0.848 | — |
-| `crc/crc32c/64` | 0.904 | 0.902 | 0.686 | 0.669 | 0.803 |
-| `crc/crc32c/65536` | 0.754 | — | — | — | — |
-| `rapidhash-buildhasher/0` | — | 0.801 | 0.701 | 0.789 | — |
-| `rapidhash-buildhasher/1` | 0.796 | 0.717 | 0.711 | 0.724 | 0.821 |
-| `rapidhash-buildhasher/256` | 0.911 | 0.930 | 0.937† | 0.834 | 0.958 |
-| `rapidhash-buildhasher/32` | — | 0.779 | — | — | — |
-| `rapidhash-buildhasher/64` | — | — | — | — | 0.963 |
-| `rapidhash-hash-one/str-14` | 0.744 | 0.416 | 0.532 | 0.415 | 0.615 |
-| `rapidhash-hash-one/u64` | — | — | — | — | 0.177 |
-| `rapidhash-hashmap/insert-32` | — | — | 0.893 | 0.713 | — |
-| `rapidhash-random-state/16` | 0.653 | 0.663 | 0.568 | 0.560 | 0.752 |
-| `rapidhash-random-state/8` | 0.672 | 0.663 | 0.568 | 0.559 | 0.752 |
-| `rapidhash-stream/chunk-64/1048576` | — | 0.962 | — | — | — |
-| `rapidhash-stream/chunk-64/262144` | — | 0.970† | — | — | — |
-| `rapidhash-stream/chunk-64/32` | — | — | — | — | 0.812 |
-| `rapidhash-stream/chunk-64/64` | — | — | — | — | 0.935 |
-| `rapidhash-stream/one-write/32` | — | — | — | — | 0.798 |
-| `rapidhash-stream/one-write/64` | — | — | — | — | 0.893 |
-| `rapidhash/0` | 0.749 | 0.667 | 0.775 | 0.567 | — |
-| `rapidhash/1` | 0.809 | 0.952 | 0.835 | 0.852 | — |
-| `rapidhash/256` | 0.960† | — | — | — | 0.960 |
+| `adler32/16384` | — | 0.780 | — | 0.810 | — |
+| `adler32/256` | 0.969† | — | 0.847 | 0.920 | 0.775 |
+| `adler32/262144` | — | 0.820 | — | 0.841 | — |
+| `adler32/32` | 0.819 | 0.834 | 0.715 | 0.829 | — |
+| `adler32/4096` | 0.902 | 0.802 | 0.908 | 0.806 | 0.969 |
+| `adler32/512` | 0.925 | — | 0.850 | — | 0.783 |
+| `adler32/64` | — | 0.835 | — | 0.927 | 0.599 |
+| `adler32/65536` | — | 0.792 | — | 0.817 | — |
+| `crc-streaming/crc32/64B` | — | — | — | — | 0.682 |
+| `crc-streaming/crc32c/4096B` | — | 0.958 | — | — | — |
+| `crc-streaming/crc32c/64B` | — | — | — | — | 0.750 |
+| `crc/crc32/1024` | 0.935 | 0.891 | 0.931 | 0.881 | 0.864 |
+| `crc/crc32/256` | 0.912 | 0.751 | 0.887 | 0.830 | 0.749 |
+| `crc/crc32/32` | 0.694 | 0.592 | 0.721 | 0.593 | — |
+| `crc/crc32/4096` | — | 0.968 | — | 0.964 | 0.854 |
+| `crc/crc32/64` | 0.785 | 0.550 | 0.713 | 0.541 | 0.720 |
+| `crc/crc32c/1024` | — | 0.792 | — | 0.760 | — |
+| `crc/crc32c/16384` | — | — | 0.923 | — | — |
+| `crc/crc32c/256` | — | 0.832 | — | 0.699 | — |
+| `crc/crc32c/262144` | 0.725 | — | 0.699 | — | — |
+| `crc/crc32c/32` | — | — | — | 0.821 | — |
+| `crc/crc32c/4096` | — | 0.863 | 0.928 | 0.861 | — |
+| `crc/crc32c/64` | — | 0.933 | 0.679 | 0.680 | 0.833 |
+| `crc/crc32c/65536` | 0.760 | — | 0.708 | — | — |
+| `rapidhash-buildhasher/0` | — | 0.801 | 0.704 | — | — |
+| `rapidhash-buildhasher/1` | 0.795 | 0.715 | 0.712 | 0.692 | 0.659 |
+| `rapidhash-buildhasher/256` | 0.896 | 0.912 | — | 0.826 | 0.951 |
+| `rapidhash-buildhasher/32` | 0.911 | 0.914 | — | — | — |
+| `rapidhash-hash-one/str-14` | 0.744 | 0.416 | 0.532 | 0.416 | 0.604 |
+| `rapidhash-hash-one/u64` | — | — | — | — | 0.176 |
+| `rapidhash-hashmap/insert-32` | — | — | 0.889 | 0.790 | — |
+| `rapidhash-random-state/16` | 0.624 | 0.666 | 0.568 | 0.553 | 0.811 |
+| `rapidhash-random-state/32` | 0.884 | — | — | — | — |
+| `rapidhash-random-state/8` | 0.648 | 0.666 | 0.572 | 0.557 | 0.812 |
+| `rapidhash-stream/chunk-64/1` | — | — | 0.902 | — | — |
+| `rapidhash-stream/chunk-64/1048576` | — | 0.970† | — | — | — |
+| `rapidhash-stream/chunk-64/32` | — | — | — | — | 0.765 |
+| `rapidhash-stream/one-write/0` | — | — | 0.923 | — | — |
+| `rapidhash-stream/one-write/1` | — | — | 0.902 | — | — |
+| `rapidhash-stream/one-write/32` | — | — | — | — | 0.773 |
+| `rapidhash/0` | 0.776 | 0.668 | 0.775 | 0.680 | — |
+| `rapidhash/1` | 0.826 | 0.964 | 0.831 | 0.955 | — |
+| `rapidhash/256` | — | — | — | — | 0.965 |
 | `xxh3-baseline-build/xxh3-128/1024` | — | — | — | — | 0.968 |
-| `xxh3-baseline-build/xxh3-128/1048576` | — | — | — | — | 0.812 |
-| `xxh3-baseline-build/xxh3-128/128` | — | — | — | 0.969† | 0.971† |
-| `xxh3-baseline-build/xxh3-128/129` | — | — | — | 0.969† | — |
-| `xxh3-baseline-build/xxh3-128/16` | 0.900 | — | — | — | — |
-| `xxh3-baseline-build/xxh3-128/16384` | — | — | — | — | 0.812 |
-| `xxh3-baseline-build/xxh3-128/17` | 0.933 | 0.944 | 0.968 | 0.953 | — |
-| `xxh3-baseline-build/xxh3-128/240` | — | — | 0.950 | 0.969† | — |
-| `xxh3-baseline-build/xxh3-128/241` | — | — | — | 0.811 | — |
-| `xxh3-baseline-build/xxh3-128/256` | — | — | — | 0.822 | — |
-| `xxh3-baseline-build/xxh3-128/262144` | — | — | — | — | 0.807 |
-| `xxh3-baseline-build/xxh3-128/4096` | — | — | — | — | 0.830 |
-| `xxh3-baseline-build/xxh3-128/65536` | — | — | — | — | 0.806 |
-| `xxh3-baseline-build/xxh3-64/0` | 0.913 | — | 0.687 | — | — |
-| `xxh3-baseline-build/xxh3-64/1` | 0.932 | 0.899 | 0.937 | 0.870 | 0.924 |
-| `xxh3-baseline-build/xxh3-64/1024` | — | — | — | 0.953 | — |
-| `xxh3-baseline-build/xxh3-64/1048576` | — | — | — | — | 0.817 |
-| `xxh3-baseline-build/xxh3-64/128` | 0.929 | 0.938 | 0.951 | 0.944 | — |
-| `xxh3-baseline-build/xxh3-64/16` | 0.835 | 0.792 | 0.888 | 0.931 | — |
+| `xxh3-baseline-build/xxh3-128/1048576` | — | — | — | — | 0.808 |
+| `xxh3-baseline-build/xxh3-128/128` | — | 0.968 | — | 0.970† | 0.971† |
+| `xxh3-baseline-build/xxh3-128/129` | — | 0.959 | — | 0.967† | — |
+| `xxh3-baseline-build/xxh3-128/16` | 0.882 | — | — | — | — |
+| `xxh3-baseline-build/xxh3-128/16384` | — | — | — | — | 0.813 |
+| `xxh3-baseline-build/xxh3-128/17` | 0.909 | 0.944 | 0.968 | 0.952 | — |
+| `xxh3-baseline-build/xxh3-128/240` | 0.887 | — | 0.958 | 0.966 | — |
+| `xxh3-baseline-build/xxh3-128/262144` | — | — | — | — | 0.808 |
+| `xxh3-baseline-build/xxh3-128/4096` | — | — | — | — | 0.828 |
+| `xxh3-baseline-build/xxh3-128/65536` | — | — | — | — | 0.810 |
+| `xxh3-baseline-build/xxh3-64/0` | 0.917 | — | 0.700 | — | — |
+| `xxh3-baseline-build/xxh3-64/1` | 0.933 | 0.892 | 0.933 | 0.869 | — |
+| `xxh3-baseline-build/xxh3-64/1048576` | — | — | — | — | 0.810 |
+| `xxh3-baseline-build/xxh3-64/128` | 0.908 | 0.937 | 0.948 | 0.944 | — |
+| `xxh3-baseline-build/xxh3-64/16` | 0.829 | 0.899 | 0.886 | 0.930 | — |
 | `xxh3-baseline-build/xxh3-64/16384` | — | — | — | — | 0.815 |
-| `xxh3-baseline-build/xxh3-64/17` | 0.799 | 0.795 | 0.866 | 0.887 | — |
+| `xxh3-baseline-build/xxh3-64/17` | 0.792 | 0.796 | 0.866 | 0.898 | — |
 | `xxh3-baseline-build/xxh3-64/240` | — | — | — | — | 0.948 |
-| `xxh3-baseline-build/xxh3-64/241` | 0.931 | — | — | 0.788 | — |
-| `xxh3-baseline-build/xxh3-64/256` | 0.924 | — | — | 0.794 | — |
+| `xxh3-baseline-build/xxh3-64/241` | 0.944 | — | — | 0.917 | — |
+| `xxh3-baseline-build/xxh3-64/256` | 0.945 | — | — | 0.925 | — |
 | `xxh3-baseline-build/xxh3-64/262144` | — | — | — | — | 0.807 |
-| `xxh3-baseline-build/xxh3-64/32` | 0.935 | — | — | — | — |
-| `xxh3-baseline-build/xxh3-64/4096` | — | — | — | — | 0.838 |
-| `xxh3-baseline-build/xxh3-64/64` | 0.834 | — | 0.936 | — | — |
-| `xxh3-baseline-build/xxh3-64/65536` | — | — | — | — | 0.807 |
+| `xxh3-baseline-build/xxh3-64/32` | 0.932 | — | — | — | — |
+| `xxh3-baseline-build/xxh3-64/4096` | — | — | — | — | 0.842 |
+| `xxh3-baseline-build/xxh3-64/64` | 0.840 | — | 0.943 | — | — |
+| `xxh3-baseline-build/xxh3-64/65536` | — | — | — | — | 0.810 |
 | `xxh3-buildhasher/0` | — | — | — | 0.151 | — |
 | `xxh3-buildhasher/1` | — | — | — | — | 0.936 |
-| `xxh3-buildhasher/1024` | 0.862 | 0.744 | 0.737 | 0.646 | 0.701 |
-| `xxh3-buildhasher/1048576` | 0.879 | 0.824 | 0.679 | 0.539 | 0.816 |
-| `xxh3-buildhasher/16384` | 0.818 | 0.829 | 0.586 | 0.562 | 0.787 |
-| `xxh3-buildhasher/256` | — | 0.848 | 0.891 | 0.767 | 0.642 |
-| `xxh3-buildhasher/262144` | 0.893 | 0.839 | 0.647 | 0.541 | 0.805 |
-| `xxh3-buildhasher/32` | — | 0.935 | — | — | — |
-| `xxh3-buildhasher/4096` | 0.792 | 0.795 | 0.615 | 0.616 | 0.756 |
-| `xxh3-buildhasher/64` | — | 0.962 | — | — | — |
-| `xxh3-buildhasher/65536` | 0.872 | 0.830 | 0.654 | 0.543 | 0.801 |
-| `xxh3-v4-build/xxh3-128/0` | 0.857 | — | 0.888 | — | — |
-| `xxh3-v4-build/xxh3-128/1` | 0.896 | 0.905 | 0.926 | 0.942 | — |
-| `xxh3-v4-build/xxh3-128/1024` | — | — | — | 0.797 | — |
-| `xxh3-v4-build/xxh3-128/128` | 0.970† | 0.926 | — | 0.940 | — |
-| `xxh3-v4-build/xxh3-128/129` | 0.874 | 0.828 | 0.854 | 0.782 | — |
-| `xxh3-v4-build/xxh3-128/16` | 0.788 | 0.954 | — | 0.890 | — |
-| `xxh3-v4-build/xxh3-128/17` | 0.877 | 0.906 | 0.871 | 0.925 | — |
-| `xxh3-v4-build/xxh3-128/240` | — | — | 0.971† | 0.922 | — |
-| `xxh3-v4-build/xxh3-128/241` | — | — | 0.965 | — | — |
-| `xxh3-v4-build/xxh3-128/32` | 0.872 | — | — | — | — |
-| `xxh3-v4-build/xxh3-128/4096` | — | 0.958 | 0.944 | — | — |
-| `xxh3-v4-build/xxh3-128/64` | — | 0.957 | — | — | — |
-| `xxh3-v4-build/xxh3-64/0` | 0.914 | — | 0.661 | — | — |
-| `xxh3-v4-build/xxh3-64/1` | 0.828 | — | 0.766 | 0.965 | — |
-| `xxh3-v4-build/xxh3-64/1024` | 0.963† | — | 0.967† | 0.880 | — |
-| `xxh3-v4-build/xxh3-64/128` | 0.961 | 0.937 | 0.956 | 0.938 | — |
-| `xxh3-v4-build/xxh3-64/129` | 0.560 | 0.867 | 0.587 | 0.869 | — |
-| `xxh3-v4-build/xxh3-64/16` | 0.752 | 0.925 | 0.695 | 0.926 | — |
-| `xxh3-v4-build/xxh3-64/17` | 0.739 | 0.899 | 0.813 | 0.892 | — |
-| `xxh3-v4-build/xxh3-64/240` | 0.902 | 0.951 | 0.873 | 0.941 | — |
-| `xxh3-v4-build/xxh3-64/241` | — | 0.918 | — | 0.962 | — |
-| `xxh3-v4-build/xxh3-64/256` | — | 0.917 | 0.948 | — | — |
-| `xxh3-v4-build/xxh3-64/32` | 0.934 | — | — | — | — |
-| `xxh3-v4-build/xxh3-64/4096` | 0.958 | — | — | — | — |
-| `xxh3-v4-build/xxh3-64/64` | 0.547 | 0.928 | 0.536 | 0.857 | — |
-| `xxh3/xxh3-128/1024` | 0.890 | — | 0.892 | 0.525 | 0.968 |
-| `xxh3/xxh3-128/1048576` | — | 0.911 | — | — | 0.812 |
-| `xxh3/xxh3-128/128` | — | 0.968 | — | 0.969† | 0.971† |
-| `xxh3/xxh3-128/129` | — | — | — | 0.969† | — |
-| `xxh3/xxh3-128/16` | 0.900 | — | — | — | — |
-| `xxh3/xxh3-128/16384` | — | — | — | — | 0.812 |
-| `xxh3/xxh3-128/17` | 0.933 | 0.944 | 0.968 | 0.953 | — |
-| `xxh3/xxh3-128/240` | — | — | 0.950 | 0.969† | — |
-| `xxh3/xxh3-128/241` | 0.921 | 0.792 | 0.916 | 0.585 | — |
-| `xxh3/xxh3-128/256` | 0.910 | 0.799 | 0.957 | 0.590 | — |
-| `xxh3/xxh3-128/262144` | — | — | 0.959 | — | 0.807 |
-| `xxh3/xxh3-128/4096` | 0.965† | 0.898 | 0.948 | 0.776 | 0.830 |
-| `xxh3/xxh3-128/65536` | — | — | — | — | 0.806 |
-| `xxh3/xxh3-64/0` | 0.912 | — | 0.687 | — | — |
-| `xxh3/xxh3-64/1` | 0.932 | 0.892 | 0.937 | 0.867 | 0.924 |
-| `xxh3/xxh3-64/1024` | — | — | — | 0.486 | — |
-| `xxh3/xxh3-64/1048576` | — | 0.964 | — | — | 0.817 |
-| `xxh3/xxh3-64/128` | 0.928 | 0.932 | 0.951 | 0.936 | — |
-| `xxh3/xxh3-64/16` | 0.828 | 0.787 | 0.883 | 0.923 | — |
-| `xxh3/xxh3-64/16384` | — | — | — | — | 0.815 |
-| `xxh3/xxh3-64/17` | 0.748 | 0.795 | 0.866 | 0.887 | — |
+| `xxh3-buildhasher/1024` | 0.799 | 0.672 | 0.737 | 0.685 | 0.699 |
+| `xxh3-buildhasher/1048576` | 0.892 | 0.827 | 0.638 | 0.541 | 0.807 |
+| `xxh3-buildhasher/16384` | 0.806 | 0.812 | 0.563 | 0.560 | 0.789 |
+| `xxh3-buildhasher/256` | 0.953 | 0.814 | 0.890 | 0.759 | 0.630 |
+| `xxh3-buildhasher/262144` | 0.886 | 0.841 | 0.635 | 0.540 | 0.805 |
+| `xxh3-buildhasher/32` | — | 0.944† | — | — | — |
+| `xxh3-buildhasher/4096` | 0.821 | 0.780 | 0.614 | 0.616 | 0.756 |
+| `xxh3-buildhasher/64` | — | 0.968 | — | — | — |
+| `xxh3-buildhasher/65536` | 0.878 | 0.836 | 0.635 | 0.543 | 0.801 |
+| `xxh3-v4-build/xxh3-128/0` | 0.869 | — | 0.968† | — | — |
+| `xxh3-v4-build/xxh3-128/1` | 0.894 | 0.891 | 0.936 | 0.940 | — |
+| `xxh3-v4-build/xxh3-128/1024` | — | 0.812 | — | 0.878 | — |
+| `xxh3-v4-build/xxh3-128/128` | 0.963 | 0.926 | — | 0.945 | — |
+| `xxh3-v4-build/xxh3-128/129` | 0.883 | 0.837 | 0.853 | 0.825 | — |
+| `xxh3-v4-build/xxh3-128/16` | 0.784 | 0.953 | 0.971† | 0.920 | — |
+| `xxh3-v4-build/xxh3-128/17` | 0.883 | 0.904 | 0.872 | 0.817 | — |
+| `xxh3-v4-build/xxh3-128/240` | — | — | — | 0.933 | — |
+| `xxh3-v4-build/xxh3-128/241` | — | 0.968 | 0.943 | 0.948 | — |
+| `xxh3-v4-build/xxh3-128/256` | — | 0.970† | 0.936 | 0.948 | — |
+| `xxh3-v4-build/xxh3-128/32` | 0.875 | — | — | — | — |
+| `xxh3-v4-build/xxh3-128/4096` | — | 0.937 | 0.966 | — | — |
+| `xxh3-v4-build/xxh3-128/64` | — | 0.958 | — | — | — |
+| `xxh3-v4-build/xxh3-64/0` | 0.916 | — | 0.629 | — | — |
+| `xxh3-v4-build/xxh3-64/1` | 0.821 | — | 0.714 | — | — |
+| `xxh3-v4-build/xxh3-64/1024` | 0.970† | — | 0.967† | 0.855 | — |
+| `xxh3-v4-build/xxh3-64/1048576` | — | 0.966 | — | — | — |
+| `xxh3-v4-build/xxh3-64/128` | 0.957 | 0.938 | 0.957 | 0.937 | — |
+| `xxh3-v4-build/xxh3-64/129` | 0.559 | 0.825 | 0.587 | 0.868 | — |
+| `xxh3-v4-build/xxh3-64/16` | 0.750 | 0.926 | 0.650 | 0.925 | — |
+| `xxh3-v4-build/xxh3-64/17` | 0.738 | 0.900 | 0.747 | 0.893 | — |
+| `xxh3-v4-build/xxh3-64/240` | 0.903 | 0.951 | 0.874 | 0.939 | — |
+| `xxh3-v4-build/xxh3-64/241` | — | 0.961 | — | 0.966 | — |
+| `xxh3-v4-build/xxh3-64/256` | — | 0.916 | 0.951 | — | — |
+| `xxh3-v4-build/xxh3-64/32` | 0.935 | — | — | — | — |
+| `xxh3-v4-build/xxh3-64/4096` | 0.937 | — | 0.958 | — | — |
+| `xxh3-v4-build/xxh3-64/64` | 0.547 | 0.924 | 0.596 | 0.917 | — |
+| `xxh3/xxh3-128/1024` | 0.769 | 0.813 | — | 0.528 | 0.968 |
+| `xxh3/xxh3-128/1048576` | — | — | — | — | 0.808 |
+| `xxh3/xxh3-128/128` | — | 0.965 | — | 0.970† | 0.971† |
+| `xxh3/xxh3-128/129` | — | 0.959 | — | 0.967† | — |
+| `xxh3/xxh3-128/16` | 0.882 | — | — | — | — |
+| `xxh3/xxh3-128/16384` | — | — | 0.967 | — | 0.813 |
+| `xxh3/xxh3-128/17` | 0.909 | 0.942 | 0.968 | 0.952 | — |
+| `xxh3/xxh3-128/240` | 0.887 | — | 0.958 | 0.966 | — |
+| `xxh3/xxh3-128/241` | 0.906 | 0.797 | 0.911 | 0.853 | — |
+| `xxh3/xxh3-128/256` | 0.907 | 0.798 | 0.912 | 0.839 | — |
+| `xxh3/xxh3-128/262144` | — | — | — | — | 0.808 |
+| `xxh3/xxh3-128/4096` | — | — | — | 0.909 | 0.828 |
+| `xxh3/xxh3-128/65536` | — | — | — | — | 0.810 |
+| `xxh3/xxh3-64/0` | 0.915 | — | 0.700 | — | — |
+| `xxh3/xxh3-64/1` | 0.932 | 0.889 | 0.928 | 0.869 | — |
+| `xxh3/xxh3-64/1024` | — | — | 0.935 | 0.795 | — |
+| `xxh3/xxh3-64/1048576` | — | — | — | — | 0.810 |
+| `xxh3/xxh3-64/128` | 0.899 | 0.930 | 0.948 | 0.936 | — |
+| `xxh3/xxh3-64/129` | — | — | 0.943 | — | — |
+| `xxh3/xxh3-64/16` | 0.818 | 0.890 | 0.875 | 0.921 | — |
+| `xxh3/xxh3-64/16384` | — | — | 0.938 | — | 0.815 |
+| `xxh3/xxh3-64/17` | 0.740 | 0.796 | 0.855 | 0.869 | — |
 | `xxh3/xxh3-64/240` | — | — | — | — | 0.948 |
-| `xxh3/xxh3-64/241` | 0.817 | 0.802 | 0.830 | 0.497 | — |
-| `xxh3/xxh3-64/256` | 0.819 | 0.802 | 0.855 | 0.507 | — |
-| `xxh3/xxh3-64/262144` | — | — | 0.959 | — | 0.807 |
-| `xxh3/xxh3-64/32` | 0.869 | — | — | — | — |
-| `xxh3/xxh3-64/4096` | 0.928 | — | 0.963† | 0.851 | 0.838 |
-| `xxh3/xxh3-64/64` | 0.834 | — | 0.935 | — | — |
-| `xxh3/xxh3-64/65536` | — | — | — | — | 0.807 |
-| `xxh32-stream/chunk-64/0` | 0.768 | — | 0.750 | 0.857 | 0.845 |
-| `xxh32-stream/chunk-64/1` | — | 0.872 | — | — | 0.697 |
-| `xxh32-stream/chunk-64/1024` | 0.965† | — | 0.969 | — | — |
-| `xxh32-stream/chunk-64/15` | — | — | — | — | 0.825 |
-| `xxh32-stream/chunk-64/16` | — | 0.964 | — | 0.909 | 0.857 |
-| `xxh32-stream/chunk-64/32` | — | — | — | 0.933 | 0.892 |
-| `xxh32-stream/chunk-64/64` | — | 0.890 | — | — | 0.930 |
-| `xxh32/0` | 0.669 | 0.639 | 0.553 | 0.668 | 0.839 |
-| `xxh32/1` | 0.880 | — | 0.772 | 0.954 | 0.771 |
+| `xxh3/xxh3-64/241` | 0.826 | 0.839 | 0.829 | 0.572 | — |
+| `xxh3/xxh3-64/256` | 0.826 | 0.799 | 0.804 | 0.589 | — |
+| `xxh3/xxh3-64/262144` | — | — | — | — | 0.807 |
+| `xxh3/xxh3-64/32` | 0.872 | — | — | — | — |
+| `xxh3/xxh3-64/4096` | — | — | 0.884 | 0.904 | 0.842 |
+| `xxh3/xxh3-64/64` | 0.840 | — | 0.943 | — | — |
+| `xxh3/xxh3-64/65536` | — | — | 0.967† | — | 0.810 |
+| `xxh32-stream/chunk-64/0` | 0.668 | — | 0.750 | 0.857 | 0.433 |
+| `xxh32-stream/chunk-64/1` | 0.910 | 0.858 | — | 0.962 | 0.677 |
+| `xxh32-stream/chunk-64/1024` | — | — | 0.965 | — | — |
+| `xxh32-stream/chunk-64/15` | — | — | — | — | 0.797 |
+| `xxh32-stream/chunk-64/16` | — | 0.965 | — | 0.937 | 0.845 |
+| `xxh32-stream/chunk-64/32` | — | 0.965 | — | 0.937 | 0.884 |
+| `xxh32-stream/chunk-64/64` | — | — | — | — | 0.929 |
+| `xxh32/0` | 0.664 | 0.673 | 0.585 | 0.667 | 0.788 |
+| `xxh32/1` | 0.862 | — | 0.819 | 0.924 | 0.754 |
 | `xxh32/15` | — | — | 0.818 | — | — |
-| `xxh32/16` | — | — | 0.880 | — | — |
-| `xxh64-stream/chunk-64/0` | — | — | — | — | 0.731 |
-| `xxh64-stream/chunk-64/1024` | 0.944 | — | — | — | — |
-| `xxh64-stream/chunk-64/31` | — | — | — | — | 0.964 |
-| `xxh64-stream/chunk-64/32` | — | — | — | 0.794 | 0.935 |
-| `xxh64-stream/chunk-64/64` | — | — | — | 0.828 | 0.903 |
-| `xxh64/0` | 0.942 | 0.902 | 0.952 | — | 0.858 |
-| `xxh64/1` | — | — | — | — | 0.787 |
-| `xxh64/1024` | 0.879 | — | — | — | — |
-| `xxh64/16384` | — | — | — | — | 0.832 |
-| `xxh64/31` | 0.951 | — | — | — | 0.962 |
-| `xxh64/32` | — | 0.959 | — | — | 0.940 |
-| `xxh64/4096` | — | — | — | — | 0.968† |
-| `xxh64/64` | — | 0.952 | — | 0.962 | — |
-| `xxh64/65536` | — | — | — | — | 0.970† |
+| `xxh32/16` | — | — | 0.878 | — | — |
+| `xxh64-stream/chunk-64/0` | — | — | — | — | 0.732 |
+| `xxh64-stream/chunk-64/1` | — | — | — | — | 0.716 |
+| `xxh64-stream/chunk-64/1024` | 0.930 | — | — | — | — |
+| `xxh64-stream/chunk-64/31` | — | — | — | — | 0.813 |
+| `xxh64-stream/chunk-64/32` | — | — | — | 0.938 | 0.949 |
+| `xxh64-stream/chunk-64/64` | — | — | — | 0.959 | 0.907 |
+| `xxh64/0` | 0.945 | 0.891 | 0.951 | — | 0.868 |
+| `xxh64/1` | — | — | — | — | 0.828 |
+| `xxh64/1024` | — | — | 0.965 | — | — |
+| `xxh64/16384` | — | — | — | — | 0.873 |
+| `xxh64/31` | 0.953 | — | — | — | 0.964 |
+| `xxh64/32` | — | 0.937 | — | — | 0.950 |
+| `xxh64/64` | — | — | — | 0.964 | — |
+| `xxh64/65536` | — | — | — | — | 0.951† |
 
 </details>
 
 <details>
-<summary>Other primitives (279 ratios)</summary>
+<summary>Other primitives (217 ratios)</summary>
 
 | Comparison | Intel Linux | AMD Linux | Intel Windows | AMD Windows | Arm64 Linux |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `aead-construct-encrypt/aegis-256/1024` | — | — | — | 0.928 | — |
-| `aead-construct-encrypt/aegis-256/64` | — | 0.946 | 0.940 | 0.911 | 0.907 |
-| `aead-decrypt/aegis-256/0` | — | — | — | — | 0.894 |
-| `aead-decrypt/aegis-256/1` | — | — | — | — | 0.864 |
-| `aead-decrypt/aegis-256/32` | — | — | — | — | 0.950 |
-| `aead-decrypt/aegis-256/64` | — | — | — | — | 0.963 |
-| `aead-decrypt/aes-128-gcm/0` | — | — | — | 0.407 | — |
-| `aead-decrypt/aes-128-gcm/1048576` | 0.947 | — | — | — | 0.967† |
-| `aead-decrypt/aes-128-gcm/262144` | 0.911 | — | — | — | — |
-| `aead-decrypt/aes-128-gcm/65536` | 0.965 | — | — | — | — |
-| `aead-decrypt/aes-256-gcm/0` | — | — | — | 0.425 | — |
-| `aead-decrypt/aes-256-gcm/1048576` | 0.968† | 0.942 | — | — | — |
-| `aead-decrypt/aes-256-gcm/262144` | 0.969† | 0.928 | — | — | — |
-| `aead-decrypt/chacha20-poly1305/0` | — | — | — | 0.695 | — |
-| `aead-encrypt/aegis-256/0` | 0.889 | 0.939 | 0.918 | — | 0.907 |
-| `aead-encrypt/aegis-256/1` | 0.905 | 0.944 | 0.914 | 0.884 | 0.949 |
-| `aead-encrypt/aegis-256/32` | 0.961 | — | 0.951 | 0.966 | 0.964 |
-| `aead-encrypt/aes-256-gcm/1048576` | 0.970† | 0.949 | — | — | — |
-| `aead-encrypt/aes-256-gcm/262144` | 0.966 | 0.958 | — | — | — |
-| `aead-encrypt/chacha20-poly1305/0` | — | — | — | 0.664 | — |
-| `argon2/argon2id-owasp/m=19MiB_t=2_p=1` | 0.967† | 0.918 | — | 0.898 | 0.778 |
-| `argon2/argon2id-small/m=32_t=2_p=1` | — | — | — | — | 0.905 |
-| `argon2id-phc-verify/m=19MiB_t=2_p=1` | — | 0.921 | — | 0.882 | 0.803 |
-| `blake2-streaming/blake2b256/64B` | 0.951 | — | 0.908 | — | — |
-| `chacha20-rng/next/u32` | — | — | 0.823 | — | 0.782 |
-| `chacha20-rng/next/u64` | — | — | 0.896 | — | — |
-| `ecdh-agreement-parsed-peer/p384-ecdh` | — | 0.968 | — | — | — |
-| `ecdh-parse/p256-ecdh` | 0.959 | — | — | — | — |
-| `ecdsa-verify-der-cross-hash-import/ecdsa-p256/verify-der-sha384/0` | 0.837 | 0.754 | 0.769 | 0.777 | 0.970† |
-| `ecdsa-verify-der-cross-hash-import/ecdsa-p256/verify-der-sha384/1024` | 0.831 | 0.754 | 0.766 | 0.776 | 0.962 |
-| `ecdsa-verify-der-cross-hash-import/ecdsa-p256/verify-der-sha384/16384` | 0.857 | 0.829 | 0.811 | 0.849 | — |
-| `ecdsa-verify-der-cross-hash-import/ecdsa-p256/verify-der-sha384/32` | 0.823 | 0.744 | 0.756 | 0.766 | 0.954 |
-| `ecdsa-verify-der-import/ecdsa-p256/0` | 0.824 | 0.742 | 0.754 | 0.765 | 0.955 |
-| `ecdsa-verify-der-import/ecdsa-p256/1024` | 0.844 | 0.761 | 0.773 | 0.784 | — |
-| `ecdsa-verify-der-import/ecdsa-p256/16384` | 0.857 | 0.790 | 0.796 | 0.815 | — |
-| `ecdsa-verify-der-import/ecdsa-p256/32` | 0.828 | 0.745 | 0.758 | 0.764 | 0.957 |
-| `ecdsa-verify-import/ecdsa-p256/0` | 0.831 | 0.750 | 0.768 | 0.773 | 0.963 |
-| `ecdsa-verify-import/ecdsa-p256/1024` | 0.850 | 0.769 | 0.786 | 0.793 | — |
-| `ecdsa-verify-import/ecdsa-p256/16384` | 0.863 | 0.798 | 0.808 | 0.828 | — |
-| `ecdsa-verify-import/ecdsa-p256/32` | 0.833 | 0.753 | 0.770 | 0.775 | 0.965 |
-| `ed25519-sign/16384` | 0.945 | — | — | — | — |
-| `hmac-sha2-verify-import/hmac-sha256/1024` | 0.956 | 0.956 | 0.963 | — | — |
-| `hmac-sha2-verify-import/hmac-sha256/32` | 0.938 | 0.923 | 0.895 | — | — |
-| `hmac-sha2-verify-import/hmac-sha384/1024` | 0.955 | — | 0.970† | — | — |
-| `hmac-sha2-verify-import/hmac-sha512/1024` | 0.952 | — | 0.966 | — | — |
-| `hmac-sha2-verify-reuse/hmac-sha384/1024` | 0.968 | — | — | — | — |
-| `hmac-sha2-verify-reuse/hmac-sha512/1024` | 0.955 | — | 0.963 | — | — |
-| `hmac-sha2/hmac-sha384/1024` | 0.943 | — | 0.966 | — | — |
-| `hmac-sha2/hmac-sha384/1048576` | 0.897 | — | 0.936 | — | — |
-| `hmac-sha2/hmac-sha384/16384` | 0.905 | — | 0.937 | — | — |
-| `hmac-sha2/hmac-sha384/262144` | 0.899 | — | 0.937 | — | — |
-| `hmac-sha2/hmac-sha384/4096` | 0.913 | — | 0.943 | — | — |
-| `hmac-sha2/hmac-sha384/65536` | 0.900 | — | 0.936 | — | — |
-| `hmac-sha2/hmac-sha512/1024` | 0.962 | — | 0.964 | — | — |
-| `hmac-sha2/hmac-sha512/1048576` | 0.919 | — | 0.935 | — | — |
-| `hmac-sha2/hmac-sha512/16384` | 0.924 | — | 0.937 | — | — |
-| `hmac-sha2/hmac-sha512/262144` | 0.923 | — | 0.937 | — | — |
-| `hmac-sha2/hmac-sha512/4096` | 0.932 | — | 0.943 | — | — |
-| `hmac-sha2/hmac-sha512/65536` | 0.926 | — | 0.936 | — | — |
-| `hmac-sha3/hmac-sha3-256/1048576` | — | — | — | — | 0.955 |
-| `hmac-sha3/hmac-sha3-256/16384` | — | — | — | — | 0.959 |
-| `hmac-sha3/hmac-sha3-256/262144` | — | — | — | — | 0.956 |
-| `hmac-sha3/hmac-sha3-256/4096` | — | — | — | — | 0.967 |
-| `hmac-sha3/hmac-sha3-256/65536` | — | — | — | — | 0.957 |
-| `mldsa-keygen/mldsa44/seed-encoded` | 0.745 | 0.732 | 0.937 | 0.831 | 0.647 |
-| `mldsa-keygen/mldsa65/seed-encoded` | 0.803 | 0.795 | — | 0.950 | 0.654 |
-| `mldsa-keygen/mldsa87/seed-encoded` | 0.844 | 0.809 | — | — | 0.679 |
-| `mldsa-verify-import/mldsa44/import-key` | — | — | — | — | 0.836 |
-| `mldsa-verify-import/mldsa65/import-key` | — | — | — | — | 0.800 |
-| `mldsa-verify-import/mldsa87/import-key` | — | — | — | — | 0.815 |
-| `mlkem-decapsulate-import/mlkem1024/import-encoded` | — | — | — | — | 0.772 |
-| `mlkem-decapsulate-import/mlkem512/import-encoded` | — | — | — | — | 0.761 |
-| `mlkem-decapsulate-import/mlkem768/import-encoded` | — | — | — | — | 0.759 |
-| `poly1305/0` | — | — | — | — | 0.672 |
-| `poly1305/1024` | — | — | — | — | 0.950 |
-| `poly1305/16384` | — | — | — | — | 0.902 |
-| `rsa-oaep-decrypt/rsa-2048/decrypt/fresh-entropy` | 0.876 | 0.882 | 0.920 | 0.952 | 0.850 |
-| `rsa-oaep-decrypt/rsa-3072/decrypt/fresh-entropy` | — | — | — | — | 0.889 |
-| `rsa-oaep-decrypt/rsa-4096/decrypt/fresh-entropy` | — | — | — | — | 0.889 |
-| `rsa-pkcs1v15-decrypt/rsa-2048/decrypt/fresh-entropy` | 0.862 | 0.866 | 0.903 | 0.936 | 0.842 |
-| `rsa-pkcs1v15-decrypt/rsa-3072/decrypt/fresh-entropy` | — | — | — | — | 0.885 |
-| `rsa-pkcs1v15-decrypt/rsa-4096/decrypt/fresh-entropy` | — | — | — | — | 0.889 |
+| `aead-decrypt/aes-128-gcm/0` | — | — | — | 0.392 | — |
+| `aead-decrypt/aes-128-gcm/1048576` | — | — | — | — | 0.968† |
+| `aead-decrypt/aes-128-gcm/262144` | 0.950 | — | — | — | — |
+| `aead-decrypt/aes-128-gcm/65536` | 0.962 | 0.968† | — | — | — |
+| `aead-decrypt/aes-256-gcm/0` | — | — | — | 0.404 | — |
+| `aead-decrypt/aes-256-gcm/1048576` | — | 0.955 | — | — | — |
+| `aead-decrypt/aes-256-gcm/262144` | 0.951 | 0.922 | — | — | — |
+| `aead-decrypt/ascon-aead128/1` | — | — | — | — | 0.951 |
+| `aead-decrypt/chacha20-poly1305/0` | — | — | — | 0.691 | — |
+| `aead-encrypt/aes-256-gcm/1048576` | — | 0.954 | — | — | — |
+| `aead-encrypt/aes-256-gcm/262144` | — | 0.960 | — | — | — |
+| `aead-encrypt/aes-256-gcm/65536` | 0.961 | — | — | — | — |
+| `aead-encrypt/ascon-aead128/0` | — | — | — | — | 0.963 |
+| `aead-encrypt/ascon-aead128/1` | — | — | — | — | 0.926 |
+| `aead-encrypt/chacha20-poly1305/0` | — | — | — | 0.657 | — |
+| `argon2/argon2id-owasp/m=19MiB_t=2_p=1` | — | 0.918 | — | 0.893 | 0.774 |
+| `argon2/argon2id-small/m=32_t=2_p=1` | — | — | — | — | 0.898 |
+| `argon2id-phc-verify/m=19MiB_t=2_p=1` | — | 0.926 | — | 0.876 | 0.779 |
+| `blake2-keyed/blake2b256/0` | — | — | 0.962 | — | — |
+| `blake2-keyed/blake2b256/129` | — | — | 0.959 | — | — |
+| `blake2-keyed/blake2b256/256` | — | — | 0.964 | — | — |
+| `blake2-keyed/blake2b256/32` | — | — | 0.953 | — | — |
+| `blake2-keyed/blake2b256/64` | — | — | 0.931 | — | — |
+| `blake2-keyed/blake2b256/65` | — | — | 0.960 | — | — |
+| `blake2-keyed/blake2b512/0` | 0.947 | — | — | — | — |
+| `blake2-keyed/blake2b512/64` | — | — | 0.956 | — | — |
+| `blake2-single-update/blake2b256/0` | 0.955 | — | — | — | — |
+| `blake2-single-update/blake2b256/16` | 0.944 | — | — | — | — |
+| `blake2-single-update/blake2b256/32` | 0.934 | — | — | — | — |
+| `blake2-streaming/blake2b256/64B` | 0.957 | — | 0.921 | 0.971† | — |
+| `blake2/blake2b256/64` | — | — | 0.961 | — | — |
+| `blake2/blake2b512/0` | 0.905 | — | — | — | — |
+| `blake2/blake2b512/1` | 0.952 | — | — | — | — |
+| `blake2/blake2b512/129` | 0.938 | — | — | — | — |
+| `blake2/blake2b512/256` | 0.963 | — | — | — | — |
+| `blake2/blake2b512/32` | 0.911 | — | — | — | — |
+| `chacha20-rng/next/u32` | — | — | 0.737 | — | 0.788 |
+| `chacha20-rng/next/u64` | — | — | 0.804 | — | — |
+| `ecdh-key-generation/p256-ecdh` | 0.297 | 0.275 | 0.513 | 0.480 | 0.189 |
+| `ecdh-key-generation/p384-ecdh` | 0.148 | 0.150 | 0.273 | 0.252 | 0.150 |
+| `ecdh-parse/p256-ecdh` | 0.950 | 0.962 | — | 0.955 | — |
+| `ecdsa-verify-der-cross-hash-import/ecdsa-p256/verify-der-sha384/0` | 0.839 | 0.756 | 0.766 | 0.780 | 0.969 |
+| `ecdsa-verify-der-cross-hash-import/ecdsa-p256/verify-der-sha384/1024` | 0.839 | 0.761 | 0.769 | 0.791 | 0.961 |
+| `ecdsa-verify-der-cross-hash-import/ecdsa-p256/verify-der-sha384/16384` | 0.935 | 0.902 | 0.875 | 0.922 | — |
+| `ecdsa-verify-der-cross-hash-import/ecdsa-p256/verify-der-sha384/32` | 0.825 | 0.748 | 0.755 | 0.774 | 0.953 |
+| `ecdsa-verify-der-import/ecdsa-p256/0` | 0.824 | 0.743 | 0.754 | 0.761 | 0.948 |
+| `ecdsa-verify-der-import/ecdsa-p256/1024` | 0.845 | 0.763 | 0.771 | 0.786 | 0.971† |
+| `ecdsa-verify-der-import/ecdsa-p256/16384` | 0.858 | 0.792 | 0.794 | 0.809 | 0.967 |
+| `ecdsa-verify-der-import/ecdsa-p256/32` | 0.827 | 0.746 | 0.756 | 0.772 | 0.951 |
+| `ecdsa-verify-import/ecdsa-p256/0` | 0.831 | 0.752 | 0.767 | 0.778 | 0.963 |
+| `ecdsa-verify-import/ecdsa-p256/1024` | 0.851 | 0.772 | 0.783 | 0.798 | — |
+| `ecdsa-verify-import/ecdsa-p256/16384` | 0.865 | 0.800 | 0.805 | 0.829 | — |
+| `ecdsa-verify-import/ecdsa-p256/32` | 0.835 | 0.754 | 0.767 | 0.777 | 0.965 |
+| `mldsa-keygen/mldsa44/seed-encoded` | 0.726 | 0.712 | 0.917 | 0.827 | 0.645 |
+| `mldsa-keygen/mldsa65/seed-encoded` | 0.781 | 0.780 | — | 0.950 | 0.657 |
+| `mldsa-keygen/mldsa87/seed-encoded` | 0.813 | 0.796 | — | — | 0.680 |
+| `mldsa-verify-import/mldsa44/import-key` | — | — | — | — | 0.838 |
+| `mldsa-verify-import/mldsa65/import-key` | — | — | — | — | 0.798 |
+| `mldsa-verify-import/mldsa87/import-key` | — | — | — | — | 0.813 |
+| `mlkem-decapsulate-import/mlkem1024/import-encoded` | — | — | — | — | 0.767 |
+| `mlkem-decapsulate-import/mlkem512/import-encoded` | — | — | — | — | 0.754 |
+| `mlkem-decapsulate-import/mlkem768/import-encoded` | — | — | — | — | 0.752 |
+| `poly1305/0` | 0.929 | 0.846 | 0.876 | 0.850 | 0.825 |
+| `poly1305/1024` | 0.913 | 0.811 | 0.915 | 0.769 | 0.864 |
+| `poly1305/16384` | — | — | — | — | 0.897 |
+| `rsa-oaep-decrypt/rsa-2048/decrypt/fresh-entropy` | 0.880 | 0.882 | 0.921 | 0.939 | 0.848 |
+| `rsa-oaep-decrypt/rsa-3072/decrypt/fresh-entropy` | — | — | — | — | 0.885 |
+| `rsa-oaep-decrypt/rsa-4096/decrypt/fresh-entropy` | — | — | — | — | 0.890 |
+| `rsa-pkcs1v15-decrypt/rsa-2048/decrypt/fresh-entropy` | 0.867 | 0.874 | 0.903 | 0.924 | 0.842 |
+| `rsa-pkcs1v15-decrypt/rsa-3072/decrypt/fresh-entropy` | — | — | — | — | 0.884 |
+| `rsa-pkcs1v15-decrypt/rsa-4096/decrypt/fresh-entropy` | — | — | — | — | 0.888 |
 | `rsa-sign-cached-blinding/rsa-2048/sign-pkcs1v15-sha256` | — | — | — | — | 0.924 |
-| `rsa-sign-cached-blinding/rsa-2048/sign-pss-sha256` | — | — | — | — | 0.924 |
-| `rsa-sign-cached-blinding/rsa-3072/sign-pkcs1v15-sha256` | — | — | — | — | 0.937 |
-| `rsa-sign-cached-blinding/rsa-3072/sign-pss-sha256` | — | — | — | — | 0.934 |
-| `rsa-sign-cached-blinding/rsa-4096/sign-pkcs1v15-sha256` | — | — | — | — | 0.926 |
+| `rsa-sign-cached-blinding/rsa-2048/sign-pss-sha256` | — | — | — | — | 0.923 |
+| `rsa-sign-cached-blinding/rsa-3072/sign-pkcs1v15-sha256` | — | — | — | — | 0.935 |
+| `rsa-sign-cached-blinding/rsa-3072/sign-pss-sha256` | — | — | — | — | 0.935 |
+| `rsa-sign-cached-blinding/rsa-4096/sign-pkcs1v15-sha256` | — | — | — | — | 0.925 |
 | `rsa-sign-cached-blinding/rsa-4096/sign-pss-sha256` | — | — | — | — | 0.926 |
-| `rsa-sign/rsa-2048/sign-pkcs1v15-sha256/fresh-entropy` | 0.879 | 0.883 | 0.928 | 0.948 | 0.850 |
-| `rsa-sign/rsa-2048/sign-pss-sha256/fresh-entropy` | 0.881 | 0.883 | 0.930 | 0.962 | 0.851 |
+| `rsa-sign/rsa-2048/sign-pkcs1v15-sha256/fresh-entropy` | 0.880 | 0.887 | 0.922 | 0.948 | 0.851 |
+| `rsa-sign/rsa-2048/sign-pss-sha256/fresh-entropy` | 0.882 | 0.886 | 0.924 | 0.950 | 0.851 |
 | `rsa-sign/rsa-3072/sign-pkcs1v15-sha256/fresh-entropy` | — | — | — | — | 0.888 |
-| `rsa-sign/rsa-3072/sign-pss-sha256/fresh-entropy` | — | — | — | — | 0.888 |
-| `rsa-sign/rsa-4096/sign-pkcs1v15-sha256/fresh-entropy` | — | — | — | — | 0.889 |
+| `rsa-sign/rsa-3072/sign-pss-sha256/fresh-entropy` | — | — | — | — | 0.887 |
+| `rsa-sign/rsa-4096/sign-pkcs1v15-sha256/fresh-entropy` | — | — | — | — | 0.890 |
 | `rsa-sign/rsa-4096/sign-pss-sha256/fresh-entropy` | — | — | — | — | 0.890 |
-| `scrypt-phc-verify/log_n=14_r=8_p=1` | — | — | 0.957 | — | — |
-| `scrypt/scrypt-owasp/log_n=17_r=8_p=1` | 0.931 | — | 0.887 | — | — |
-| `scrypt/scrypt-small/log_n=10_r=8_p=1` | — | — | 0.918 | — | — |
-| `scrypt/scrypt-small/log_n=12_r=8_p=1` | — | — | 0.936 | — | — |
-| `scrypt/scrypt-small/log_n=14_r=8_p=1` | — | — | 0.940 | — | — |
-| `sha2-streaming/sha384/4096B` | 0.917 | — | — | — | — |
-| `sha2-streaming/sha512-256/4096B` | 0.918 | — | — | — | — |
-| `sha2-streaming/sha512/4096B` | 0.919 | — | — | — | — |
-| `sha2/sha256/0` | — | — | — | 0.516 | — |
-| `sha2/sha384/0` | — | — | — | 0.773 | — |
-| `sha2/sha384/1024` | 0.920 | — | 0.941 | — | — |
-| `sha2/sha384/1048576` | 0.897 | — | 0.920 | — | — |
-| `sha2/sha384/16384` | 0.906 | — | 0.920 | — | — |
-| `sha2/sha384/256` | 0.955 | — | — | — | — |
-| `sha2/sha384/262144` | 0.905 | — | 0.920 | — | — |
-| `sha2/sha384/4096` | 0.905 | — | 0.922 | — | — |
-| `sha2/sha384/65536` | 0.903 | — | 0.920 | — | — |
-| `sha2/sha512-256/1024` | 0.939 | — | — | — | — |
-| `sha2/sha512-256/1048576` | 0.927 | — | — | — | — |
-| `sha2/sha512-256/16384` | 0.909 | — | — | — | — |
-| `sha2/sha512-256/262144` | 0.914 | — | — | — | — |
-| `sha2/sha512-256/4096` | 0.908 | — | — | — | — |
-| `sha2/sha512-256/65536` | 0.913 | — | — | — | — |
-| `sha2/sha512/0` | — | — | — | 0.786 | — |
-| `sha2/sha512/1024` | 0.925 | — | 0.938 | — | — |
-| `sha2/sha512/1048576` | 0.908 | — | 0.920 | — | — |
-| `sha2/sha512/16384` | 0.906 | — | 0.920 | — | — |
-| `sha2/sha512/256` | 0.960 | — | — | — | — |
-| `sha2/sha512/262144` | 0.901 | — | 0.921 | — | — |
-| `sha2/sha512/4096` | 0.907 | — | 0.921 | — | — |
-| `sha2/sha512/65536` | 0.905 | — | 0.920 | — | — |
-| `siphash13-buildhasher/0` | — | — | — | 0.904 | — |
-| `siphash13-buildhasher/1` | — | — | — | 0.927 | — |
-| `siphash13-buildhasher/16` | — | — | — | 0.879 | — |
-| `siphash13-buildhasher/20` | — | — | — | 0.897 | — |
-| `siphash13-buildhasher/32` | — | — | — | 0.901 | — |
-| `siphash13-buildhasher/4` | — | 0.970† | — | 0.851 | — |
-| `siphash13-buildhasher/64` | — | — | — | 0.937 | — |
+| `scrypt-phc-verify/log_n=14_r=8_p=1` | 0.966 | — | 0.893 | — | — |
+| `scrypt/scrypt-owasp/log_n=17_r=8_p=1` | 0.919 | — | 0.878 | — | — |
+| `scrypt/scrypt-small/log_n=10_r=8_p=1` | — | — | 0.910 | — | — |
+| `scrypt/scrypt-small/log_n=10_r=8_p=4` | — | — | 0.970† | — | — |
+| `scrypt/scrypt-small/log_n=12_r=8_p=1` | — | — | 0.924 | — | — |
+| `scrypt/scrypt-small/log_n=14_r=8_p=1` | 0.966 | — | 0.884 | — | — |
+| `siphash13-buildhasher/0` | — | — | — | 0.891 | — |
+| `siphash13-buildhasher/1` | — | — | — | 0.911 | — |
+| `siphash13-buildhasher/16` | — | — | — | 0.868 | — |
+| `siphash13-buildhasher/20` | — | — | — | 0.903 | — |
+| `siphash13-buildhasher/32` | — | — | — | 0.893 | — |
+| `siphash13-buildhasher/4` | — | 0.970† | — | 0.857 | — |
+| `siphash13-buildhasher/64` | — | — | — | 0.930 | — |
 | `siphash13-buildhasher/8` | — | — | — | 0.888 | — |
-| `siphash13-hash-one/cid-20` | — | 0.967 | 0.898 | — | — |
-| `siphash13-hash-one/u64` | — | — | — | — | 0.969† |
-| `siphash24/1024` | 0.931 | — | 0.932 | — | — |
-| `siphash24/1048576` | 0.917 | — | 0.915 | — | — |
-| `siphash24/16384` | 0.919 | — | 0.923 | — | — |
-| `siphash24/256` | 0.968 | — | 0.967 | — | — |
-| `siphash24/262144` | 0.917 | — | 0.914 | — | — |
-| `siphash24/4096` | 0.920 | — | 0.926 | — | — |
-| `siphash24/64` | — | — | 0.969† | — | — |
-| `siphash24/65536` | 0.916 | — | 0.920 | — | — |
-| `siphash24/8` | — | — | — | — | 0.963 |
-| `slhdsa-keygen/slhdsa-sha2-256f/fixed-seeds` | — | — | — | 0.966 | — |
+| `siphash13-hash-one/cid-20` | — | 0.967 | 0.896 | — | — |
+| `siphash13-hash-one/u64` | — | — | — | — | 0.968 |
+| `siphash24/1024` | 0.930 | — | 0.930 | — | — |
+| `siphash24/1048576` | 0.919 | — | 0.915 | — | — |
+| `siphash24/16384` | 0.921 | — | 0.920 | — | — |
+| `siphash24/256` | 0.967 | — | 0.965 | — | — |
+| `siphash24/262144` | 0.918 | — | 0.914 | — | — |
+| `siphash24/4096` | 0.922 | — | 0.922 | — | — |
+| `siphash24/64` | — | — | 0.969 | — | — |
+| `siphash24/65536` | 0.918 | — | 0.918 | — | — |
+| `siphash24/8` | — | — | — | — | 0.958 |
 
 </details>
 

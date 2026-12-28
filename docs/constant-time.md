@@ -428,6 +428,22 @@ That run also identified three locations for existing public decisions.
 On Arm64 musl, `X25519SecretKey::diffie_hellman` tests the all-zero status after the stack scrub.
 On RISC-V, each AES-GCM-SIV open entry point combines both halves of the tag comparison before the final branch.
 
+### Reviews for v0.16.1
+
+v0.16.1 has new kernels for BLAKE3, SHA-384 and SHA-512, and one sampler for the public ML-KEM matrix on each architecture.
+[Release qualification](https://github.com/loadingalias/rscrypto/actions/runs/52248108855) built and checked the source at `692e4beb`, and every CI target passed.
+v0.16.1 adds only release metadata to that commit.
+
+The manifest now holds 309 assembly records. The previous AVX2 kernel of SHA-512 is gone, and so are its two records.
+On Linux and Windows x86-64, the record of the SHA-512 kernel selection has a new identifier. The branch still tests only the CPU capability word.
+The scanner has a rule for `vprorq`, because the AVX-512VL kernel of SHA-512 rotates with it.
+
+On Arm64 and x86-64, Memcheck reports new locations in the ML-KEM sampler. They depend only on the public seed `rho`.
+On IBM Z, the two calls to the SHA-256 kernel in X-Wing HPKE open are now 596 bytes apart. They still read the same initialized messages.
+
+No CI host has the x86-64 SHA-512 instructions.
+So the timing cases and Memcheck do not run the [kernel that uses them](platforms.md#notes-by-primitive). Only the instruction scan covers it.
+
 ### ML-KEM, X-Wing, and HPKE timing
 
 On 2026-11-30, the Linux x86-64, Linux AArch64, IBM Z, and RISC-V lanes passed at
