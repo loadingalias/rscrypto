@@ -1,6 +1,21 @@
 # Changelog
 
 
+## [0.16.1](https://github.com/loadingalias/rscrypto/compare/v0.16.0...v0.16.1) - 2026-12-28
+- A prepared ML-KEM-768 key pair takes 29% less time to generate on Intel and 39% less on AMD Zen 5. On Arm64, each operating system now uses the vector sampler for the matrix. Before, only Linux used one. Keys and ciphertexts stay the same.
+
+- BLAKE3 takes less time on x86-64 CPUs with AVX-512. On AMD Zen 5, one thread takes 15% to 44% less time for up to 4 KiB, 2% less for 16 KiB, and 28% less from 64 KiB. On Intel, one thread takes up to 28% less time for up to 4 KiB, and the same time for longer inputs.
+  `Blake3::update_reader` on one thread takes 22% to 26% less time on Zen 5. It uses a stack buffer of at most 64 KiB and does not allocate.
+  Hash outputs and the public API stay the same.
+
+- SHA-384, SHA-512, and SHA-512/256 are correct on x86-64 processors with the SHA-512 instructions, for example Intel Arrow Lake-S and Lunar Lake. Each release from 0.1.0 to 0.16.0 used an incorrect word order there and gave wrong digests. HMAC, HKDF, PBKDF2, Ed25519, P-384, and RSA with these hashes were also wrong, so valid certificate signatures failed.
+  Values that such a processor made with an earlier release do not match the new ones. Make these digests, tags, derived keys, Ed25519 public keys, and signatures again.
+
+- `HmacSha256`, `HmacSha384`, and `HmacSha512` have `compute_into`. It writes the tag of a message in parts and does not change the keyed value. So one key schedule serves many messages, also from more than one thread at a time.
+
+- SHA-384 and SHA-512 take 16% to 30% less time on x86-64 CPUs that have AVX-512 but no SHA-512 instructions, measured on Intel and AMD Zen 5. HMAC with these hashes takes 12% to 29% less time. CPUs with AVX2 also have a new kernel. Digests and tags stay the same.
+
+- The feature `crc32` has the new type `Crc32Bzip2`. It computes CRC-32/BZIP2, the checksum of each bzip2 block, with the carry-less multiply kernels of the other CRCs. The other checksums stay the same.
 ## [0.16.0](https://github.com/loadingalias/rscrypto/compare/v0.15.0...v0.16.0) - 2026-12-27
 - RSA key generation accepts caller randomness and works without `os-entropy`: `RsaPrivateKey::try_generate_with` takes the modulus size, a policy, and a closure that fills the 48-byte seed of the internal HMAC_DRBG.
   `RsaKeyGenerationError` is now generic over the error of the random source, and `Random(error)` replaces `EntropyUnavailable`. `generate` and `generate_with_policy` return `RsaKeyGenerationError<EntropyError>`.

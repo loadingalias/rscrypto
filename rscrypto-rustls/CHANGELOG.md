@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.1] - 2026-12-28
+- The TLS 1.2 PRF takes 18% to 49% less time on Intel and AMD Zen 5. The provider keeps the keyed HMAC state of a secret, not the secret, and runs its key schedule once.
+
+### 📦 Dependencies
+
+- updated rscrypto to 0.16.1
 ## [0.4.0] - 2026-12-27
 - A prepared verifier rejects each certificate chain with the same error as the rustls verifier, and verifies a rejected chain only once. Before, a chain that a revocation list refused could give `CertificateError::Other`, or the error of its server name, when the chain had a second path.
 
