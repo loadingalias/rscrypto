@@ -10943,9 +10943,9 @@ sites = [
 ]
 
 [memcheck.declassified.s390x_xwing_hmac]
-reason = "In HPKE open, both fused HMAC calls hash initialized 128-byte buffers. KIMD reads the inner and outer messages at mac_with_kernel+0xea0 and +0x10c8."
+reason = "In HPKE open, both fused HMAC calls hash initialized 128-byte buffers. KIMD reads the inner and outer messages at mac_with_kernel+0xf68 and +0x11bc."
 sites = [
-  { symbol = "rscrypto::hashes::crypto::sha256::kernels::compress_blocks_s390x_kimd", kind = "SyscallParam", origin = "uninitialized", operand = "KIMD(op2)", caller = "<rscrypto::auth::hmac::HmacSha256>::mac_with_kernel", caller_deltas = [0, 0x228], max_count = 1 },
+  { symbol = "rscrypto::hashes::crypto::sha256::kernels::compress_blocks_s390x_kimd", kind = "SyscallParam", origin = "uninitialized", operand = "KIMD(op2)", caller = "<rscrypto::auth::hmac::HmacSha256>::mac_with_kernel", caller_deltas = [0, 0x254], max_count = 1 },
 ]
 
 [memcheck.declassified.s390x_vperm]
