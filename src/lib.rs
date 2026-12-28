@@ -15,7 +15,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! rscrypto = { version = "0.13", default-features = false, features = ["sha2"] }
+//! rscrypto = { version = "0.16", default-features = false, features = ["sha2"] }
 //! ```
 //!
 //! # Guides
@@ -51,7 +51,7 @@ Enable XChaCha20-Poly1305 and operating-system randomness. The default `std` fea
 
 ```toml
 [dependencies]
-rscrypto = { version = "0.13", features = ["xchacha20poly1305", "os-entropy"] }
+rscrypto = { version = "0.16", features = ["xchacha20poly1305", "os-entropy"] }
 ```
 
 ```rust
