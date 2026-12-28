@@ -19,7 +19,7 @@ const SHA512_TAG_SIZE: usize = 64;
 const IPAD: u8 = 0x36;
 const OPAD: u8 = 0x5c;
 
-/// The longest message that a one-shot HMAC hashes in one kernel call with the inner pad.
+/// The longest message that takes one kernel call for the inner hash.
 const FUSED_DATA_MAX: usize = 256;
 
 define_hmac_tag_type!(HmacSha256Tag, SHA256_TAG_SIZE, "HMAC-SHA256 authentication tag.");
@@ -63,28 +63,87 @@ pub(crate) fn pad_digest_block<const BLOCK: usize, const DIGEST: usize>(block: &
   block[BLOCK.strict_sub(8)..].copy_from_slice(&bits.to_be_bytes());
 }
 
-/// Hash the inner pad, the concatenation of `data`, and the padding, which fill `BLOCKS` blocks.
+/// Hash the concatenation of `data`, at most [`FUSED_DATA_MAX`] bytes in total, as the message after the inner pad.
+///
+/// One kernel call hashes `pad`, the data, and the padding. Without `pad`, `state` already holds the state after it.
+#[inline(always)]
+fn hash_inner<W, const BLOCK: usize>(
+  state: &mut [W; 8],
+  compress: impl Fn(&mut [W; 8], &[u8]),
+  pad: Option<&[u8; BLOCK]>,
+  data: &[&[u8]],
+  data_len: usize,
+) {
+  // The padding takes one byte and a length field of an eighth of a block.
+  let blocks = data_len.strict_add(BLOCK / 8).strict_div(BLOCK).strict_add(1);
+  match blocks.strict_add(usize::from(pad.is_some())) {
+    1 => hash_fused::<W, BLOCK, 1>(state, compress, pad, data),
+    2 => hash_fused::<W, BLOCK, 2>(state, compress, pad, data),
+    3 => hash_fused::<W, BLOCK, 3>(state, compress, pad, data),
+    4 => hash_fused::<W, BLOCK, 4>(state, compress, pad, data),
+    5 => hash_fused::<W, BLOCK, 5>(state, compress, pad, data),
+    _ => hash_fused::<W, BLOCK, 6>(state, compress, pad, data),
+  }
+}
+
+/// The kernel call of [`hash_inner`], for a message of `BLOCKS` blocks.
 #[inline(always)]
 fn hash_fused<W, const BLOCK: usize, const BLOCKS: usize>(
   state: &mut [W; 8],
   compress: impl Fn(&mut [W; 8], &[u8]),
-  pad: &[u8; BLOCK],
+  pad: Option<&[u8; BLOCK]>,
   data: &[&[u8]],
 ) {
   let mut message = [[0u8; BLOCK]; BLOCKS];
-  message[0] = *pad;
+  let mut end = 0;
+  if let Some(pad) = pad {
+    message[0] = *pad;
+    end = BLOCK;
+  }
+  // The length field counts the pad block, also when `message` does not hold it.
+  let before = BLOCK.strict_sub(end);
   let message = message.as_flattened_mut();
-  let mut end = BLOCK;
   for part in data {
-    let start = end;
-    end = start.strict_add(part.len());
-    message[start..end].copy_from_slice(part);
+    // The copy of no bytes is a slow call on some systems.
+    if !part.is_empty() {
+      let start = end;
+      end = start.strict_add(part.len());
+      message[start..end].copy_from_slice(part);
+    }
   }
   message[end] = 0x80;
   let length_at = message.len().strict_sub(8);
-  message[length_at..].copy_from_slice(&(end as u64).strict_mul(8).to_be_bytes());
+  let bits = (before.strict_add(end) as u64).strict_mul(8);
+  message[length_at..].copy_from_slice(&bits.to_be_bytes());
   compress(state, message);
   ct::zeroize_no_fence(message);
+}
+
+/// Write the HMAC tag of the concatenation of `data`, at most [`FUSED_DATA_MAX`] bytes, to `tag`.
+///
+/// `inner_init` and `outer_init` are the states after the two pads. The inner message takes one kernel call, and the
+/// outer message another.
+#[inline(always)]
+fn mac_prepared<W: Sha2Word + ct::WordZero, const BLOCK: usize, const TAG: usize>(
+  inner_init: &[W; 8],
+  outer_init: &[W; 8],
+  compress: impl Fn(&mut [W; 8], &[u8]),
+  data: &[&[u8]],
+  data_len: usize,
+  tag: &mut [u8; TAG],
+) {
+  let mut state = *inner_init;
+  hash_inner::<W, BLOCK>(&mut state, &compress, None, data, data_len);
+
+  let mut outer = [0u8; BLOCK];
+  W::write_digest::<TAG>(&state, &mut outer.as_chunks_mut::<TAG>().0[0]);
+  pad_digest_block::<BLOCK, TAG>(&mut outer);
+  state = *outer_init;
+  compress(&mut state, &outer);
+  W::write_digest(&state, tag);
+
+  ct::zeroize_no_fence(&mut outer);
+  ct::zeroize_words(&mut state);
 }
 
 /// Write the HMAC tag of the concatenation of `data`, at most [`FUSED_DATA_MAX`] bytes, to `tag`.
@@ -104,14 +163,7 @@ fn mac_fused<W: Sha2Word + ct::WordZero, const BLOCK: usize, const TAG: usize>(
     *byte ^= IPAD;
   }
   let mut state = h0;
-  // The padding takes one byte and a length field of an eighth of a block.
-  match data_len.strict_add(BLOCK / 8).strict_div(BLOCK) {
-    0 => hash_fused::<W, BLOCK, 2>(&mut state, &compress, block, data),
-    1 => hash_fused::<W, BLOCK, 3>(&mut state, &compress, block, data),
-    2 => hash_fused::<W, BLOCK, 4>(&mut state, &compress, block, data),
-    3 => hash_fused::<W, BLOCK, 5>(&mut state, &compress, block, data),
-    _ => hash_fused::<W, BLOCK, 6>(&mut state, &compress, block, data),
-  }
+  hash_inner(&mut state, &compress, Some(block), data, data_len);
 
   let mut outer = [[0u8; BLOCK]; 2];
   // As in `hmac_states`, the opaque reference keeps no copy of the pad across the inner hash.
@@ -127,6 +179,12 @@ fn mac_fused<W: Sha2Word + ct::WordZero, const BLOCK: usize, const TAG: usize>(
   ct::zeroize_no_fence(block);
   ct::zeroize_no_fence(outer.as_flattened_mut());
   ct::zeroize_words(&mut state);
+}
+
+/// The length of the concatenation of `data`, clamped to `usize::MAX`.
+#[inline(always)]
+fn total_len(data: &[&[u8]]) -> usize {
+  data.iter().fold(0usize, |len, part| len.saturating_add(part.len()))
 }
 
 /// Implement the parts that HMAC shares over the SHA-2 hashes.
@@ -171,10 +229,52 @@ macro_rules! impl_hmac_sha2 {
         }
       }
 
+      /// Write the tag of the concatenation of `data` under this key to `output`.
+      ///
+      /// The key schedule of this value serves each call, so a short message takes two compressions less than
+      /// [`mac`](Self::mac). The call ignores the data of earlier [`update`](Mac::update) calls and changes no
+      /// state. So one keyed value can authenticate many messages, also from more than one thread at a time.
+      ///
+      /// The caller owns the output, including its cleanup if it is used as secret key material.
+      ///
+      /// # Examples
+      ///
+      /// ```rust
+      #[doc = concat!("use rscrypto::{", stringify!($mac), ", Mac};")]
+      ///
+      #[doc = concat!("let mac = ", stringify!($mac), "::new(b\"shared-secret\");")]
+      #[doc = concat!("let mut tag = [0; ", stringify!($mac), "::TAG_SIZE];")]
+      /// mac.compute_into(&[b"auth ", b"message"], &mut tag);
+      #[doc = concat!("assert_eq!(tag, ", stringify!($mac), "::mac(b\"shared-secret\", b\"auth message\").to_bytes());")]
+      /// ```
+      #[inline]
+      pub fn compute_into(&self, data: &[&[u8]], output: &mut [u8; $tag_size]) {
+        let kernel = self.inner.selected_kernel();
+        let data_len = total_len(data);
+        if data_len <= FUSED_DATA_MAX {
+          let compress = |state: &mut _, blocks: &[u8]| kernel.call(state, blocks);
+          mac_prepared::<_, $block_size, $tag_size>(
+            &self.inner_init,
+            &self.outer_init,
+            compress,
+            data,
+            data_len,
+            output,
+          );
+        } else {
+          let mut inner = $hash::after_pad(kernel, &self.inner_init);
+          for part in data {
+            inner.absorb(part);
+          }
+          inner.finish_hmac(&self.outer_init, output);
+        }
+        kernel.scrub();
+      }
+
       /// Write the tag of the concatenation of `data` to `tag` with `kernel`.
       #[inline]
       pub(crate) fn mac_with_kernel(kernel: $kernel, key: &[u8], data: &[&[u8]], tag: &mut [u8; $tag_size]) {
-        let data_len = data.iter().fold(0usize, |len, part| len.saturating_add(part.len()));
+        let data_len = total_len(data);
         if data_len <= FUSED_DATA_MAX {
           let mut block = [0u8; $block_size];
           $hash::load_hmac_key(kernel, key, &mut block);
@@ -536,6 +636,15 @@ mod tests {
               );
 
               let mut mac = $mac::with_kernel(kernel, &key);
+              mac.update(b"data that the keyed tag ignores");
+              mac.compute_into(&[head, &[], tail], &mut tag);
+              assert_eq!(
+                tag[..],
+                expected[..],
+                "keyed {kernel:?} key={key_len} data={data_len}"
+              );
+              mac.reset();
+
               for use_number in 1..=2 {
                 mac.update(head);
                 mac.update(tail);

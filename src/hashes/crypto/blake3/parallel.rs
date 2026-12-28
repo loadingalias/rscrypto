@@ -1,9 +1,11 @@
+use core::mem::MaybeUninit;
+
 use super::{
-  BLOCK_LEN, BLOCK_LEN_U8, Blake3, Blake3XofReader, CHUNK_LEN, CvBytes, OUT_LEN, aligned_subtree_chunks, control,
-  hash_full_chunks_cvs_parallel_rayon, hash_full_chunks_cvs_serial, hash_power_of_two_subtree_roots_parallel_rayon,
-  join,
+  BLOCK_LEN, Blake3, Blake3XofReader, CHUNK_LEN, CvBytes, SecretBlock, TREE_GROUP, aligned_subtree_chunks, control,
+  hash_full_chunks_cvs_parallel_rayon, hash_full_chunks_cvs_serial, hash_leaves,
+  hash_power_of_two_subtree_roots_parallel_rayon, join,
   kernels::{self, Kernel, secret},
-  reduce_power_of_two_chunk_cvs_any, single_chunk_output, words8_to_le_bytes,
+  parent_node, reduce_power_of_two_chunk_cvs_any, root_children,
 };
 use crate::traits::ct;
 
@@ -110,19 +112,21 @@ impl Blake3 {
     let counter = self.chunk_state.chunk_counter;
     let full_counter = counter.strict_add(CHUNKS as u64);
     let budget = usize::try_from(threads.ilog2()).expect("parallel recursion depth fits in usize");
-    let parent = ParentBlock(compress_subtree_to_parent_node_bytes::<join::RayonJoin>(
+    let mut parent = ParentBlock([0; BLOCK_LEN]);
+    compress_subtree_to_parent_node_bytes::<join::RayonJoin>(
       self.chunk_state.kernel,
       &self.key_words,
       counter,
       0,
       input,
       budget,
-    ));
+      &mut parent.0,
+    );
 
     // The aligned buffer is one canonical subtree. Keep its right half pending
     // so EOF can apply ROOT; the next nonempty update commits it at its own level.
     self.commit_pending_chunk_cv();
-    let (halves, remainder) = parent.0.as_chunks::<OUT_LEN>();
+    let (halves, remainder) = parent.0.as_chunks::<{ super::OUT_LEN }>();
     debug_assert!(remainder.is_empty());
     self.chunk_state.chunk_counter = full_counter;
     let mut left = super::words8_from_le_bytes_32(&halves[0]);
@@ -279,7 +283,7 @@ impl Blake3 {
 
     let mut scratch = core::mem::take(&mut self.parallel_batch_scratch);
     let flags = self.chunk_state.flags;
-    kernels::scrubbed(secret(flags), || {
+    kernels::scrubbed(self.chunk_state.kernel, secret(flags), || {
       self.commit_parallel_batch(
         ParallelBatchSpec {
           input: &input[..bytes],
@@ -314,145 +318,61 @@ fn left_subtree_len_bytes(input_len: usize) -> usize {
   left_chunks.strict_mul(CHUNK_LEN)
 }
 
+/// Hashes `input`, whose first chunk has `chunk_counter`, up to at most `out.len()` nodes, and returns them.
+///
+/// `out` holds a power of two of slots, at least two. A complete subtree of as many chunks, or of more, fills them.
+/// Each of `par_budget` levels splits its input into two tasks.
 #[inline]
-fn compress_parents_parallel_bytes(
-  kernel: Kernel,
-  child_cvs: &[CvBytes],
-  key_words: &[u32; 8],
-  flags: u32,
-  out: &mut [CvBytes],
-) -> usize {
-  debug_assert!(child_cvs.len() >= 2);
-  debug_assert!(out.len() >= child_cvs.len().div_ceil(2));
-
-  let pairs = child_cvs.len() / 2;
-  kernels::parent_cvs_from_bytes(
-    kernel,
-    &child_cvs[..pairs.strict_mul(2)],
-    key_words,
-    flags,
-    &mut out[..pairs],
-  );
-  if (child_cvs.len() & 1) == 1 {
-    out[pairs] = child_cvs[child_cvs.len().strict_sub(1)];
-    pairs.strict_add(1)
-  } else {
-    pairs
-  }
-}
-
-#[inline]
-fn compress_subtree_wide_bytes<J: join::Join>(
+fn compress_subtree_wide_bytes<'a, J: join::Join>(
   kernel: Kernel,
   key_words: &[u32; 8],
   chunk_counter: u64,
   flags: u32,
   input: &[u8],
-  out: &mut [CvBytes],
+  out: &'a mut [MaybeUninit<CvBytes>],
   par_budget: usize,
-) -> usize {
+) -> &'a mut [CvBytes] {
   debug_assert!(!input.is_empty());
-
-  let simd_degree = kernel.simd_degree();
-  let max_leaf_bytes = simd_degree.strict_mul(CHUNK_LEN);
-  if input.len() <= max_leaf_bytes {
-    return kernels::scrubbed(secret(flags), || {
-      let (chunks, remainder) = input.as_chunks::<CHUNK_LEN>();
-      let full_chunks = chunks.len();
-      debug_assert!(full_chunks <= simd_degree);
-      debug_assert!(out.len() >= full_chunks.strict_add(usize::from(!remainder.is_empty())));
-
-      if full_chunks != 0 {
-        let out = &mut out[..full_chunks];
-        // SAFETY: `out` is a separate borrow with one chaining value for each chunk. Dispatch checked the CPU
-        // features of the kernel.
-        unsafe { kernels::hash_many(kernel, chunks, key_words, chunk_counter, flags, out.as_mut_ptr().cast()) };
-      }
-
-      let mut out_len = full_chunks;
-      let rem = remainder;
-      if !rem.is_empty() {
-        let mut output = single_chunk_output(
-          kernel,
-          key_words,
-          chunk_counter.strict_add(u64::try_from(full_chunks).expect("a BLAKE3 chunk count fits in u64")),
-          flags,
-          rem,
-        );
-        out[out_len] = words8_to_le_bytes(output.chaining_value());
-        out_len = out_len.strict_add(1);
-      }
-      out_len
+  let degree = out.len();
+  if input.len() <= degree.strict_mul(CHUNK_LEN) {
+    return kernels::scrubbed(kernel, secret(flags), || {
+      hash_leaves(kernel, key_words, flags, input, chunk_counter, out)
     });
   }
 
-  debug_assert!(out.len() >= simd_degree.max(2));
-  let left_len = left_subtree_len_bytes(input.len());
-  let (left, right) = input.split_at(left_len);
+  let (left, right) = input.split_at(left_subtree_len_bytes(input.len()));
   let left_chunks = u64::try_from(left.len() / CHUNK_LEN).expect("a BLAKE3 subtree chunk count fits in u64");
-  let right_chunk_counter = chunk_counter.strict_add(left_chunks);
-
-  const MAX_SIMD_DEGREE: usize = 16;
-  let mut cv_array = [[0u8; OUT_LEN]; 2 * MAX_SIMD_DEGREE];
-
-  let simd = simd_degree;
-  let degree = if simd == 1 && left.len() == CHUNK_LEN {
-    1
-  } else {
-    simd.max(2)
-  };
-  let (left_out, right_out) = cv_array.split_at_mut(degree);
-
+  let right_counter = chunk_counter.strict_add(left_chunks);
+  let mut children = [const { MaybeUninit::uninit() }; 2 * TREE_GROUP];
+  let (left_out, right_out) = children[..degree.strict_mul(2)].split_at_mut(degree);
   let next_budget = par_budget.saturating_sub(1);
-  let (left_n, right_n) = if par_budget == 0 {
+  let (left_len, right_len) = if par_budget == 0 {
+    let subtree = compress_subtree_wide_bytes::<join::SerialJoin>;
     (
-      compress_subtree_wide_bytes::<join::SerialJoin>(kernel, key_words, chunk_counter, flags, left, left_out, 0),
-      compress_subtree_wide_bytes::<join::SerialJoin>(
-        kernel,
-        key_words,
-        right_chunk_counter,
-        flags,
-        right,
-        right_out,
-        0,
-      ),
+      subtree(kernel, key_words, chunk_counter, flags, left, left_out, 0).len(),
+      subtree(kernel, key_words, right_counter, flags, right, right_out, 0).len(),
     )
   } else {
+    let subtree = compress_subtree_wide_bytes::<J>;
     J::join(
-      || compress_subtree_wide_bytes::<J>(kernel, key_words, chunk_counter, flags, left, left_out, next_budget),
-      || {
-        compress_subtree_wide_bytes::<J>(
-          kernel,
-          key_words,
-          right_chunk_counter,
-          flags,
-          right,
-          right_out,
-          next_budget,
-        )
-      },
+      || subtree(kernel, key_words, chunk_counter, flags, left, left_out, next_budget).len(),
+      || subtree(kernel, key_words, right_counter, flags, right, right_out, next_budget).len(),
     )
   };
-
-  debug_assert_eq!(left_n, degree);
-  debug_assert!(right_n >= 1 && right_n <= left_n);
-
-  let out_len = if left_n == 1 {
-    out[0] = left_out[0];
-    out[1] = right_out[0];
-    2
-  } else {
-    let num_children = left_n.strict_add(right_n);
-    kernels::scrubbed(secret(flags), || {
-      compress_parents_parallel_bytes(kernel, &cv_array[..num_children], key_words, flags, out)
-    })
-  };
+  // The left subtree is complete and has at least `degree` chunks, so the nodes have no gap.
+  assert_eq!(left_len, degree);
+  // SAFETY: each call returned the slots that it initialized, and the left call filled all of its slots.
+  let children = unsafe { children[..degree.strict_add(right_len)].assume_init_mut() };
+  let parents = kernels::scrubbed(kernel, secret(flags), || {
+    kernels::parent_level(kernel, children, key_words, flags, out)
+  });
   if secret(flags) {
-    ct::zeroize(cv_array.as_flattened_mut());
+    ct::zeroize(children.as_flattened_mut());
   }
-  out_len
+  parents
 }
 
+/// Hashes `input`, whose first chunk has `chunk_counter`, up to the two children of its root, and writes them to `out`.
 #[inline]
 fn compress_subtree_to_parent_node_bytes<J: join::Join>(
   kernel: Kernel,
@@ -461,39 +381,24 @@ fn compress_subtree_to_parent_node_bytes<J: join::Join>(
   flags: u32,
   input: &[u8],
   par_budget: usize,
-) -> [u8; BLOCK_LEN] {
+  out: &mut [u8; BLOCK_LEN],
+) {
   debug_assert!(input.len() > CHUNK_LEN);
 
-  const MAX_SIMD_DEGREE: usize = 16;
-  let mut cv_array = [[0u8; OUT_LEN]; MAX_SIMD_DEGREE];
-  let mut num_cvs = compress_subtree_wide_bytes::<J>(
-    kernel,
-    key_words,
-    chunk_counter,
-    flags,
-    input,
-    &mut cv_array,
-    par_budget,
-  );
-  debug_assert!(num_cvs >= 2);
-
-  let mut out_array = [[0u8; OUT_LEN]; MAX_SIMD_DEGREE / 2];
-  while num_cvs > 2 {
-    let cv_slice = &cv_array[..num_cvs];
-    let new_n = compress_parents_parallel_bytes(kernel, cv_slice, key_words, flags, &mut out_array);
-    cv_array[..new_n].copy_from_slice(&out_array[..new_n]);
-    num_cvs = new_n;
-  }
-
-  let mut out = [0u8; BLOCK_LEN];
-  out[..OUT_LEN].copy_from_slice(&cv_array[0]);
-  out[OUT_LEN..].copy_from_slice(&cv_array[1]);
+  // Sixteen lanes take two groups in one pass. A smaller task has one group, so that it stays small enough to steal.
+  let degree = match kernel.simd_degree() {
+    16 if input.len() >> par_budget >= TREE_GROUP * CHUNK_LEN => TREE_GROUP,
+    degree => degree.max(2),
+  };
+  let mut storage = [const { MaybeUninit::<CvBytes>::uninit() }; 2 * TREE_GROUP];
+  let (slots, higher) = storage.split_at_mut(degree);
+  let nodes = compress_subtree_wide_bytes::<J>(kernel, key_words, chunk_counter, flags, input, slots, par_budget);
+  *out = *root_children(kernel, key_words, flags, nodes, higher);
   if secret(flags) {
-    ct::zeroize_no_fence(cv_array.as_flattened_mut());
-    ct::zeroize_no_fence(out_array.as_flattened_mut());
-    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    let len = core::mem::size_of_val(&storage);
+    // SAFETY: the exclusive array covers exactly these bytes, and each of them can stay uninitialized.
+    ct::zeroize_uninit(unsafe { core::slice::from_raw_parts_mut(storage.as_mut_ptr().cast(), len) });
   }
-  out
 }
 
 #[inline]
@@ -520,15 +425,10 @@ pub(super) fn root_output_oneshot_join_parallel(
       budget
     };
 
-  Blake3XofReader {
-    input_chaining_value: *key_words,
-    block: compress_subtree_to_parent_node_bytes::<join::RayonJoin>(kernel, key_words, 0, flags, input, budget),
-    counter: 0,
-    block_len: BLOCK_LEN_U8,
-    flags: u8::try_from(super::PARENT | flags).expect("BLAKE3 flags fit in u8"),
-    kernel,
-    position_within_block: 0,
-  }
+  let mut children = SecretBlock([0; BLOCK_LEN], flags);
+  let subtree = compress_subtree_to_parent_node_bytes::<join::RayonJoin>;
+  subtree(kernel, key_words, 0, flags, input, budget, &mut children.0);
+  parent_node(kernel, &children.0, key_words, flags)
 }
 
 #[cfg(all(test, target_os = "linux", target_endian = "little", target_arch = "aarch64"))]

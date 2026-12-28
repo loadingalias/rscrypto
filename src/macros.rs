@@ -243,7 +243,10 @@ macro_rules! define_sha_digest {
         let total_bits = (data.len() as $total_bits_ty).strict_mul(8);
 
         let mut block = [0u8; BLOCK_LEN];
-        block[..rest.len()].copy_from_slice(rest);
+        // The copy of no bytes is a slow call on some systems.
+        if !rest.is_empty() {
+          block[..rest.len()].copy_from_slice(rest);
+        }
         block[rest.len()] = 0x80;
 
         if rest.len() >= $length_offset {
@@ -291,11 +294,17 @@ macro_rules! impl_sha2_secret {
       }
     }
 
+    /// The kernel of this state.
+    #[inline(always)]
+    pub(crate) fn selected_kernel(&self) -> $kernel {
+      let $state = self;
+      $selected
+    }
+
     /// Absorb `data`, and return whether that ran the kernel.
     #[inline]
     pub(crate) fn absorb(&mut self, data: &[u8]) -> bool {
-      let $state = &*self;
-      let (kernel, hashed) = ($selected, self.bytes_hashed);
+      let (kernel, hashed) = (self.selected_kernel(), self.bytes_hashed);
       self.update_with(data, kernel);
       self.bytes_hashed != hashed
     }
@@ -304,15 +313,13 @@ macro_rules! impl_sha2_secret {
     #[inline(always)]
     #[cfg(feature = "hmac")]
     pub(crate) fn scrub(&self) {
-      let $state = self;
-      $selected.scrub();
+      self.selected_kernel().scrub();
     }
 
     /// Write the digest to `output`. The state is spent.
     #[inline]
     pub(crate) fn finish(&mut self, output: &mut [u8; $digest_len]) {
-      let $state = &*self;
-      let kernel = $selected;
+      let kernel = self.selected_kernel();
       let total_len = self.bytes_hashed.strict_add(self.block_len as $length);
       $base::finalize_state_words_in_place(&mut self.state, &mut self.block, self.block_len, total_len, kernel);
       crate::hashes::crypto::Sha2Word::write_digest(&self.state, output);
@@ -333,14 +340,14 @@ macro_rules! impl_sha2_secret {
     pub(crate) fn load_hmac_key(kernel: $kernel, key: &[u8], block: &mut [u8; BLOCK_LEN]) {
       if key.len() > BLOCK_LEN {
         Self::digest_secret(kernel, key, &mut block.as_chunks_mut::<$digest_len>().0[0]);
-      } else {
+      } else if !key.is_empty() {
         block[..key.len()].copy_from_slice(key);
       }
     }
 
     /// The state after one HMAC pad block, which left `init`.
     #[inline]
-    #[cfg(feature = "hkdf")]
+    #[cfg(feature = "hmac")]
     pub(crate) fn after_pad(kernel: $kernel, init: &[$word; 8]) -> Self {
       Self {
         state: *init,
@@ -367,8 +374,7 @@ macro_rules! impl_sha2_secret {
     #[inline]
     #[cfg(feature = "hmac")]
     pub(crate) fn finish_hmac(&mut self, outer_init: &[$word; 8], output: &mut [u8; $digest_len]) {
-      let $state = &*self;
-      let kernel = $selected;
+      let kernel = self.selected_kernel();
       let total_len = self.bytes_hashed.strict_add(self.block_len as $length);
       $base::finalize_state_words_in_place(&mut self.state, &mut self.block, self.block_len, total_len, kernel);
       crate::hashes::crypto::Sha2Word::write_digest::<$digest_len>(

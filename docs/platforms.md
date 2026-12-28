@@ -121,6 +121,8 @@ A restored virtual-machine snapshot or another copied memory image is not detect
 - **BLAKE3** has one kernel for each CPU, which serves every input length. A kernel takes groups of chunks,
   of parent nodes, and of extendable-output blocks in vector lanes.
   - x86-64 selects AVX-512 with sixteen lanes, AVX2 with eight, or SSE4.1 with four. A single block uses row vectors.
+    With AVX-512, an input of two to four chunks takes one 128-bit lane for each chunk. Zen 5 runs two groups of
+    sixteen lanes together, and a single block in general registers.
   - AArch64 uses four NEON lanes, and SVE2 for groups of four chunks on Linux. A single block runs in
     assembly with general-purpose registers.
   - POWER, IBM Z, and RISC-V use four lanes when dispatch selects the vector backend.

@@ -443,6 +443,9 @@ impl Sha256 {
 
   #[inline]
   fn update_with(&mut self, mut data: &[u8], compress_blocks: Sha256KernelId) {
+    if data.is_empty() {
+      return;
+    }
     debug_assert!(
       self
         .bytes_hashed

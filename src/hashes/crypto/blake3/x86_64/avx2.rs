@@ -5,9 +5,11 @@ use core::arch::x86_64::*;
 use super::{
   super::{
     BLOCK_LEN, BLOCK_LEN_U32, CHUNK_END, CHUNK_LEN, CHUNK_START, IV, OUT_LEN,
+    kernels::{counter_after, first_flags, last_flags},
     portable::{MSG_SCHEDULE, block_words},
+    words8_to_le_bytes,
   },
-  HashManyRequest, counter_after, counter_high, counter_low, first_flags, last_flags,
+  HashManyRequest, counter_high, counter_low,
 };
 
 pub(crate) const DEGREE: usize = 8;
@@ -864,15 +866,15 @@ pub(crate) unsafe fn hash8_owned_with_last_block_len(
 ///
 /// AVX2 must be available. `input` must contain one to seven full chunks
 /// followed by 1..=1023 bytes, and `counter` must permit `whole` successors.
-/// `out` must hold more than `whole` CVs. The input and output borrows must be
-/// disjoint. `key` and `flags` define the same mode as the caller's chunk state.
+/// `out` must be writable for `whole + 1` CVs, and it must not overlap `input`.
+/// `key` and `flags` define the same mode as the caller's chunk state.
 #[inline(always)]
 pub(crate) unsafe fn hash_chunks_and_partial8(
   input: &[u8],
   key: &[u32; 8],
   counter: u64,
   flags: u32,
-  out: &mut [[u32; 8]],
+  out: *mut u8,
 ) -> u8 {
   let whole = input.len().strict_div(CHUNK_LEN);
   debug_assert!((1..DEGREE).contains(&whole));
@@ -887,14 +889,15 @@ pub(crate) unsafe fn hash_chunks_and_partial8(
     .strict_sub(whole.strict_mul(CHUNK_LEN))
     .strict_sub(1)
     .strict_div(BLOCK_LEN);
-  out[whole] = *key;
 
   // SAFETY: the caller establishes AVX2, lengths and counter bounds. Lanes
   // before `whole` read complete chunks. Lane `whole` reads only the blocks
   // preceding its last buffered block; later blocks and unused lanes reread the
-  // first chunk, and their CVs are never stored. Each store targets a distinct
-  // `[u32; 8]` output below `whole`.
+  // first chunk, and their CVs are never stored. Each store targets one of the
+  // first `whole + 1` CVs of `out`.
   unsafe {
+    let partial_out = out.add(whole.strict_mul(OUT_LEN)).cast::<[u8; OUT_LEN]>();
+    partial_out.write(words8_to_le_bytes(key));
     let rot16_mask = _mm256_setr_epi8(
       2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13, 2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13,
     );
@@ -960,17 +963,19 @@ pub(crate) unsafe fn hash_chunks_and_partial8(
         h_vecs[word] = xor(v[word], v[word.strict_add(8)]);
       }
       if block.strict_add(1) == partial_blocks {
-        for (word, saved) in out[whole].iter_mut().enumerate() {
-          let lane = _mm256_permutevar8x32_epi32(h_vecs[word], partial_lane);
-          *saved = _mm256_cvtsi256_si32(lane).cast_unsigned();
+        let mut saved = [0; 8];
+        for (word, vector) in saved.iter_mut().zip(h_vecs) {
+          let lane = _mm256_permutevar8x32_epi32(vector, partial_lane);
+          *word = _mm256_cvtsi256_si32(lane).cast_unsigned();
         }
+        partial_out.write(words8_to_le_bytes(&saved));
       }
     }
 
     // The transpose leaves each vector with one lane's eight CV words.
     transpose8x8(&mut h_vecs);
-    for (lane, cv) in out.iter_mut().enumerate().take(whole) {
-      storeu(h_vecs[lane], cv.as_mut_ptr().cast::<u8>());
+    for (lane, &words) in h_vecs.iter().enumerate().take(whole) {
+      storeu(words, out.add(lane.strict_mul(OUT_LEN)));
     }
   }
   u8::try_from(partial_blocks).expect("unfinished BLAKE3 chunk has fewer than sixteen compressed blocks")

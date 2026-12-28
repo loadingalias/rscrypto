@@ -329,8 +329,8 @@ const KIB: usize = 1024;
 
 /// Lengths around each internal read size. Serial batches start at 16 or 64 KiB.
 /// The 16 KiB path reaches 32 and 64 KiB after 256 and 512 KiB.
-/// Include the 64-byte end-of-input check past the 64 KiB stack buffer, the
-/// move to the heap after 1 MiB of serial input, and whole 1 MiB buffers.
+/// Include the 64-byte end-of-input check past the 64 KiB stack buffer, and
+/// whole 1 MiB buffers.
 fn threshold_lengths() -> Vec<usize> {
   let mut lengths = Vec::new();
   for size in [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024].map(|kib: usize| kib.strict_mul(KIB)) {
@@ -405,11 +405,11 @@ fn reader_exact_reads_around_internal_sizes_match_upstream() {
 
 #[test]
 fn reader_serial_read_growth_boundaries_match_upstream() {
-  // Serial reads grow to 128 KiB, 256 KiB, 512 KiB and 1 MiB after 1, 2, 4
-  // and 8 MiB; the first 1 MiB serial read completes at 9 MiB.
+  // Serial reads grow to 32 KiB and 64 KiB after 256 KiB and 512 KiB. The first
+  // read of each size completes at 288 KiB and 576 KiB.
   in_reader_pools(|| {
     let storage = data(9 * MIB + 1);
-    for len in [2 * MIB, 4 * MIB, 8 * MIB, 9 * MIB]
+    for len in [256 * KIB, 288 * KIB, 512 * KIB, 576 * KIB, 9 * MIB]
       .into_iter()
       .flat_map(|size| [size - 1, size, size + 1])
     {

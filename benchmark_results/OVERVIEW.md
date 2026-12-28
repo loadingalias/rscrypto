@@ -82,6 +82,23 @@ The full survey includes those primitives.
 | QUIC header protection | 30 | 12 | 0 | 0.617 |
 | Total | 2,300 | 184 | 1 | 0.617 |
 
+### TLS first flight
+
+[Bench 52157911665](https://github.com/loadingalias/rscrypto/actions/runs/52157911665) measured v0.16.0 on 2026-12-27.
+A TLS 1.3 client writes its first ClientHello, with and without Encrypted Client Hello (ECH).
+AWS-LC is the only external provider, because ring has no HPKE.
+Each cell gives the rscrypto median and the ratio.
+
+| Platform | X25519 | X25519, ECH | X25519MLKEM768 | X25519MLKEM768, ECH |
+| --- | ---: | ---: | ---: | ---: |
+| Intel Linux | 8.38 µs, 1.058 | 39.70 µs, 1.072 | 24.84 µs, 0.834 | 58.02 µs, 0.955 |
+| AMD Linux | 5.68 µs, 1.143 | 29.18 µs, 1.096 | 20.18 µs, 0.934 | 44.31 µs, 1.019 |
+| Intel Windows | 8.44 µs, 5.689 | 41.08 µs, 5.823 | 24.63 µs, 3.630 | 58.59 µs, 4.836 |
+| AMD Windows | 5.75 µs, 5.829 | 30.53 µs, 5.454 | 20.68 µs, 3.440 | 45.85 µs, 4.461 |
+| Arm64 Linux | 7.95 µs, 1.194 | 41.02 µs, 1.113 | 19.81 µs, 0.995 | 53.79 µs, 1.053 |
+
+ML-KEM key generation causes the three losses, all on x86-64 Linux.
+
 ### TLS regression checks
 
 [Quick validation 52057753599](https://github.com/loadingalias/rscrypto/actions/runs/52057753599) ran on Arm64 Linux at [`b0f6ad3b`](https://github.com/loadingalias/rscrypto/commit/b0f6ad3b).

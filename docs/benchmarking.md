@@ -508,7 +508,7 @@ Two catalog targets build the same binary:
   `bao-reader` and `rscrypto` read their decoders to EOF into a reused buffer.
   Each check also requires the timed path to reject the encoding with its last byte changed.
   `update-reader` hashes 4 KiB, 64 KiB, 1 MiB, and 8 MiB from a `&[u8]` reader: `Blake3::update_reader`,
-  which coalesces reads into an aligned 1 MiB heap buffer cleared before deallocation,
+  which coalesces reads into a stack buffer of up to 64 KiB and clears it before the return,
   against upstream `Hasher::update_reader`. Construction, every read and update, the buffer, and finalization are timed.
   `subtree-update-reader` hashes a 64 KiB or 1 MiB subtree, starting at the offset equal to its length,
   into its non-root chaining value: `Blake3Tree::subtree` and `Blake3Subtree::update_reader`

@@ -165,6 +165,7 @@ cfg_select! {
       target_feature = "sse2",
       any(
         feature = "aes-gcm",
+        feature = "blake3",
         all(feature = "chacha20poly1305", not(feature = "portable-only"))
       )
     ))]

@@ -4,18 +4,19 @@
 //! handle equal-length unkeyed runs. Dispatch uses public lengths and preserves input order.
 
 use super::{
-  Blake3, Blake3DeriveContext, Blake3KeyedHash, IV, KEY_LEN, KEYED_HASH, OUT_LEN, SecretWords, digest_oneshot,
-  digest_words, dispatch, words8_to_le_bytes,
+  Blake3, Blake3DeriveContext, Blake3KeyedHash, IV_KEY, KEY_LEN, KEYED_HASH, OUT_LEN, digest_into, dispatch,
 };
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+use super::{SecretWords, words8_from_le_bytes_32};
 
 impl Blake3 {
   /// Hash independent inputs under one key, preserving their order.
   ///
   /// `outputs[i]` becomes [`Self::keyed_digest`] of `inputs[i]`. This method does not allocate.
   ///
-  /// Input lengths and the number of inputs are public. Each hash borrows the decoded batch key.
-  /// The batch clears that key and each temporary digest on drop, including during unwinding.
-  /// Caller-owned inputs and output tags remain live.
+  /// Input lengths and the number of inputs are public. Each hash borrows the key.
+  /// The batch clears each decoded copy of the key, including during unwinding.
+  /// The caller-owned key, inputs, and output tags remain live.
   ///
   /// # Panics
   ///
@@ -38,13 +39,9 @@ impl Blake3 {
       outputs.len(),
       "Blake3::keyed_digest_batch needs one output per input"
     );
-    let mut key_words = SecretWords([0; 8], KEYED_HASH);
-    for (word, bytes) in key_words.0.iter_mut().zip(key.as_chunks::<4>().0) {
-      *word = u32::from_le_bytes(*bytes);
-    }
     // SAFETY: a keyed hash is a transparent wrapper of its bytes, so the borrowed slice has the same layout.
     let outputs = unsafe { core::slice::from_raw_parts_mut(outputs.as_mut_ptr().cast(), outputs.len()) };
-    digest_secret_batch(&key_words.0, KEYED_HASH, inputs, outputs);
+    digest_secret_batch(key, KEYED_HASH, inputs, outputs);
   }
 }
 
@@ -54,7 +51,7 @@ impl Blake3DeriveContext {
   /// `outputs[i]` equals [`Blake3::derive_key_with`] for `inputs[i]`. This method does not allocate.
   ///
   /// Input lengths and the number of inputs are public. Each hash borrows the context key.
-  /// The batch clears each temporary digest on drop, including during unwinding.
+  /// The batch clears each decoded copy of the key, including during unwinding.
   /// Caller-owned key material and derived outputs remain live and are the
   /// caller's cleanup responsibility.
   ///
@@ -79,25 +76,25 @@ impl Blake3DeriveContext {
       outputs.len(),
       "Blake3DeriveContext::derive_key_batch needs one output per input"
     );
-    digest_secret_batch(&self.key_words, super::DERIVE_KEY_MATERIAL, inputs, outputs);
+    digest_secret_batch(&self.key, super::DERIVE_KEY_MATERIAL, inputs, outputs);
   }
 }
 
-fn digest_secret_batch(key: &[u32; 8], flags: u32, inputs: &[&[u8]], outputs: &mut [[u8; OUT_LEN]]) {
+fn digest_secret_batch(key: &[u8; KEY_LEN], flags: u32, inputs: &[&[u8]], outputs: &mut [[u8; OUT_LEN]]) {
   let kernel = dispatch::kernel();
+  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+  let key_words = SecretWords(words8_from_le_bytes_32(key), flags);
   let mut i = 0;
   while i < inputs.len() {
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    match lanes::hash16_groups(kernel, key, flags, &inputs[i..], &mut outputs[i..]) {
+    match lanes::hash16_groups(kernel, &key_words.0, flags, &inputs[i..], &mut outputs[i..]) {
       0 => {}
       hashed => {
         i = i.strict_add(hashed);
         continue;
       }
     }
-    let mut cv = SecretWords(*key, flags);
-    digest_words(kernel, &mut cv.0, flags, inputs[i]);
-    outputs[i] = words8_to_le_bytes(&cv.0);
+    digest_into(kernel, key, flags, inputs[i], &mut outputs[i]);
     i = i.strict_add(1);
   }
 }
@@ -118,7 +115,7 @@ pub(super) fn digest_batch(inputs: &[&[u8]], outputs: &mut [[u8; OUT_LEN]]) {
 fn digest_serial(inputs: &[&[u8]], outputs: &mut [[u8; OUT_LEN]]) {
   let kernel = dispatch::kernel();
   for (input, output) in inputs.iter().zip(outputs) {
-    *output = digest_oneshot(kernel, &IV, 0, input);
+    digest_into(kernel, &IV_KEY, 0, input, output);
   }
 }
 
@@ -128,10 +125,8 @@ fn digest_serial(inputs: &[&[u8]], outputs: &mut [[u8; OUT_LEN]]) {
   all(target_arch = "wasm32", target_feature = "simd128", not(feature = "portable-only"))
 ))]
 mod lanes {
-  #[cfg(any(test, all(target_arch = "x86_64", target_feature = "sse2")))]
-  use super::super::IV;
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  use super::super::{BLOCK_LEN, CHUNK_END, CHUNK_START, ROOT, kernels, x86_64};
+  use super::super::{BLOCK_LEN, CHUNK_END, CHUNK_START, IV, ROOT, kernels, x86_64};
   use super::super::{CHUNK_LEN, OUT_LEN, kernels::Kernel};
   use super::digest_serial;
 
@@ -150,14 +145,14 @@ mod lanes {
     outputs: &mut [[u8; OUT_LEN]],
   ) -> usize {
     const DEGREE: usize = x86_64::avx512::DEGREE;
-    if kernel != Kernel::X86Avx512 {
+    if !kernel.has_avx512() {
       return 0;
     }
     let (groups, _) = inputs.as_chunks::<DEGREE>();
     let one_chunk = |group: &&[&[u8]; DEGREE]| group.iter().all(|input| input.len() <= CHUNK_LEN);
     let count = groups.iter().take_while(one_chunk).count();
     if count > 0 {
-      kernels::scrubbed(kernels::secret(flags), || {
+      kernels::scrubbed(kernel, kernels::secret(flags), || {
         for (group, out) in groups[..count].iter().zip(outputs.as_chunks_mut::<DEGREE>().0) {
           // SAFETY: dispatch checked the CPU features of the kernel, and each input fits one chunk.
           unsafe { x86_64::avx512::hash16_roots(group, key, flags, out) };
@@ -186,13 +181,26 @@ mod lanes {
       }
       let (group_inputs, next) = rest.split_at(group);
       let (group_outputs, next_out) = rest_out.split_at_mut(group);
-      if group >= 2 && (1..=CHUNK_LEN).contains(&len) {
+      if group >= min_group(kernel) && (1..=CHUNK_LEN).contains(&len) {
         hash_group(kernel, len, group_inputs, group_outputs);
       } else {
         digest_serial(group_inputs, group_outputs);
       }
       rest = next;
       rest_out = next_out;
+    }
+  }
+
+  /// The fewest inputs that take less time in one lane-parallel call than alone.
+  ///
+  /// Sixteen lanes take the time of 3.5 single inputs on Intel, and of 2.4 on Zen 5.
+  const fn min_group(kernel: Kernel) -> usize {
+    match kernel {
+      #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+      Kernel::X86Avx512 => 4,
+      #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+      Kernel::X86Zen5 => 3,
+      _ => 2,
     }
   }
 
@@ -310,7 +318,7 @@ mod lanes {
       }};
     }
     match kernel {
-      Kernel::X86Avx512 => hash_many!(avx512::hash16_owned_with_last_block_len),
+      Kernel::X86Avx512 | Kernel::X86Zen5 => hash_many!(avx512::hash16),
       Kernel::X86Avx2 => hash_many!(avx2::hash8_owned_with_last_block_len),
       _ => hash_many!(sse41::hash4_with_last_block_len),
     }
@@ -318,7 +326,10 @@ mod lanes {
 
   #[cfg(test)]
   mod tests {
-    use super::*;
+    use super::{
+      super::super::{IV_KEY, digest_oneshot},
+      *,
+    };
 
     /// Every lane kernel the CPU supports matches the one-shot path for every
     /// one-chunk length, full and partial lane groups, and unaligned inputs.
@@ -342,7 +353,7 @@ mod lanes {
             for (input, output) in inputs.iter().zip(&outputs) {
               assert_eq!(
                 *output,
-                super::super::digest_oneshot(kernel, &IV, 0, input),
+                digest_oneshot(kernel, &IV_KEY, 0, input),
                 "{kernel:?} len={len} count={count}"
               );
             }

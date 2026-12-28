@@ -644,6 +644,11 @@ macro_rules! hmac_boundaries {
       }
 
       #[inline(never)]
+      fn compute_into(mac: &Hmac, message: &[&[u8]], tag: &mut [u8; Hmac::TAG_SIZE]) {
+        mac.compute_into(message, tag);
+      }
+
+      #[inline(never)]
       fn extract(salt: &[u8], ikm: &[u8]) -> Hkdf {
         Hkdf::extract(salt, ikm)
       }
@@ -661,6 +666,9 @@ macro_rules! hmac_boundaries {
           let mut mac = new(key);
           update(&mut mac, &message);
           black_box(finalize(&mac));
+          let mut tag = [0; Hmac::TAG_SIZE];
+          compute_into(&mac, &[&message, key], &mut tag);
+          black_box(tag);
           let mut okm = [0u8; 100];
           expand(&extract(key, &message), &message, &mut okm);
           black_box(okm);

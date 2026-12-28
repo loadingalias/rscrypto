@@ -1,12 +1,16 @@
 //! The kernels, and the functions that each kernel provides.
 //!
 //! [`dispatch::kernel`](super::dispatch::kernel) selects one kernel for the CPU. It serves each input length:
-//! vectors take groups of inputs, and one block takes the fastest code of the target. That code uses row
-//! vectors on x86-64, assembly on Arm64, and the portable compression on each other target.
+//! vectors take groups of inputs, and one block takes the fastest code of the target. That code uses vector
+//! rows or general registers on x86-64, assembly on Arm64, and the portable compression on each other target.
 
+use core::mem::MaybeUninit;
+
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+use super::x86_64::one_lane;
 use super::{
-  BLOCK_LEN, BLOCK_LEN_U32, CHUNK_END, CHUNK_LEN, CHUNK_START, DERIVE_KEY_MATERIAL, KEYED_HASH, OUT_LEN, PARENT,
-  portable, words8_to_le_bytes,
+  BLOCK_LEN, BLOCK_LEN_U32, CHUNK_END, CHUNK_LEN, CHUNK_START, CvBytes, DERIVE_KEY_MATERIAL, KEYED_HASH, OUT_LEN,
+  PARENT, SecretBlock, SecretWords, portable, split_chunk, words8_from_le_bytes_32, words8_to_le_bytes,
 };
 use crate::{backend::stack, platform::Caps};
 
@@ -26,6 +30,9 @@ pub(crate) enum Kernel {
   X86Avx2,
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
   X86Avx512,
+  /// AVX-512, with general registers for one lane.
+  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+  X86Zen5,
   #[cfg(target_arch = "aarch64")]
   Aarch64Neon,
   /// NEON, with SVE2 for groups of four complete chunks.
@@ -44,6 +51,8 @@ pub(crate) enum Kernel {
 impl Kernel {
   /// The kernels of this target, from the widest.
   pub(crate) const ALL: &[Self] = &[
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    Self::X86Zen5,
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     Self::X86Avx512,
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
@@ -75,6 +84,8 @@ impl Kernel {
       Self::X86Avx2 => "x86_64/avx2",
       #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
       Self::X86Avx512 => "x86_64/avx512",
+      #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+      Self::X86Zen5 => "x86_64/avx512-zen5",
       #[cfg(target_arch = "aarch64")]
       Self::Aarch64Neon => "aarch64/neon",
       #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
@@ -102,7 +113,7 @@ impl Kernel {
       #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
       Self::X86Avx2 => 8,
       #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-      Self::X86Avx512 => 16,
+      Self::X86Avx512 | Self::X86Zen5 => 16,
       #[cfg(any(
         all(target_arch = "x86_64", target_feature = "sse2"),
         target_arch = "aarch64",
@@ -139,12 +150,13 @@ impl Kernel {
       #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
       Self::X86Avx2 => x86::AVX2.union(x86::SSE41).union(x86::SSSE3),
       #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-      Self::X86Avx512 => x86::AVX512F
-        .union(x86::AVX512VL)
-        .union(x86::AVX512DQ)
+      Self::X86Avx512 => x86::AVX512_READY
+        .union(x86::BMI2)
         .union(x86::AVX2)
         .union(x86::SSE41)
         .union(x86::SSSE3),
+      #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+      Self::X86Zen5 => Self::X86Avx512.required_caps().union(x86::AMD_ZEN5),
       #[cfg(target_arch = "aarch64")]
       Self::Aarch64Neon => aarch64::NEON,
       #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
@@ -167,37 +179,70 @@ impl Kernel {
 // The stack that a kernel leaves behind.
 //
 // A kernel does not clear its own frame. In the secret modes, a scrub follows the call. So each kernel function
-// stays out of line. `just stack-frames` checks both sizes.
+// stays out of line. `just stack-frames` checks each size on Linux. The x86-64 sizes have a margin for Windows, where
+// a function saves more registers.
 
 /// Eight-byte words that cover the code for one lane.
 const LANE_SCRUB_WORDS: usize = cfg_select! {
   target_arch = "s390x" => 88,
   _ => 64,
 };
+/// Eight-byte words that cover the code for one lane of Zen 5.
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+const ZEN5_SCRUB_WORDS: usize = 48;
 /// Eight-byte words that cover the code for groups of lanes, and the tree code between two scrubs.
 const GROUP_SCRUB_WORDS: usize = cfg_select! {
   target_arch = "x86_64" => 512,
   any(target_arch = "aarch64", target_arch = "s390x") => 288,
+  target_arch = "powerpc64" => 208,
   _ => 176,
+};
+/// Eight-byte words that cover a one-shot tree of up to [`SMALL_TREE`](super::SMALL_TREE) chunks, with its chaining
+/// values.
+const SMALL_TREE_SCRUB_WORDS: usize = cfg_select! {
+  target_arch = "x86_64" => 560,
+  any(target_arch = "powerpc64", target_arch = "s390x") => 336,
+  _ => 288,
 };
 
 /// Runs `work`, which holds groups of lanes or tree code, below the caller's frame. When `secret` is set,
 /// this then overwrites the stack that `work` used.
 #[inline(always)]
-pub(super) fn scrubbed<T>(secret: bool, work: impl FnOnce() -> T) -> T {
-  stack::scrubbed::<GROUP_SCRUB_WORDS, T>(secret, work)
+pub(super) fn scrubbed<T>(kernel: Kernel, secret: bool, work: impl FnOnce() -> T) -> T {
+  scrubbed_words::<GROUP_SCRUB_WORDS, T>(kernel, secret, work)
+}
+
+/// As [`scrubbed`], for `work` that holds a complete small tree.
+#[inline(always)]
+pub(super) fn scrubbed_small_tree<T>(kernel: Kernel, secret: bool, work: impl FnOnce() -> T) -> T {
+  scrubbed_words::<SMALL_TREE_SCRUB_WORDS, T>(kernel, secret, work)
+}
+
+#[inline(always)]
+fn scrubbed_words<const WORDS: usize, T>(kernel: Kernel, secret: bool, work: impl FnOnce() -> T) -> T {
+  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+  if kernel.has_avx512() {
+    // This scrub takes a quarter of the stores.
+    let _scrub = core::mem::DropGuard::new(secret, |secret| {
+      if secret {
+        // SAFETY: dispatch selects these kernels only when AVX-512 is available.
+        unsafe { stack::scrub_dead_stack_avx512::<WORDS>() };
+      }
+    });
+    return stack::scrubbed::<WORDS, T>(false, work);
+  }
+  let _ = kernel;
+  stack::scrubbed::<WORDS, T>(secret, work)
 }
 
 impl Kernel {
   /// Whether the code for one lane leaves secret words on the stack.
   ///
-  /// The assembly for AVX-512 and for AArch64 keeps each secret word in registers.
+  /// The vector rows for AVX-512 and the assembly for AArch64 keep each secret word in registers.
   #[inline(always)]
   pub(super) fn spills(self, flags: u32) -> bool {
     let in_registers = cfg_select! {
-      all(target_arch = "x86_64", target_feature = "sse2") => {
-        self == Self::X86Avx512 && cfg!(any(target_os = "linux", target_os = "macos", target_os = "windows"))
-      }
+      all(target_arch = "x86_64", target_feature = "sse2") => self == Self::X86Avx512,
       target_arch = "aarch64" => self != Self::Portable,
       _ => false,
     };
@@ -206,10 +251,24 @@ impl Kernel {
 
   /// Overwrites what the code for one lane left on the stack below the caller's frame.
   #[inline(always)]
-  fn scrub_lane(self, flags: u32) {
-    if self.spills(flags) {
-      stack::scrub_dead_stack::<LANE_SCRUB_WORDS>();
+  pub(super) fn scrub_lane(self, flags: u32) {
+    if !self.spills(flags) {
+      return;
     }
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    if self == Self::X86Zen5 {
+      // SAFETY: dispatch selects this kernel only when AVX-512 is available.
+      unsafe { stack::scrub_dead_stack_avx512::<ZEN5_SCRUB_WORDS>() };
+      return;
+    }
+    stack::scrub_dead_stack::<LANE_SCRUB_WORDS>();
+  }
+
+  /// Whether this is one of the two kernels with AVX-512.
+  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+  #[inline(always)]
+  pub(super) const fn has_avx512(self) -> bool {
+    matches!(self, Self::X86Avx512 | Self::X86Zen5)
   }
 }
 
@@ -235,11 +294,25 @@ impl InputFlags {
   }
 }
 
-/// Compresses one encoded block in place.
+/// Compresses one encoded block in place. Its bytes after `block_len` are zero.
+#[inline(always)]
+pub(crate) fn compress_block(
+  kernel: Kernel,
+  cv: &mut [u32; 8],
+  block: &[u8; BLOCK_LEN],
+  counter: u64,
+  block_len: u32,
+  flags: u32,
+) {
+  compress_block_unscrubbed(kernel, cv, block, counter, block_len, flags);
+  kernel.scrub_lane(flags);
+}
+
+/// [`compress_block`] for a caller that scrubs the stack of this call.
 ///
 /// The match stays in the caller, so a block has one direct call to its kernel.
 #[inline(always)]
-pub(crate) fn compress_block(
+fn compress_block_unscrubbed(
   kernel: Kernel,
   cv: &mut [u32; 8],
   block: &[u8; BLOCK_LEN],
@@ -259,14 +332,9 @@ pub(crate) fn compress_block(
       super::x86_64::compress_in_place_avx2_bytes(cv, block.as_ptr(), counter, block_len, flags);
     },
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    // SAFETY: dispatch selects this kernel only when AVX-512 is available, and `block` is complete.
-    Kernel::X86Avx512 => unsafe {
-      cfg_select! {
-        any(target_os = "linux", target_os = "macos", target_os = "windows") => {
-          super::x86_64::asm::compress_in_place_avx512(cv, block.as_ptr(), counter, block_len, flags);
-        }
-        _ => super::x86_64::compress_in_place_avx512_bytes(cv, block.as_ptr(), counter, block_len, flags),
-      }
+    // SAFETY: dispatch selects these kernels only when AVX-512 is available.
+    Kernel::X86Avx512 | Kernel::X86Zen5 => unsafe {
+      one_lane::compress_block(kernel, cv, block, counter, block_len, flags);
     },
     #[cfg(target_arch = "aarch64")]
     kernel if kernel != Kernel::Portable => {
@@ -281,72 +349,214 @@ pub(crate) fn compress_block(
       compress_blocks_portable(cv, core::slice::from_ref(block), counter, block_len, flags);
     }
   }
-  kernel.scrub_lane(flags);
+}
+
+/// Compresses complete blocks of one input into `cv`.
+#[inline(always)]
+pub(super) fn compress_blocks(
+  kernel: Kernel,
+  cv: &mut [u32; 8],
+  blocks: &[[u8; BLOCK_LEN]],
+  counter: u64,
+  flags: InputFlags,
+) {
+  compress_blocks_unscrubbed(kernel, cv, blocks, counter, flags);
+  kernel.scrub_lane(flags.each);
+}
+
+/// [`compress_blocks`] for a caller that scrubs the stack of this call.
+#[inline(always)]
+fn compress_blocks_unscrubbed(
+  kernel: Kernel,
+  cv: &mut [u32; 8],
+  blocks: &[[u8; BLOCK_LEN]],
+  counter: u64,
+  flags: InputFlags,
+) {
+  match kernel {
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    // SAFETY: dispatch selects this kernel only when SSE4.1 is available.
+    Kernel::X86Sse41 => unsafe { super::x86_64::compress_blocks_sse41(cv, blocks, counter, flags) },
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    // SAFETY: dispatch selects this kernel only when AVX2 is available.
+    Kernel::X86Avx2 => unsafe { super::x86_64::compress_blocks_avx2(cv, blocks, counter, flags) },
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    // SAFETY: dispatch selects these kernels only when AVX-512 is available.
+    Kernel::X86Avx512 | Kernel::X86Zen5 => unsafe {
+      let cv = cv.as_mut_ptr().cast();
+      one_lane::compress_input(kernel, cv, blocks.as_flattened(), counter, flags, cv);
+    },
+    #[cfg(target_arch = "aarch64")]
+    kernel if kernel != Kernel::Portable => {
+      super::aarch64::compress_blocks(cv, blocks, counter, BLOCK_LEN_U32, flags);
+    }
+    _ => compress_blocks_portable(cv, blocks, counter, BLOCK_LEN_U32, flags),
+  }
+}
+
+/// Compresses one input of at most one chunk into `cv`. An empty input has one empty block.
+#[cfg(feature = "std")]
+#[inline(always)]
+pub(super) fn compress_input(kernel: Kernel, cv: &mut [u32; 8], input: &[u8], counter: u64, flags: InputFlags) {
+  compress_input_unscrubbed(kernel, cv, input, counter, flags);
+  kernel.scrub_lane(flags.each);
+}
+
+/// [`compress_input`] for a caller that scrubs the stack of this call.
+#[inline(always)]
+fn compress_input_unscrubbed(kernel: Kernel, cv: &mut [u32; 8], input: &[u8], counter: u64, flags: InputFlags) {
+  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+  if kernel.has_avx512() {
+    let cv = cv.as_mut_ptr().cast();
+    // SAFETY: dispatch selects these kernels only when AVX-512 is available. `cv` holds one chaining value.
+    unsafe { one_lane::compress_input(kernel, cv, input, counter, flags, cv) };
+    return;
+  }
+  let (prefix, tail) = split_chunk(input);
+  // Pad a short last block before the other blocks. The wide loads of a kernel wait for its narrow stores.
+  // The block fills in its final place, because the move of a filled block leaves a copy.
+  let mut padded;
+  let last = match tail.try_into() {
+    Ok(block) => block,
+    Err(_) => {
+      padded = SecretBlock([0; BLOCK_LEN], flags.each);
+      buffer_block(kernel, &mut padded.0, tail);
+      &padded.0
+    }
+  };
+  let mut last_flags = flags.each | flags.last;
+  if prefix.is_empty() {
+    last_flags |= flags.first;
+  } else {
+    let flags = InputFlags { last: 0, ..flags };
+    compress_blocks_unscrubbed(kernel, cv, prefix.as_chunks().0, counter, flags);
+  }
+  let last_len = u32::try_from(tail.len()).expect("a BLAKE3 block length fits in u32");
+  compress_block_unscrubbed(kernel, cv, last, counter, last_len, last_flags);
+}
+
+/// Writes the chaining value of one input of at most one chunk to `out`. `key` and `out` hold words in little-endian
+/// bytes. An empty input has one empty block.
+#[inline(always)]
+pub(super) fn hash_input(
+  kernel: Kernel,
+  key: &[u8; OUT_LEN],
+  input: &[u8],
+  counter: u64,
+  flags: InputFlags,
+  out: &mut [u8; OUT_LEN],
+) {
+  hash_input_unscrubbed(kernel, key, input, counter, flags, out);
+  kernel.scrub_lane(flags.each);
+}
+
+/// [`hash_input`] for a caller that scrubs the stack of this call.
+#[inline(always)]
+pub(super) fn hash_input_unscrubbed(
+  kernel: Kernel,
+  key: &[u8; OUT_LEN],
+  input: &[u8],
+  counter: u64,
+  flags: InputFlags,
+  out: &mut [u8; OUT_LEN],
+) {
+  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+  if kernel.has_avx512() {
+    // SAFETY: dispatch selects these kernels only when AVX-512 is available. Each array holds one chaining value.
+    unsafe { one_lane::compress_input(kernel, key.as_ptr(), input, counter, flags, out.as_mut_ptr()) };
+    return;
+  }
+  let mut cv = SecretWords(words8_from_le_bytes_32(key), flags.each);
+  compress_input_unscrubbed(kernel, &mut cv.0, input, counter, flags);
+  *out = words8_to_le_bytes(&cv.0);
+}
+
+/// Copies `input`, at most one block, to the start of `block`. Each byte of `block` is zero before the copy.
+#[inline(always)]
+pub(super) fn buffer_block(kernel: Kernel, block: &mut [u8; BLOCK_LEN], input: &[u8]) {
+  let _ = kernel;
+  // The copy of no bytes is a slow call on some systems.
+  if input.is_empty() {
+    return;
+  }
+  if let Ok(input) = <&[u8; BLOCK_LEN]>::try_from(input) {
+    *block = *input;
+    return;
+  }
+  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+  if kernel.has_avx512() {
+    // SAFETY: dispatch selects these kernels only when AVX-512 is available.
+    unsafe { one_lane::store_padded(block, input) };
+    return;
+  }
+  block[..input.len()].copy_from_slice(input);
 }
 
 /// Replaces `right` with the parent of `left` and `right`.
 #[inline(always)]
 pub(crate) fn parent_cv(kernel: Kernel, left: &[u32; 8], right: &mut [u32; 8], key: &[u32; 8], flags: u32) {
-  match kernel {
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    // SAFETY: dispatch selects this kernel only when SSE4.1 is available.
-    Kernel::X86Sse41 => unsafe { super::x86_64::parent_cv_sse41(left, right, key, flags) },
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    // SAFETY: dispatch selects this kernel only when AVX2 is available.
-    Kernel::X86Avx2 => unsafe { super::x86_64::parent_cv_avx2(left, right, key, flags) },
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    // SAFETY: dispatch selects this kernel only when AVX-512 is available.
-    Kernel::X86Avx512 => unsafe { super::x86_64::parent_cv_avx512(left, right, key, flags) },
-    #[cfg(target_arch = "aarch64")]
-    kernel if kernel != Kernel::Portable => super::aarch64::parent_cv(left, right, key, flags),
-    _ => parent_cv_portable(left, right, key, flags),
+  #[cfg(any(all(target_arch = "x86_64", target_feature = "sse2"), target_arch = "aarch64"))]
+  if kernel != Kernel::Portable {
+    let out = right.as_mut_ptr().cast();
+    // SAFETY: each array holds the 32 bytes of one chaining value. The words have the layout of the
+    // little-endian bytes.
+    unsafe { parent_cv_in_bytes(kernel, left.as_ptr().cast(), out, key, flags, out) };
+    return;
   }
+  parent_cv_portable(left, right, key, flags);
   kernel.scrub_lane(flags);
 }
 
-/// Compresses the next complete blocks of one chunk.
+/// Writes the parent of `left` and `right` to `out`. All three are chaining values in little-endian bytes.
 #[inline(always)]
-pub(crate) fn chunk_compress_blocks(
+pub(super) fn parent_cv_from_bytes(
   kernel: Kernel,
-  cv: &mut [u32; 8],
-  counter: u64,
+  left: &[u8; OUT_LEN],
+  right: &[u8; OUT_LEN],
+  key: &[u32; 8],
   flags: u32,
-  blocks_compressed: &mut u8,
-  blocks: &[u8],
+  out: &mut [u8; OUT_LEN],
 ) {
-  match kernel {
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    // SAFETY: dispatch selects this kernel only when SSE4.1 is available.
-    Kernel::X86Sse41 => unsafe {
-      super::x86_64::chunk_compress_blocks_sse41(cv, counter, flags, blocks_compressed, blocks);
-    },
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    // SAFETY: dispatch selects this kernel only when AVX2 is available.
-    Kernel::X86Avx2 => unsafe {
-      super::x86_64::chunk_compress_blocks_avx2(cv, counter, flags, blocks_compressed, blocks);
-    },
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    // SAFETY: dispatch selects this kernel only when AVX-512 is available.
-    Kernel::X86Avx512 => unsafe {
-      super::x86_64::chunk_compress_blocks_avx512(cv, counter, flags, blocks_compressed, blocks);
-    },
-    _ => {
-      let (blocks, remainder) = blocks.as_chunks::<BLOCK_LEN>();
-      debug_assert!(remainder.is_empty());
-      let flags = InputFlags {
-        each: flags,
-        first: if *blocks_compressed == 0 { CHUNK_START } else { 0 },
-        last: 0,
-      };
-      match kernel {
-        #[cfg(target_arch = "aarch64")]
-        kernel if kernel != Kernel::Portable => {
-          super::aarch64::compress_blocks(cv, blocks, counter, BLOCK_LEN_U32, flags);
-        }
-        _ => compress_blocks_portable(cv, blocks, counter, BLOCK_LEN_U32, flags),
-      }
-      let count = u8::try_from(blocks.len()).expect("a BLAKE3 chunk holds at most 16 blocks");
-      *blocks_compressed = blocks_compressed.strict_add(count);
+  #[cfg(any(all(target_arch = "x86_64", target_feature = "sse2"), target_arch = "aarch64"))]
+  if kernel != Kernel::Portable {
+    // SAFETY: each array holds the 32 bytes of one chaining value.
+    unsafe { parent_cv_in_bytes(kernel, left.as_ptr(), right.as_ptr(), key, flags, out.as_mut_ptr()) };
+    return;
+  }
+  let left = SecretWords(words8_from_le_bytes_32(left), flags);
+  let mut right = SecretWords(words8_from_le_bytes_32(right), flags);
+  parent_cv_portable(&left.0, &mut right.0, key, flags);
+  kernel.scrub_lane(flags);
+  for (bytes, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(&right.0) {
+    *bytes = word.to_le_bytes();
+  }
+}
+
+/// Writes the parent of `left` and `right` to `out`, with a kernel other than the portable one.
+///
+/// # Safety
+///
+/// `left` and `right` are readable for 32 bytes, and `out` is writable for 32 bytes. `out` can be one of the
+/// children.
+#[cfg(any(all(target_arch = "x86_64", target_feature = "sse2"), target_arch = "aarch64"))]
+#[inline(always)]
+unsafe fn parent_cv_in_bytes(
+  kernel: Kernel,
+  left: *const u8,
+  right: *const u8,
+  key: &[u32; 8],
+  flags: u32,
+  out: *mut u8,
+) {
+  // SAFETY: the caller provides the chaining values, and dispatch checked the CPU features of each kernel.
+  unsafe {
+    cfg_select! {
+      target_arch = "x86_64" => match kernel {
+        Kernel::X86Avx512 | Kernel::X86Zen5 => one_lane::parent_cv(kernel, left, right, key, flags, out),
+        Kernel::X86Avx2 => super::x86_64::parent_cv_avx2(left, right, key, flags, out),
+        _ => super::x86_64::parent_cv_sse41(left, right, key, flags, out),
+      },
+      _ => super::aarch64::parent_cv(left, right, key, flags, out),
     }
   }
   kernel.scrub_lane(flags);
@@ -364,18 +574,22 @@ pub(crate) fn root_output_blocks(
   out: &mut [[u8; BLOCK_LEN]],
 ) {
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  if kernel == Kernel::X86Avx512 {
-    if !out.is_empty() {
-      // SAFETY: dispatch selects this kernel only when AVX-512 is available, and `out` holds a block.
-      unsafe { super::x86_64::root_output_blocks_avx512(cv, block, counter, block_len, flags, out) };
-      kernel.scrub_lane(flags);
+  if kernel.has_avx512() {
+    // SAFETY: dispatch selects these kernels only when AVX-512 is available, and the last arm has a block.
+    unsafe {
+      match out {
+        [] => return,
+        [out] => one_lane::root_output_block(kernel, cv, block, counter, block_len, flags, out),
+        _ => super::x86_64::root_output_blocks_avx512(cv, block, counter, block_len, flags, out),
+      }
     }
+    kernel.scrub_lane(flags);
     return;
   }
   let (groups, rest) = out.split_at_mut(out.len().strict_sub(out.len() % 4));
   if !groups.is_empty() {
     let blocks = groups.len() as u64;
-    scrubbed(secret(flags), || {
+    scrubbed(kernel, secret(flags), || {
       root_output_groups(kernel, cv, block, counter, block_len, flags, groups);
     });
     counter = counter.wrapping_add(blocks);
@@ -499,7 +713,9 @@ pub(crate) unsafe fn hash_many<const LEN: usize>(
       #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
       Kernel::X86Avx2 => super::x86_64::hash_many_avx2(inputs, key, counter, flags, out),
       #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-      Kernel::X86Avx512 => super::x86_64::hash_many_avx512(inputs, key, counter, flags, out),
+      Kernel::X86Avx512 | Kernel::X86Zen5 => {
+        super::x86_64::hash_many_avx512(kernel, inputs, key, counter, flags, out);
+      }
       #[cfg(target_arch = "aarch64")]
       Kernel::Aarch64Neon => super::aarch64::hash_many(inputs, key, counter, flags, out),
       #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
@@ -545,20 +761,30 @@ pub(crate) fn parent_cvs_from_words(
   }
 }
 
-/// Computes the parent of each pair of adjacent children in little-endian bytes.
+/// Writes the parent of each pair of adjacent `nodes`, and then an odd last node, to the first slots of `out`.
+/// Returns these slots.
+///
+/// The caller runs in [`scrubbed`].
 #[inline]
-pub(crate) fn parent_cvs_from_bytes(
+pub(super) fn parent_level<'a>(
   kernel: Kernel,
-  children: &[[u8; OUT_LEN]],
+  nodes: &[CvBytes],
   key: &[u32; 8],
   flags: u32,
-  out: &mut [[u8; OUT_LEN]],
-) {
-  assert_eq!(children.len(), out.len().strict_mul(2));
-  let parents = children.as_flattened().as_chunks::<BLOCK_LEN>().0;
-  // SAFETY: `out` is a separate borrow with one chaining value for each parent, and dispatch checked the CPU
-  // features.
-  unsafe { hash_many(kernel, parents, key, 0, PARENT | flags, out.as_mut_ptr().cast()) }
+  out: &'a mut [MaybeUninit<CvBytes>],
+) -> &'a mut [CvBytes] {
+  let (pairs, odd) = nodes.as_chunks::<2>();
+  let out = &mut out[..nodes.len().div_ceil(2)];
+  if let [odd] = odd {
+    out[pairs.len()].write(*odd);
+  }
+  // SAFETY: a parent block has the layout of two chaining values. `out` is a separate borrow with one slot for each
+  // pair, and dispatch checked the CPU features. The call writes these slots, and an odd node has the last one.
+  unsafe {
+    let blocks = core::slice::from_raw_parts(pairs.as_ptr().cast::<[u8; BLOCK_LEN]>(), pairs.len());
+    hash_many(kernel, blocks, key, 0, PARENT | flags, out.as_mut_ptr().cast());
+    out.assume_init_mut()
+  }
 }
 
 // Portable code. Each function that holds message or state words stays out of line, so that a scrub covers its

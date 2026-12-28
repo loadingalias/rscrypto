@@ -4,7 +4,8 @@ use core::arch::x86_64::*;
 
 use super::{
   super::{
-    BLOCK_LEN, BLOCK_LEN_U32, CHUNK_END, CHUNK_LEN, CHUNK_START, IV, OUT_LEN, ROOT, portable::MSG_SCHEDULE, split_chunk,
+    BLOCK_LEN, BLOCK_LEN_U32, CHUNK_END, CHUNK_LEN, CHUNK_START, IV, OUT_LEN, ROOT, portable::MSG_SCHEDULE,
+    split_chunk, words8_to_le_bytes,
   },
   HashManyRequest,
   avx2::transpose8x8,
@@ -348,31 +349,21 @@ unsafe fn transpose_msg_vecs16(inputs: &[*const u8; 16], block_offset: usize) ->
   }
 }
 
-/// Owned Rust-intrinsic implementation of the 16-way hash-many kernel.
+/// Rust-intrinsic implementation of the 16-way hash-many kernel. The final block of every input holds
+/// `last_block_len` bytes.
+///
+/// Linux, macOS, and Windows use the assembly kernel for complete blocks.
 ///
 /// # Safety
 ///
 /// Caller must ensure AVX-512F + AVX-512VL + AVX-512DQ + AVX2 are available,
-/// every input pointer is valid for `blocks * BLOCK_LEN` readable bytes, and
-/// `out` is valid for `DEGREE * OUT_LEN` writable bytes.
-#[target_feature(enable = "avx512f,avx512vl,avx512dq,avx2")]
-pub(crate) unsafe fn hash16_owned(request: HashManyRequest<'_, DEGREE>) {
-  // SAFETY: this function's contract is `hash16_owned_with_last_block_len`'s contract with a full
-  // final block, which `BLOCK_LEN_U32` states.
-  unsafe { hash16_owned_with_last_block_len(request, BLOCK_LEN_U32) }
-}
-
-/// Like [`hash16_owned`], but the final block of every input holds `last_block_len` bytes.
-///
-/// # Safety
-///
-/// As for [`hash16_owned`]: every input pointer stays readable for `blocks * BLOCK_LEN`
-/// bytes, including all of its final block. `last_block_len` must be in
+/// every input pointer is valid for `blocks * BLOCK_LEN` readable bytes, including all of its final
+/// block, and `out` is valid for `DEGREE * OUT_LEN` writable bytes. `last_block_len` must be in
 /// `1..=BLOCK_LEN`; BLAKE3 also requires the final block's bytes past
 /// `last_block_len` to be zero for the output to be correct.
 #[target_feature(enable = "avx512f,avx512vl,avx512dq,avx2")]
 #[inline]
-pub(crate) unsafe fn hash16_owned_with_last_block_len(
+pub(crate) unsafe fn hash16(
   HashManyRequest {
     inputs,
     blocks,
@@ -602,15 +593,15 @@ pub(crate) unsafe fn hash16_roots(
 ///
 /// Caller must ensure AVX-512F + AVX-512VL + AVX-512DQ + AVX2 are available.
 /// `input` must contain 1..=15 complete chunks followed by 1..=1023 bytes, and
-/// `counter` must permit `whole` successors. `out` must hold more than `whole`
-/// CVs. The input and output borrows must be disjoint. `key` and `flags` define the same mode as the caller's chunk state.
+/// `counter` must permit `whole` successors. `out` must be writable for `whole + 1`
+/// CVs, and it must not overlap `input`. `key` and `flags` define the same mode as the caller's chunk state.
 #[target_feature(enable = "avx512f,avx512vl,avx512dq,avx2")]
 pub(crate) unsafe fn hash_chunks_and_partial16(
   input: &[u8],
   key: &[u32; 8],
   counter: u64,
   flags: u32,
-  out: &mut [[u32; 8]],
+  out: *mut u8,
 ) -> u8 {
   let whole = input.len().strict_div(CHUNK_LEN);
   let partial_len = input.len().strict_rem(CHUNK_LEN);
@@ -622,14 +613,15 @@ pub(crate) unsafe fn hash_chunks_and_partial16(
       .is_some()
   );
   let partial_blocks = partial_len.strict_sub(1).strict_div(BLOCK_LEN);
-  out[whole] = *key;
 
   // SAFETY: the caller establishes AVX-512F/VL/DQ plus AVX2, lengths and
   // counter bounds. Lanes before `whole` read complete chunks. Lane `whole`
   // reads only the blocks preceding its last buffered block; later blocks and
   // unused lanes reread the first complete chunk, and their CVs are never
-  // stored. Each store targets a distinct `[u32; 8]` output below `whole`.
+  // stored. Each store targets one of the first `whole + 1` CVs of `out`.
   unsafe {
+    let partial_out = out.add(whole.strict_mul(OUT_LEN)).cast::<[u8; OUT_LEN]>();
+    partial_out.write(words8_to_le_bytes(key));
     let base = input.as_ptr();
     let mut inputs = [base; DEGREE];
     for (lane, ptr) in inputs.iter_mut().enumerate().take(whole) {
@@ -653,10 +645,12 @@ pub(crate) unsafe fn hash_chunks_and_partial16(
     }
     if partial_blocks != 0 {
       let partial_lane = _mm512_set1_epi32(i32::try_from(whole).expect("BLAKE3 lane index fits in i32"));
-      for (word, saved) in out[whole].iter_mut().enumerate() {
-        let lane = _mm512_permutexvar_epi32(partial_lane, h_vecs[word]);
-        *saved = _mm_cvtsi128_si32(_mm512_castsi512_si128(lane)).cast_unsigned();
+      let mut saved = [0; 8];
+      for (word, vector) in saved.iter_mut().zip(h_vecs) {
+        let lane = _mm512_permutexvar_epi32(partial_lane, vector);
+        *word = _mm_cvtsi128_si32(_mm512_castsi512_si128(lane)).cast_unsigned();
       }
+      partial_out.write(words8_to_le_bytes(&saved));
     }
     inputs[whole] = base;
     for block in partial_blocks..CHUNK_LEN / BLOCK_LEN {
@@ -672,9 +666,8 @@ pub(crate) unsafe fn hash_chunks_and_partial16(
     }
     transpose8x8(&mut lo);
     transpose8x8(&mut hi);
-    for (chunk, cv) in out.iter_mut().enumerate().take(whole) {
-      let words = if chunk < 8 { lo[chunk] } else { hi[chunk.strict_sub(8)] };
-      storeu256(words, cv.as_mut_ptr().cast::<u8>());
+    for (chunk, &words) in lo.iter().chain(&hi).enumerate().take(whole) {
+      storeu256(words, out.add(chunk.strict_mul(OUT_LEN)));
     }
   }
   u8::try_from(partial_blocks).expect("unfinished BLAKE3 chunk has fewer than sixteen compressed blocks")
@@ -695,33 +688,11 @@ pub(crate) unsafe fn hash_chunks_and_partial8_avx512vl(
   key: &[u32; 8],
   counter: u64,
   flags: u32,
-  out: &mut [[u32; 8]],
+  out: *mut u8,
 ) -> u8 {
   // SAFETY: this function enables a superset of the body's AVX2 requirement,
   // and the caller upholds its input, counter and output contract.
   unsafe { super::avx2::hash_chunks_and_partial8(input, key, counter, flags, out) }
-}
-
-/// Finish one to three chunks and retain the following chunk's unfinished state
-/// with AVX-512VL rotates.
-///
-/// See [`super::sse41::hash_chunks_and_partial4`] for the output contract.
-///
-/// # Safety
-///
-/// AVX-512F, AVX-512VL, SSE4.1, and SSSE3 must be available. The remaining
-/// contract is that of [`super::sse41::hash_chunks_and_partial4`].
-#[target_feature(enable = "avx512f,avx512vl,sse4.1,ssse3")]
-pub(crate) unsafe fn hash_chunks_and_partial4_avx512vl(
-  input: &[u8],
-  key: &[u32; 8],
-  counter: u64,
-  flags: u32,
-  out: &mut [[u32; 8]],
-) -> u8 {
-  // SAFETY: this function enables a superset of the body's SSE4.1/SSSE3
-  // requirement, and the caller upholds its input, counter and output contract.
-  unsafe { super::sse41::hash_chunks_and_partial4(input, key, counter, flags, out) }
 }
 
 /// Writes sixteen root-output blocks. The block of each lane has `counter` plus the lane index.

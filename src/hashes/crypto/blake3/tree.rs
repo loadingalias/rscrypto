@@ -7,8 +7,8 @@
 use core::mem::MaybeUninit;
 
 use super::{
-  Blake3, Blake3DeriveContext, Blake3XofReader, CHUNK_LEN, DERIVE_KEY_MATERIAL, IV, KEYED_HASH, OUT_LEN, SecretWords,
-  dispatch, kernels, kernels::secret, parent_output, words8_from_le_bytes_32, words8_to_le_bytes,
+  Blake3, Blake3DeriveContext, Blake3XofReader, CHUNK_LEN, DERIVE_KEY_MATERIAL, IV, KEYED_HASH, OUT_LEN, SecretBlock,
+  SecretWords, dispatch, kernels, kernels::secret, parent_output, words8_from_le_bytes_32, words8_to_le_bytes,
 };
 use crate::traits::{Digest as _, ct};
 
@@ -118,7 +118,7 @@ impl Blake3Tree {
   #[must_use]
   pub const fn derive_key(context: &Blake3DeriveContext) -> Self {
     Self {
-      key_words: context.key_words,
+      key_words: words8_from_le_bytes_32(&context.key),
       flags: DERIVE_KEY_MATERIAL,
     }
   }
@@ -171,26 +171,21 @@ impl Blake3Tree {
     right: &Blake3ChainingValue,
   ) -> Result<Blake3ChainingValue, Blake3SubtreeError> {
     let len = self.check_merge(left, right)?;
-    let mut words = right.words();
-    self.parent_cv(left, &mut words);
+    let mut parent = SecretBlock([0; OUT_LEN], self.flags);
+    self.parent_cv(left, right, &mut parent.0);
     Ok(Blake3ChainingValue {
-      bytes: words8_to_le_bytes(&words.0),
+      bytes: parent.0,
       input_offset: left.input_offset,
       len,
       flags: self.flags,
     })
   }
 
-  /// Replace the words of the right child of `left` with the chaining value of their parent.
+  /// Write the chaining value of the parent of `left` and `right` to `out`.
   #[inline]
-  fn parent_cv(&self, left: &Blake3ChainingValue, words: &mut SecretWords) {
-    kernels::parent_cv(
-      dispatch::kernel(),
-      &left.words().0,
-      &mut words.0,
-      &self.key_words,
-      self.flags,
-    );
+  fn parent_cv(&self, left: &Blake3ChainingValue, right: &Blake3ChainingValue, out: &mut [u8; OUT_LEN]) {
+    let kernel = dispatch::kernel();
+    kernels::parent_cv_from_bytes(kernel, &left.bytes, &right.bytes, &self.key_words, self.flags, out);
   }
 
   /// Merge adjacent pairs of child chaining values into non-root parents.
@@ -250,16 +245,12 @@ impl Blake3Tree {
       return Err(Blake3SubtreeError::OutputLengthMismatch);
     }
     if let [parent] = out {
-      // Each word goes to its place. An assigned value would leave a copy in this frame.
+      // The kernel writes to the parent. An assigned value would leave a copy in this frame.
       let (left, right) = (&children[0], &children[1]);
       parent.len = self.check_merge(left, right)?;
       parent.input_offset = left.input_offset;
       parent.flags = self.flags;
-      let mut words = right.words();
-      self.parent_cv(left, &mut words);
-      for (bytes, word) in parent.bytes.as_chunks_mut::<4>().0.iter_mut().zip(&words.0) {
-        *bytes = word.to_le_bytes();
-      }
+      self.parent_cv(left, right, &mut parent.bytes);
       return Ok(());
     }
     if out.is_empty() {
@@ -288,7 +279,7 @@ impl Blake3Tree {
       secret: secret(self.flags),
     };
     // The scratch clears itself, so the scrub covers only the frames below it.
-    kernels::scrubbed(secret(self.flags), || {
+    kernels::scrubbed(kernel, secret(self.flags), || {
       for (children, out) in children
         .chunks(MERGE_LEVEL_PARENTS * 2)
         .zip(out.chunks_mut(MERGE_LEVEL_PARENTS))
@@ -404,16 +395,9 @@ impl Blake3Tree {
   pub(crate) fn chunk_cv(&self, input_offset: u64, chunk: &[u8]) -> Blake3ChainingValue {
     assert!(input_offset.is_multiple_of(CHUNK_LEN_U64) && (1..=CHUNK_LEN).contains(&chunk.len()));
     let counter = input_offset / CHUNK_LEN_U64;
-    let kernel = dispatch::kernel();
-    let mut words = SecretWords([0; 8], self.flags);
-    if chunk.len() == CHUNK_LEN {
-      let out = core::slice::from_mut(&mut words.0);
-      kernels::scrubbed(secret(self.flags), || {
-        super::hash_full_chunks_cvs_serial(kernel, &self.key_words, self.flags, counter, chunk, out);
-      });
-    } else {
-      words.0 = *super::single_chunk_output(kernel, &self.key_words, counter, self.flags, chunk).chaining_value();
-    }
+    let mut words = SecretWords(self.key_words, self.flags);
+    let flags = kernels::InputFlags::new::<CHUNK_LEN>(self.flags);
+    kernels::compress_input(dispatch::kernel(), &mut words.0, chunk, counter, flags);
     Blake3ChainingValue {
       bytes: words8_to_le_bytes(&words.0),
       input_offset,

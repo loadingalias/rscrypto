@@ -28,12 +28,7 @@ pub(crate) mod wasm;
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 pub(crate) mod x86_64;
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-#[macro_use]
-mod x86_64_decoupled;
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-pub(crate) mod x86_64_avx2;
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-pub(crate) mod x86_64_avx512vl;
+mod x86_64_vector;
 
 const BLOCK_LEN: usize = 128;
 

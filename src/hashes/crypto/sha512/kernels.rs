@@ -38,9 +38,9 @@ impl Sha512KernelId {
       #[cfg(target_arch = "s390x")]
       Self::S390xKimd => op.run(compress_blocks_s390x_kimd),
       #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-      Self::X86Avx2Decoupled => op.run(compress_blocks_x86_avx2_decoupled),
+      Self::X86Avx2 => op.run(compress_blocks_x86_avx2),
       #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-      Self::X86Avx512vlDecoupled => op.run(compress_blocks_x86_avx512vl_decoupled),
+      Self::X86Avx512vl => op.run(compress_blocks_x86_avx512vl),
     }
   }
 
@@ -71,7 +71,7 @@ impl Sha512KernelId {
 /// Eight-byte stack words that a software kernel and the hasher operation above it can use. The x86-64
 /// vector kernels use the most, for the message schedule of two blocks.
 #[cfg(feature = "hmac")]
-const STACK_SCRUB_WORDS: usize = 128;
+const STACK_SCRUB_WORDS: usize = 136;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -89,9 +89,9 @@ pub(crate) enum Sha512KernelId {
   #[cfg(target_arch = "s390x")]
   S390xKimd = 7,
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  X86Avx2Decoupled = 11,
+  X86Avx2 = 11,
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  X86Avx512vlDecoupled = 12,
+  X86Avx512vl = 12,
 }
 
 impl Sha512KernelId {
@@ -111,9 +111,9 @@ impl Sha512KernelId {
       #[cfg(target_arch = "s390x")]
       Self::S390xKimd => "s390x/kimd",
       #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-      Self::X86Avx2Decoupled => "x86-avx2-decoupled",
+      Self::X86Avx2 => "x86-avx2",
       #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-      Self::X86Avx512vlDecoupled => "x86-avx512vl-decoupled",
+      Self::X86Avx512vl => "x86-avx512vl",
     }
   }
 }
@@ -159,18 +159,20 @@ fn compress_blocks_s390x_kimd(state: &mut [u64; 8], blocks: &[u8]) {
   unsafe { super::s390x::compress_blocks_kimd(state, blocks) }
 }
 
+// The two vector kernels are out-of-line assembly, so their wrappers can be inline.
+
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-#[inline(never)]
-fn compress_blocks_x86_avx2_decoupled(state: &mut [u64; 8], blocks: &[u8]) {
-  // SAFETY: Only called when dispatch has verified `x86::AVX2` and `x86::BMI2` are available.
-  unsafe { super::x86_64_avx2::compress_blocks_avx2_decoupled(state, blocks) }
+#[inline(always)]
+fn compress_blocks_x86_avx2(state: &mut [u64; 8], blocks: &[u8]) {
+  // SAFETY: Only called when dispatch has verified `required_caps(X86Avx2)`.
+  unsafe { super::x86_64_vector::compress_blocks_avx2(state, blocks) }
 }
 
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-#[inline(never)]
-fn compress_blocks_x86_avx512vl_decoupled(state: &mut [u64; 8], blocks: &[u8]) {
-  // SAFETY: Only called when dispatch has verified AVX-512VL and BMI2 are available.
-  unsafe { super::x86_64_avx512vl::compress_blocks_avx512vl_decoupled(state, blocks) }
+#[inline(always)]
+fn compress_blocks_x86_avx512vl(state: &mut [u64; 8], blocks: &[u8]) {
+  // SAFETY: Only called when dispatch has verified `required_caps(X86Avx512vl)`.
+  unsafe { super::x86_64_vector::compress_blocks_avx512vl(state, blocks) }
 }
 
 #[inline]
@@ -189,8 +191,8 @@ pub(crate) const fn required_caps(id: Sha512KernelId) -> Caps {
     #[cfg(target_arch = "s390x")]
     Sha512KernelId::S390xKimd => s390x::MSA,
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    Sha512KernelId::X86Avx2Decoupled => x86::AVX2.union(x86::BMI2),
+    Sha512KernelId::X86Avx2 => x86::AVX2.union(x86::BMI1).union(x86::BMI2),
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    Sha512KernelId::X86Avx512vlDecoupled => x86::AVX512F.union(x86::AVX512VL).union(x86::BMI2),
+    Sha512KernelId::X86Avx512vl => x86::AVX512F.union(x86::AVX512VL).union(x86::BMI1).union(x86::BMI2),
   }
 }

@@ -20,9 +20,9 @@ pub(crate) const ALL: &[Sha512KernelId] = &[
   #[cfg(target_arch = "s390x")]
   Sha512KernelId::S390xKimd,
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  Sha512KernelId::X86Avx2Decoupled,
+  Sha512KernelId::X86Avx2,
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  Sha512KernelId::X86Avx512vlDecoupled,
+  Sha512KernelId::X86Avx512vl,
 ];
 
 pub(crate) fn hasher_for_kernel(id: Sha512KernelId) -> Sha512 {

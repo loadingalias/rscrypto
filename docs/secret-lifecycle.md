@@ -47,7 +47,7 @@ stack that the worker used, also on ordinary unwind.
 The composite ML-DSA and HPKE calls get the scrubs of the calls that they use.
 
 A kernel that keeps each secret word in registers needs no scrub. These are the SHA-2 kernels that use hash
-instructions, the BLAKE3 assembly for one lane, and the AES-NI and AES-CE kernels.
+instructions, the BLAKE3 kernels for one lane on AArch64 and in AVX-512 rows, and the AES-NI and AES-CE kernels.
 The AVX2 ChaCha20-Poly1305 kernels clear their own frame.
 
 `just stack-frames` checks on five Linux targets that each worker fits in its scrub. The
@@ -61,12 +61,13 @@ return a box, so a later move copies only a pointer.
 
 ### BLAKE3
 
-- Keyed batches clear the decoded key on drop. Derive-key batches borrow the context key. Both clear temporary
-  digests. The AVX-512 path also clears the padded final blocks of each group of sixteen inputs.
+- Keyed and derive-key batches clear each decoded key on drop. A scrub overwrites the padded final blocks of
+  each AVX-512 group of sixteen inputs.
   The [batch inventory](secret-ownership.md#blake3-mixed-batches) describes these buffers.
 - In keyed and derive-key modes, `merge_level` and the partial-chunk forest clear the chaining values that they
   fill, on return and on ordinary unwind.
-- No kernel clears its own frame. In these modes, a scrub follows each kernel and the tree code.
+- No kernel clears its own frame. In these modes, a scrub follows the tree code and each kernel that stores a
+  secret word.
 - Construction, `reset`, and tree merges write keys and chaining values in place.
   [BLAKE3 kernel scratch](secret-ownership.md#blake3-kernel-scratch) lists the owners.
 
@@ -395,12 +396,10 @@ It does not cover other targets or later code.
 in the clearing owners named in the [ownership inventory](secret-ownership.md#rustls-symmetric-adapters).
 No provider expansion loop duplicates HKDF. The adapter's fixed expansion
 scratch clears on return or unwind after rustls copies the output.
-The TLS 1.2 PRF implements RFC 5246's P_hash with one local HMAC state,
-resetting to its keyed prefix between terms. Its two intermediate blocks clear
-on return or unwind; its retained master-secret bytes clear on drop. The
-caller owns the derived output. Non-consuming finalization preserves the buffered
-A(i) prefix while the PRF computes A(i+1), then appends the label and seed for the current
-output term. This avoids a second state reset without adding another secret owner.
+The TLS 1.2 PRF implements RFC 5246's P_hash on the keyed HMAC state of its secret.
+The key schedule runs once for each secret, and each HMAC call borrows the state. The two
+intermediate blocks of a PRF call clear on return or unwind; the keyed state clears on drop.
+The caller owns the derived output.
 Caller-output HMAC finalization writes the outer digest directly into the destination.
 It copies the hash state once. The copy holds the inner digest and clears on drop.
 The HMAC adapter clears its fixed output block after rustls copies the tag.
@@ -676,9 +675,10 @@ Each constructor runs by value and in place.
 
 `--native-secrets` and `--native-slhdsa` run native code on a private painted stack.
 
-- **Each family under [Dead-stack scrub](#dead-stack-scrub)**, on macOS AArch64, and on Linux x86-64 and AArch64
-  (2026-12-26): 2,282 calls left no 4-byte word that depends on a secret, also after a rejected input. The runs
-  cover both dispatch configurations, and each CPU without some of its capabilities, so that each kernel runs.
+- **Each family under [Dead-stack scrub](#dead-stack-scrub)**, on macOS AArch64, and on x86-64 with AVX2 and with
+  SSE4.1 under Rosetta (2026-12-27): 2,333 calls left no 4-byte word that depends on a secret, also after a rejected
+  input. Linux x86-64 and AArch64 gave the same result for 2,282 calls (2026-12-26). The runs cover both dispatch
+  configurations, and each CPU without some of its capabilities, so that each kernel of that CPU runs.
 - **SLH-DSA-SHA2-128s**, on the same three targets (2026-12-26): signing, key generation, both imports, and each
   failure path leave no SK.seed, SK.prf, or `addrnd`, and no unrevealed WOTS+ chain value or FORS leaf secret.
   No call allocates from the global allocator.
@@ -687,7 +687,7 @@ Each constructor runs by value and in place.
 
 - A clean scan is an observation of one build. It does not prove that every slot is always overwritten.
 - The scans read the dead stack, not registers. The board runs also read the freed allocations.
-- No native run covers Windows.
+- No native run covers Windows, or the AVX-512 kernels of BLAKE3 and SHA-512 from 2026-12-27.
 - The board runs search only for the listed secrets. The native survey also finds a value that a call computes
   from them.
 

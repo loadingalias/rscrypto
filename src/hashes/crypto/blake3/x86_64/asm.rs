@@ -13,10 +13,7 @@
 
 use core::arch::naked_asm;
 
-use super::{
-  super::{BLOCK_LEN, CHUNK_START},
-  HashManyRequest,
-};
+use super::{super::BLOCK_LEN, HashManyRequest};
 
 // On Windows, we intentionally call the upstream-derived assembly using the
 // SysV64 calling convention, to avoid the (very expensive) Windows x64 ABI
@@ -114,32 +111,6 @@ unsafe extern "sysv64" fn rscrypto_blake3_xof_many_avx512(
   );
 }
 
-/// AVX-512 single-block routine, which updates `cv` in place.
-///
-/// # Safety
-///
-/// The caller upholds the contract of `compress_in_place_avx512`, and `block_len` and `flags` fit in a byte.
-#[unsafe(naked)]
-unsafe extern "sysv64" fn rscrypto_blake3_compress_in_place_avx512(
-  cv: *mut u32,
-  block: *const u8,
-  counter: u64,
-  block_len: u8,
-  flags: u8,
-) {
-  #[cfg(any(target_os = "linux", target_os = "macos"))]
-  naked_asm!(
-    include_str!("asm/rscrypto_blake3_avx512_compress_in_place_x86-64.s"),
-    macho = const cfg!(target_os = "macos") as u8,
-    me = sym rscrypto_blake3_compress_in_place_avx512,
-  );
-  #[cfg(target_os = "windows")]
-  naked_asm!(
-    include_str!("asm/rscrypto_blake3_avx512_compress_in_place_x86-64_windows_msvc.s"),
-    me = sym rscrypto_blake3_compress_in_place_avx512,
-  );
-}
-
 /// Narrows a block length or a set of flags to the type of the assembly ABI.
 #[inline(always)]
 pub(super) fn abi_byte(value: u32) -> u8 {
@@ -206,42 +177,6 @@ pub(crate) unsafe fn hash_many_avx512<const DEGREE: usize>(request: HashManyRequ
   }
 }
 
-/// One lane of the AVX-512 `hash_many` assembly, which updates `cv` in place. `blocks` are the first blocks of
-/// a chunk, and `last` is the added flags of the last block.
-///
-/// # Safety
-///
-/// The caller must ensure:
-/// 1. AVX-512F and AVX-512VL are available on the current CPU.
-/// 2. `blocks` is not empty.
-/// 3. The number of blocks, `counter`, `flags`, and `last` are public values.
-#[inline(always)]
-pub(super) unsafe fn hash_blocks_avx512(
-  cv: &mut [u32; 8],
-  blocks: &[[u8; BLOCK_LEN]],
-  counter: u64,
-  flags: u32,
-  last: u32,
-) {
-  let cv = cv.as_mut_ptr();
-  // SAFETY: the caller provides the features, and the one lane references complete blocks. The assembly reads
-  // the key before its first block, and it writes the output after its last block, so both can be `cv`.
-  unsafe {
-    rscrypto_blake3_hash_many_avx512(
-      &blocks.as_ptr().cast(),
-      1,
-      blocks.len(),
-      cv,
-      counter,
-      false,
-      abi_byte(flags),
-      abi_byte(CHUNK_START),
-      abi_byte(last),
-      cv.cast(),
-    );
-  }
-}
-
 /// AVX-512 root-output assembly entrypoint. It writes consecutive output blocks, the first with `counter`.
 ///
 /// # Safety
@@ -271,32 +206,5 @@ pub(crate) unsafe fn xof_many_avx512(
       out.as_mut_ptr().cast(),
       out.len(),
     );
-  }
-}
-
-/// Single-block compress using AVX-512 assembly, mutating the CV in place.
-///
-/// # Safety
-///
-/// The caller must ensure:
-/// 1. AVX-512F and AVX-512VL are available on the current CPU.
-/// 2. `cv` is the mutable chaining value for this call and does not alias `block`.
-/// 3. `block` is readable for 64 bytes.
-/// 4. `block_len <= 255` and `flags <= 255`.
-/// 5. `block`, `counter`, `block_len`, and `flags` are public values.
-#[inline(always)]
-pub(crate) unsafe fn compress_in_place_avx512(
-  cv: &mut [u32; 8],
-  block: *const u8,
-  counter: u64,
-  block_len: u32,
-  flags: u32,
-) {
-  // SAFETY: AVX-512 in-place single-block assembly call because:
-  // 1. The caller upholds this wrapper's CPU-feature contract.
-  // 2. `cv` is writable for 8 words and the mutable borrow prevents another Rust alias.
-  // 3. The caller guarantees `block` is readable for one BLAKE3 block and does not alias `cv`.
-  unsafe {
-    rscrypto_blake3_compress_in_place_avx512(cv.as_mut_ptr(), block, counter, abi_byte(block_len), abi_byte(flags));
   }
 }

@@ -40,6 +40,7 @@ import shutil
 import struct
 import subprocess
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -154,7 +155,7 @@ BOUNDARIES = [
     name="SHA-512 kernels under HMAC",
     workers=re.compile(
       r"^<rscrypto::hashes::crypto::sha512::Sha512>::compress_blocks_portable$"
-      r"|^rscrypto::hashes::crypto::sha512::(?:x86_64_avx2|x86_64_avx512vl|riscv64)::compress_blocks_(?:avx2_decoupled|avx512vl_decoupled|zknh)$"
+      r"|^rscrypto::hashes::crypto::sha512::(?:x86_64_vector::rscrypto_sha512_compress_(?:avx2|avx512vl)|riscv64::compress_blocks_zknh)$"
     ),
     source=ROOT / "src" / "hashes" / "crypto" / "sha512" / "kernels.rs",
     constant="STACK_SCRUB_WORDS",
@@ -165,13 +166,22 @@ BOUNDARIES = [
     name="keyed BLAKE3 kernels for one lane",
     workers=re.compile(
       r"^rscrypto::hashes::crypto::blake3::kernels::(?:compress_blocks|compress_in_place|parent_cv|root_output_block)_portable$"
-      r"|^rscrypto::hashes::crypto::blake3::x86_64::(?:chunk_compress_blocks|parent_cv|root_output_block)_(?:sse41|avx2)$"
+      r"|^rscrypto::hashes::crypto::blake3::x86_64::(?:compress_blocks|parent_cv|root_output_block)_(?:sse41|avx2)$"
       r"|^rscrypto::hashes::crypto::blake3::x86_64::compress_in_place_(?:sse41|avx2)_bytes$"
     ),
     source=ROOT / "src" / "hashes" / "crypto" / "blake3" / "kernels.rs",
     constant="LANE_SCRUB_WORDS",
     shared=True,
-    registers=re.compile(r"^rscrypto::hashes::crypto::blake3::(?:aarch64::compress(?:_blocks)?|x86_64::(?:parent_cv_avx512|asm::rscrypto_blake3_compress_in_place_avx512))$"),
+    registers=re.compile(r"^rscrypto::hashes::crypto::blake3::(?:aarch64::compress(?:_blocks)?|x86_64::(?:one_lane::rows|row_lanes::row_lanes::<\d+>))$"),
+  ),
+  Boundary(
+    name="keyed BLAKE3 kernel for one lane of Zen 5",
+    workers=re.compile(r"^rscrypto::hashes::crypto::blake3::x86_64::one_lane::scalar$"),
+    scrub="rscrypto::backend::stack::scrub_dead_stack_avx512",
+    source=ROOT / "src" / "hashes" / "crypto" / "blake3" / "kernels.rs",
+    constant="ZEN5_SCRUB_WORDS",
+    targets=frozenset({"x86_64-unknown-linux-gnu"}),
+    shared=True,
   ),
 ]
 
@@ -509,6 +519,7 @@ def x86_import_calls(rows, imports: dict[int, str | int], panics: set[int]) -> d
 AARCH64_SP_SUB = re.compile(r"^sp, sp, #(0x[0-9a-f]+|\d+)$")
 AARCH64_SP_PREINDEX = re.compile(r"\[sp, #-(0x[0-9a-f]+|\d+)\]!")
 X86_STACK_POINTER = re.compile(r"%(?:rsp|esp|spl|sp)\b")
+X86_COMPARISON = re.compile(r"(?:cmp|test)[bwlq]")
 X86_STACK_POINTER_NAMES = {"%rsp", "%esp", "%sp", "%spl"}
 # `disp(%rsp)` with an optional index; group 1 is the displacement, group 2 the index part.
 X86_RSP_MEMORY = re.compile(r"(-?0x[0-9a-f]+|-?\d+)?\(%rsp(,[^)]*)?\)")
@@ -720,6 +731,8 @@ def x86_restore_is_verified(program: Program, rows: list[tuple[int, str, str]], 
     if effect is None or effect[0] != "none" or mnemonic.startswith("call"):
       return None
     parts = x86_operands(operands)
+    if X86_COMPARISON.fullmatch(mnemonic):
+      continue  # reads both operands
     if parts and (memory := X86_RSP_MEMORY.fullmatch(parts[-1])) is not None and len(parts) > 1:
       width = x86_store_width(mnemonic, parts)
       start = int(memory.group(1) or "0", 0)
@@ -1598,12 +1611,24 @@ class Report(TypedDict, total=False):
 
 
 def review_boundary(
-  program: Program, name: str, bound: int, scrubs: list[Function], workers: list[Function], covered: frozenset[int], problems: list[str], *, shared: bool = False, operation: bool = False
+  program: Program,
+  name: str,
+  bound: int,
+  scrubs: list[Function],
+  workers: list[Function],
+  covered: frozenset[int],
+  problems: list[str],
+  *,
+  shared: bool = False,
+  operation: bool = False,
+  wide: Sequence[Function] = (),
 ) -> dict:
   """Review `workers` against the scrub of `bound` bytes that follows each of them.
 
   An `operation` runs a whole public call. So it may call the declared libc routines and detect the CPU.
   A function of a `shared` boundary may also detect it: the depth counts that path.
+  A caller can select a `wide` form of the scrub for its CPU. Each form must cover the bytes, and a caller that
+  needs AVX-512 has only the wide one.
   """
   arch = ARCHES[program.target]
   if bound and len(scrubs) != 1:
@@ -1614,9 +1639,11 @@ def review_boundary(
     problems.append("no linked worker")
   # A leaf scrub may keep part of its buffer in the red zone, so compare the
   # buffer with the scrub's full extent rather than its recorded frame.
-  scrub_extent = depth_of(program, scrub) if scrub is not None else None
-  if scrub_extent is not None and (scrub_extent.unbounded or scrub_extent.bytes < bound):
-    problems.append(f"scrub extent {scrub_extent.bytes} B cannot hold its {bound}-byte buffer")
+  forms = {form.address for form in [*scrubs, *wide]}
+  for form in [*scrubs, *wide]:
+    extent = depth_of(program, form)
+    if extent.unbounded or extent.bytes < bound:
+      problems.append(f"scrub extent {extent.bytes} B cannot hold its {bound}-byte buffer")
   worker_reports = []
   for worker in workers:
     depth = depth_of(program, worker, assume_memory_leaves=not operation, declared_edges=operation, covered=covered)
@@ -1628,7 +1655,7 @@ def review_boundary(
     tail_scrubbed = []
     worker_problems = []
     for function in caller_functions:
-      if scrub is not None and any(edge.kind == "call" and edge.target == scrub.address for edge in function.edges):
+      if scrub is not None and any(edge.kind == "call" and edge.target in forms for edge in function.edges):
         continue
       # LLVM merges workers with the same code. Then a caller of the second one scrubs the size of that worker.
       sizes = [int(match.group(1)) for edge in function.edges if edge.kind == "call" and edge.target in program.functions and (match := SCRUB.match(program.functions[edge.target].demangled))]
@@ -1702,8 +1729,8 @@ def review_scrubbed(program: Program, boundaries: list[Boundary], modules: list[
       workers.setdefault(int(match.group(1)), []).append(function)
   results = []
   for words, group in sorted(workers.items()):
-    scrubs = program.named(re.compile(rf"^rscrypto::backend::stack::scrub_dead_stack::<{words}>$"))
-    results.append(review_boundary(program, f"`scrubbed` workers with {words} words", 8 * words, scrubs, group, covered, [], operation=True))
+    scrubs, wide = (program.named(re.compile(rf"^rscrypto::backend::stack::{scrub}::<{words}>$")) for scrub in ("scrub_dead_stack", "scrub_dead_stack_avx512"))
+    results.append(review_boundary(program, f"`scrubbed` workers with {words} words", 8 * words, scrubs, group, covered, [], operation=True, wide=wide))
   linked = "\n".join(worker.demangled for group in workers.values() for worker in group)
   if missing := [module for module in modules if f"rscrypto::{module}::" not in linked]:
     problem = f"no linked worker of {', '.join(missing)}; call it in tools/frame-review"

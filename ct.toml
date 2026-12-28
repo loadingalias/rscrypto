@@ -3708,8 +3708,8 @@ name = "x86_64-unknown-linux-gnu"
 group = "linux"
 backend = "llvm"
 linker = "platform-default-unpinned"
-compiler_api_item_count = 3855
-compiler_api_sha256 = "316c889ca576882b034ab307e414a4a35532e62482dfa97b30f7db380db13aea"
+compiler_api_item_count = 3858
+compiler_api_sha256 = "424343611cd5b2b3746d6168102ade9032a5f859b5ef4a8f7086f57e308dd98b"
 claim = "ct-intended"
 physical_timing = "required"
 binsec = "required"
@@ -3720,8 +3720,8 @@ name = "aarch64-unknown-linux-gnu"
 group = "linux"
 backend = "llvm"
 linker = "platform-default-unpinned"
-compiler_api_item_count = 3855
-compiler_api_sha256 = "316c889ca576882b034ab307e414a4a35532e62482dfa97b30f7db380db13aea"
+compiler_api_item_count = 3858
+compiler_api_sha256 = "424343611cd5b2b3746d6168102ade9032a5f859b5ef4a8f7086f57e308dd98b"
 claim = "ct-intended"
 physical_timing = "required"
 binsec = "required"
@@ -3745,8 +3745,8 @@ name = "aarch64-unknown-linux-musl"
 group = "linux"
 backend = "llvm"
 linker = "platform-default-unpinned"
-compiler_api_item_count = 3855
-compiler_api_sha256 = "316c889ca576882b034ab307e414a4a35532e62482dfa97b30f7db380db13aea"
+compiler_api_item_count = 3858
+compiler_api_sha256 = "424343611cd5b2b3746d6168102ade9032a5f859b5ef4a8f7086f57e308dd98b"
 claim = "ct-intended"
 physical_timing = "unsupported"
 physical_timing_reason = "The AArch64 Linux CT job scans the artifacts of this target without timing. Its code differs from GNU's in 253 functions, because five GNU-only gates select other AES-GCM and clearing paths, so the GNU timing evidence does not cover them."
@@ -3760,8 +3760,8 @@ group = "win"
 backend = "llvm"
 linker = "msvc-link-unpinned"
 claim = "ct-intended"
-compiler_api_item_count = 3855
-compiler_api_sha256 = "316c889ca576882b034ab307e414a4a35532e62482dfa97b30f7db380db13aea"
+compiler_api_item_count = 3858
+compiler_api_sha256 = "424343611cd5b2b3746d6168102ade9032a5f859b5ef4a8f7086f57e308dd98b"
 physical_timing = "required"
 binsec = "unsupported"
 binsec_reason = "BINSEC PE/Windows evidence is not part of the current release evidence gate."
@@ -3786,8 +3786,8 @@ name = "aarch64-apple-darwin"
 group = "macos"
 backend = "llvm"
 linker = "apple-ld-unpinned"
-compiler_api_item_count = 3855
-compiler_api_sha256 = "316c889ca576882b034ab307e414a4a35532e62482dfa97b30f7db380db13aea"
+compiler_api_item_count = 3858
+compiler_api_sha256 = "424343611cd5b2b3746d6168102ade9032a5f859b5ef4a8f7086f57e308dd98b"
 claim = "ct-intended"
 physical_timing = "required"
 binsec = "unsupported"
@@ -3826,8 +3826,8 @@ name = "s390x-unknown-linux-gnu"
 group = "ibm"
 backend = "llvm"
 linker = "platform-default-unpinned"
-compiler_api_item_count = 3855
-compiler_api_sha256 = "316c889ca576882b034ab307e414a4a35532e62482dfa97b30f7db380db13aea"
+compiler_api_item_count = 3858
+compiler_api_sha256 = "424343611cd5b2b3746d6168102ade9032a5f859b5ef4a8f7086f57e308dd98b"
 claim = "ct-intended"
 physical_timing = "required"
 binsec = "unsupported"
@@ -3839,8 +3839,8 @@ name = "powerpc64le-unknown-linux-gnu"
 group = "ibm"
 backend = "llvm"
 linker = "platform-default-unpinned"
-compiler_api_item_count = 3855
-compiler_api_sha256 = "316c889ca576882b034ab307e414a4a35532e62482dfa97b30f7db380db13aea"
+compiler_api_item_count = 3858
+compiler_api_sha256 = "424343611cd5b2b3746d6168102ade9032a5f859b5ef4a8f7086f57e308dd98b"
 claim = "ct-intended"
 physical_timing = "required"
 binsec = "unsupported"
@@ -3852,8 +3852,8 @@ name = "riscv64gc-unknown-linux-gnu"
 group = "linux"
 backend = "llvm"
 linker = "platform-default-unpinned"
-compiler_api_item_count = 3855
-compiler_api_sha256 = "316c889ca576882b034ab307e414a4a35532e62482dfa97b30f7db380db13aea"
+compiler_api_item_count = 3858
+compiler_api_sha256 = "424343611cd5b2b3746d6168102ade9032a5f859b5ef4a8f7086f57e308dd98b"
 claim = "ct-intended"
 physical_timing = "required"
 binsec = "unsupported"
@@ -4208,7 +4208,7 @@ limitation = "Nonces, encoded public values, and error metadata use ordinary equ
 [[operation]]
 id = "mac.compute_and_finalize"
 api = [
-  "rscrypto::{HmacSha256,HmacSha384,HmacSha512}::{new,update,finalize,reset,mac}",
+  "rscrypto::{HmacSha256,HmacSha384,HmacSha512}::{new,update,finalize,compute_into,reset,mac}",
   "rscrypto::{HmacSha256,HmacSha384}::finalize_into",
   "rscrypto::Kmac256::{new,update,finalize_into,reset,mac_into,mac_array}",
 ]
@@ -8461,18 +8461,6 @@ reviewed_at = "2026-12-04"
 
 [[asm_waiver]]
 target = "x86_64-unknown-linux-gnu"
-primitives = ["kdf.hkdf", "kdf.pbkdf2", "mac.hmac_verify", "rsa.private_ops", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign"]
-symbol = "rscrypto::hashes::crypto::sha512::x86_64_avx2::compress_blocks_avx2_decoupled"
-kind = "select_branch"
-slice_sha256 = "a4bafd7df6a4b8dc192e2a13bc00b8bdcd957656a04a6b68fc6d5c1ef566ce18"
-source = "src/hashes/crypto/sha512/x86_64_avx2.rs compress_blocks_avx2_decoupled"
-classification = "public"
-rationale = "RDX starts as the public input length from entry RDX divided by 128. Each pair of processed blocks decrements it by two. The dedicated save at RSP-0x30 is below the schedule stores from RSP-0x20. The branch tests whether enough blocks remain for prefetch."
-reviewer = "rscrypto linked assembly review, run 48498277986"
-reviewed_at = "2026-12-10"
-
-[[asm_waiver]]
-target = "x86_64-unknown-linux-gnu"
 primitives = ["aead.open_authentication", "aead.quic_lb", "aead.symmetric_transform", "hpke.x25519_aes128gcm", "hpke.xwing_chacha20poly1305", "kdf.hkdf", "kdf.pbkdf2", "kem.mlkem1024", "kem.mlkem512", "kem.mlkem768", "kem.xwing", "keyed_hash.blake2_blake3", "keyed_hash.blake3_verify", "kx.p256_ecdh", "kx.p384_ecdh", "kx.x25519", "mac.hmac_verify", "mac.kmac256_verify", "mac.poly1305_authenticate", "owner_equality.fixed", "password.argon2i", "rng.chacha20", "rsa.private_ops", "signature.ecdsa_p256_public_derivation", "signature.ecdsa_p256_sign", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign", "signature.mldsa.secret_kernels", "signature.slhdsa.sha2_128s"]
 symbol = "rscrypto::platform::detect::decode_cpuid_x86_64"
 kind = "select_branch"
@@ -9409,18 +9397,6 @@ classification = "public"
 rationale = "RSI holds the encoded length minus eleven. R13 adds the public loop index and power-of-two step to test whether the source byte exists."
 reviewer = "rscrypto linked assembly review, run 47452166960"
 reviewed_at = "2026-12-04"
-
-[[asm_waiver]]
-target = "x86_64-pc-windows-msvc"
-primitives = ["kdf.hkdf", "kdf.pbkdf2", "mac.hmac_verify", "rsa.private_ops", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign"]
-symbol = "rscrypto::hashes::crypto::sha512::x86_64_avx2::compress_blocks_avx2_decoupled"
-kind = "select_branch"
-slice_sha256 = "adb9cfb4f35cc59cc69d0c08aac98cbdd03708232cf679254beaf0dbdf2d9eac"
-source = "src/hashes/crypto/sha512/x86_64_avx2.rs compress_blocks_avx2_decoupled"
-classification = "public"
-rationale = "R8 holds the input byte length from entry R8 divided by 128. The loop subtracts two blocks per iteration and saves the count at RSP+0x50, below the schedule stores from RSP+0x60. The comparison with three guards the next prefetch."
-reviewer = "rscrypto linked assembly review, run 48498277986"
-reviewed_at = "2026-12-10"
 
 [[asm_waiver]]
 target = "x86_64-pc-windows-msvc"
@@ -10811,15 +10787,8 @@ sites = [
 [memcheck.declassified.mlkem_sample_ntt]
 reason = "SampleNTT rejects candidates from rho, which the encapsulation key publishes. Key generation derives rho from the secret seed, so Memcheck sees it as secret."
 sites = [
-  { symbol = "rscrypto::auth::mlkem::operations::aarch64::rscrypto_mlkem_rej_uniform_block_aarch64_linux", kind = "UninitValue", max_count = 12 },
-  { symbol = "rscrypto::auth::mlkem::operations::aarch64::rscrypto_mlkem_rej_uniform_block_bounded_aarch64_linux", kind = "UninitCondition", max_count = 78 },
-  { symbol = "rscrypto::auth::mlkem::operations::aarch64::rscrypto_mlkem_rej_uniform_block_bounded_aarch64_linux", kind = "UninitValue", max_count = 38 },
-  { symbol = "rscrypto::auth::mlkem::operations::aarch64::rscrypto_mlkem_rej_uniform_triple_block_aarch64_linux", kind = "UninitValue", max_count = 36 },
-  { symbol = "rscrypto::auth::mlkem::operations::aarch64::rscrypto_mlkem_rej_uniform_triple_block_bounded_aarch64_linux", kind = "UninitCondition", max_count = 213 },
-  { symbol = "rscrypto::auth::mlkem::operations::aarch64::rscrypto_mlkem_rej_uniform_triple_block_bounded_aarch64_linux", kind = "UninitValue", max_count = 104 },
   { symbol = "rscrypto::auth::mlkem::operations::sample_matrix_entries_in_pairs::<rscrypto::auth::mlkem::operations::prepare_matrix_transpose_into<3>::{closure#0}>", kind = "UninitCondition", max_count = 2 },
   { symbol = "rscrypto::auth::mlkem::operations::sample_matrix_ntt_mul_accumulate_materialized::<4>", kind = "UninitCondition", max_count = 2 },
-  { symbol = "rscrypto::auth::mlkem::operations::sample_ntt_block_avx2", kind = "UninitCondition", max_count = 27 },
   { symbol = "rscrypto::auth::mlkem::operations::sample_ntt_into", kind = "UninitCondition", max_count = 4 },
   { symbol = "rscrypto::auth::mlkem::operations::sample_ntt_pair_into", kind = "UninitCondition", max_count = 12 },
   { symbol = "rscrypto::auth::mlkem::operations::sample_ntt_quad_into", kind = "UninitCondition", max_count = 27 },

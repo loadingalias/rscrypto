@@ -15,9 +15,6 @@ output	src/hashes/crypto/blake3/x86_64/asm/rscrypto_blake3_avx2_x86-64_windows_m
 output	src/hashes/crypto/blake3/x86_64/asm/rscrypto_blake3_avx512_hash_many_x86-64_apple_darwin.s	2391	84549	aa4ee3fd031a715bfcdf5989f68f80a56d901dad047ca9100514eb2651376707
 output	src/hashes/crypto/blake3/x86_64/asm/rscrypto_blake3_avx512_hash_many_x86-64_unix_linux.s	2391	84542	f2555f35df647026ce84d5a5da696c073876691b1420246c187b7ec620614519
 output	src/hashes/crypto/blake3/x86_64/asm/rscrypto_blake3_avx512_hash_many_x86-64_windows_msvc.s	2391	84549	1f21af1bdda75d377275271f846b80e62b1c1a3434efee42b70e5e219737b207
-output	src/hashes/crypto/blake3/x86_64/asm/rscrypto_blake3_avx512_compress_in_place_x86-64_apple_darwin.s	96	3322	05fe0ef46f2aa8a53b0b868c77b4cbcb71a0ba70aeb66475a67bc65d82c338be
-output	src/hashes/crypto/blake3/x86_64/asm/rscrypto_blake3_avx512_compress_in_place_x86-64_unix_linux.s	96	3315	c7ab7bdebaf00fb85806d467b00ea03786e71bf6c0702f5d69dddb4db3e5abe3
-output	src/hashes/crypto/blake3/x86_64/asm/rscrypto_blake3_avx512_compress_in_place_x86-64_windows_msvc.s	96	3322	e97ab4389d1e11df01e995cce164ebd5d73356d78690f75d0cddebdf094fb6be
 output	src/hashes/crypto/blake3/x86_64/asm/rscrypto_blake3_avx512_xof_many_x86-64_apple_darwin.s	2261	73645	d6a079eaa12d2fc6cc4bf4a03e14da9de4ea6c9ac993e8770fdce838feff4d36
 output	src/hashes/crypto/blake3/x86_64/asm/rscrypto_blake3_avx512_xof_many_x86-64_unix_linux.s	2261	73638	69a768573364ca928bf2f9912ace3d3d7e2b0c3e10f0bf985c00ae22a1682233
 output	src/hashes/crypto/blake3/x86_64/asm/rscrypto_blake3_avx512_xof_many_x86-64_windows_msvc.s	2261	73645	367102b6741730323cb9685ff3375797555e3ebd2ce487209acbb95b3c9423b2
@@ -25,7 +22,5 @@ variant	src/hashes/crypto/blake3/x86_64/asm/rscrypto_blake3_avx2_x86-64_unix_lin
 variant	src/hashes/crypto/blake3/x86_64/asm/rscrypto_blake3_avx2_x86-64_apple_darwin.s	src/hashes/crypto/blake3/x86_64/asm/rscrypto_blake3_avx2_x86-64.s	macho
 variant	src/hashes/crypto/blake3/x86_64/asm/rscrypto_blake3_avx512_hash_many_x86-64_unix_linux.s	src/hashes/crypto/blake3/x86_64/asm/rscrypto_blake3_avx512_hash_many_x86-64.s	elf
 variant	src/hashes/crypto/blake3/x86_64/asm/rscrypto_blake3_avx512_hash_many_x86-64_apple_darwin.s	src/hashes/crypto/blake3/x86_64/asm/rscrypto_blake3_avx512_hash_many_x86-64.s	macho
-variant	src/hashes/crypto/blake3/x86_64/asm/rscrypto_blake3_avx512_compress_in_place_x86-64_unix_linux.s	src/hashes/crypto/blake3/x86_64/asm/rscrypto_blake3_avx512_compress_in_place_x86-64.s	elf
-variant	src/hashes/crypto/blake3/x86_64/asm/rscrypto_blake3_avx512_compress_in_place_x86-64_apple_darwin.s	src/hashes/crypto/blake3/x86_64/asm/rscrypto_blake3_avx512_compress_in_place_x86-64.s	macho
 variant	src/hashes/crypto/blake3/x86_64/asm/rscrypto_blake3_avx512_xof_many_x86-64_unix_linux.s	src/hashes/crypto/blake3/x86_64/asm/rscrypto_blake3_avx512_xof_many_x86-64.s	elf
 variant	src/hashes/crypto/blake3/x86_64/asm/rscrypto_blake3_avx512_xof_many_x86-64_apple_darwin.s	src/hashes/crypto/blake3/x86_64/asm/rscrypto_blake3_avx512_xof_many_x86-64.s	macho

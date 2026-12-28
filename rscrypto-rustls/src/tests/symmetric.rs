@@ -94,6 +94,10 @@ fn transcript_forks_and_hmac_scatter_reuse_match_aws_lc() {
         assert_eq!(actual.as_ref(), expected.as_ref());
         assert_eq!(ours.tag_len(), expected.as_ref().len());
       }
+      // More parts than the list of the adapter on the stack.
+      let expected = peer.hkdf_provider.hmac_sign(&OkmBlock::new(&key), &b"part".repeat(9));
+      let actual = ours.sign_concat(b"part", &[&b"part"[..]; 7], b"part");
+      assert_eq!(actual.as_ref(), expected.as_ref());
     }
   }
 }

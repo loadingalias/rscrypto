@@ -9,33 +9,31 @@ use std::thread;
 
 #[cfg(feature = "parallel")]
 use super::parallel_policy::ParallelPolicy;
-use super::{DERIVE_KEY_CONTEXT, DERIVE_KEY_MATERIAL, IV, KEYED_HASH, digest_words, dispatch};
+use super::{DERIVE_KEY_CONTEXT, DERIVE_KEY_MATERIAL, IV_KEY, KEY_LEN, KEYED_HASH, digest_oneshot, dispatch};
 
 #[cfg(feature = "std")]
 thread_local! {
-  static DERIVE_KEY_CONTEXT_LOCAL_CACHE: RefCell<Option<(String, [u32; 8])>> = const { RefCell::new(None) };
+  static DERIVE_KEY_CONTEXT_LOCAL_CACHE: RefCell<Option<(String, [u8; KEY_LEN])>> = const { RefCell::new(None) };
 }
 
 #[inline]
-pub(super) fn derive_context_key_words(context: &str) -> [u32; 8] {
-  let mut words = IV;
-  digest_words(dispatch::kernel(), &mut words, DERIVE_KEY_CONTEXT, context.as_bytes());
-  words
+pub(super) fn derive_context_key(context: &str) -> [u8; KEY_LEN] {
+  digest_oneshot(dispatch::kernel(), &IV_KEY, DERIVE_KEY_CONTEXT, context.as_bytes())
 }
 
 #[cfg(feature = "std")]
 #[inline]
-pub(super) fn derive_context_key_words_cached(context: &str) -> [u32; 8] {
-  if let Some(words) = DERIVE_KEY_CONTEXT_LOCAL_CACHE.with(|slot| {
+pub(super) fn derive_context_key_cached(context: &str) -> [u8; KEY_LEN] {
+  if let Some(key) = DERIVE_KEY_CONTEXT_LOCAL_CACHE.with(|slot| {
     let borrowed = slot.borrow();
     borrowed
       .as_ref()
-      .and_then(|(cached_context, cached_words)| (cached_context.as_str() == context).then_some(*cached_words))
+      .and_then(|(cached_context, cached_key)| (cached_context.as_str() == context).then_some(*cached_key))
   }) {
-    return words;
+    return key;
   }
 
-  let computed = derive_context_key_words(context);
+  let computed = derive_context_key(context);
   DERIVE_KEY_CONTEXT_LOCAL_CACHE.with(|slot| {
     *slot.borrow_mut() = Some((context.to_string(), computed));
   });

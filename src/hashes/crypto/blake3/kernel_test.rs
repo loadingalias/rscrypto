@@ -6,12 +6,17 @@ use crate::traits::{Digest as _, Xof as _};
 const KEY: &[u8; 32] = b"whats the Elvish word for friend";
 const CONTEXT: &str = "BLAKE3 2019-12-27 16:29:52 test vectors context";
 
+/// The kernels that this CPU can run. Each CPU with AVX-512 can run the kernel for Zen 5.
 fn available_kernels() -> impl Iterator<Item = Kernel> {
   let caps = crate::platform::caps();
-  Kernel::ALL
-    .iter()
-    .copied()
-    .filter(move |kernel| caps.has(kernel.required_caps()))
+  Kernel::ALL.iter().copied().filter(move |kernel| {
+    let required = match kernel {
+      #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+      Kernel::X86Zen5 => Kernel::X86Avx512.required_caps(),
+      _ => kernel.required_caps(),
+    };
+    caps.has(required)
+  })
 }
 
 fn with_kernel(mut hasher: Blake3, kernel: Kernel) -> Blake3 {
@@ -27,7 +32,7 @@ fn pattern(len: usize) -> Vec<u8> {
 
 #[test]
 fn all_kernels_match_official_crate_and_streaming_splits() {
-  use super::{IV, KEYED_HASH, digest_oneshot, words8_from_le_bytes_32};
+  use super::{IV_KEY, KEYED_HASH, digest_oneshot};
 
   let lens = cfg_select! {
     miri => [0usize, 1, 63, 64, 65, 1023, 1024, 1025, 2048],
@@ -45,7 +50,7 @@ fn all_kernels_match_official_crate_and_streaming_splits() {
       let storage = pattern(len.strict_add(1));
       for msg in [&storage[..len], &storage[1..]] {
         // Hash mode.
-        let ours = digest_oneshot(kernel, &IV, 0, msg);
+        let ours = digest_oneshot(kernel, &IV_KEY, 0, msg);
         let expected = *blake3::hash(msg).as_bytes();
         assert_eq!(ours, expected, "blake3 hash mismatch for kernel={}", kernel.as_str());
 
@@ -74,7 +79,7 @@ fn all_kernels_match_official_crate_and_streaming_splits() {
           let ours = h.finalize();
           let expected = *blake3::keyed_hash(KEY, msg).as_bytes();
           assert_eq!(
-            digest_oneshot(kernel, &words8_from_le_bytes_32(KEY), KEYED_HASH, msg),
+            digest_oneshot(kernel, KEY, KEYED_HASH, msg),
             expected,
             "{kernel:?} len={len}"
           );
@@ -95,6 +100,41 @@ fn all_kernels_match_official_crate_and_streaming_splits() {
           };
           assert_eq!(ours, expected, "blake3 derive mismatch kernel={}", kernel.as_str());
         }
+      }
+    }
+  }
+}
+
+/// The kernels for one lane load a short last block from the input. Each length ends at the end of a page, where
+/// such a load would reach the next page, and at a place without a page end near it.
+#[test]
+fn one_chunk_inputs_match_official_crate_at_each_length_and_page_end() {
+  use super::{IV_KEY, KEYED_HASH, digest_oneshot};
+
+  const PAGE_LEN: usize = 4096;
+  let storage = pattern(3 * PAGE_LEN);
+  let page_end = 2 * PAGE_LEN - storage.as_ptr().addr() % PAGE_LEN;
+  let lens = cfg_select! {
+    miri => [0usize, 1, 33, 64, 65, 1000].into_iter(),
+    _ => 0..=1024usize,
+  };
+  for len in lens {
+    for end in [page_end, page_end - 1, page_end + 1500] {
+      let msg = &storage[end - len..end];
+      let hash = *blake3::hash(msg).as_bytes();
+      let mut root_block = [0u8; 64];
+      blake3::Hasher::new().update(msg).finalize_xof().fill(&mut root_block);
+      let keyed = *blake3::keyed_hash(KEY, msg).as_bytes();
+      for kernel in available_kernels() {
+        let context = alloc::format!("{kernel:?} len={len} end={end}");
+        assert_eq!(digest_oneshot(kernel, &IV_KEY, 0, msg), hash, "{context}");
+        assert_eq!(digest_oneshot(kernel, KEY, KEYED_HASH, msg), keyed, "{context}");
+        let mut hasher = with_kernel(Blake3::new(), kernel);
+        hasher.update(msg);
+        assert_eq!(hasher.finalize(), hash, "{context}");
+        let mut output = [0u8; 64];
+        hasher.finalize_xof().squeeze(&mut output);
+        assert_eq!(output, root_block, "{context}");
       }
     }
   }
@@ -225,9 +265,9 @@ fn hash_many_unaligned_tails_match_independent_cvs() {
     ),
   ];
 
-  // Include each remainder before and after four/eight-leaf groups. The high
+  // Include each remainder before and after each group width, and pairs of groups. The high
   // counter crosses the low-word boundary inside both vector groups and tails.
-  for num_chunks in 1usize..=11 {
+  for num_chunks in (1usize..=17).chain([24, 25, 31, 32, 33]) {
     let message = pattern(num_chunks * CHUNK_LEN);
     let out_len = num_chunks * OUT_LEN;
     for counter in [0u64, (1u64 << 32) - 3] {
@@ -338,13 +378,17 @@ fn large_inputs_match_official_crate() {
   }
 }
 
-/// The `parallel` feature sends large one-shot inputs to threads, so this drives the one-shot
-/// tree directly. The chunk counts end a final group of one or sixteen chunks, fill level 0 at the
-/// end, end at a block edge, close one block, merge two blocks, and fold a two-block stack.
+/// A small tree takes the entry points, for the hash and for the output stream. The `parallel` feature sends
+/// large one-shot inputs to threads, so this drives the tree of leaf groups directly. The chunk counts end a
+/// final group of one or 32 chunks, fill level 0 at the end, end at a block edge, close one block, merge
+/// two blocks, and fold a two-block stack.
 #[cfg(not(miri))]
 #[test]
 fn oneshot_tree_matches_upstream_at_level_and_block_edges() {
-  use super::{CHUNK_LEN, DERIVE_KEY_MATERIAL, IV, KEYED_HASH, OneshotTree};
+  use super::{
+    CHUNK_LEN, DERIVE_KEY_MATERIAL, IV, KEYED_HASH, OneshotTree, SMALL_TREE, digest_oneshot, words8_to_le_bytes,
+    xof_oneshot,
+  };
 
   let words = |bytes: &[u8; 32]| {
     core::array::from_fn(|i| u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().expect("key word")))
@@ -358,22 +402,21 @@ fn oneshot_tree_matches_upstream_at_level_and_block_edges() {
       blake3::Hasher::new_from_context_key(&context_key)
     }),
   ];
-  // (chunks, bytes in the last chunk). Each chunk count to 17 with three tails reaches each choice
+  // (chunks, bytes in the last chunk). Each chunk count to 33 with three tails reaches each choice
   // of the final-group policy on the running CPU.
-  let tails = (2usize..=17).flat_map(|chunks| [1usize, 65, CHUNK_LEN - 1].map(|last| (chunks, last)));
+  let tails = (2usize..=33).flat_map(|chunks| [1usize, 65, CHUNK_LEN - 1].map(|last| (chunks, last)));
   let shapes = [
-    (2usize, 1usize),
-    (2, CHUNK_LEN),
-    (3, 1),
+    (2usize, CHUNK_LEN),
     (16, CHUNK_LEN),
-    (17, 1),
     (17, CHUNK_LEN),
     (32, CHUNK_LEN),
-    (33, 1),
-    (48, CHUNK_LEN - 1),
+    (33, CHUNK_LEN),
+    (50, CHUNK_LEN - 1),
+    (64, CHUNK_LEN),
+    (65, 1),
     (1024, CHUNK_LEN),
     (1025, 1),
-    (1040, CHUNK_LEN),
+    (1056, CHUNK_LEN),
     (2048, CHUNK_LEN),
     (2049, 1),
     (3073, 1),
@@ -386,13 +429,19 @@ fn oneshot_tree_matches_upstream_at_level_and_block_edges() {
     for (chunks, last) in shapes.clone() {
       let data = &storage[1..=(chunks - 1) * CHUNK_LEN + last];
       for (flags, key, reference) in &modes {
-        let mut got = [0u8; 131];
-        OneshotTree::new(kernel, key, *flags)
-          .root_output(data)
-          .squeeze(&mut got);
+        let context = alloc::format!("{kernel:?} chunks={chunks} last={last} flags={flags}");
         let mut want = [0u8; 131];
         reference.clone().update(data).finalize_xof().fill(&mut want);
-        assert_eq!(got, want, "{kernel:?} chunks={chunks} last={last} flags={flags}");
+        let mut root = if chunks <= SMALL_TREE {
+          let hash = digest_oneshot(kernel, &words8_to_le_bytes(key), *flags, data);
+          assert_eq!(hash, want[..32], "{context}");
+          xof_oneshot(kernel, key, *flags, data)
+        } else {
+          OneshotTree::new(kernel, key, *flags).root_output(data)
+        };
+        let mut got = [0u8; 131];
+        root.squeeze(&mut got);
+        assert_eq!(got, want, "{context}");
       }
     }
   }
@@ -409,20 +458,20 @@ fn partial_lane_passes_match_upstream_for_each_lane_count() {
   use blake3::hazmat::HasherExt as _;
 
   use super::{
-    BLOCK_LEN, CHUNK_END, CHUNK_LEN, CHUNK_START, DERIVE_KEY_MATERIAL, IV, KEYED_HASH, kernels, tail::hash_lanes,
+    BLOCK_LEN, CHUNK_END, CHUNK_LEN, CHUNK_START, DERIVE_KEY_MATERIAL, IV, KEYED_HASH,
+    kernels::{self, InputFlags},
+    tail::{has_passes, hash_lanes},
     words8_to_le_bytes,
   };
 
-  let passes: &[u8] = cfg_select! {
+  let widths: &[u8] = cfg_select! {
     target_arch = "aarch64" => &[4],
-    _ => {
-      if crate::platform::caps().has(Kernel::X86Avx512.required_caps()) {
-        &[4, 8, 16]
-      } else {
-        &[]
-      }
-    }
+    _ => &[4, 8, 16],
   };
+  let caps = crate::platform::caps();
+  let kernels = Kernel::ALL
+    .iter()
+    .filter(|&&kernel| has_passes(kernel) && caps.has(kernel.required_caps()));
   let words = |bytes: &[u8; 32]| {
     core::array::from_fn(|i| u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().expect("key word")))
   };
@@ -447,38 +496,53 @@ fn partial_lane_passes_match_upstream_for_each_lane_count() {
   // each lane a distinct counter.
   let storage = pattern(16 * CHUNK_LEN + 1);
   let counter = 5u64;
-  for &lanes in passes {
-    for whole in 1..usize::from(lanes) {
-      for partial in [1usize, 63, 64, 65, CHUNK_LEN - 1] {
-        let input = &storage[1..=whole * CHUNK_LEN + partial];
-        for (flags, key, reference) in &modes {
-          let context = alloc::format!("lanes={lanes} whole={whole} partial={partial} flags={flags}");
-          let mut out = [[0u32; 8]; 16];
-          // SAFETY: the selected kernel's CPU features were checked above. `input` holds `whole`
-          // complete chunks, within the kernel's width, and a partial chunk.
-          let blocks = unsafe { hash_lanes(lanes, input, key, counter, *flags, &mut out) };
-          assert_eq!(usize::from(blocks), (partial - 1) / BLOCK_LEN, "{context}");
-          for (lane, cv) in out.iter().enumerate().take(whole) {
-            let chunk = &input[lane * CHUNK_LEN..(lane + 1) * CHUNK_LEN];
-            let expected = upstream_cv(reference, counter + lane as u64, chunk);
-            assert_eq!(words8_to_le_bytes(cv), expected, "{context} lane={lane}");
-          }
-          let rest = &input[whole * CHUNK_LEN + usize::from(blocks) * BLOCK_LEN..];
+  let shapes = kernels.flat_map(|&kernel| {
+    widths
+      .iter()
+      .flat_map(move |&lanes| (1..usize::from(lanes)).map(move |whole| (kernel, lanes, whole)))
+  });
+  for (kernel, lanes, whole) in shapes {
+    // A chunk that stays open has at least two blocks.
+    let ends = [1usize, 63, 64, 65, 128, CHUNK_LEN - 1].map(|partial| (partial, CHUNK_END));
+    let open = [65usize, 128, 129, CHUNK_LEN - 1].map(|partial| (partial, 0));
+    for (partial, last) in ends.into_iter().chain(open) {
+      let input = &storage[1..=whole * CHUNK_LEN + partial];
+      for (each, key, reference) in &modes {
+        let context = alloc::format!("{kernel:?} lanes={lanes} whole={whole} partial={partial} last={last} {each}");
+        let mut out = [[0u8; 32]; 16];
+        let flags = InputFlags {
+          each: *each,
+          first: CHUNK_START,
+          last,
+        };
+        // SAFETY: the selected kernel's CPU features were checked above. `input` holds `whole`
+        // complete chunks, within the kernel's width, and a partial chunk. `out` has a slot for each.
+        let blocks = unsafe { hash_lanes(kernel, lanes, input, key, counter, flags, out.as_mut_ptr().cast()) };
+        for (lane, cv) in out.iter().enumerate().take(whole) {
+          let chunk = &input[lane * CHUNK_LEN..(lane + 1) * CHUNK_LEN];
+          let expected = upstream_cv(reference, counter + lane as u64, chunk);
+          assert_eq!(*cv, expected, "{context} lane={lane}");
+        }
+        let blocks = usize::from(blocks);
+        if last == 0 || blocks * BLOCK_LEN < partial {
+          assert_eq!(blocks, (partial - 1) / BLOCK_LEN, "{context}");
+          let rest = &input[whole * CHUNK_LEN + blocks * BLOCK_LEN..];
           let mut block = [0u8; BLOCK_LEN];
           block[..rest.len()].copy_from_slice(rest);
           let start = if blocks == 0 { CHUNK_START } else { 0 };
-          let mut partial_cv = out[whole];
+          let mut partial_cv = words(&out[whole]);
           kernels::compress_block(
             Kernel::Portable,
             &mut partial_cv,
             &block,
             counter + whole as u64,
             u32::try_from(rest.len()).expect("block length"),
-            flags | start | CHUNK_END,
+            each | start | CHUNK_END,
           );
-          let expected = upstream_cv(reference, counter + whole as u64, &input[whole * CHUNK_LEN..]);
-          assert_eq!(words8_to_le_bytes(&partial_cv), expected, "{context} partial lane");
+          out[whole] = words8_to_le_bytes(&partial_cv);
         }
+        let expected = upstream_cv(reference, counter + whole as u64, &input[whole * CHUNK_LEN..]);
+        assert_eq!(out[whole], expected, "{context} partial lane");
       }
     }
   }

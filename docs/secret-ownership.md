@@ -175,11 +175,15 @@ Linux x86-64 kernels clear their explicit GHASH power workspaces before restorin
 native GCM kernels and AArch64 ChaCha20 seal restore saved registers before clearing their saved slots.
 Other live register values and compiler-created copies retain their separate qualification limits.
 
-The `rscrypto-rustls` companion owns its HMAC keys in `SecretVec` and its HKDF
-expansion state in `HkdfSha256` or `HkdfSha384`. Neither adapter is cloneable.
+The `rscrypto-rustls` companion keeps an HMAC key as the keyed state of
+`HmacSha256` or `HmacSha384`, and its HKDF expansion state in `HkdfSha256` or
+`HkdfSha384`. A keyed state gives every tag of its key, so it is as secret as
+the key. Both states clear on drop. Neither adapter is cloneable.
+The HMAC constructor moves the keyed state to the heap, and a scrub then
+overwrites the stack frame that held the moved copy.
 HKDF imports borrow rustls's `OkmBlock`; block expansion uses a `SecretBytes`
 scratch owner before copying into rustls's clearing `OkmBlock`.
-HMAC finalization writes into a private fixed-size `SecretBlock` before copying
+An HMAC tag goes into a private fixed-size `SecretBlock` before the copy
 into rustls's clearing `hmac::Tag`. The block clears on return or unwind.
 
 Record, packet, and header-protection keys own rscrypto AEAD or header-protection
@@ -197,12 +201,15 @@ decrypter keeps only the 4-byte salt and takes each record's explicit nonce
 from the wire. `Tls13AeadAlgorithm::extract_keys` and
 `Tls12AeadAlgorithm::extract_keys` explicitly transfer rustls-owned traffic
 secrets to the caller, as rustls requires. The TLS 1.2 PRF borrows the clearing
-key-exchange result and retains the master secret in a private `SecretVec`.
-Each PRF call owns one local HMAC state and two non-copyable, clearing
-intermediate blocks. `HmacSha256::finalize_into` and
-`HmacSha384::finalize_into` write into those blocks without creating a public
-tag owner. The caller owns the PRF output and its cleanup. Retained secrets
-share no mutable state between calls.
+key-exchange result and retains the master secret only as a keyed HMAC state.
+Each PRF call reads that state and owns two non-copyable, clearing
+intermediate blocks. `HmacSha256::compute_into` and
+`HmacSha384::compute_into` write into those blocks without creating a public
+tag owner. The caller owns the PRF output and its cleanup. Calls share no
+mutable state.
+`compute_into` borrows the keyed state. It owns a copy of a short message, the
+outer block, and one working state. It clears them before it returns, and then
+scrubs the stack that the kernel used.
 HMAC finalization copies the hash state once. It writes the inner digest into the block buffer of that
 copy, continues it from the keyed outer state, and clears it on drop.
 Transcript contexts can be cloned; they contain public handshake data.
@@ -447,13 +454,10 @@ population and output mutation. The kernels borrow the key of the tree.
 Keyed batching borrows the caller's key and outputs typed `Blake3KeyedHash`
 values. Derive-key batching borrows its reusable context and writes ordinary
 caller-owned arrays. Neither API clones or serializes its internal scratch.
-Keyed batching decodes the key once and clears it on drop.
-Each hash borrows the decoded key or the context key.
-The single-input path clears the temporary digest words on drop, including during unwinding.
+Each hash borrows the key bytes. On x86-64, a batch also decodes its key once and clears the words on drop.
 For sixteen independent inputs of at most one chunk each, AVX-512 can process all inputs together.
-It borrows the complete prefix blocks and pads each final block in 1,024 bytes of scratch.
-The sixteen temporary outputs occupy another 512 bytes.
-Both scratch buffers use `ZeroizingBytes`, which clears their full storage on return or unwind.
+It borrows the complete prefix blocks, pads each final block in a 1,024-byte stack array, and writes the
+outputs directly. A [dead-stack scrub](secret-lifecycle.md#dead-stack-scrub) overwrites the array.
 Input indexes, lengths and flags are public.
 The caller owns the outputs. Copies inside the kernels follow [BLAKE3 kernel scratch](#blake3-kernel-scratch).
 
@@ -470,8 +474,9 @@ returned verified bytes and the underlying reader remain caller-owned.
 ### BLAKE3 reader input
 
 `Blake3::update_reader` and `Blake3Subtree::update_reader` own temporary input
-storage under `std`: a 64 KiB + 64 B stack buffer and, for longer inputs, one
-heap buffer of up to 1 MiB + 63 B. A byte is zeroed only when a read first needs
+storage under `std`: a 64 KiB + 64 B stack buffer and, for a hasher that may use
+threads, one heap buffer of up to 1 MiB + 63 B. `Blake3::update_file` owns the same
+storage and can use the heap buffer in every build. A byte is zeroed only when a read first needs
 it, so the initialized bytes are the bytes passed to readers plus heap alignment
 padding. The heap buffer is reserved in full before it receives input and never
 reallocates. Moving to it copies the pending stack input; the stack buffer stays
@@ -500,10 +505,16 @@ readers do not enter this path.
 - A kernel call owns the block words that it decodes, its padded last block, and the chaining values and
   compression output that it does not return. They stay in its frame. In keyed and derive-key modes, a
   [dead-stack scrub](secret-lifecycle.md#dead-stack-scrub) follows the call.
-- The assembly for one lane, on AArch64 and with AVX-512, holds them in registers and needs no scrub.
-- `SecretWords` owns a decoded key or a chaining value outside the hasher, and `SecretBlock` owns a padded block.
-  `Blake3XofReader` is also the last node of each hash: it owns the input chaining value and the last block of a
-  chunk or a parent, and compresses in place. Each clears on drop in keyed and derive-key modes.
+- The assembly for one lane on AArch64, and the vector rows for AVX-512, hold them in registers and need no scrub.
+  On Zen 5, one lane runs in general registers and stores a part of its state, so a scrub follows.
+- A one-shot hash of 2 to 16 chunks holds up to 32 chaining values in its worker. In keyed and derive-key modes,
+  the scrub after the worker overwrites them.
+- A parallel one-shot hash holds up to 64 chaining values in each split and at its root. In keyed and derive-key
+  modes, it clears them before the split or the call returns.
+- `SecretWords` owns a decoded key or a chaining value outside the hasher. `SecretBlock` owns a padded block, or a
+  hash or chaining value until its call returns it. `Blake3XofReader` is also the last node of each hash: it owns
+  the input chaining value and the last block of a chunk or a parent, and compresses in place. Each clears on drop
+  in keyed and derive-key modes.
 - Returned chaining values and XOF output remain owned by their existing callers.
   This adds no public secret owner or serialization path.
 

@@ -9,8 +9,10 @@
 //! is zeroed, moved to the heap, or allocated. Inputs that fit the stack buffer
 //! never allocate, and the heap buffer is reserved once and never reallocated.
 //!
-//! Serial updates start at 64 KiB on AMD x86-64 and 16 KiB elsewhere.
-//! The batch doubles after eight times the new size has been read, up to 1 MiB.
+//! Serial updates of a generic reader start at 64 KiB on AMD x86-64 and 16 KiB
+//! elsewhere. The batch doubles after eight times the new size has been read, up
+//! to 64 KiB, so it stays in the stack buffer. A fresh heap buffer of 1 MiB costs
+//! 256 page faults, and fewer reads do not pay for them.
 //! A hasher that may use threads receives whole 1 MiB buffers.
 //! Every update ends at a multiple of the current buffer size within this
 //! call's input, so a reader panic leaves at most one buffer unabsorbed.
@@ -33,9 +35,8 @@ use crate::traits::{Digest, ct};
 pub(super) const BUFFER_LEN: usize = 1024 * 1024;
 /// The default serial batch leaves room for the source in the level-1 data cache.
 const SERIAL_BATCH: usize = 16 * 1024;
-/// Stack storage, the same size as upstream's reader buffer. Inputs up to this
-/// size never allocate, and serial reads stay here through 1 MiB of input, which
-/// avoids allocator costs that vary between processes for 1 MiB blocks.
+/// Stack storage, the same size as upstream's reader buffer. Serial reads without
+/// a length hint stay here, so they never allocate.
 const STACK_LEN: usize = 64 * 1024;
 const FIRST_READ: usize = 1024;
 /// The end-of-input check, sized to one BLAKE3 block.
@@ -300,8 +301,8 @@ fn read_into_with_hint<const FILE_HINT: bool>(
     }
     absorb(&mut update, &buffer.bytes()[..filled]);
     filled = 0;
-    // Serial reads grow with the input; whole-buffer reads are already largest.
-    let target = usize::try_from(total / GROWTH_DIVISOR).map_or(BUFFER_LEN, |target| target.min(BUFFER_LEN));
+    // Serial reads grow with the input up to the stack storage; whole-buffer reads are already larger.
+    let target = usize::try_from(total / GROWTH_DIVISOR).map_or(STACK_LEN, |target| target.min(STACK_LEN));
     if let Some(log) = target.checked_ilog2() {
       capacity = capacity.max(1usize << log);
     }
@@ -322,7 +323,7 @@ impl Blake3 {
         let _ = reader_path;
       }
     }
-    // A full stack window reduces four 16-chunk trees together on AMD.
+    // AMD takes less time for one subtree of 64 chunks than for four of 16.
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(feature = "portable-only")))]
     if crate::platform::caps().has(crate::platform::caps::x86::AMD) {
       return STACK_LEN;
@@ -332,21 +333,19 @@ impl Blake3 {
 
   /// Read through EOF and append the bytes to this hash state.
   ///
-  /// Reads start at 1 KiB and grow as the reader fills them, up to 1 MiB for
-  /// long inputs. Storage is zeroed only as reads need it: inputs that fit a
-  /// 64 KiB stack buffer never allocate, and longer inputs may continue in one
-  /// heap buffer of up to 1 MiB that is allocated once and never resized.
-  /// Every byte passed to the reader is cleared before its storage is released,
-  /// in every mode, including bytes written by a reader that then fails.
+  /// Reads start at 1 KiB and grow as the reader fills them, up to 64 KiB in a
+  /// stack buffer. Storage is zeroed only as reads need it. Every byte passed to
+  /// the reader is cleared before its storage is released, in every mode,
+  /// including bytes written by a reader that then fails.
   ///
   /// Each full buffer is one [`Digest::update`]. Serial batches start at 64 KiB on
-  /// native AMD x86-64 and 16 KiB elsewhere. They grow with the input.
+  /// native AMD x86-64 and 16 KiB elsewhere, and grow to 64 KiB with the input.
   /// A reader panic can leave the current batch unabsorbed.
   /// With `parallel`, a plain hasher at a 1 MiB
   /// boundary on Linux AArch64, and any hasher whose CPU profile can admit
-  /// threads in [`Digest::update`], instead coalesces whole 1 MiB buffers;
-  /// Linux AArch64 may hash them in the current Rayon pool. Requires `std`; it
-  /// does not require `parallel`.
+  /// threads in [`Digest::update`], instead coalesces whole 1 MiB buffers in one
+  /// heap allocation; Linux AArch64 may hash them in the current Rayon pool.
+  /// Requires `std`; it does not require `parallel`.
   ///
   /// Returns the number of bytes read by this call. Existing input stays in the
   /// state, and further updates and finalization remain available. To read a

@@ -359,15 +359,7 @@ impl Shake128XofReader {
   }
 
   #[inline]
-  #[cfg(all(
-    feature = "ml-kem",
-    not(all(
-      target_arch = "aarch64",
-      target_endian = "little",
-      not(miri),
-      not(feature = "portable-only")
-    ))
-  ))]
+  #[cfg(feature = "ml-kem")]
   pub(crate) fn squeeze_quad<const N: usize>(
     &mut self,
     b: &mut Self,

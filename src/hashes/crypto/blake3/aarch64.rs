@@ -221,18 +221,23 @@ pub(super) fn root_output_block(
   unsafe { compress(cv, block, counter, block_len, flags, out.as_mut_ptr().cast(), true) }
 }
 
-/// Replaces `right` with the parent of `left` and `right`.
+/// Writes the parent of `left` and `right` to `out`.
+///
+/// # Safety
+///
+/// `left` and `right` are readable for 32 bytes, and `out` is writable for 32 bytes. `out` can be one of the
+/// children.
 #[inline(always)]
-pub(super) fn parent_cv(left: &[u32; 8], right: &mut [u32; 8], key: &[u32; 8], flags: u32) {
-  let mut children = [*left, *right];
-  // SAFETY: two chaining values have the size of a block, and each bit pattern is valid for bytes. `right`
-  // holds the 32 bytes of the result.
+pub(super) unsafe fn parent_cv(left: *const u8, right: *const u8, key: &[u32; 8], flags: u32, out: *mut u8) {
+  // SAFETY: the caller provides the children and the output, and two chaining values have the size of a block.
+  // No load or store needs an alignment on this architecture.
   unsafe {
+    let mut children = [*left.cast::<[u8; OUT_LEN]>(), *right.cast::<[u8; OUT_LEN]>()];
     let block = &*children.as_ptr().cast::<[u8; BLOCK_LEN]>();
-    compress(key, block, 0, BLOCK_LEN_U32, PARENT | flags, right.as_mut_ptr(), false);
-  }
-  if secret(flags) {
-    ct::zeroize_words(children.as_flattened_mut());
+    compress(key, block, 0, BLOCK_LEN_U32, PARENT | flags, out.cast(), false);
+    if secret(flags) {
+      ct::zeroize(children.as_flattened_mut());
+    }
   }
 }
 
@@ -589,14 +594,14 @@ pub(super) unsafe fn hash_many_sve2<const LEN: usize>(
 
 /// Hashes one to three chunks, and the blocks of the partial chunk after them, in one four-lane pass.
 ///
-/// `out[..whole]` receives the chaining values of the `whole` complete chunks. `out[whole]` receives the
-/// chaining value of the partial chunk before its last block, which the caller retains. The result counts
-/// the blocks that this chaining value covers.
+/// `out` receives the chaining values of the complete chunks, and then the chaining value of the partial
+/// chunk before its last block, which the caller retains. The result counts the blocks that this last
+/// chaining value covers.
 ///
 /// # Safety
 ///
-/// The current CPU must support NEON. `input` must hold one to three chunks and then 1 to 1,023 bytes, and
-/// `out` must hold a chaining value for each of them.
+/// The current CPU must support NEON. `input` must hold one to three chunks and then 1 to 1,023 bytes.
+/// `out` must be writable for a chaining value for each of them, and it must not overlap `input`.
 #[cfg(all(target_endian = "little", not(feature = "portable-only")))]
 #[target_feature(enable = "neon")]
 pub(super) unsafe fn hash_chunks_and_partial_neon(
@@ -604,21 +609,25 @@ pub(super) unsafe fn hash_chunks_and_partial_neon(
   key: &[u32; 8],
   counter: u64,
   flags: u32,
-  out: &mut [[u32; 8]],
+  out: *mut u8,
 ) -> u8 {
   const LAST_BLOCK: usize = CHUNK_LEN / BLOCK_LEN - 1;
   let whole = input.len().strict_div(CHUNK_LEN);
   let partial_len = input.len().strict_rem(CHUNK_LEN);
-  debug_assert!((1..4).contains(&whole) && partial_len != 0 && out.len() > whole);
+  debug_assert!((1..4).contains(&whole) && partial_len != 0);
   let partial_blocks = partial_len.strict_sub(1).strict_div(BLOCK_LEN);
-  out[whole] = *key;
-  let out = out.as_mut_ptr().cast::<u8>();
 
   let mut cv = key.map(|word| vdupq_n_u32(word));
   // SAFETY: this function enables NEON, and the caller provides the output. The first `whole` lanes hold
   // complete chunks, and the partial chunk holds `partial_blocks` complete blocks. Each other read takes
   // the first chunk.
   unsafe {
+    if partial_blocks == 0 {
+      out
+        .cast::<[u8; OUT_LEN]>()
+        .add(whole)
+        .write(super::words8_to_le_bytes(key));
+    }
     let counter = counter_lanes(counter);
     for block in 0..=LAST_BLOCK {
       let inputs = core::array::from_fn(|lane| {

@@ -129,7 +129,14 @@ impl Run {
     let mut stack = Vec::new_in(System);
     stack.extend_from_slice(&measure(call));
     self.stacks.push(([name, input], stack));
+    clear_own_stack();
   }
+}
+
+/// Clears the dead stack of the survey itself, which holds addresses. A value that a row builds next takes its padding
+/// from there, and a measured call can copy that padding.
+fn clear_own_stack() {
+  plant(&[], true);
 }
 
 type Word = [u8; 4];
@@ -203,6 +210,7 @@ impl Survey {
     let start = HEAP.next.load(Ordering::Relaxed);
     let runs = [1, 2, 2, 1].map(|seed| {
       let mut run = Run::new(seed);
+      clear_own_stack();
       calls(&mut run);
       HEAP.next.store(start, Ordering::Relaxed);
       run
@@ -466,7 +474,7 @@ const MAC_LENGTHS: [(usize, usize); 9] = [
 
 fn macs(survey: &mut Survey) {
   macro_rules! mac {
-    ($($name:literal, $mac:ident;)+) => {$(
+    ($($name:literal, $mac:ident $(, $compute_into:ident)?;)+) => {$(
       for (key_length, length) in MAC_LENGTHS {
         survey.row(&format!("{}, key {key_length}, message {length}", $name), |run| {
           let (key, message, other) = (run.bytes(0, key_length), run.bytes(1, length), run.bytes(2, length.strict_add(1)));
@@ -483,6 +491,10 @@ fn macs(survey: &mut Survey) {
             black_box(&$mac::new(black_box(&key)));
           });
           let mut mac = $mac::new(&key);
+          $(
+            let mut bytes = [0; $mac::TAG_SIZE];
+            run.call("compute_into", || mac.$compute_into(black_box(&[&message]), black_box(&mut bytes)));
+          )?
           run.call("update", || mac.update(black_box(&message)));
           run.call("clone", || {
             black_box(&black_box(&mac).clone());
@@ -497,9 +509,9 @@ fn macs(survey: &mut Survey) {
     )+};
   }
   mac! {
-    "hmac-sha-256", HmacSha256;
-    "hmac-sha-384", HmacSha384;
-    "hmac-sha-512", HmacSha512;
+    "hmac-sha-256", HmacSha256, compute_into;
+    "hmac-sha-384", HmacSha384, compute_into;
+    "hmac-sha-512", HmacSha512, compute_into;
     "hmac-sha3-224", HmacSha3_224;
     "hmac-sha3-256", HmacSha3_256;
     "hmac-sha3-384", HmacSha3_384;
@@ -821,12 +833,18 @@ fn blake3(survey: &mut Survey) {
   ];
   for length in lengths {
     survey.row(&format!("keyed blake3, message {length}"), |run| {
-      let (key, data) = (run.array(0), run.bytes(1, length));
-      let (mut hash, mut out) = (Blake3KeyedHash::default(), [0; 100]);
+      let (key, data, other) = (run.array(0), run.bytes(1, length), run.bytes(2, length.strict_add(1)));
+      let wrong = Blake3KeyedHash::default();
+      let (mut hash, mut valid, mut out) = (wrong, true, [0; 100]);
       run.call("keyed_digest", || {
         hash = Blake3::keyed_digest(black_box(&key), black_box(&data))
       });
       run.publish(hash.as_bytes());
+      // The right hash of the other message stays secret.
+      run.call("verify_keyed", || {
+        valid = Blake3::verify_keyed(black_box(&key), black_box(&other), black_box(&wrong)).is_ok();
+      });
+      assert!(!valid, "a wrong hash passed");
       run.call("derive_key", || {
         clear(&mut Blake3::derive_key(CONTEXT, black_box(&data)))
       });
@@ -956,6 +974,9 @@ fn blake3(survey: &mut Survey) {
         .zip((0..).step_by(1024))
         .map(|(chunk, offset)| subtree(chunk, offset).finalize().expect("one chunk"))
         .collect();
+      run.call("merge", || {
+        black_box(&tree.merge(black_box(&children[0]), black_box(&children[1])));
+      });
       let mut parents = children[..children.len() / 2].to_vec();
       run.call("merge_level", || {
         tree

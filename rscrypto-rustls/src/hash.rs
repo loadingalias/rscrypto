@@ -78,17 +78,14 @@ impl<const N: usize> Drop for SecretBlock<N> {
 
 #[cfg(any(feature = "hmac", feature = "hkdf"))]
 mod hmac_adapter {
-  use rscrypto::{HmacSha256, HmacSha384, Mac, SecretVec};
+  use rscrypto::{HmacSha256, HmacSha384, Mac as _};
   use rustls::crypto::hmac;
 
   use super::{Algorithm, Box, SecretBlock, hash};
 
   impl hmac::Hmac for Algorithm {
     fn with_key(&self, key: &[u8]) -> Box<dyn hmac::Key> {
-      Box::new(Key {
-        algorithm: *self,
-        key: SecretVec::from_vec(key.to_vec()),
-      })
+      Key::boxed(*self, key)
     }
 
     fn hash_output_len(&self) -> usize {
@@ -96,42 +93,70 @@ mod hmac_adapter {
     }
   }
 
-  struct Key {
-    algorithm: Algorithm,
-    key: SecretVec,
+  /// A MAC with a finished key schedule. It clears itself on drop.
+  pub(super) enum Key {
+    Sha256(HmacSha256),
+    Sha384(HmacSha384),
+  }
+
+  impl Key {
+    /// Runs the key schedule, and moves the MAC to the heap. The move leaves a copy on the stack, which this clears.
+    pub(super) fn boxed(algorithm: Algorithm, key: &[u8]) -> Box<Self> {
+      #[inline(never)]
+      fn worker(algorithm: Algorithm, key: &[u8]) -> Box<Key> {
+        Box::new(match algorithm {
+          Algorithm::Sha256 => Key::Sha256(HmacSha256::new(key)),
+          Algorithm::Sha384 => Key::Sha384(HmacSha384::new(key)),
+        })
+      }
+
+      /// The block takes the place of the worker's frame, which holds at most two copies.
+      #[inline(never)]
+      fn scrub_worker() {
+        drop(SecretBlock([0; 4 * size_of::<Key>()]));
+      }
+
+      let key = worker(algorithm, key);
+      scrub_worker();
+      key
+    }
   }
 
   impl hmac::Key for Key {
     fn sign_concat(&self, first: &[u8], middle: &[&[u8]], last: &[u8]) -> hmac::Tag {
-      match self.algorithm {
-        Algorithm::Sha256 => {
-          sign::<HmacSha256, 32>(self.key.as_bytes(), first, middle, last, HmacSha256::finalize_into)
+      // rustls passes few parts. A longer list takes one allocation, which holds only addresses.
+      let mut list = [&[][..]; 8];
+      let heap;
+      let data = match list.get_mut(..middle.len().strict_add(2)) {
+        Some(data) => {
+          data[0] = first;
+          data[1..=middle.len()].copy_from_slice(middle);
+          data[middle.len().strict_add(1)] = last;
+          &*data
         }
-        Algorithm::Sha384 => {
-          sign::<HmacSha384, 48>(self.key.as_bytes(), first, middle, last, HmacSha384::finalize_into)
+        None => {
+          heap = [&[first], middle, &[last]].concat();
+          &heap
         }
+      };
+      match self {
+        Self::Sha256(mac) => tag(|output| mac.compute_into(data, output)),
+        Self::Sha384(mac) => tag(|output| mac.compute_into(data, output)),
       }
     }
 
     fn tag_len(&self) -> usize {
-      hash::Hash::output_len(&self.algorithm)
+      match self {
+        Self::Sha256(_) => HmacSha256::TAG_SIZE,
+        Self::Sha384(_) => HmacSha384::TAG_SIZE,
+      }
     }
   }
 
-  pub(super) fn sign<M: Mac, const N: usize>(
-    key: &[u8],
-    first: &[u8],
-    middle: &[&[u8]],
-    last: &[u8],
-    finish: impl Fn(&M, &mut [u8; N]),
-  ) -> hmac::Tag {
-    const { assert!(N == M::TAG_SIZE) };
-    let mut state = M::new(key);
-    state.update(first);
-    state.update_vectored(middle);
-    state.update(last);
+  /// The tag that `write` gives. Its fixed block clears after rustls copies it.
+  pub(super) fn tag<const N: usize>(write: impl FnOnce(&mut [u8; N])) -> hmac::Tag {
     let mut output = SecretBlock([0; N]);
-    finish(&state, &mut output.0);
+    write(&mut output.0);
     hmac::Tag::new(&output.0)
   }
 }
@@ -143,8 +168,8 @@ pub static HMAC_SHA256: &dyn rustls::crypto::hmac::Hmac = &Algorithm::Sha256;
 #[cfg(any(feature = "hmac", feature = "hkdf"))]
 pub static HMAC_SHA384: &dyn rustls::crypto::hmac::Hmac = &Algorithm::Sha384;
 
-// The TLS 1.2 PRF (RFC 5246 §5). Each operation reuses one local HMAC key
-// schedule; prepared keyed states never escape the operation or get cloned.
+// The TLS 1.2 PRF (RFC 5246 §5). The key schedule of a secret runs once. Each
+// call reads the keyed state and does not change or clone it.
 #[cfg(all(
   any(feature = "hmac", feature = "hkdf"),
   any(feature = "aes-gcm", feature = "chacha20poly1305")
@@ -158,14 +183,13 @@ pub(crate) static PRF_SHA384: &dyn rustls::crypto::tls12::Prf = &tls12_prf::Exte
   any(feature = "aes-gcm", feature = "chacha20poly1305")
 ))]
 mod tls12_prf {
-  use rscrypto::{HmacSha256, HmacSha384, Mac, SecretVec};
   use rustls::Error;
   use rustls::crypto::kx::ActiveKeyExchange;
   use rustls::crypto::tls12::{Prf, PrfSecret};
   use rustls::enums::ProtocolVersion;
   use rustls::error::PeerIncompatible;
 
-  use super::{Algorithm, Box, SecretBlock};
+  use super::{Algorithm, Box, SecretBlock, hmac_adapter::Key};
 
   /// RFC 7627's label for the session-hash master secret.
   const EXTENDED_MASTER_SECRET: &[u8] = b"extended master secret";
@@ -192,77 +216,51 @@ mod tls12_prf {
         return Err(PeerIncompatible::ExtendedMainSecretExtensionRequired.into());
       }
       let secret = kx.complete_for_tls_version(peer_pub_key, ProtocolVersion::TLSv1_2)?;
-      derive(self.0, secret.secret_bytes(), output, label, seed);
+      Key::boxed(self.0, secret.secret_bytes()).prf(output, label, seed);
       Ok(())
     }
 
     fn new_secret(&self, master_secret: &[u8; 48]) -> Box<dyn PrfSecret> {
-      Box::new(MasterSecret {
-        algorithm: self.0,
-        bytes: SecretVec::from_vec(master_secret.to_vec()),
-      })
+      Key::boxed(self.0, master_secret)
     }
   }
 
-  struct MasterSecret {
-    algorithm: Algorithm,
-    bytes: SecretVec,
-  }
-
-  impl PrfSecret for MasterSecret {
+  impl PrfSecret for Key {
     fn prf(&self, output: &mut [u8], label: &[u8], seed: &[u8]) {
-      derive(self.algorithm, self.bytes.as_bytes(), output, label, seed);
+      match self {
+        Self::Sha256(mac) => p_hash(output, label, seed, |data, tag| mac.compute_into(data, tag)),
+        Self::Sha384(mac) => p_hash(output, label, seed, |data, tag| mac.compute_into(data, tag)),
+      }
     }
   }
 
-  fn derive(algorithm: Algorithm, secret: &[u8], output: &mut [u8], label: &[u8], seed: &[u8]) {
-    match algorithm {
-      Algorithm::Sha256 => p_hash::<HmacSha256, 32>(secret, output, label, seed, HmacSha256::finalize_into),
-      Algorithm::Sha384 => p_hash::<HmacSha384, 48>(secret, output, label, seed, HmacSha384::finalize_into),
-    }
-  }
-
-  // RFC 5246 section 5: A(1) = HMAC(label || seed), then each output term
-  // authenticates A(i) || label || seed. Reset restores the same keyed prefix.
-  // The MAC and both intermediate blocks clear on drop, including unwind. Only
-  // the caller's output survives; no mutable state is shared between calls.
-  fn p_hash<M: Mac, const N: usize>(
-    secret: &[u8],
-    output: &mut [u8],
-    label: &[u8],
-    seed: &[u8],
-    finish: impl Fn(&M, &mut [u8; N]),
-  ) {
-    const { assert!(N == M::TAG_SIZE) };
-    if output.is_empty() {
+  // RFC 5246 section 5: A(1) = HMAC(label || seed), and A(i + 1) = HMAC(A(i)).
+  // Each output term authenticates A(i) || label || seed. Both intermediate
+  // blocks clear on drop, including unwind. Only the caller's output survives.
+  fn p_hash<const N: usize>(output: &mut [u8], label: &[u8], seed: &[u8], mac: impl Fn(&[&[u8]], &mut [u8; N])) {
+    let mut chunks = output.chunks_mut(N);
+    let Some(mut chunk) = chunks.next() else {
       return;
-    }
-    let mut mac = M::new(secret);
-    mac.update(label);
-    mac.update(seed);
+    };
     let mut a = SecretBlock([0; N]);
     let mut term = SecretBlock([0; N]);
-    finish(&mac, &mut a.0);
-    let mut chunks = output.chunks_mut(N);
-    while let Some(chunk) = chunks.next() {
-      mac.reset();
-      mac.update(&a.0);
-      // Non-consuming finalization preserves the buffered A(i) prefix for
-      // this output term, so the next A value needs no second reset/update.
-      if chunks.len() != 0 {
-        finish(&mac, &mut a.0);
-      }
-      mac.update(label);
-      mac.update(seed);
-      finish(&mac, &mut term.0);
+    mac(&[label, seed], &mut a.0);
+    loop {
+      mac(&[&a.0, label, seed], &mut term.0);
       chunk.copy_from_slice(&term.0[..chunk.len()]);
+      let Some(next) = chunks.next() else {
+        return;
+      };
+      chunk = next;
+      mac(&[&a.0], &mut term.0);
+      a.0 = term.0;
     }
   }
 }
 
 #[cfg(feature = "hkdf")]
 mod hkdf_adapter {
-  use rscrypto::{HkdfSha256, HkdfSha384, HmacSha256, HmacSha384, SecretBytes};
+  use rscrypto::{HkdfSha256, HkdfSha384, HmacSha256, HmacSha384, Mac as _, SecretBytes};
   use rustls::crypto::{hmac, tls13};
 
   use super::{Algorithm, Box, hash, hmac_adapter};
@@ -293,12 +291,8 @@ mod hkdf_adapter {
 
     fn hmac_sign(&self, key: &tls13::OkmBlock, message: &[u8]) -> hmac::Tag {
       match self {
-        Self::Sha256 => {
-          hmac_adapter::sign::<HmacSha256, 32>(key.as_ref(), message, &[], &[], HmacSha256::finalize_into)
-        }
-        Self::Sha384 => {
-          hmac_adapter::sign::<HmacSha384, 48>(key.as_ref(), message, &[], &[], HmacSha384::finalize_into)
-        }
+        Self::Sha256 => hmac_adapter::tag(|tag| HmacSha256::new(key.as_ref()).compute_into(&[message], tag)),
+        Self::Sha384 => hmac_adapter::tag(|tag| HmacSha384::new(key.as_ref()).compute_into(&[message], tag)),
       }
     }
   }

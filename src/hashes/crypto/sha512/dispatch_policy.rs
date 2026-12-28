@@ -9,22 +9,22 @@ use crate::platform::Caps;
 #[inline]
 #[must_use]
 pub(crate) fn select_runtime_kernel(caps: Caps) -> KernelId {
-  // x86_64 cascade: SHA-512 NI, then vendor-aware AVX2/AVX-512VL, then portable.
+  // x86_64 cascade: SHA-512 NI, then vendor-aware AVX-512VL and AVX2, then portable.
   //
-  // Both vector kernels compute the schedule one group ahead of the scalar rounds, and both handle
-  // a trailing single block. AMD runs the AVX2 kernel faster. Intel gains from VPRORQ, the native
-  // rotates of the AVX-512VL kernel.
+  // The AVX-512VL kernel moves one word of each round from a general to a vector register. AMD cores
+  // take longer for that move, so they run the AVX2 kernel faster.
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
   {
+    use super::kernels::required_caps;
     use crate::platform::caps::x86;
-    if caps.has(x86::SHA512) {
+    if caps.has(required_caps(KernelId::X86Sha512)) {
       return KernelId::X86Sha512;
     }
-    if !caps.has(x86::AMD) && caps.has(x86::AVX512F) && caps.has(x86::AVX512VL) {
-      return KernelId::X86Avx512vlDecoupled;
+    if !caps.has(x86::AMD) && caps.has(required_caps(KernelId::X86Avx512vl)) {
+      return KernelId::X86Avx512vl;
     }
-    if caps.has(x86::AVX2) {
-      return KernelId::X86Avx2Decoupled;
+    if caps.has(required_caps(KernelId::X86Avx2)) {
+      return KernelId::X86Avx2;
     }
   }
   #[cfg(target_arch = "aarch64")]

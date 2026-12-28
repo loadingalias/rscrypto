@@ -126,7 +126,8 @@ pub(super) fn configure_isa() -> Result<(), String> {
       "neon" => "aarch64/neon",
       _ => "portable",
     };
-    if selected_bulk != Some(expected) {
+    // Zen 5 has its own AVX-512 kernel, `x86_64/avx512-zen5`.
+    if !selected_bulk.is_some_and(|name| name.starts_with(expected)) {
       return Err(format!(
         "requested {requested} but production bulk dispatch selected {selected_bulk:?}"
       ));

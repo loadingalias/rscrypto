@@ -53,14 +53,18 @@ mod vector;
 mod wasm32;
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 pub(crate) mod x86_64;
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+use self::x86_64::row_lanes;
 use self::{
   control::ParallelPolicyKind,
-  kernels::{Kernel, compress_in_place_portable, secret},
+  kernels::{InputFlags, Kernel, compress_in_place_portable, secret},
   portable::{CHUNK_END, CHUNK_START, DERIVE_KEY_CONTEXT, DERIVE_KEY_MATERIAL, IV, KEYED_HASH, PARENT, ROOT},
 };
 
 const OUT_LEN: usize = 32;
 const KEY_LEN: usize = 32;
+/// The key of the unkeyed modes.
+const IV_KEY: [u8; KEY_LEN] = words8_to_le_bytes(&IV);
 const BLOCK_LEN: usize = 64;
 const BLOCK_LEN_U8: u8 = 64;
 const BLOCK_LEN_U32: u32 = 64;
@@ -169,7 +173,7 @@ impl core::fmt::Debug for Blake3KeyedHash {
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Blake3DeriveContext {
-  key_words: [u32; 8],
+  key: [u8; KEY_LEN],
 }
 
 impl Blake3DeriveContext {
@@ -189,7 +193,7 @@ impl Blake3DeriveContext {
       "Blake3DeriveContext::new_const accepts at most 1,024 bytes"
     );
     Self {
-      key_words: chunk_words_const(DERIVE_KEY_CONTEXT, 0, context.as_bytes(), ROOT),
+      key: words8_to_le_bytes(&chunk_words_const(DERIVE_KEY_CONTEXT, 0, context.as_bytes(), ROOT)),
     }
   }
 
@@ -198,25 +202,25 @@ impl Blake3DeriveContext {
   #[must_use]
   pub fn new(context: &str) -> Self {
     Self {
-      key_words: control::derive_context_key_words(context),
+      key: control::derive_context_key(context),
     }
   }
 
   /// Hash `context` through the per-thread cache of the last context used.
   #[inline]
   fn cached(context: &str) -> Self {
-    let key_words = cfg_select! {
-      feature = "std" => control::derive_context_key_words_cached(context),
-      _ => control::derive_context_key_words(context),
+    let key = cfg_select! {
+      feature = "std" => control::derive_context_key_cached(context),
+      _ => control::derive_context_key(context),
     };
-    Self { key_words }
+    Self { key }
   }
 }
 
 impl core::fmt::Debug for Blake3DeriveContext {
   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
     write!(f, "Blake3DeriveContext(")?;
-    crate::hex::fmt_hex_lower(&words8_to_le_bytes(&self.key_words), f)?;
+    crate::hex::fmt_hex_lower(&self.key, f)?;
     write!(f, ")")
   }
 }
@@ -381,7 +385,7 @@ fn reduce_power_of_two_cvs_in_place(
 }
 
 /// Writes the chaining value of each complete chunk of `input` to `out`.
-#[cfg(feature = "std")]
+#[cfg(feature = "parallel")]
 #[inline]
 fn hash_full_chunks_cvs_serial(
   kernel: Kernel,
@@ -432,7 +436,7 @@ fn hash_full_chunks_cvs_parallel_rayon(
       let input = &input[start.strict_mul(CHUNK_LEN)..end.strict_mul(CHUNK_LEN)];
       let counter = base_counter.wrapping_add(start as u64);
       s.spawn(move |_| {
-        kernels::scrubbed(secret(flags), || {
+        kernels::scrubbed(kernel, secret(flags), || {
           // SAFETY: `out_ptr` is valid for `out_len` elements and this task's
           // range is disjoint from every other task.
           let out = unsafe { slice::from_raw_parts_mut(out_ptr.get().add(start), end.strict_sub(start)) };
@@ -442,7 +446,7 @@ fn hash_full_chunks_cvs_parallel_rayon(
     }
 
     let (start, end) = thread_range(0, threads_total, out_len);
-    kernels::scrubbed(secret(flags), || {
+    kernels::scrubbed(kernel, secret(flags), || {
       hash_full_chunks_cvs_serial(
         kernel,
         key_words,
@@ -484,7 +488,7 @@ fn parent_cvs_many_from_cvs_parallel_rayon(
       }
       let children = &children[start.strict_mul(2)..end.strict_mul(2)];
       s.spawn(move |_| {
-        kernels::scrubbed(secret(flags), || {
+        kernels::scrubbed(kernel, secret(flags), || {
           // SAFETY: `out_ptr` is valid for `pairs` outputs and this task's
           // range is disjoint from every other task.
           let out = unsafe { slice::from_raw_parts_mut(out_ptr.get().add(start), end.strict_sub(start)) };
@@ -494,7 +498,7 @@ fn parent_cvs_many_from_cvs_parallel_rayon(
     }
 
     let (start, end) = thread_range(0, threads_total, pairs);
-    kernels::scrubbed(secret(flags), || {
+    kernels::scrubbed(kernel, secret(flags), || {
       kernels::parent_cvs_from_words(
         kernel,
         &children[start.strict_mul(2)..end.strict_mul(2)],
@@ -583,7 +587,7 @@ fn hash_power_of_two_subtree_roots_parallel_rayon(req: SubtreeRootsRequest<'_>) 
       let counter = base_counter.wrapping_add(start_chunk as u64);
 
       s.spawn(move |_| {
-        kernels::scrubbed(secret(flags), || {
+        kernels::scrubbed(kernel, secret(flags), || {
           with_subtree_scratch(subtree_chunks, flags, |scratch0, scratch1| {
             // SAFETY: `out_ptr` is valid for `out_len` outputs and this task's
             // range is disjoint from every other task.
@@ -602,7 +606,7 @@ fn hash_power_of_two_subtree_roots_parallel_rayon(req: SubtreeRootsRequest<'_>) 
     }
 
     let (start, end) = thread_range(0, threads_total, out_len);
-    kernels::scrubbed(secret(flags), || {
+    kernels::scrubbed(kernel, secret(flags), || {
       with_subtree_scratch(subtree_chunks, flags, |scratch0, scratch1| {
         let start_chunk = start.strict_mul(subtree_chunks);
         let counter = base_counter.wrapping_add(start_chunk as u64);
@@ -623,16 +627,18 @@ fn hash_power_of_two_subtree_roots_parallel_rayon(req: SubtreeRootsRequest<'_>) 
 }
 
 #[inline(always)]
-fn words8_from_le_bytes_32(bytes: &[u8; 32]) -> [u32; 8] {
-  if cfg!(target_endian = "little") {
-    // SAFETY: `bytes` is exactly 32 bytes, and `read_unaligned` supports the
-    // 1-byte alignment of `[u8; 32]`.
-    unsafe { ptr::read_unaligned(bytes.as_ptr().cast::<[u32; 8]>()) }
-  } else {
-    let (words, remainder) = bytes.as_chunks::<4>();
-    debug_assert!(remainder.is_empty());
-    core::array::from_fn(|i| u32::from_le_bytes(words[i]))
+const fn words8_from_le_bytes_32(bytes: &[u8; 32]) -> [u32; 8] {
+  // SAFETY: `bytes` is exactly 32 bytes, and `read_unaligned` supports the
+  // 1-byte alignment of `[u8; 32]`.
+  let mut words = unsafe { ptr::read_unaligned(bytes.as_ptr().cast::<[u32; 8]>()) };
+  if cfg!(target_endian = "big") {
+    let mut i = 0;
+    while i < words.len() {
+      words[i] = u32::from_le(words[i]);
+      i = i.strict_add(1);
+    }
   }
+  words
 }
 
 /// The chunk count of the largest complete subtree that starts at chunk `counter` and fits in
@@ -840,10 +846,10 @@ impl Drop for SecretWords {
   }
 }
 
-/// One block and the flags of its hash. Keyed and derive-key mode clear the block on drop, as [`SecretWords`].
-struct SecretBlock([u8; BLOCK_LEN], u32);
+/// A block or a hash, and the flags of its hash. Keyed and derive-key mode clear the bytes on drop, as [`SecretWords`].
+struct SecretBlock<const N: usize>([u8; N], u32);
 
-impl Drop for SecretBlock {
+impl<const N: usize> Drop for SecretBlock<N> {
   #[inline]
   fn drop(&mut self) {
     if secret(self.1) {
@@ -893,11 +899,7 @@ impl ChunkState {
 
     // Fast path A: buffer input into an empty block at any blocks_compressed.
     if self.block_len == 0 && input.len() <= BLOCK_LEN {
-      if input.len() == BLOCK_LEN {
-        self.block.copy_from_slice(input);
-      } else {
-        self.block[..input.len()].copy_from_slice(input);
-      }
+      kernels::buffer_block(self.kernel, &mut self.block, input);
       self.block_len = u8::try_from(input.len()).expect("BLAKE3 buffered block length fits in u8");
       return;
     }
@@ -963,18 +965,19 @@ impl ChunkState {
     // Phase 2: the state is block-aligned. One kernel call compresses the complete blocks of the
     // caller slice. The last 1 to 64 bytes stay buffered, because `output` adds CHUNK_END to them.
     debug_assert_eq!(self.block_len, 0);
-    let (blocks, tail) = input.split_at(input.len().strict_sub(1).strict_div(BLOCK_LEN).strict_mul(BLOCK_LEN));
+    let (blocks, tail) = split_chunk(input);
     if !blocks.is_empty() {
-      kernels::chunk_compress_blocks(
-        self.kernel,
-        &mut self.chaining_value,
-        self.chunk_counter,
-        self.flags,
-        &mut self.blocks_compressed,
-        blocks,
-      );
+      let flags = InputFlags {
+        each: self.flags,
+        first: self.start_flag(),
+        last: 0,
+      };
+      let blocks = blocks.as_chunks().0;
+      kernels::compress_blocks(self.kernel, &mut self.chaining_value, blocks, self.chunk_counter, flags);
+      let count = u8::try_from(blocks.len()).expect("a BLAKE3 chunk holds at most 16 blocks");
+      self.blocks_compressed = self.blocks_compressed.strict_add(count);
     }
-    self.block[..tail.len()].copy_from_slice(tail);
+    kernels::buffer_block(self.kernel, &mut self.block, tail);
     self.block_len = u8::try_from(tail.len()).expect("BLAKE3 buffered block length fits in u8");
   }
 
@@ -1029,9 +1032,15 @@ fn parent_output(
   for (bytes, word) in words.iter_mut().zip(left.iter().chain(right)) {
     *bytes = word.to_le_bytes();
   }
+  parent_node(kernel, &block.0, key_words, flags)
+}
+
+/// The parent node of `children`, two chaining values in little-endian bytes.
+#[inline(always)]
+fn parent_node(kernel: Kernel, children: &[u8; BLOCK_LEN], key_words: &[u32; 8], flags: u32) -> Blake3XofReader {
   Blake3XofReader {
     input_chaining_value: *key_words,
-    block: block.0,
+    block: *children,
     counter: 0,
     block_len: BLOCK_LEN_U8,
     flags: u8::try_from(PARENT | flags).expect("BLAKE3 flags fit in u8"),
@@ -1047,47 +1056,33 @@ const fn split_chunk(input: &[u8]) -> (&[u8], &[u8]) {
   input.split_at(blocks.strict_mul(BLOCK_LEN))
 }
 
-/// Compresses each block of a chunk but the last, and keeps the last block for the output.
+/// The root node of an input of at most one chunk. It holds the last block, and the other blocks are compressed.
 ///
 /// The working values stay outside the result, and one expression builds it. So the compiler writes the
 /// result in the return slot. A result that a call borrows is copied, and secret modes cannot clear the copy.
 #[inline]
-fn single_chunk_output(
-  kernel: Kernel,
-  key_words: &[u32; 8],
-  chunk_counter: u64,
-  flags: u32,
-  input: &[u8],
-) -> Blake3XofReader {
+fn chunk_root_output(kernel: Kernel, key_words: &[u32; 8], flags: u32, input: &[u8]) -> Blake3XofReader {
   assert!(input.len() <= CHUNK_LEN);
   let (prefix, tail) = split_chunk(input);
-  let start = if prefix.is_empty() { CHUNK_START } else { 0 };
+  // Buffer the last block first. The wide loads of a kernel wait for the narrow stores of a copy.
+  let mut block = SecretBlock([0; BLOCK_LEN], flags);
+  kernels::buffer_block(kernel, &mut block.0, tail);
   let mut cv = SecretWords(*key_words, flags);
-  if !prefix.is_empty() {
-    cfg_select! {
-      all(target_arch = "x86_64", target_feature = "sse2") => {
-        if one_lane_hashes_exact_blocks(kernel, input.len()) {
-          let (blocks, _) = prefix.as_chunks();
-          // SAFETY: the policy accepts only the AVX-512 kernel, and dispatch checked its CPU features. The
-          // prefix is not empty.
-          unsafe { x86_64::hash_blocks_avx512(&mut cv.0, blocks, chunk_counter, flags, 0) };
-        } else {
-          kernels::chunk_compress_blocks(kernel, &mut cv.0, chunk_counter, flags, &mut 0, prefix);
-        }
-      }
-      _ => kernels::chunk_compress_blocks(kernel, &mut cv.0, chunk_counter, flags, &mut 0, prefix),
-    }
-  }
-  // Only a short block needs a padded copy.
-  let mut padded = SecretBlock([0; BLOCK_LEN], flags);
-  let block = tail.try_into().unwrap_or_else(|_| {
-    padded.0[..tail.len()].copy_from_slice(tail);
-    &padded.0
-  });
+  let start = if prefix.is_empty() {
+    CHUNK_START
+  } else {
+    let flags = InputFlags {
+      each: flags,
+      first: CHUNK_START,
+      last: 0,
+    };
+    kernels::compress_blocks(kernel, &mut cv.0, prefix.as_chunks().0, 0, flags);
+    0
+  };
   Blake3XofReader {
     input_chaining_value: cv.0,
-    block: *block,
-    counter: chunk_counter,
+    block: block.0,
+    counter: 0,
     block_len: u8::try_from(tail.len()).expect("BLAKE3 block length fits in u8"),
     flags: u8::try_from(flags | start | CHUNK_END).expect("BLAKE3 flags fit in u8"),
     kernel,
@@ -1095,16 +1090,136 @@ fn single_chunk_output(
   }
 }
 
-/// CVs that one leaf group adds to a [`OneshotTree`], and pairs that one full-width parent batch
-/// compresses.
-const TREE_GROUP: usize = 16;
+/// The most chunks in one leaf group of a one-shot tree, and the most pairs in one batch of parents. The widest pass,
+/// of AVX-512, takes as many inputs.
+const TREE_GROUP: usize = 32;
+
+/// The most chunks of an input that [`hash_group`] takes.
+const SMALL_TREE: usize = 16;
+
+/// Writes the CVs of the chunks of `input`, 1 to [`TREE_GROUP`] of them, to the first slots of `out`, and
+/// returns these slots. The first chunk has `counter`.
+///
+/// The caller scrubs the stack of this call.
+fn hash_leaves<'a>(
+  kernel: Kernel,
+  key_words: &[u32; 8],
+  flags: u32,
+  input: &[u8],
+  counter: u64,
+  out: &'a mut [MaybeUninit<CvBytes>],
+) -> &'a mut [CvBytes] {
+  let (chunks, partial) = input.as_chunks::<CHUNK_LEN>();
+  let counter_of = |chunk: usize| counter.strict_add(u64::try_from(chunk).expect("BLAKE3 chunk counter fits in u64"));
+  let out = &mut out[..input.len().div_ceil(CHUNK_LEN)];
+  // The complete chunks that share no pass with the partial chunk, and the blocks of that chunk that a pass
+  // compressed.
+  let (alone, blocks): (usize, usize) = cfg_select! {
+    any(
+      all(target_arch = "aarch64", target_endian = "little", not(feature = "portable-only")),
+      all(target_arch = "x86_64", target_feature = "sse2")
+    ) => {
+      match tail::tail_lanes(kernel, chunks.len(), partial.len()) {
+        Some((lanes, whole)) => {
+          let alone = chunks.len().strict_sub(whole);
+          let input = &input[alone.strict_mul(CHUNK_LEN)..];
+          let slots = out[alone..].as_mut_ptr().cast();
+          let flags = InputFlags::new::<CHUNK_LEN>(flags);
+          // SAFETY: `tail_lanes` selected `lanes` for this kernel after it checked the CPU features, and for the
+          // `whole` chunks before the partial chunk. `out` is a separate borrow with a slot for each chunk.
+          let blocks = unsafe { tail::hash_lanes(kernel, lanes, input, key_words, counter_of(alone), flags, slots) };
+          (alone, usize::from(blocks))
+        }
+        None => (chunks.len(), 0),
+      }
+    }
+    _ => (chunks.len(), 0),
+  };
+  if alone != 0 {
+    // SAFETY: dispatch checked the CPU features of the kernel. `out` is a separate borrow with a slot for each
+    // chunk.
+    unsafe {
+      kernels::hash_many(
+        kernel,
+        &chunks[..alone],
+        key_words,
+        counter,
+        flags,
+        out.as_mut_ptr().cast(),
+      )
+    };
+  }
+  // A pass can also compress the last block of the partial chunk.
+  if let Some(rest) = partial
+    .get(blocks.strict_mul(BLOCK_LEN)..)
+    .filter(|rest| !rest.is_empty())
+  {
+    let slot = &mut out[chunks.len()];
+    if alone == chunks.len() {
+      slot.write(words8_to_le_bytes(key_words));
+    }
+    // SAFETY: the write above or a pass initialized this slot.
+    let cv = unsafe { slot.assume_init_mut() };
+    let start = *cv;
+    let flags = InputFlags {
+      each: flags,
+      first: if blocks == 0 { CHUNK_START } else { 0 },
+      last: CHUNK_END,
+    };
+    kernels::hash_input_unscrubbed(kernel, &start, rest, counter_of(chunks.len()), flags, cv);
+  }
+  // SAFETY: the calls above initialized the slot of each chunk.
+  unsafe { out.assume_init_mut() }
+}
+
+/// Compresses `nodes`, two or more, level by level, and returns the two children of their root. Each level takes its
+/// own slots from `higher`, and no slot needs a value before its level writes it.
+///
+/// The caller scrubs the stack of this call.
+#[inline(always)]
+fn root_children<'a>(
+  kernel: Kernel,
+  key_words: &[u32; 8],
+  flags: u32,
+  mut nodes: &'a mut [CvBytes],
+  mut higher: &'a mut [MaybeUninit<CvBytes>],
+) -> &'a [u8; BLOCK_LEN] {
+  while nodes.len() > 2 {
+    let (slots, rest) = higher.split_at_mut(nodes.len().div_ceil(2));
+    nodes = kernels::parent_level(kernel, nodes, key_words, flags, slots);
+    higher = rest;
+  }
+  nodes
+    .as_flattened()
+    .try_into()
+    .expect("the root of two or more chunks has two children")
+}
+
+/// Hashes `input`, which holds 2 to [`SMALL_TREE`] chunks, up to the children of its root, and passes them to
+/// `root`.
+///
+/// The caller scrubs the stack of this call.
+#[inline(always)]
+fn hash_group<T>(
+  kernel: Kernel,
+  key_words: &[u32; 8],
+  flags: u32,
+  input: &[u8],
+  root: impl FnOnce(&[u8; BLOCK_LEN]) -> T,
+) -> T {
+  let mut storage = [const { MaybeUninit::uninit() }; 2 * SMALL_TREE];
+  let (slots, higher) = storage.split_at_mut(SMALL_TREE);
+  let nodes = hash_leaves(kernel, key_words, flags, input, 0, slots);
+  root(root_children(kernel, key_words, flags, nodes, higher))
+}
+
 /// Buffered levels of a [`OneshotTree`]. A full top level closes a block of 1,024 chunks.
-const TREE_LEVELS: usize = 6;
+const TREE_LEVELS: usize = 5;
 
 /// Reduces the chunk chaining values of one input to its BLAKE3 root with full-width parent batches.
 ///
 /// Level `j` holds the CVs of complete, aligned subtrees of `2^j` chunks. When a level holds two
-/// groups, one call compresses its sixteen pairs into the next level. A full top level closes one
+/// groups, one call compresses all its pairs into the next level. A full top level closes one
 /// block of 1,024 chunks onto `blocks`, a binary counter of block CVs.
 ///
 /// At the end, each level compresses its adjacent pairs from the left and carries an odd last CV
@@ -1112,7 +1227,7 @@ const TREE_LEVELS: usize = 6;
 /// subtree index, so its pairs are the pairs of the tree. Only the levels next to the root use
 /// narrow batches, as in a recursive split of the input.
 ///
-/// A slot is initialized on its first use, so a short input does not fill 8 KiB of storage.
+/// A slot is initialized on its first use, so a short input does not fill 12 KiB of storage.
 struct OneshotTree<'a> {
   kernel: Kernel,
   key_words: &'a [u32; 8],
@@ -1179,99 +1294,24 @@ impl<'a> OneshotTree<'a> {
     let group_bytes = TREE_GROUP.strict_mul(CHUNK_LEN);
     for (group, bytes) in input.chunks_exact(group_bytes).take(groups).enumerate() {
       let counter = u64::try_from(group.strict_mul(TREE_GROUP)).expect("BLAKE3 chunk counter fits in u64");
-      self.hash_chunks(bytes, TREE_GROUP, counter);
+      self.append_leaves(bytes, counter);
       self.carry_full_levels();
     }
 
     let first = groups.strict_mul(TREE_GROUP);
-    let tail = &input[first.strict_mul(CHUNK_LEN)..];
-    let full = tail.len().strict_div(CHUNK_LEN);
     let counter = u64::try_from(first).expect("BLAKE3 chunk counter fits in u64");
-    let partial = &tail[full.strict_mul(CHUNK_LEN)..];
-    #[cfg(any(
-      all(target_arch = "aarch64", target_endian = "little", not(feature = "portable-only")),
-      all(target_arch = "x86_64", target_feature = "sse2")
-    ))]
-    if !partial.is_empty()
-      && let Some((lanes, whole)) = tail::tail_lanes(self.kernel, full, partial.len())
-    {
-      let prefix = full.strict_sub(whole);
-      if prefix != 0 {
-        self.hash_chunks(tail, prefix, counter);
-      }
-      let counter = counter.strict_add(u64::try_from(prefix).expect("BLAKE3 chunk counter fits in u64"));
-      self.hash_tail(lanes, &tail[prefix.strict_mul(CHUNK_LEN)..], counter);
-      return self.finish();
-    }
-    if full != 0 {
-      self.hash_chunks(tail, full, counter);
-    }
-    if !partial.is_empty() {
-      let counter = counter.strict_add(u64::try_from(full).expect("BLAKE3 chunk counter fits in u64"));
-      let mut output = single_chunk_output(self.kernel, self.key_words, counter, self.flags, partial);
-      let len = self.lens[0];
-      self.levels[0][len].write(words8_to_le_bytes(output.chaining_value()));
-      self.lens[0] = len.strict_add(1);
-      self.written[0] = self.written[0].max(self.lens[0]);
-    }
+    self.append_leaves(&input[first.strict_mul(CHUNK_LEN)..], counter);
     self.finish()
   }
 
-  /// Writes the CVs of `count` full chunks from `bytes`, the first at chunk `counter`, to level 0.
+  /// Appends the CVs of the chunks of `input`, the first with `counter`, to level 0.
   #[inline]
-  fn hash_chunks(&mut self, bytes: &[u8], count: usize, counter: u64) {
+  fn append_leaves(&mut self, input: &[u8], counter: u64) {
     let len = self.lens[0];
-    let end = len.strict_add(count);
-    // SAFETY: level 0 has `count` slots of `OUT_LEN` bytes at `len`, and it does not overlap the input.
-    // Dispatch checked the CPU features of the kernel. The kernel writes each slot, and `len` never
-    // exceeds the initialized prefix.
-    unsafe {
-      kernels::hash_many(
-        self.kernel,
-        &bytes.as_chunks::<CHUNK_LEN>().0[..count],
-        self.key_words,
-        counter,
-        self.flags,
-        self.levels[0][len..end].as_mut_ptr().cast::<u8>(),
-      );
-    }
+    let slots = &mut self.levels[0][len..];
+    let end = len.strict_add(hash_leaves(self.kernel, self.key_words, self.flags, input, counter, slots).len());
     self.lens[0] = end;
     self.written[0] = self.written[0].max(end);
-  }
-
-  /// Hashes the complete chunks and the partial chunk of `input` in one pass of `lanes`, then
-  /// compresses the partial chunk's last block, and appends their CVs to level 0.
-  #[cfg(any(
-    all(target_arch = "aarch64", target_endian = "little", not(feature = "portable-only")),
-    all(target_arch = "x86_64", target_feature = "sse2")
-  ))]
-  fn hash_tail(&mut self, lanes: u8, input: &[u8], counter: u64) {
-    let whole = input.len().strict_div(CHUNK_LEN);
-    let mut leaves = [[0; 8]; 16];
-    // SAFETY: `tail_lanes` selected `lanes` for this kernel after it checked the CPU features, and
-    // for `whole` complete chunks that its width holds. `input` ends with a partial chunk, the
-    // counters of the one-shot input stay far below `u64::MAX`, and `leaves` is disjoint from it.
-    let blocks = unsafe { tail::hash_lanes(lanes, input, self.key_words, counter, self.flags, &mut leaves) };
-    let rest = &input[whole
-      .strict_mul(CHUNK_LEN)
-      .strict_add(usize::from(blocks).strict_mul(BLOCK_LEN))..];
-    let mut block = [0u8; BLOCK_LEN];
-    block[..rest.len()].copy_from_slice(rest);
-    let start = if blocks == 0 { CHUNK_START } else { 0 };
-    kernels::compress_block(
-      self.kernel,
-      &mut leaves[whole],
-      &block,
-      counter.strict_add(u64::try_from(whole).expect("BLAKE3 chunk counter fits in u64")),
-      u32::try_from(rest.len()).expect("BLAKE3 block length fits in u32"),
-      self.flags | start | CHUNK_END,
-    );
-    for cv in &leaves[..=whole] {
-      let len = self.lens[0];
-      self.levels[0][len].write(words8_to_le_bytes(cv));
-      self.lens[0] = len.strict_add(1);
-    }
-    self.written[0] = self.written[0].max(self.lens[0]);
   }
 
   /// Compresses the adjacent pairs of `level` and appends the parents, and an odd last CV, to
@@ -1281,32 +1321,17 @@ impl<'a> OneshotTree<'a> {
     let len = self.lens[level];
     let at = self.lens[to];
     debug_assert!(at.is_multiple_of(2));
-    let pairs = len.strict_div(2);
-    let end = at.strict_add(len.div_ceil(2));
-    let initialized = self.written[to];
     let [from, into] = self
       .levels
       .get_disjoint_mut([level, to])
       .expect("BLAKE3 tree levels are distinct");
-    for slot in into.get_mut(initialized..end).unwrap_or_default() {
-      slot.write([0; OUT_LEN]);
-    }
-    // SAFETY: the first `len` slots of `from` are initialized, and the first `end` slots of `into`
-    // are initialized above or before.
-    let (from, into) = unsafe { (from[..len].assume_init_ref(), into[..end].assume_init_mut()) };
-    kernels::parent_cvs_from_bytes(
-      self.kernel,
-      &from[..pairs.strict_mul(2)],
-      self.key_words,
-      self.flags,
-      &mut into[at..at.strict_add(pairs)],
-    );
-    if len % 2 != 0 {
-      into[end.strict_sub(1)] = from[len.strict_sub(1)];
-    }
+    // SAFETY: the first `len` slots of `from` are initialized.
+    let nodes = unsafe { from[..len].assume_init_ref() };
+    let parents = kernels::parent_level(self.kernel, nodes, self.key_words, self.flags, &mut into[at..]);
+    let end = at.strict_add(parents.len());
     self.lens[level] = 0;
     self.lens[to] = end;
-    self.written[to] = initialized.max(end);
+    self.written[to] = self.written[to].max(end);
   }
 
   /// Moves each full level up while more input follows, and closes a full top level as a block.
@@ -1395,9 +1420,9 @@ impl<'a> OneshotTree<'a> {
   }
 }
 
-/// The root node of an input of more than one chunk.
+/// The root node of an input of more than [`SMALL_TREE`] chunks.
 ///
-/// The tree needs 8 KiB of stack, so it stays out of the frame of a short input.
+/// The tree needs 12 KiB of stack, so it stays out of the frame of a short input.
 #[inline(never)]
 fn root_output_oneshot(
   kernel: Kernel,
@@ -1406,7 +1431,6 @@ fn root_output_oneshot(
   mode: ParallelPolicyKind,
   input: &[u8],
 ) -> Blake3XofReader {
-  assert!(input.len() > CHUNK_LEN);
   cfg_select! {
     feature = "parallel" => {{
       let full_chunks = input.len().strict_div(CHUNK_LEN);
@@ -1424,7 +1448,7 @@ fn root_output_oneshot(
       if let Some(threads) =
         control::parallel_policy_threads_with_admission(mode, input.len(), full_chunks, commit_full_chunks)
       {
-        return kernels::scrubbed(secret(flags), || {
+        return kernels::scrubbed(kernel, secret(flags), || {
           parallel::root_output_oneshot_join_parallel(kernel, key_words, flags, input, threads)
         });
       }
@@ -1435,47 +1459,95 @@ fn root_output_oneshot(
   }
 
   let mut tree = OneshotTree::new(kernel, key_words, flags);
-  kernels::scrubbed(secret(flags), || tree.root_output(input))
+  kernels::scrubbed(kernel, secret(flags), || tree.root_output(input))
 }
 
 /// The root node of `input`, for extendable output.
 #[inline]
 fn xof_oneshot(kernel: Kernel, key_words: &[u32; 8], flags: u32, input: &[u8]) -> Blake3XofReader {
   if input.len() <= CHUNK_LEN {
-    return single_chunk_output(kernel, key_words, 0, flags, input);
+    return chunk_root_output(kernel, key_words, flags, input);
+  }
+  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+  if row_lanes::takes(kernel, input.len()) {
+    let mut children = SecretBlock([0; BLOCK_LEN], flags);
+    let (key, out) = (key_words.as_ptr().cast(), children.0.as_mut_ptr());
+    let output = row_lanes::Output::Children;
+    // SAFETY: dispatch selects these kernels only when AVX-512 is available. The words of the key have the layout of
+    // their little-endian bytes, and `children` holds two chaining values.
+    unsafe { row_lanes::hash_chunks(kernel, key, input, 0, InputFlags::new::<CHUNK_LEN>(flags), output, out) };
+    return parent_node(kernel, &children.0, key_words, flags);
+  }
+  if input.len() <= SMALL_TREE * CHUNK_LEN {
+    return kernels::scrubbed_small_tree(kernel, secret(flags), || {
+      hash_group(kernel, key_words, flags, input, |children| {
+        parent_node(kernel, children, key_words, flags)
+      })
+    });
   }
   let mode = control::policy_kind_from_flags(flags, true);
   root_output_oneshot(kernel, key_words, flags, mode, input)
 }
 
-/// Replaces the key in `cv` with the root words of `input`.
+/// Writes the root hash of `input` under `key` to `out`.
 #[inline]
-fn digest_words(kernel: Kernel, cv: &mut [u32; 8], flags: u32, input: &[u8]) {
-  // A single block needs no split and no chunk loop.
-  if input.len() <= BLOCK_LEN {
-    compress_root_block(kernel, cv, flags | CHUNK_START, input);
-  } else if input.len() <= CHUNK_LEN {
-    digest_chunk_words(kernel, cv, flags, input);
+fn digest_into(kernel: Kernel, key: &[u8; KEY_LEN], flags: u32, input: &[u8], out: &mut [u8; OUT_LEN]) {
+  if input.len() <= CHUNK_LEN {
+    let flags = InputFlags {
+      each: flags,
+      first: CHUNK_START,
+      last: CHUNK_END | ROOT,
+    };
+    kernels::hash_input(kernel, key, input, 0, flags, out);
   } else {
-    // Fallback: keep the large-input path in a cold function to avoid
-    // inflating short-input codegen in this hot entry point.
-    digest_tree_words(kernel, cv, flags, input);
+    digest_tree_into(kernel, key, flags, input, out);
   }
 }
 
-/// Replaces the key in `cv` with the root words of an input of more than one chunk.
-#[cold]
+/// Writes the root hash of an input of more than one chunk to `out`. It stays out of the code for short inputs.
 #[inline(never)]
-fn digest_tree_words(kernel: Kernel, cv: &mut [u32; 8], flags: u32, input: &[u8]) {
+fn digest_tree_into(kernel: Kernel, key: &[u8; KEY_LEN], flags: u32, input: &[u8], out: &mut [u8; OUT_LEN]) {
+  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+  if row_lanes::takes(kernel, input.len()) {
+    let (key, out, output) = (key.as_ptr(), out.as_mut_ptr(), row_lanes::Output::Root);
+    // SAFETY: dispatch selects these kernels only when AVX-512 is available. Each array holds one chaining value.
+    unsafe { row_lanes::hash_chunks(kernel, key, input, 0, InputFlags::new::<CHUNK_LEN>(flags), output, out) };
+    return;
+  }
+  if input.len() <= SMALL_TREE * CHUNK_LEN {
+    kernels::scrubbed_small_tree(kernel, secret(flags), || {
+      let key_words = words8_from_le_bytes_32(key);
+      hash_group(kernel, &key_words, flags, input, |children| {
+        let flags = InputFlags {
+          each: PARENT | flags,
+          first: 0,
+          last: ROOT,
+        };
+        kernels::hash_input_unscrubbed(kernel, key, children, 0, flags, out);
+      });
+    });
+    return;
+  }
+  let key_words = SecretWords(words8_from_le_bytes_32(key), flags);
   let mode = control::policy_kind_from_flags(flags, false);
-  *cv = *root_output_oneshot(kernel, cv, flags, mode, input).root_hash_words();
+  *out = root_output_oneshot(kernel, &key_words.0, flags, mode, input).root_hash_bytes();
 }
 
+/// The root hash of `input` under `key`. Its local owner clears the hash after the copy to the return slot.
 #[inline]
-fn digest_oneshot(kernel: Kernel, key_words: &[u32; 8], flags: u32, input: &[u8]) -> [u8; OUT_LEN] {
-  let mut cv = SecretWords(*key_words, flags);
-  digest_words(kernel, &mut cv.0, flags, input);
-  words8_to_le_bytes(&cv.0)
+fn digest_oneshot(kernel: Kernel, key: &[u8; KEY_LEN], flags: u32, input: &[u8]) -> [u8; OUT_LEN] {
+  let mut out = SecretBlock([0; OUT_LEN], flags);
+  digest_into(kernel, key, flags, input, &mut out.0);
+  out.0
+}
+
+/// [`digest_oneshot`] for keyed and derive-key mode, whose hash can be a secret.
+///
+/// It stays out of line, so a caller passes the final place of the hash. In line, the caller can hold the hash in a
+/// temporary value, which nothing clears.
+#[inline(never)]
+fn digest_secret(kernel: Kernel, key: &[u8; KEY_LEN], flags: u32, input: &[u8]) -> [u8; OUT_LEN] {
+  digest_oneshot(kernel, key, flags, input)
 }
 
 /// BLAKE3 digest state.
@@ -1529,7 +1601,7 @@ impl Blake3 {
   #[inline]
   #[must_use]
   pub fn digest(data: &[u8]) -> [u8; OUT_LEN] {
-    digest_oneshot(dispatch::kernel(), &IV, 0, data)
+    digest_oneshot(dispatch::kernel(), &IV_KEY, 0, data)
   }
 
   /// Compute the hash of any byte slice in constant context.
@@ -1649,9 +1721,7 @@ impl Blake3 {
   #[inline]
   #[must_use]
   pub fn keyed_digest(key: &[u8; KEY_LEN], data: &[u8]) -> Blake3KeyedHash {
-    let mut cv = SecretWords(words8_from_le_bytes_32(key), KEYED_HASH);
-    digest_words(dispatch::kernel(), &mut cv.0, KEYED_HASH, data);
-    Blake3KeyedHash(words8_to_le_bytes(&cv.0))
+    Blake3KeyedHash(digest_secret(dispatch::kernel(), key, KEYED_HASH, data))
   }
 
   /// Compute and verify the keyed hash through its sealed comparison decision.
@@ -1662,7 +1732,8 @@ impl Blake3 {
   #[inline]
   #[must_use = "keyed-hash verification must be checked; a dropped Result silently accepts a forged tag"]
   pub fn verify_keyed(key: &[u8; KEY_LEN], data: &[u8], expected: &Blake3KeyedHash) -> Result<(), VerificationError> {
-    let mut actual = Self::keyed_digest(key, data);
+    let mut actual = Blake3KeyedHash([0; OUT_LEN]);
+    digest_into(dispatch::kernel(), key, KEYED_HASH, data, &mut actual.0);
     let valid = actual.ct_eq(expected);
     ct::zeroize(&mut actual.0);
     if valid.declassify() {
@@ -1699,12 +1770,7 @@ impl Blake3 {
   #[inline]
   #[must_use]
   pub fn derive_key_with(context: &Blake3DeriveContext, key_material: &[u8]) -> [u8; OUT_LEN] {
-    digest_oneshot(
-      dispatch::kernel(),
-      &context.key_words,
-      DERIVE_KEY_MATERIAL,
-      key_material,
-    )
+    digest_secret(dispatch::kernel(), &context.key, DERIVE_KEY_MATERIAL, key_material)
   }
 
   /// A hasher for the mode in `flags`, with the public IV as its key.
@@ -1803,7 +1869,7 @@ impl Blake3 {
       secret: secret(flags),
     };
     // The scratch clears itself, so the scrub covers only the frames below it.
-    kernels::scrubbed(secret(flags), || {
+    kernels::scrubbed(kernel, secret(flags), || {
       // SAFETY: Dispatch checked the kernel. The disjoint output holds one CV for each chunk.
       unsafe {
         kernels::hash_many(
@@ -1874,7 +1940,7 @@ impl Blake3 {
       self.chunk_state.update(&input[consumed..]);
       return Some(input.len());
     }
-    kernels::scrubbed(secret(self.chunk_state.flags), || {
+    kernels::scrubbed(self.chunk_state.kernel, secret(self.chunk_state.flags), || {
       self.partial_forest_update(input, full_chunks, pass);
     });
     Some(input.len())
@@ -1937,12 +2003,17 @@ impl Blake3 {
       }
       pass.map_or(0, |(lanes, _)| {
         tail::hash_lanes(
+          kernel,
           lanes,
           &input[prefix.strict_mul(CHUNK_LEN)..],
           &self.key_words,
           counter.strict_add(u64::try_from(prefix).expect("bounded BLAKE3 prefix")),
-          flags,
-          &mut scratch.leaves[prefix..],
+          InputFlags {
+            each: flags,
+            first: CHUNK_START,
+            last: 0,
+          },
+          scratch.leaves[prefix..].as_mut_ptr().cast(),
         )
       })
     };
@@ -2017,10 +2088,11 @@ impl Blake3 {
       return None;
     }
     let flags = self.chunk_state.flags;
-    kernels::scrubbed(secret(flags), || {
+    // The scrub also covers the arrays of this closure.
+    kernels::scrubbed(kernel, secret(flags), || {
       let mut counter = self.chunk_state.chunk_counter;
       let mut cvs = [[0u8; OUT_LEN]; BATCH];
-      let mut parents = [[0u8; OUT_LEN]; BATCH / 2];
+      let mut parents = [const { MaybeUninit::uninit() }; BATCH / 2];
       // SAFETY: `cvs` holds one separate output for each chunk. Dispatch checked the CPU features of the kernel.
       unsafe {
         kernels::hash_many(
@@ -2042,8 +2114,8 @@ impl Blake3 {
         let mut pairs = size / 2;
         while pairs != 0 {
           let children = &subtree[..pairs.strict_mul(2)];
-          kernels::parent_cvs_from_bytes(kernel, children, &self.key_words, flags, &mut parents[..pairs]);
-          subtree[..pairs].copy_from_slice(&parents[..pairs]);
+          let parents = kernels::parent_level(kernel, children, &self.key_words, flags, &mut parents);
+          subtree[..pairs].copy_from_slice(parents);
           pairs /= 2;
         }
         let size = u64::try_from(size).expect("BLAKE3 batch size fits in u64");
@@ -2057,11 +2129,6 @@ impl Blake3 {
         self.pending_cv_chunks = 1;
       }
       self.chunk_state.chunk_counter = counter;
-      if secret(flags) {
-        ct::zeroize_no_fence(cvs.as_flattened_mut());
-        ct::zeroize_no_fence(parents.as_flattened_mut());
-        ct::zeroize_fence();
-      }
     });
     Some(chunks.strict_mul(CHUNK_LEN))
   }
@@ -2137,7 +2204,7 @@ impl Blake3 {
   #[inline]
   pub fn new_derive_key_from(context: &Blake3DeriveContext) -> Self {
     let mut hasher = Self::new_internal(DERIVE_KEY_MATERIAL);
-    hasher.start(&context.key_words, 0);
+    hasher.start(&words8_from_le_bytes_32(&context.key), 0);
     hasher
   }
 
@@ -2202,7 +2269,7 @@ impl Blake3 {
     let flags = self.chunk_state.flags;
     let kernel = self.chunk_state.kernel;
     // The copies go through vector registers, so this code spills only where the kernel for one lane does.
-    kernels::scrubbed(kernel.spills(flags), || {
+    kernels::scrubbed(kernel, kernel.spills(flags), || {
       // Fold the right edge with CV compressions. Only the last pair needs a root output block.
       let mut right = SecretWords([0; 8], flags);
       match &self.pending_chunk_cv {
@@ -2484,62 +2551,6 @@ impl Xof for Blake3XofReader {
 }
 
 impl_xof_read!(Blake3XofReader);
-
-/// Compresses the last block of a chunk into `cv` as the root. Only a short block needs a padded copy.
-#[inline]
-fn compress_root_block(kernel: Kernel, cv: &mut [u32; 8], flags: u32, tail: &[u8]) {
-  let flags = flags | CHUNK_END | ROOT;
-  if tail.is_empty() {
-    kernels::compress_block(kernel, cv, &[0; BLOCK_LEN], 0, 0, flags);
-    return;
-  }
-  if let Ok(block) = <&[u8; BLOCK_LEN]>::try_from(tail) {
-    kernels::compress_block(kernel, cv, block, 0, BLOCK_LEN_U32, flags);
-    return;
-  }
-  let mut block = [0u8; BLOCK_LEN];
-  block[..tail.len()].copy_from_slice(tail);
-  let len = u32::try_from(tail.len()).expect("BLAKE3 block length fits in u32");
-  kernels::compress_block(kernel, cv, &block, 0, len, flags);
-  if secret(flags) {
-    ct::zeroize(&mut block);
-  }
-}
-
-/// Replaces the key in `cv` with the root words of an input of two or more blocks within one chunk.
-#[inline]
-fn digest_chunk_words(kernel: Kernel, cv: &mut [u32; 8], flags: u32, input: &[u8]) {
-  #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-  if one_lane_hashes_exact_blocks(kernel, input.len()) {
-    let (blocks, _) = input.as_chunks();
-    // SAFETY: the policy accepts only the AVX-512 kernel, and dispatch checked its CPU features. The input is
-    // not empty.
-    unsafe { x86_64::hash_blocks_avx512(cv, blocks, 0, flags, CHUNK_END | ROOT) };
-    return;
-  }
-
-  let (prefix, tail) = split_chunk(input);
-  cfg_select! {
-    all(target_arch = "x86_64", target_feature = "sse2") => {
-      if let Ok(block) = <&[u8; BLOCK_LEN]>::try_from(prefix) {
-        kernels::compress_block(kernel, cv, block, 0, BLOCK_LEN_U32, flags | CHUNK_START);
-      } else {
-        kernels::chunk_compress_blocks(kernel, cv, 0, flags, &mut 0, prefix);
-      }
-    }
-    _ => kernels::chunk_compress_blocks(kernel, cv, 0, flags, &mut 0, prefix),
-  }
-  compress_root_block(kernel, cv, flags, tail);
-}
-
-/// Whether the one-lane loop of `kernel` hashes one chunk of `input_len` bytes in complete blocks faster
-/// than one call for each block.
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-#[inline]
-#[must_use]
-fn one_lane_hashes_exact_blocks(kernel: Kernel, input_len: usize) -> bool {
-  kernel == Kernel::X86Avx512 && input_len.is_multiple_of(BLOCK_LEN) && input_len >= dispatch::one_lane_loop_min_len()
-}
 
 #[cfg(test)]
 mod tests {

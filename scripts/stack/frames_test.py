@@ -406,6 +406,17 @@ def test_scrubbed_workers_fit_the_words_in_their_names() -> None:
   assert operation(500, sizes=(128,))[0] == (outer, 1012, [])
   assert operation(1000, sizes=(128,))[0] == (outer, 1512, [f"callers without the scrub: {CALLER}"])
 
+  # The caller can select a wide form of the scrub for its CPU. That form must also cover the words in the name.
+  # Each depth includes the 128-byte red zone of a leaf, and the depth of a worker also its return address.
+  for wide, problems in ((2064, []), (1040, [("", 0, ["scrub extent 1168 B cannot hold its 2048-byte buffer"])])):
+    functions = [
+      (0x1000, CALLER, 32, ["    1000:      \tcallq\t0x2000 <outer>", "    1005:      \tcallq\t0x3000 <scrub>", "    100a:      \tcallq\t0x3800 <wide>"]),
+      (0x2000, outer, 1000, ["    2000:      \tretq"]),
+      (0x3000, scrub(256), 2064, ["    3000:      \tretq"]),
+      (0x3800, "rscrypto::backend::stack::scrub_dead_stack_avx512::<256>", wide, ["    3800:      \tretq"]),
+    ]
+    assert reviewed("x86_64-unknown-linux-gnu", functions) == [(outer, 1000 + 128 + 8, []), *problems]
+
   # Without a scrub, a worker may store only its frame record.
   registers = name(0, "backend::poly1305")
   for frame, problems in ((16, []), (32, ["depth 32 exceeds the 0-byte scrub"])):
@@ -595,6 +606,8 @@ def test_x86_save_slot_assembly_frame() -> None:
   bounded = call(SAVE_SLOT_KERNEL)
   assert bounded["owned_bound_bytes"] == 8 + 32 + 8 + 16 + 0x240 + 56 + 128, bounded
   assert bounded["assumptions"] == ["rscrypto_fixture_gcm_kernel: assembly frame 648 B (1 symbol(s), rsp 8-byte aligned at entry, rsp reloaded from a verified save slot)"], bounded
+  # A comparison only reads its last operand, so it can name the save slot.
+  assert call(["2037: cmpq $0x1, 0x200(%rsp)" if line == "2037: cmpq $0x1, %rdx" else line for line in SAVE_SLOT_KERNEL]) == bounded
   refused = {
     "a store overlaps the save slot": ("202f: vmovdqu64 %zmm20, 0x1c0(%rsp)", "202f: vmovdqu64 %zmm20, 0x1c8(%rsp)"),
     "a branch enters the span past the store": ("200b: jae 0x2019", "200b: jae 0x2037"),
