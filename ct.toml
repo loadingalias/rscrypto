@@ -10787,8 +10787,16 @@ sites = [
 [memcheck.declassified.mlkem_sample_ntt]
 reason = "SampleNTT rejects candidates from rho, which the encapsulation key publishes. Key generation derives rho from the secret seed, so Memcheck sees it as secret."
 sites = [
+  # Memcheck 52224793151. The last block of a polynomial copies its accepted candidates once. The length comes from rho.
+  { symbol = "is_overlap", kind = "UninitCondition", max_count = 1 },
+  { symbol = "memmove", kind = "UninitCondition", caller = "rscrypto::auth::mlkem::operations::sample_ntt_block_simd", max_count = 10 },
+  { symbol = "memmove", kind = "UninitValue", caller = "rscrypto::auth::mlkem::operations::sample_ntt_block_simd", max_count = 4 },
   { symbol = "rscrypto::auth::mlkem::operations::sample_matrix_entries_in_pairs::<rscrypto::auth::mlkem::operations::prepare_matrix_transpose_into<3>::{closure#0}>", kind = "UninitCondition", max_count = 2 },
   { symbol = "rscrypto::auth::mlkem::operations::sample_matrix_ntt_mul_accumulate_materialized::<4>", kind = "UninitCondition", max_count = 2 },
+  # Each group of eight candidates loads one shuffle and stores at the number of accepted candidates.
+  { symbol = "rscrypto::auth::mlkem::operations::sample_ntt_block_simd", kind = "UninitCondition", max_count = 2 },
+  { symbol = "rscrypto::auth::mlkem::operations::sample_ntt_block_simd", kind = "UninitValue", max_count = 55 },
+  { symbol = "rscrypto::auth::mlkem::operations::sample_ntt_from_xof_into::<rscrypto::hashes::crypto::sha3::Shake128XofReader>", kind = "UninitCondition", max_count = 1 },
   { symbol = "rscrypto::auth::mlkem::operations::sample_ntt_into", kind = "UninitCondition", max_count = 4 },
   { symbol = "rscrypto::auth::mlkem::operations::sample_ntt_pair_into", kind = "UninitCondition", max_count = 12 },
   { symbol = "rscrypto::auth::mlkem::operations::sample_ntt_quad_into", kind = "UninitCondition", max_count = 27 },

@@ -151,7 +151,7 @@ X86_VECTOR = re.compile(
   r"|vpcmp(?:eq|lt|le|neq|nlt|nle)u[bwdq]|v?ps(?:ll|rl|ra)[wdq]|v?ps(?:ll|rl)dq|v?punpck[lh](?:bw|wd|dq|qdq)"
   r"|v?pack[us]s(?:wb|dw)|v?pshuf(?:b|d|lw|hw)|v?palignr|v?pblendw|v?shufp[sd]|valign[dq]|vpternlog[dq]"
   r"|vpmadd52[lh]uq|v?pinsr[bwdq]|vinsert[if](?:128|32x4|64x2|32x8|64x4)|v?pextr[bwdq]|v?pmovmskb"
-  r"|vpbroadcast[bwdq]|vbroadcasti(?:128|32x4)|vextracti(?:128|32x4)|vperm2i128|vpermq|vpermt2q|vpblendd|vprolq"
+  r"|vpbroadcast[bwdq]|vbroadcasti(?:128|32x4)|vextracti(?:128|32x4)|vperm2i128|vpermq|vpermt2q|vpblendd|vpro[lr]q"
   r"|sha256(?:rnds2|msg1|msg2)|vsha512(?:rnds2|msg1|msg2)"
   # Mask-register moves and logic (AVX-512).
   r"|kmov[bwdq]|knot[bwdq]|k(?:and|andn|or|xor|xnor|add)[bwdq]|kunpck(?:bw|wd|dq)|kshift[lr][bwdq]"

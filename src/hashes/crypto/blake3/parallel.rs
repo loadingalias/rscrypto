@@ -433,7 +433,7 @@ pub(super) fn root_output_oneshot_join_parallel(
 
 #[cfg(all(test, target_os = "linux", target_endian = "little", target_arch = "aarch64"))]
 mod reader_tests {
-  use super::*;
+  use super::{super::words8_to_le_bytes, *};
   use crate::traits::Digest as _;
   use blake3::hazmat::HasherExt as _;
 
