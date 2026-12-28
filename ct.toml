@@ -8390,12 +8390,12 @@ target = "x86_64-unknown-linux-gnu"
 primitives = ["kdf.hkdf", "kdf.pbkdf2", "mac.hmac_verify", "rsa.private_ops", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign"]
 symbol = "<rscrypto::backend::cache::OnceCache<rscrypto::hashes::crypto::sha512::dispatch::Entry>>::initialize::<rscrypto::hashes::crypto::sha512::dispatch::active::{closure#0}>"
 kind = "select_branch"
-slice_sha256 = "203637b125390aa2b1736f879986c8999bf892bcf1ac9784a887b17c3a277d54"
+slice_sha256 = "8e9d963b561fd0dd008411e1e283aa04785c51f46956d9c9ca064326b051b64e"
 source = "src/hashes/crypto/sha512/dispatch_policy.rs select_runtime_kernel and src/backend/cache.rs initialize"
 classification = "public"
-rationale = "Both loads into rax read the hardware capability cache, including after its initializer returns. The branch compares the bits under mask 0x200000000c000 with 0xc000 to select a SHA-512 kernel."
-reviewer = "rscrypto v0.16 linked assembly review, disassembly 359684591d154d64"
-reviewed_at = "2026-12-27"
+rationale = "The function takes no argument. rax holds the hardware capability word from its cache; the cold call at +0xf1 fills the cache and returns to that load. The branch compares the bits under mask 0x200018000c000 with 0x18000c000 to select a SHA-512 kernel."
+reviewer = "rscrypto v0.16.1 linked assembly review, disassembly 9e2e4fddce05927f"
+reviewed_at = "2026-12-28"
 
 [[asm_waiver]]
 target = "x86_64-unknown-linux-gnu"
@@ -9209,12 +9209,12 @@ target = "x86_64-pc-windows-msvc"
 primitives = ["kdf.hkdf", "kdf.pbkdf2", "mac.hmac_verify", "rsa.private_ops", "signature.ecdsa_p384_public_derivation", "signature.ecdsa_p384_sign", "signature.ed25519_sign"]
 symbol = "<rscrypto::backend::cache::OnceCache<rscrypto::hashes::crypto::sha512::dispatch::Entry>>::initialize::<rscrypto::hashes::crypto::sha512::dispatch::active::{closure#0}>"
 kind = "select_branch"
-slice_sha256 = "ab7f47ac23b15d0779110b8730908ac80eaa5a797d19cd258480608eb8350e20"
+slice_sha256 = "40e6fbbe8189c581ee07b6a446690e4a514062b6da63a25cc9bbf6c881e98f2a"
 source = "src/hashes/crypto/sha512/dispatch_policy.rs select_runtime_kernel"
 classification = "public"
-rationale = "Both loads into rax read the hardware capability cache, including after its initializer returns. The branch compares the bits under mask 0x200000000c000 with 0xc000 to select a SHA-512 kernel."
-reviewer = "rscrypto v0.16 linked assembly review, disassembly 3a86820e6c964a24"
-reviewed_at = "2026-12-27"
+rationale = "The function takes no argument. rax holds the hardware capability word from its cache; the cold call at +0xf4 fills the cache and returns to that load. The branch compares the bits under mask 0x200018000c000 with 0x18000c000 to select a SHA-512 kernel."
+reviewer = "rscrypto v0.16.1 linked assembly review, disassembly 49ce5fba92abc79e"
+reviewed_at = "2026-12-28"
 
 [[asm_waiver]]
 target = "x86_64-pc-windows-msvc"

@@ -633,6 +633,7 @@ def effect_rule_regressions() -> None:
     (x86, "c4 62 7f cc f4\tvsha512msg1\t%xmm4, %ymm14", {"v4", "v14"}, {"v14"}),
     (x86, "c4 42 7f cd f5\tvsha512msg2\t%ymm13, %ymm14", {"v13", "v14"}, {"v14"}),
     (x86, "62 f2 ed 48 7e c8\tvpermt2q\t%zmm0, %zmm2, %zmm1", {"v0", "v1", "v2"}, {"v1"}),
+    (x86, "62 f1 b5 28 72 c0 13\tvprorq\t$0x13, %ymm0, %ymm9", {"v0"}, {"v9"}),
     (x86, "62 f3 fd 48 00 c1 4e\tvpermq\t$0x4e, %zmm1, %zmm0", {"v1"}, {"v0"}),
     (x86, "62 03 7d 28 39 c1 01\tvextracti32x4\t$0x1, %ymm24, %xmm25", {"v24"}, {"v25"}),
     (x86, "f3 0f 10 c8\tmovss\t%xmm0, %xmm1", {"v0", "v1"}, {"v1"}),
