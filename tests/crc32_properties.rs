@@ -9,7 +9,7 @@
 
 use crc_fast::CrcAlgorithm;
 use proptest::prelude::*;
-use rscrypto::{Checksum, ChecksumCombine, Crc32, Crc32C};
+use rscrypto::{Checksum, ChecksumCombine, Crc32, Crc32Bzip2, Crc32C};
 
 fn reference_u32(value: u64) -> u32 {
   u32::try_from(value).expect("CRC-32 reference output must fit in 32 bits")
@@ -59,6 +59,18 @@ proptest! {
   }
 
   #[test]
+  fn crc32_bzip2_streaming_matches_crc_fast_rust(data in proptest::collection::vec(any::<u8>(), 0..=4096), chunk in 1usize..=257) {
+    let reference = reference_u32(crc_fast::checksum(CrcAlgorithm::Crc32Bzip2, &data));
+    let mut ours = Crc32Bzip2::new();
+    for part in data.chunks(chunk) {
+      ours.update(part);
+    }
+
+    prop_assert_eq!(ours.finalize(), reference);
+    prop_assert_eq!(Crc32Bzip2::checksum(&data), reference);
+  }
+
+  #[test]
   fn crc32_combine_matches_crc_fast_rust(data in proptest::collection::vec(any::<u8>(), 0..=4096), split in any::<usize>()) {
     let split = split.strict_rem(data.len().strict_add(1));
     let (a, b) = data.split_at(split);
@@ -104,6 +116,11 @@ proptest! {
 #[test]
 fn test_vectors_crc32() {
   assert_eq!(Crc32::checksum(b"123456789"), 0xCBF4_3926);
+}
+
+#[test]
+fn test_vectors_crc32_bzip2() {
+  assert_eq!(Crc32Bzip2::checksum(b"123456789"), 0xFC89_1918);
 }
 
 #[test]

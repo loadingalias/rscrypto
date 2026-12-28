@@ -1,4 +1,4 @@
-use rscrypto::{Checksum as _, Crc16Ccitt, Crc16Ibm, Crc24OpenPgp, Crc32, Crc32C, Crc64, Crc64Nvme};
+use rscrypto::{Checksum as _, Crc16Ccitt, Crc16Ibm, Crc24OpenPgp, Crc32, Crc32Bzip2, Crc32C, Crc64, Crc64Nvme};
 use rscrypto_fuzz::{FuzzInput, assert_buffered, assert_checksum, some_or_return};
 
 pub(super) fn run(data: &[u8]) {
@@ -22,6 +22,7 @@ pub(super) fn run(data: &[u8]) {
   check!(Crc24OpenPgp, u32, CRC_24_OPENPGP);
   check!(Crc32, u32, CRC_32_ISO_HDLC);
   check!(Crc32C, u32, CRC_32_ISCSI);
+  check!(Crc32Bzip2, u32, CRC_32_BZIP2);
   check!(Crc64, u64, CRC_64_XZ);
   check!(Crc64Nvme, u64, CRC_64_NVME);
 }

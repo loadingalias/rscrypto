@@ -1,4 +1,4 @@
-//! CRC-32/ISO-HDLC (IEEE) and CRC-32C (Castagnoli).
+//! CRC-32/ISO-HDLC (IEEE), CRC-32C (Castagnoli), and CRC-32/BZIP2.
 
 use crate::checksum::crc::api::define_crc;
 
@@ -63,3 +63,31 @@ define_crc! {
 
 /// Explicit name for the Castagnoli CRC-32C variant (alias of [`Crc32C`]).
 pub type Crc32Castagnoli = Crc32C;
+
+define_crc! {
+  /// CRC-32/BZIP2 checksum.
+  ///
+  /// Used by bzip2 for each block. It has the polynomial of [`Crc32`], without the reflection.
+  ///
+  /// # Properties
+  ///
+  /// - **Polynomial**: 0x04C11DB7 (normal)
+  /// - **Initial value**: 0xFFFFFFFF
+  /// - **Final XOR**: 0xFFFFFFFF
+  /// - **Reflect input/output**: No
+  ///
+  /// # Examples
+  ///
+  /// ```rust
+  /// use rscrypto::checksum::{Checksum, Crc32Bzip2};
+  ///
+  /// let crc = Crc32Bzip2::checksum(b"123456789");
+  /// assert_eq!(crc, 0xFC89_1918);
+  /// ```
+  pub struct Crc32Bzip2;
+  word: u32,
+  output_size: 4,
+  spec: Spec::new(32, 0x04C1_1DB7, false, 0xFFFF_FFFF, 0xFFFF_FFFF),
+  hw: Hw::None,
+  buffered: BufferedCrc32Bzip2,
+}

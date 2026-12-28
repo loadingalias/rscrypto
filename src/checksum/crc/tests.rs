@@ -66,7 +66,7 @@ impl<W: Word> Crc<W> {
 }
 
 /// The shipped CRCs with their published check values over `"123456789"`.
-const CATALOG: [(Spec, u64); 7] = [
+const CATALOG: [(Spec, u64); 8] = [
   (Spec::new(16, 0x1021, true, 0xFFFF, 0xFFFF), 0x906E),
   (Spec::new(16, 0x8005, true, 0, 0), 0xBB3D),
   (Spec::new(24, 0x86_4CFB, false, 0xB7_04CE, 0), 0x21_CF02),
@@ -80,16 +80,16 @@ const CATALOG: [(Spec, u64); 7] = [
     Spec::new(64, 0xAD93_D235_94C9_3659, true, !0, !0),
     0xAE8B_1486_0A79_9888,
   ),
+  // CRC-32/BZIP2
+  (Spec::new(32, 0x04C1_1DB7, false, 0xFFFF_FFFF, 0xFFFF_FFFF), 0xFC89_1918),
 ];
 
 /// Further CRC RevEng catalog entries with an MSB-first or unusual width.
-const MORE: [(Spec, u64); 6] = [
+const MORE: [(Spec, u64); 5] = [
   // CRC-8/SMBUS
   (Spec::new(8, 0x07, false, 0, 0), 0xF4),
   // CRC-16/XMODEM
   (Spec::new(16, 0x1021, false, 0, 0), 0x31C3),
-  // CRC-32/BZIP2
-  (Spec::new(32, 0x04C1_1DB7, false, 0xFFFF_FFFF, 0xFFFF_FFFF), 0xFC89_1918),
   // CRC-40/GSM
   (Spec::new(40, 0x00_0482_0009, false, 0, 0xFF_FFFF_FFFF), 0xD4_164F_C646),
   // CRC-64/ECMA-182
@@ -603,6 +603,7 @@ fn every_tier_of_every_crc_matches_reference() {
   {
     tiers_match::<crate::checksum::Crc32>("crc32");
     tiers_match::<crate::checksum::Crc32C>("crc32c");
+    tiers_match::<crate::checksum::Crc32Bzip2>("crc32-bzip2");
   }
   #[cfg(feature = "crc64")]
   {

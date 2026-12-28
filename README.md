@@ -110,7 +110,7 @@ See the [runnable examples](examples/README.md#workflows) for signatures, key ex
 
 | Family | Primitives | Family feature |
 | --- | --- | --- |
-| Checksums | CRC-16, CRC-24, CRC-32, CRC-32C, CRC-64/XZ, CRC-64/NVMe, Adler-32, Internet checksum (IPv4, UDP) | `checksums` |
+| Checksums | CRC-16, CRC-24, CRC-32, CRC-32C, CRC-32/BZIP2, CRC-64/XZ, CRC-64/NVMe, Adler-32, Internet checksum (IPv4, UDP) | `checksums` |
 | Cryptographic hashes | SHA-2, SHA-3, SHAKE, cSHAKE, BLAKE2b, BLAKE2s, BLAKE3, Ascon-Hash/XOF/CXOF | `crypto-hashes` |
 | Fast hashes | XXH3-64/128, XXH32, XXH64, RapidHash V3-64 | `fast-hashes` |
 | MACs | HMAC-SHA-2/SHA-3, KMAC128/256, Poly1305, SipHash-1-3/2-4 for flood-resistant hash tables | `macs` |

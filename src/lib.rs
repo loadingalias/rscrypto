@@ -576,7 +576,7 @@ pub use checksum::InternetChecksum;
 #[cfg(feature = "crc16")]
 pub use checksum::{Crc16Ccitt, Crc16Ibm};
 #[cfg(feature = "crc32")]
-pub use checksum::{Crc32, Crc32C};
+pub use checksum::{Crc32, Crc32Bzip2, Crc32C};
 #[cfg(feature = "crc64")]
 pub use checksum::{Crc64, Crc64Nvme};
 #[cfg(any(feature = "blake2b", feature = "blake2s"))]

@@ -14,6 +14,7 @@
 //! | `Crc24OpenPgp` | 0x864CFB | `u32` (24-bit) | OpenPGP (RFC 4880) |
 //! | `Crc32` | 0x04C11DB7 | `u32` | Ethernet, gzip, zip, PNG |
 //! | `Crc32C` | 0x1EDC6F41 | `u32` | iSCSI, SCTP, ext4, Btrfs |
+//! | `Crc32Bzip2` | 0x04C11DB7 | `u32` | bzip2 |
 //! | `Crc64` | 0x42F0E1EBA9EA3693 | `u64` | XZ Utils, 7-Zip |
 //! | `Crc64Nvme` | 0xAD93D23594C93659 | `u64` | NVMe specification |
 //! | `Adler32` | none (sums modulo 65521) | `u32` | zlib (RFC 1950), HTTP `deflate` |
@@ -124,7 +125,7 @@ pub mod buffered {
   #[cfg(feature = "crc24")]
   pub use crate::checksum::crc24::BufferedCrc24OpenPgp;
   #[cfg(feature = "crc32")]
-  pub use crate::checksum::crc32::{BufferedCrc32, BufferedCrc32C};
+  pub use crate::checksum::crc32::{BufferedCrc32, BufferedCrc32Bzip2, BufferedCrc32C};
   #[cfg(feature = "crc64")]
   pub use crate::checksum::crc64::{BufferedCrc64, BufferedCrc64Nvme};
 }
@@ -137,7 +138,7 @@ pub use crc16::{Crc16Ccitt, Crc16Ibm};
 #[cfg(feature = "crc24")]
 pub use crc24::Crc24OpenPgp;
 #[cfg(feature = "crc32")]
-pub use crc32::{Crc32, Crc32C, Crc32Castagnoli, Crc32Ieee};
+pub use crc32::{Crc32, Crc32Bzip2, Crc32C, Crc32Castagnoli, Crc32Ieee};
 #[cfg(feature = "crc64")]
 pub use crc64::{Crc64, Crc64Nvme, Crc64Xz};
 #[cfg(feature = "internet-checksum")]
