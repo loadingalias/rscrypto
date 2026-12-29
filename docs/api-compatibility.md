@@ -20,7 +20,7 @@ After the update, make each value again that an affected CPU made with an earlie
 digests, tags, derived keys, password verifiers, signatures, Ed25519 public keys, and key pairs of these SLH-DSA sets.
 An Ed25519 secret key stays valid, but its public key changes. A PKCS #8 file that holds the old public key fails to import with `InvalidSecretKey`.
 An SLH-DSA private key holds its public root. v0.16.1 computes another root and refuses the old key with `InvalidSecretKey`, so generate a new key pair.
-If a derived key encrypts data, decrypt the data with the earlier release first. Then encrypt it again with a new key.
+If such a derived key encrypts data, first decrypt the data on an affected CPU with the earlier release. Then encrypt it again with a new key.
 [SHA-512 backends](platforms.md#notes-by-primitive)
 
 ## Checksum dispatch changes since v0.13
