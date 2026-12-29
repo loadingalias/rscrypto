@@ -17,6 +17,7 @@ def main():
     for name in (
       "scripts/test/test.sh",
       "scripts/test/test-miri.sh",
+      "scripts/lib/libtest.sh",
       "scripts/lib/python.sh",
       "scripts/lib/rail-plan.sh",
       "scripts/lib/workspace_features.py",
@@ -80,6 +81,11 @@ else:
     ):
       report = f"test result: ok. {passed} passed; 0 failed; {ignored} ignored; 0 measured; 7 filtered out"
       result, rows = run([scope], script="test-miri.sh", MIRI_REPORT=report, RUN_EXIT=str(cargo_status))
+      assert result.returncode == status and len(rows) == 1, (result, rows)
+
+    complete = "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"
+    for report, status in ((complete, 0), (complete.replace("0 filtered", "1 filtered"), 1), (complete + "\n" + complete, 1)):
+      result, rows = run(["--all"], script="test-miri.sh", MIRI_REPORT=report)
       assert result.returncode == status and len(rows) == 1, (result, rows)
 
     forwarded = ["--release", "--no-run", "--test", "two words", "-E", r"test(/foo|bar/)", "--test-threads", "3", "--", "--skip", "quote'and\"space", "--exact", "test name"]

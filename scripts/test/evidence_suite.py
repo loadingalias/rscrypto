@@ -3,7 +3,8 @@
 import json
 
 BACKEND_MARKER = "RSCRYPTO_BACKEND_EVIDENCE="
-BACKEND_TESTS = {"counter-zero", "arbitrary-counters"}
+# Each available backend runs 16 sizes, then seven counters at three sizes each.
+BACKEND_TESTS = {"counter-zero": 16, "arbitrary-counters": 21}
 
 
 def validate_backend_evidence(output, dispatch):
@@ -18,7 +19,7 @@ def validate_backend_evidence(output, dispatch):
     raise ValueError(f"expected {len(BACKEND_TESTS)} ChaCha20 backend records, found {len(records)}")
   if any(not isinstance(record, dict) or not isinstance(record.get("test"), str) for record in records):
     raise ValueError("invalid ChaCha20 backend record")
-  if {record["test"] for record in records} != BACKEND_TESTS:
+  if {record["test"] for record in records} != BACKEND_TESTS.keys():
     raise ValueError("ChaCha20 backend records do not cover the required differential tests")
   inventory = None
   for record in records:
@@ -29,10 +30,9 @@ def validate_backend_evidence(output, dispatch):
     executed = record.get("executed_backend_ids")
     compiled = record.get("compiled")
     if (
-      type(cases) is not int
+      type(record["schema"]) is not int
+      or type(cases) is not int
       or type(calls) is not int
-      or cases < 0
-      or calls < 0
       or not isinstance(executed, list)
       or not isinstance(compiled, list)
       or not isinstance(record.get("target_arch"), str)
@@ -68,7 +68,7 @@ def validate_backend_evidence(output, dispatch):
     elif any(entry["runtime_available"] is None for entry in compiled):
       valid_result = False
     elif result == "pass":
-      valid_result = bool(executed and cases >= len(executed) and calls >= cases)
+      valid_result = bool(executed) and calls == cases == len(executed) * BACKEND_TESTS[record["test"]]
     elif result == "unavailable":
       valid_result = bool(compiled and not any(entry["runtime_available"] for entry in compiled) and not executed and cases == 0 and calls == 0)
     elif result == "not-compiled":

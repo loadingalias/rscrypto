@@ -54,7 +54,14 @@ impl rustls::crypto::SecureRandom for Fixed {
     feature = "hkdf",
     any(feature = "aes-gcm", feature = "chacha20poly1305"),
     any(feature = "x25519", feature = "p256-ecdh", feature = "p384-ecdh"),
-    any(feature = "ecdsa-p256", feature = "ecdsa-p384", feature = "ed25519", feature = "rsa")
+    any(
+      feature = "ecdsa-p256",
+      feature = "ecdsa-p384",
+      feature = "ed25519",
+      feature = "rsa",
+      feature = "mldsa65-ed25519",
+      feature = "mldsa65-ecdsa-p256"
+    )
   )
 ))]
 pub(crate) fn key_provider() -> &'static dyn rustls::crypto::KeyProvider {
@@ -101,7 +108,9 @@ mod authentication;
     feature = "ecdsa-p384",
     feature = "ed25519",
     feature = "rsa",
-    feature = "ml-dsa"
+    feature = "ml-dsa",
+    feature = "mldsa65-ed25519",
+    feature = "mldsa65-ecdsa-p256"
   )
 ))]
 pub(crate) mod tls;

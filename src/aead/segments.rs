@@ -107,7 +107,7 @@ pub(super) fn spans<T>(segments: &mut [&mut [u8]], native: impl FnOnce(&[Span]) 
     count = count.strict_add(1);
   }
   // SAFETY: the first `count` slots are initialized above.
-  let spans = unsafe { core::slice::from_raw_parts(spans.as_ptr().cast::<Span>(), count) };
+  let spans = unsafe { spans[..count].assume_init_ref() };
   Some(native(spans))
 }
 

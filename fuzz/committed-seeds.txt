@@ -3387,6 +3387,7 @@ fuzz/corpus/provider_records/seed-aes128-tls13-bit-0
 fuzz/corpus/provider_records/seed-aes128-tls13-bit-70
 fuzz/corpus/provider_records/seed-aes128-tls13-empty
 fuzz/corpus/provider_records/seed-aes128-tls13-empty-changed-tag
+fuzz/corpus/provider_records/seed-aes128-tls13-empty-inner
 fuzz/corpus/provider_records/seed-aes128-tls13-highest-number
 fuzz/corpus/provider_records/seed-aes128-tls13-long
 fuzz/corpus/provider_records/seed-aes128-tls13-longer-40
@@ -3435,6 +3436,7 @@ fuzz/corpus/provider_records/seed-aes256-tls12-shorter-40
 fuzz/corpus/provider_records/seed-aes256-tls12-valid
 fuzz/corpus/provider_records/seed-aes256-tls13-bit-0
 fuzz/corpus/provider_records/seed-aes256-tls13-bit-70
+fuzz/corpus/provider_records/seed-aes256-tls13-changed-header
 fuzz/corpus/provider_records/seed-aes256-tls13-empty
 fuzz/corpus/provider_records/seed-aes256-tls13-empty-changed-tag
 fuzz/corpus/provider_records/seed-aes256-tls13-highest-number
@@ -3468,11 +3470,13 @@ fuzz/corpus/provider_records/seed-chacha-packet-longer-40
 fuzz/corpus/provider_records/seed-chacha-packet-number-4611686018427387903
 fuzz/corpus/provider_records/seed-chacha-packet-number-4611686018427387904
 fuzz/corpus/provider_records/seed-chacha-packet-overwritten-40
+fuzz/corpus/provider_records/seed-chacha-packet-path-zero
 fuzz/corpus/provider_records/seed-chacha-packet-replay
 fuzz/corpus/provider_records/seed-chacha-packet-shorter-40
 fuzz/corpus/provider_records/seed-chacha-packet-valid
 fuzz/corpus/provider_records/seed-chacha-tls12-bit-0
 fuzz/corpus/provider_records/seed-chacha-tls12-bit-70
+fuzz/corpus/provider_records/seed-chacha-tls12-changed-header
 fuzz/corpus/provider_records/seed-chacha-tls12-empty
 fuzz/corpus/provider_records/seed-chacha-tls12-empty-changed-tag
 fuzz/corpus/provider_records/seed-chacha-tls12-highest-number

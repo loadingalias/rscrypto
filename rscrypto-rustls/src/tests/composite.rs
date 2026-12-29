@@ -441,24 +441,6 @@ fn draft_certificate_signatures_verify_through_the_provider() {
   }
 }
 
-#[test]
-fn handshakes_authenticate_with_each_composite() {
-  for kind in Kind::ALL {
-    for client_auth in [false, true] {
-      let (client, server) = configs(provider(), provider(), kind.credential(), client_auth);
-      let (mut client, mut server) = connections_from_configs(Arc::new(client), Arc::new(server));
-      drive(&mut client, &mut server).expect("composite handshake");
-      super::tls::application_exchange(&mut client, &mut server);
-      assert_eq!(
-        server.connection.handshake_kind(),
-        Some(rustls::HandshakeKind::Full),
-        "{} client_auth={client_auth}",
-        kind.name()
-      );
-    }
-  }
-}
-
 fn chain_configs(kind: Kind, compact: bool) -> (ClientConfig, ServerConfig) {
   let files = credential_files(kind);
   let file = |suffix: &str| {

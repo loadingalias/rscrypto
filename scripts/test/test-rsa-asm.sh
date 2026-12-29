@@ -10,14 +10,8 @@ fail() {
 [[ $# -eq 1 && ( "$1" == linux || "$1" == macos ) ]] || fail "usage: $0 {linux|macos}"
 platform=$1
 
-run_named_test() {
-  local name=$1 listing count
-  shift
-  listing=$("$@" --list) || fail "unable to list $name"
-  count=$(awk -v expected="$name: test" '$0 == expected { count++ } END { print count + 0 }' <<<"$listing")
-  [[ "$count" -eq 1 ]] || fail "expected exactly one $name test; found $count"
-  "$@" "$name" --exact --nocapture
-}
+# shellcheck source=../lib/libtest.sh
+source scripts/lib/libtest.sh
 
 run_gate() {
   local test_name cpu_brand hypervisor_present profile build_output binary symbols description symbol
@@ -48,7 +42,7 @@ run_gate() {
   for profile in debug release; do
     local args=(test --locked --features "rsa,os-entropy" --lib)
     [[ "$profile" == debug ]] || args+=(--release)
-    run_named_test "$test_name" cargo "${args[@]}" --
+    run_libtest 1 cargo "${args[@]}" -- --exact "$test_name" --nocapture
   done
 
   build_output=$(cargo test --locked --release --no-default-features --features std,full,parallel,os-entropy --test rsa_public_key --no-run --message-format=json)
@@ -63,7 +57,7 @@ run_gate() {
   for symbol in "${expected_symbols[@]}"; do
     [[ "$symbols" == *"$symbol"* ]] || fail "optimized binary lacks $symbol"
   done
-  run_named_test public_operation_boundary_representatives_match_independent_reference_across_supported_sizes "$binary"
+  run_libtest 1 "$binary" --exact public_operation_boundary_representatives_match_independent_reference_across_supported_sizes --nocapture
 }
 
 if [[ "$platform" == macos ]]; then

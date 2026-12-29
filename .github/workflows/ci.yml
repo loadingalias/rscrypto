@@ -132,7 +132,9 @@ jobs:
             just ct-test
             scripts/check/dependencies.sh
             just test-rsa-linux-asm
-            just test --all -- --lib -E 'test(bytes_to_bits) | test(nonce_counter) | test(xor_keystream_boundary_respects_u32_counter)'
+            for filter in bytes_to_bits nonce_counter xor_keystream_boundary_respects_u32_counter; do
+              just test --all -- --lib --no-tests fail -E "test($filter)"
+            done
           fi
           scripts/check/check.sh native
           just test --all --release

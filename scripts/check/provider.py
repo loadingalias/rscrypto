@@ -36,6 +36,20 @@ def runtime_matrix():
   ]
 
 
+def runtime_suites(name, features):
+  # Require each suite separately. QUIC can pass when Cargo excludes every TLS test.
+  if name == "tls-hybrid-composite-aes":
+    yield "=tests::tls::handshakes_authenticate_with_each_composite"
+  elif name == "ech-scoped-entropy":
+    yield "tests::hpke::"
+  elif name != "quic-endpoint":
+    yield "tests::profiles::"
+    if name == "tls-caller-entropy":
+      yield "tests::tls12::"
+  if name == "quic-endpoint" or {"aes-gcm", "hkdf"}.issubset(features):
+    yield "quic::"
+
+
 def feature_matrix(root=ROOT, *, target=None):
   core = tomllib.loads((root / "Cargo.toml").read_text())
   provider = tomllib.loads((root / PACKAGE / "Cargo.toml").read_text())
@@ -209,24 +223,9 @@ def main():
       for portable in (False, True):
         print(f"Provider runtime: {name} / portable={portable}", flush=True)
         selected = [*features, *(["portable-only"] if portable else [])]
-        run(
-          [
-            "cargo",
-            "+" + toolchain.channel(),
-            "nextest",
-            "run",
-            "--locked",
-            "-p",
-            PACKAGE,
-            "--lib",
-            "--release",
-            *feature_args(selected),
-            "-E",
-            "test(tests::profiles::) | test(tests::tls12::) | test(tests::hpke::) | test(quic::)",
-            "--success-output",
-            "final",
-          ]
-        )
+        command = ["cargo", "+" + toolchain.channel(), "nextest", "run", "--locked", "-p", PACKAGE, "--lib", "--release", *feature_args(selected)]
+        for suite in runtime_suites(name, features):
+          run([*command, "--no-tests", "fail", "-E", f"test({suite})", "--success-output", "final"])
     return
   if args.mode in ("lint", "build"):
     for name, features in matrix:

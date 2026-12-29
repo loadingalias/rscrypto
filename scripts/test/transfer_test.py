@@ -387,9 +387,9 @@ class NativeArchive(unittest.TestCase):
         '#[test] fn reads_fixture() { assert_eq!(std::fs::read_to_string("fixture.txt").unwrap(), "oracle"); }\n'
         "#[test] fn emits_backend_evidence_fixture() {\n"
         '  let portable = cfg!(feature = "portable-only");\n'
-        '  for test in ["counter-zero", "arbitrary-counters"] {\n'
+        '  for (test, cases) in [("counter-zero", 16), ("arbitrary-counters", 21)] {\n'
         "    if !portable {\n"
-        '      eprintln!("RSCRYPTO_BACKEND_EVIDENCE={{\\"schema\\":1,\\"kind\\":\\"rscrypto.backend-execution\\",\\"primitive\\":\\"chacha20\\",\\"test\\":\\"{test}\\",\\"dispatch\\":\\"production-auto\\",\\"target_arch\\":\\"fixture\\",\\"compiled\\":[{{\\"id\\":\\"fixture-accelerated\\",\\"required_features\\":[\\"fixture\\"],\\"runtime_available\\":true}}],\\"executed_backend_ids\\":[\\"fixture-accelerated\\"],\\"executed_case_count\\":1,\\"kernel_call_count\\":1,\\"result\\":\\"pass\\"}}");\n'
+        '      eprintln!("RSCRYPTO_BACKEND_EVIDENCE={{\\"schema\\":1,\\"kind\\":\\"rscrypto.backend-execution\\",\\"primitive\\":\\"chacha20\\",\\"test\\":\\"{test}\\",\\"dispatch\\":\\"production-auto\\",\\"target_arch\\":\\"fixture\\",\\"compiled\\":[{{\\"id\\":\\"fixture-accelerated\\",\\"required_features\\":[\\"fixture\\"],\\"runtime_available\\":true}}],\\"executed_backend_ids\\":[\\"fixture-accelerated\\"],\\"executed_case_count\\":{cases},\\"kernel_call_count\\":{cases},\\"result\\":\\"pass\\"}}");\n'
         "    } else {\n"
         '      eprintln!("RSCRYPTO_BACKEND_EVIDENCE={{\\"schema\\":1,\\"kind\\":\\"rscrypto.backend-execution\\",\\"primitive\\":\\"chacha20\\",\\"test\\":\\"{test}\\",\\"dispatch\\":\\"portable-only\\",\\"target_arch\\":\\"fixture\\",\\"compiled\\":[],\\"executed_backend_ids\\":[],\\"executed_case_count\\":0,\\"kernel_call_count\\":0,\\"result\\":\\"not-selected\\"}}");\n'
         "    }\n"

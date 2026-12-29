@@ -489,6 +489,25 @@ fn failure_cleanup<C: AeadGather<Nonce = Nonce96>>(cipher: &C) {
   assert!(result.is_err());
   assert_eq!(out, [0; 4]);
 
+  // An exhausted iterator can still unwind when the driver drops it.
+  struct PanicOnDrop;
+  impl Drop for PanicOnDrop {
+    fn drop(&mut self) {
+      panic!("iterator drop");
+    }
+  }
+  let guard = PanicOnDrop;
+  let chunks = core::iter::once(b"abcd".as_slice()).inspect(move |_| {
+    let _ = &guard;
+  });
+  let mut storage = [core::mem::MaybeUninit::new(0xa5); 4];
+  let result = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+    let _result = cipher.encrypt_gather_uninit(&nonce, b"", chunks, &mut storage);
+  }));
+  assert!(result.is_err());
+  // SAFETY: the initialized sentinel, ciphertext and cleanup writes all contain initialized bytes.
+  assert_eq!(unsafe { storage.assume_init_ref() }, &[0; 4]);
+
   // The first slice is sealed and the second one is copied before the failure.
   let slices = [&[0x31; 8192][..], &[0x32; 300]];
   let mut out = [0xa5; 8493];

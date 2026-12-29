@@ -118,11 +118,6 @@ pub(crate) fn provider() -> CryptoProvider {
   provider
 }
 
-/// The key exchange groups of [`provider`], hybrid first.
-pub(crate) fn kx_groups() -> Vec<&'static dyn rustls::crypto::kx::SupportedKxGroup> {
-  provider().kx_groups.into_owned()
-}
-
 pub(crate) fn configs(
   client: CryptoProvider,
   server: CryptoProvider,
@@ -302,4 +297,37 @@ pub(crate) fn application_exchange(client: &mut Peer<ClientSide>, server: &mut P
   assert_eq!(client.plaintext, response);
   client.plaintext.clear();
   server.plaintext.clear();
+}
+
+// These handshakes also run when the provider enables only composite signatures.
+#[cfg(any(feature = "mldsa65-ed25519", feature = "mldsa65-ecdsa-p256"))]
+#[test]
+fn handshakes_authenticate_with_each_composite() {
+  for credential in [
+    #[cfg(feature = "mldsa65-ed25519")]
+    Credential::MlDsa65Ed25519,
+    #[cfg(feature = "mldsa65-ecdsa-p256")]
+    Credential::MlDsa65EcdsaP256,
+  ] {
+    assert!(
+      provider()
+        .signature_verification_algorithms
+        .supported_schemes()
+        .contains(&credential.scheme())
+    );
+    for client_auth in [false, true] {
+      let (client, server) = configs(provider(), provider(), credential, client_auth);
+      let (mut client, mut server) = connections_from_configs(Arc::new(client), Arc::new(server));
+      drive(&mut client, &mut server).expect("composite handshake");
+      assert_eq!(server.handshake_kind(), Some(rustls::HandshakeKind::Full));
+      assert_eq!(server.peer_identity().is_some(), client_auth);
+      #[cfg(all(feature = "x25519", feature = "ml-kem"))]
+      assert_eq!(
+        client.negotiated_key_exchange_group().expect("group").name(),
+        rustls::crypto::kx::NamedGroup::X25519MLKEM768
+      );
+      assert_eq!(client.export(b"composite", None), server.export(b"composite", None));
+      application_exchange(&mut client, &mut server);
+    }
+  }
 }

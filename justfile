@@ -134,7 +134,8 @@ test-cross operation target archive *flags:
 [group('tests')]
 test-composite-certificates:
     @scripts/lib/python.sh scripts/test/composite_certificates.py
-    @scripts/test/test.sh -- -p rscrypto-rustls --lib -E 'test(bouncy_castle_composite_certificate_chains) | test(credential_fixtures_are_reproducible)'
+    @scripts/test/test.sh -- -p rscrypto-rustls --lib --no-tests fail -E 'test(=tests::composite::bouncy_castle_composite_certificate_chains)'
+    @scripts/test/test.sh -- -p rscrypto-rustls --lib --no-tests fail -E 'test(=tests::composite::credential_fixtures_are_reproducible)'
 
 # Exercise TLS with the pinned OpenSSL and Go peers; retain process evidence locally.
 [group('tests')]

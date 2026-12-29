@@ -77,7 +77,7 @@ fn profile_matrix(credential: Credential) {
     {
       continue; // ring has no ML-DSA; AWS-LC and the OpenSSL matrix cover it.
     }
-    for group in tls::kx_groups() {
+    for group in tls::provider().kx_groups.iter() {
       if !peer_provider().kx_groups.iter().any(|peer| peer.name() == group.name()) {
         continue; // ring has no hybrid group; AWS-LC covers it in both roles.
       }

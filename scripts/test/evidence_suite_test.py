@@ -21,11 +21,11 @@ def records(dispatch="production-auto", availability=(True, True)):
       "target_arch": "x86_64",
       "compiled": copy.deepcopy(compiled),
       "executed_backend_ids": executed.copy(),
-      "executed_case_count": len(executed),
+      "executed_case_count": len(executed) * calls,
       "kernel_call_count": len(executed) * calls,
       "result": result,
     }
-    for name, calls in (("counter-zero", 1), ("arbitrary-counters", 1))
+    for name, calls in (("counter-zero", 16), ("arbitrary-counters", 21))
   ]
 
 
@@ -63,10 +63,17 @@ class BackendEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "inventory differs"):
           validate(rows)
 
+  def test_reject_partial_execution_even_when_calls_match_cases(self):
+    rows = records()
+    rows[1]["executed_case_count"] = rows[1]["kernel_call_count"] = 41
+    with self.assertRaisesRegex(ValueError, "inconsistent"):
+      validate(rows)
+
   def test_reject_malformed_records_and_counters(self):
     for field, values in {
-      "executed_case_count": (True, False, -1, 0, 1, 2.0, "2", None),
-      "kernel_call_count": (True, -1, 0, 1, 2.0, "2", None),
+      "schema": (True, 1.0),
+      "executed_case_count": (True, False, -1, 0, 1, 31, 32.0, "32", None),
+      "kernel_call_count": (True, -1, 0, 1, 33, 32.0, "32", None),
       "executed_backend_ids": ([{}], [None], "avx2", [""]),
       "compiled": ([None], [{}], [{"id": "avx2"}]),
       "target_arch": (None, ""),

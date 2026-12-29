@@ -211,7 +211,7 @@ fn single_chunk_xof_prefix_matches_official_crate_for_forced_kernels() {
 #[test]
 fn oneshot_digest_matches_official_crate() {
   let lens = cfg_select! {
-    miri => [0usize, 1, 63, 64, 65, 1023, 1024, 1025, 4096, 8192],
+    miri => [0usize, 1, 63, 64, 65, 1023, 1024, 1025, 2049, 4096, 8192],
     _ => [
       0usize, 1, 2, 3, 63, 64, 65, 1023, 1024, 1025, 2047, 2048, 2049, 4096, 8192, 65_536, 1_048_576,
     ],

@@ -4,51 +4,14 @@
 //! ChaCha20-Poly1305 assembly. This Rust module owns the ABI boundary and
 //! keeps runtime feature dispatch in the parent AEAD implementation.
 
-use core::{arch::naked_asm, mem};
+use core::arch::naked_asm;
 
 use super::KEY_SIZE;
 use crate::aead::segments::Span;
 
-#[repr(C, align(16))]
-#[derive(Clone, Copy)]
-struct SealDataIn {
-  key: [u8; KEY_SIZE],
-  counter: u32,
-  nonce: [u8; 12],
-  extra_ciphertext: *const u8,
-  extra_ciphertext_len: usize,
-}
-
-#[repr(C)]
-union SealData {
-  input: SealDataIn,
-  out: TagOut,
-}
-
-#[repr(C, align(16))]
-#[derive(Clone, Copy)]
-struct OpenDataIn {
-  key: [u8; KEY_SIZE],
-  counter: u32,
-  nonce: [u8; 12],
-}
-
-#[repr(C)]
-union OpenData {
-  input: OpenDataIn,
-  out: TagOut,
-}
-
-#[repr(C, align(16))]
-#[derive(Clone, Copy)]
-struct TagOut {
-  tag: [u8; 16],
-}
-
-const _: () = assert!(mem::size_of::<OpenData>() == 48);
-const _: () = assert!(mem::align_of::<OpenData>() == 16);
-const _: () = assert!(mem::size_of::<SealData>() == 64);
-const _: () = assert!(mem::align_of::<SealData>() == 16);
+#[path = "asm_data.rs"]
+mod data;
+use data::{OpenData, SealData};
 
 /// Poly1305 AAD absorption shared by the seal and open bodies.
 ///
@@ -59,7 +22,7 @@ const _: () = assert!(mem::align_of::<SealData>() == 16);
 ///
 /// Only the seal and open bodies call it. Rust code must not call it.
 #[unsafe(naked)]
-unsafe extern "C" fn rscrypto_chacha20_poly1305_poly_hash_ad_internal_x86_64() {
+unsafe extern "custom" fn rscrypto_chacha20_poly1305_poly_hash_ad_internal_x86_64() {
   naked_asm!(
     include_str!("asm/rscrypto_chacha20_poly1305_poly_hash_ad_x86_64_linux.s"),
     me = sym rscrypto_chacha20_poly1305_poly_hash_ad_internal_x86_64,
@@ -75,7 +38,7 @@ unsafe extern "C" fn rscrypto_chacha20_poly1305_poly_hash_ad_internal_x86_64() {
 ///
 /// Only the open entries jump to it. Rust code must not call it.
 #[unsafe(naked)]
-unsafe extern "C" fn rscrypto_chacha20_poly1305_open_body_x86_64() {
+unsafe extern "custom" fn rscrypto_chacha20_poly1305_open_body_x86_64() {
   naked_asm!(
     include_str!("asm/rscrypto_chacha20_poly1305_open_x86_64_linux.s"),
     me = sym rscrypto_chacha20_poly1305_open_body_x86_64,
@@ -146,7 +109,7 @@ unsafe extern "C" fn rscrypto_chacha20_poly1305_seal_x86_64(
   plaintext_len: usize,
   aad: *const u8,
   aad_len: usize,
-  data: *mut SealData,
+  data: *mut SealData<'_>,
 ) {
   naked_asm!(
     include_str!("asm/rscrypto_chacha20_poly1305_seal_x86_64_linux.s"),
@@ -167,41 +130,29 @@ pub(super) unsafe fn seal_in_place(key: &[u8; KEY_SIZE], nonce: &[u8; 12], aad: 
   debug_assert!(!buffer.is_empty());
 
   let extra_ciphertext = [0u8; 16];
-  let mut data = SealData {
-    input: SealDataIn {
-      key: *key,
-      counter: 0,
-      nonce: *nonce,
-      extra_ciphertext: extra_ciphertext.as_ptr(),
-      extra_ciphertext_len: 0,
-    },
-  };
+  let mut data = SealData::new(key, nonce, &extra_ciphertext[..0]);
 
   // SAFETY: integrated x86_64 Linux seal call because:
   // 1. The caller gates this function on AVX2 and BMI2 before crossing the assembly ABI boundary.
-  // 2. `buffer.as_ptr()` and `buffer.as_mut_ptr()` are valid for `buffer.len()` bytes and may alias;
-  //    the assembly routine supports in-place seal, matching the AWS-LC ABI.
+  // 2. Both cursors use the same exclusive pointer for all `buffer.len()` bytes.
+  //    The assembly routine supports in-place seal, matching the AWS-LC ABI.
   // 3. `aad.as_ptr()` is valid for `aad.len()` bytes, including the conventional dangling pointer for
   //    empty slices because the length is zero.
   // 4. `extra_ciphertext` points at 16 initialized bytes and `extra_ciphertext_len` is zero, matching
   //    the AWS-LC seal ABI for callers without extra trailing ciphertext.
-  // 5. `data` is 16-byte aligned and matches the assembly input/output union layout; `from_mut` preserves that
-  //    allocation's provenance and exclusive writability for the call, which initializes all 16 tag bytes before
-  //    the union output is read.
-  // 6. The tag replaces the first 16 copied key bytes; the second half remains initialized key material and is
-  //    cleared before the stack allocation expires.
+  // 5. The aligned, exclusive `data` has the checked ABI layout. Assembly overwrites the first 16 key bytes with the tag.
   unsafe {
+    let ptr = buffer.as_mut_ptr();
     rscrypto_chacha20_poly1305_seal_x86_64(
-      buffer.as_mut_ptr(),
-      buffer.as_ptr(),
+      ptr,
+      ptr,
       buffer.len(),
       aad.as_ptr(),
       aad.len(),
       core::ptr::from_mut(&mut data),
     );
-    crate::traits::ct::zeroize(&mut data.input.key[16..]);
-    data.out.tag
   }
+  data.finish()
 }
 
 /// Seal a nonempty plaintext span into separate output, then authenticate
@@ -222,20 +173,12 @@ pub(super) unsafe fn seal_with_extra<'out>(
   nonce: &[u8; 12],
   aad: &[u8],
   plaintext: &[u8],
-  out: &'out mut [mem::MaybeUninit<u8>],
+  out: &'out mut [core::mem::MaybeUninit<u8>],
   extra_ciphertext: &[u8],
 ) -> ([u8; 16], &'out mut [u8]) {
   assert_eq!(plaintext.len(), out.len());
 
-  let mut data = SealData {
-    input: SealDataIn {
-      key: *key,
-      counter: 0,
-      nonce: *nonce,
-      extra_ciphertext: extra_ciphertext.as_ptr(),
-      extra_ciphertext_len: extra_ciphertext.len(),
-    },
-  };
+  let mut data = SealData::new(key, nonce, extra_ciphertext);
 
   // SAFETY: integrated x86_64 Linux seal call because:
   // 1. The caller gates this function on AVX2 and BMI2 before crossing the assembly ABI boundary.
@@ -245,11 +188,7 @@ pub(super) unsafe fn seal_with_extra<'out>(
   // 3. `aad` is valid for `aad.len()` bytes, including the conventional dangling pointer for an empty slice.
   // 4. `extra_ciphertext` is initialized for its length. The kernel only reads it, after the main ciphertext, and
   //    advances only the copied pointer and length inside `data`. A zero length is never dereferenced.
-  // 5. `data` is 16-byte aligned and matches the assembly input/output union layout; `from_mut` preserves that
-  //    allocation's provenance and exclusive writability for the call, which initializes all 16 tag bytes before
-  //    the union output is read.
-  // 6. The tag replaces the first 16 copied key bytes; the second half remains initialized key material and is
-  //    cleared before the stack allocation expires.
+  // 5. The aligned, exclusive `data` has the checked ABI layout. Assembly overwrites the first 16 key bytes with the tag.
   unsafe {
     rscrypto_chacha20_poly1305_seal_x86_64(
       out.as_mut_ptr().cast::<u8>(),
@@ -259,13 +198,11 @@ pub(super) unsafe fn seal_with_extra<'out>(
       aad.len(),
       core::ptr::from_mut(&mut data),
     );
-    crate::traits::ct::zeroize(&mut data.input.key[16..]);
   }
   // SAFETY: the completed seal call wrote all `out.len()` ciphertext bytes, so
   // the exclusive output borrow is initialized for exactly its original range.
-  let ciphertext = unsafe { core::slice::from_raw_parts_mut(out.as_mut_ptr().cast::<u8>(), out.len()) };
-  // SAFETY: the seal call initialized the tag variant of this union.
-  (unsafe { data.out.tag }, ciphertext)
+  let ciphertext = unsafe { out.assume_init_mut() };
+  (data.finish(), ciphertext)
 }
 
 /// Open one nonempty buffer with the integrated x86-64 assembly kernel.
@@ -278,39 +215,27 @@ pub(super) unsafe fn seal_with_extra<'out>(
 pub(super) unsafe fn open_in_place(key: &[u8; KEY_SIZE], nonce: &[u8; 12], aad: &[u8], buffer: &mut [u8]) -> [u8; 16] {
   debug_assert!(!buffer.is_empty());
 
-  let mut data = OpenData {
-    input: OpenDataIn {
-      key: *key,
-      counter: 0,
-      nonce: *nonce,
-    },
-  };
+  let mut data = OpenData::new(key, nonce);
 
   // SAFETY: integrated x86_64 Linux open call because:
   // 1. The caller gates this function on AVX2 and BMI2 before crossing the assembly ABI boundary.
-  // 2. `buffer.as_ptr()` and `buffer.as_mut_ptr()` are valid for `buffer.len()` bytes and may alias;
-  //    the assembly routine supports in-place open, matching the AWS-LC ABI.
+  // 2. Both cursors use the same exclusive pointer for all `buffer.len()` bytes.
+  //    The assembly routine supports in-place open, matching the AWS-LC ABI.
   // 3. `aad.as_ptr()` is valid for `aad.len()` bytes, including the conventional dangling pointer for
   //    empty slices because the length is zero.
-  // 4. `data` is 16-byte aligned and matches the assembly input/output union layout; `from_mut` preserves that
-  //    allocation's provenance and exclusive writability for the call, which initializes all 16 tag bytes before
-  //    the union output is read.
-  // 5. The tag replaces the first 16 copied key bytes; the second half remains initialized key material and is
-  //    cleared before the stack allocation expires.
+  // 4. The aligned, exclusive `data` has the checked ABI layout. Assembly overwrites the first 16 key bytes with the tag.
   unsafe {
+    let ptr = buffer.as_mut_ptr();
     rscrypto_chacha20_poly1305_open_x86_64(
-      buffer.as_mut_ptr(),
-      buffer.as_ptr(),
+      ptr,
+      ptr,
       buffer.len(),
       aad.as_ptr(),
       aad.len(),
       core::ptr::from_mut(&mut data),
     );
-    let tag = data.out.tag;
-    // The key half and the computed tag, which is the valid tag of a rejected message.
-    crate::traits::ct::zeroize(&mut data.input.key);
-    tag
   }
+  data.finish()
 }
 
 /// Open the ciphertext of `spans` in place, in order, and return the computed
@@ -323,13 +248,7 @@ pub(super) unsafe fn open_in_place(key: &[u8; KEY_SIZE], nonce: &[u8; 12], aad: 
 pub(super) unsafe fn open_scatter(key: &[u8; KEY_SIZE], nonce: &[u8; 12], aad: &[u8], spans: &[Span]) -> [u8; 16] {
   let len = spans.iter().fold(0usize, |len, span| len.strict_add(span.len()));
   assert!(len > 320);
-  let mut data = OpenData {
-    input: OpenDataIn {
-      key: *key,
-      counter: 0,
-      nonce: *nonce,
-    },
-  };
+  let mut data = OpenData::new(key, nonce);
   // SAFETY: integrated x86_64 Linux span open because:
   // 1. The caller establishes AVX2 and BMI2, and the length exceeds the short
   //    paths, which the span regions do not cover.
@@ -337,10 +256,7 @@ pub(super) unsafe fn open_scatter(key: &[u8; KEY_SIZE], nonce: &[u8; 12], aad: &
   //    borrowed exclusively for this call; the spans do not overlap, and their
   //    checked total is `len`. Each region runs on the span that holds it or on
   //    the frame stage, which the assembly scatters back and clears.
-  // 3. `aad` is valid for `aad.len()` bytes; `data` has the aligned union
-  //    layout of `open_in_place`, and the assembly writes all 16 tag bytes.
-  // 4. The tag overwrites the first half of the copied key; the second half
-  //    is cleared before the stack slot expires.
+  // 3. `aad` is readable for its length. Assembly writes the complete tag at the start of the aligned `data`.
   unsafe {
     rscrypto_chacha20_poly1305_open_scatter_x86_64(
       spans.as_ptr(),
@@ -350,9 +266,6 @@ pub(super) unsafe fn open_scatter(key: &[u8; KEY_SIZE], nonce: &[u8; 12], aad: &
       aad.len(),
       core::ptr::from_mut(&mut data),
     );
-    let tag = data.out.tag;
-    // The key half and the computed tag, which is the valid tag of a rejected message.
-    crate::traits::ct::zeroize(&mut data.input.key);
-    tag
   }
+  data.finish()
 }

@@ -4,6 +4,8 @@ set -euo pipefail
 # shellcheck source=../lib/fuzz.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../lib/fuzz.sh"
 cd "$REPO_ROOT"
+# shellcheck source=../lib/libtest.sh
+source scripts/lib/libtest.sh
 
 usage() {
   cat >&2 <<EOF
@@ -70,6 +72,6 @@ if [[ "$expected" != "$actual" ]]; then
   diff -u <(printf '%s\n' "$expected") <(printf '%s\n' "$actual") >&2 || true
   exit 1
 fi
-"${cargo_test[@]}" -- --include-ignored --nocapture || { echo "ASan fuzz corpus replay failed" >&2; exit 1; }
 total=$(printf '%s\n' "$actual" | wc -l | tr -d ' ')
+run_libtest "$total" "${cargo_test[@]}" -- --include-ignored --nocapture
 echo "ASan fuzz corpus replay passed for $total targets"

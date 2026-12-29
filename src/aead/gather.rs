@@ -90,6 +90,9 @@ pub(super) const CALL: usize = 16;
 /// Slices are copied into `out` and sealed there, except for a run of batches that is long enough
 /// to pay for its additional kernel calls. That run goes to `body` from its slice.
 ///
+/// # Safety
+///
+/// `body` must initialize exactly the prefix it reports. The prefix must fit the supplied length.
 /// `body` receives an input pointer, an output pointer, and a length in whole batches. The input is
 /// readable and the output is writable for that length, and the two are equal or disjoint. It
 /// returns the length that it sealed from the start. While a kernel is not ready, that can be less
@@ -105,7 +108,7 @@ pub(super) const CALL: usize = 16;
     all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))
   )
 ))]
-pub(super) fn seal<'input, 'output, const BATCH: usize, S, Tag>(
+pub(super) unsafe fn seal<'input, 'output, const BATCH: usize, S, Tag>(
   plaintext: impl IntoIterator<Item = &'input [u8]>,
   out: &'output mut [MaybeUninit<u8>],
   mut state: S,
@@ -231,11 +234,13 @@ where
   };
   // SAFETY: only the written prefix is exposed. Every span borrows initialized
   // input disjoint from the exclusive output, and metadata lives through the call.
-  let spans = unsafe { core::slice::from_raw_parts(spans.as_ptr().cast::<Slice<'input>>(), count) };
+  let spans = unsafe { spans[..count].assume_init_ref() };
   if !complete {
     // The fallback owns its own guard for the untouched output.
     return fallback(spans, chunks, output.release());
   }
+  // The caller's iterator can panic on drop. Keep the output guard armed until then.
+  drop(chunks);
   let pointer = output.storage.as_mut_ptr().cast::<u8>();
   let len = output.storage.len();
   if total != len {
@@ -312,10 +317,12 @@ where
 /// Seal a message whose first nonempty slice is followed by at most 16 bytes, such as a TLS record's
 /// payload and content type.
 ///
-/// `native` receives that slice, a copy of the rest, and the output address, and must initialize the
-/// whole output. Other shapes continue through `fallback`. Only slice lengths, which are public,
-/// select the path. The output guard clears every slot on a length mismatch, a native failure, or an
-/// unwind.
+/// Other shapes continue through `fallback`. Only public slice lengths select the path.
+/// The guard clears every slot on a length mismatch, a native failure, or an unwind.
+///
+/// # Safety
+///
+/// On success, `native` must initialize the entire output, whose length equals the sum of its inputs.
 #[cfg(all(
   target_arch = "x86_64",
   target_feature = "sse2",
@@ -324,7 +331,7 @@ where
     all(feature = "chacha20poly1305", not(feature = "portable-only"))
   )
 ))]
-pub(super) fn short_tail<'input, 'output, I, Tag>(
+pub(super) unsafe fn short_tail<'input, 'output, I, Tag>(
   plaintext: I,
   out: &'output mut [MaybeUninit<u8>],
   native: impl FnOnce(&'input [u8], &[u8], *mut u8) -> Option<Tag>,
@@ -392,26 +399,28 @@ mod driver_tests {
         let [first, second] = cuts;
         let slices = [&plaintext[..first], &plaintext[first..second], &plaintext[second..]];
         let mut storage = [MaybeUninit::uninit(); 2049];
-        let (sealed, ciphertext) = seal::<16, _, _>(
-          slices,
-          &mut storage,
-          0usize,
-          |offset, input, output, len| {
-            let done = len.min(limit);
-            for i in 0..done {
-              // SAFETY: the driver passes ranges that are valid for `len` bytes.
-              unsafe { output.add(i).write(input.add(i).read() ^ mask(offset.strict_add(i))) };
-            }
-            *offset = offset.strict_add(done);
-            done
-          },
-          |offset, rest| {
-            for (byte, i) in rest.iter_mut().zip(offset..) {
-              *byte ^= mask(i);
-            }
-            Some(offset.strict_add(rest.len()))
-          },
-        )
+        // SAFETY: the driver supplies valid ranges. The loop writes the first `done` bytes and reports that count.
+        let (sealed, ciphertext) = unsafe {
+          seal::<16, _, _>(
+            slices,
+            &mut storage,
+            0usize,
+            |offset, input, output, len| {
+              let done = len.min(limit);
+              for i in 0..done {
+                output.add(i).write(input.add(i).read() ^ mask(offset.strict_add(i)));
+              }
+              *offset = offset.strict_add(done);
+              done
+            },
+            |offset, rest| {
+              for (byte, i) in rest.iter_mut().zip(offset..) {
+                *byte ^= mask(i);
+              }
+              Some(offset.strict_add(rest.len()))
+            },
+          )
+        }
         .expect("the slices fill the output");
         assert_eq!(sealed, plaintext.len(), "limit {limit}, cuts {cuts:?}");
         assert_eq!(ciphertext, expected, "limit {limit}, cuts {cuts:?}");

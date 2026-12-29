@@ -617,35 +617,32 @@ impl AeadGather for ChaCha20Poly1305 {
     let seal = |buffer: &mut [u8]| self.__encrypt_in_place_with_nonce(nonce, aad, buffer, token).ok();
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(feature = "portable-only")))]
     if Self::x86_64_avx512_available() {
-      // A TLS record's payload and content type seal like one contiguous
-      // message; other shapes are copied first.
       let len = out.len();
-      return super::gather::short_tail(
-        plaintext,
-        out,
-        |head, tail, dst| {
-          let source = chacha20::X86Source {
-            head: head.as_ptr(),
-            head_len: head.len(),
-            tail,
-          };
-          // SAFETY: the capability check proves AVX512F/VL/BW/DQ. The spans are
-          // shared input disjoint from the exclusive output, whose length the
-          // driver checked against the validated message.
-          let tag = unsafe {
-            x86_64_avx512::seal(
+      // SAFETY: the gate establishes AVX512F/VL/BW/DQ. The driver passes disjoint inputs that total `len`.
+      // The kernel writes all `len` bytes of the exclusive output before returning the tag.
+      return unsafe {
+        super::gather::short_tail(
+          plaintext,
+          out,
+          |head, tail, dst| {
+            let source = chacha20::X86Source {
+              head: head.as_ptr(),
+              head_len: head.len(),
+              tail,
+            };
+            let tag = x86_64_avx512::seal(
               self.key.as_bytes(),
               m128(nonce_block(nonce.as_bytes(), 0)),
               aad,
               source,
               dst,
               len,
-            )
-          };
-          Some(ChaCha20Poly1305Tag::from_bytes(tag))
-        },
-        |rest, out| super::gather::seal_copied(rest, out, seal),
-      );
+            );
+            Some(ChaCha20Poly1305Tag::from_bytes(tag))
+          },
+          |rest, out| super::gather::seal_copied(rest, out, seal),
+        )
+      };
     }
     #[cfg(all(
       target_arch = "aarch64",

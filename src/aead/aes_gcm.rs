@@ -465,17 +465,19 @@ where
       #[cfg(any(target_os = "macos", target_os = "linux"))]
       if out.len() >= AARCH64_BULK_MIN_LEN {
         keys.crypt::<false>(nonce, &mut state, aad, &mut [], None);
-        return super::gather::seal::<128, _, _>(
-          plaintext,
-          out,
-          &mut state,
-          // SAFETY: the driver passes ranges that are valid for `len` bytes and equal or disjoint.
-          |state, input, output, len| unsafe { keys.batches::<false>(nonce, state, input, output, len) },
-          |state, rest| {
-            keys.crypt::<false>(nonce, state, &[], rest, Some(&length_block));
-            Some(state.acc.0.to_be_bytes())
-          },
-        );
+        // SAFETY: the driver supplies valid equal or disjoint ranges. The kernel initializes the prefix it reports.
+        return unsafe {
+          super::gather::seal::<128, _, _>(
+            plaintext,
+            out,
+            &mut state,
+            |state, input, output, len| keys.batches::<false>(nonce, state, input, output, len),
+            |state, rest| {
+              keys.crypt::<false>(nonce, state, &[], rest, Some(&length_block));
+              Some(state.acc.0.to_be_bytes())
+            },
+          )
+        };
       }
       return super::gather::seal_copied(plaintext, out, |message| {
         keys.crypt::<false>(nonce, &mut state, aad, message, Some(&length_block));
@@ -491,16 +493,13 @@ where
       let tables = self.x86_gcm_tables();
       // SAFETY: the selected backend establishes VPCLMULQDQ and its AVX-512 prerequisites.
       let start = || MessageState::new(unsafe { ghash_update_padded_wide_x86(0, tables.h_powers_rev, aad) });
-      // A TLS record's payload and content type seal like one contiguous
-      // message; other shapes take the general driver.
-      return super::gather::short_tail(
-        plaintext,
-        out,
-        |head, tail, dst| {
-          // SAFETY: X86VaesVpclmul establishes every kernel feature. `head` and
-          // `tail` are shared input, disjoint from the exclusive output, whose
-          // length the driver checked against the validated message.
-          unsafe {
+      // SAFETY: the selected backend provides all kernel features. The drivers pass validated lengths and
+      // exclusive output. The short path writes the whole message. The bulk path writes the prefix it reports.
+      return unsafe {
+        super::gather::short_tail(
+          plaintext,
+          out,
+          |head, tail, dst| {
             self.ek.gcm_seal_x86(
               j0,
               2,
@@ -512,14 +511,11 @@ where
               length_block,
               tables,
             )
-          }
-        },
-        |rest, out| {
-          let finish = |state: &mut MessageState, rest: &mut [u8]| {
-            let data = rest.as_mut_ptr();
-            // SAFETY: X86VaesVpclmul establishes every kernel feature. `rest` is the exclusive
-            // rest of the validated message, and `acc` covers everything before it.
-            unsafe {
+          },
+          |rest, out| {
+            let finish = |state: &mut MessageState, rest: &mut [u8]| {
+              let data = rest.as_mut_ptr();
+              // The accumulator covers the prefix. The kernel permits equal input and output pointers.
               self.ek.gcm_seal_x86(
                 j0,
                 state.counter,
@@ -531,34 +527,30 @@ where
                 length_block,
                 tables,
               )
-            }
-          };
-          #[cfg(any(target_os = "linux", target_os = "windows"))]
-          if out.len() >= 256 * super::gather::CALL {
-            return super::gather::seal::<256, _, _>(
-              rest,
-              out,
-              &mut start(),
-              |state, input, output, len| {
-                // SAFETY: X86VaesVpclmul establishes every kernel feature. The driver passes
-                // ranges that are valid for `len` bytes and equal or disjoint, and the
-                // validated message length bounds their counters.
-                let done = unsafe {
-                  self
+            };
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            if out.len() >= 256 * super::gather::CALL {
+              return super::gather::seal::<256, _, _>(
+                rest,
+                out,
+                &mut start(),
+                |state, input, output, len| {
+                  // The driver supplies equal or disjoint ranges. The message length bounds the counter.
+                  let done = self
                     .ek
                     .gcm_seal_bulk_x86(j0, state.counter, input, output, len, &mut state.acc.0, tables)
-                }
-                .unwrap_or(0);
-                state.advance(done);
-                done
-              },
-              finish,
-            );
-          }
-          // The AAD hash follows the copies. Before them, it adds 7% to a 1 KiB message.
-          super::gather::seal_copied(rest, out, |message| finish(&mut start(), message))
-        },
-      );
+                    .unwrap_or(0);
+                  state.advance(done);
+                  done
+                },
+                finish,
+              );
+            }
+            // The AAD hash follows the copies. Before them, it adds 7% to a 1 KiB message.
+            super::gather::seal_copied(rest, out, |message| finish(&mut start(), message))
+          },
+        )
+      };
     }
     super::gather::seal_copied(plaintext, out, seal)
   }

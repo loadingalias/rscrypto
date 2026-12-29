@@ -18,7 +18,7 @@ def main():
   assert all((ROOT / path).is_file() for path in inventory), "committed seeds must exist"
   with tempfile.TemporaryDirectory() as temporary:
     root = Path(temporary)
-    for name in ("scripts/test/test-fuzz.sh", "scripts/test/test-fuzz-asan.sh", "scripts/lib/fuzz.sh"):
+    for name in ("scripts/test/test-fuzz.sh", "scripts/test/test-fuzz-asan.sh", "scripts/lib/fuzz.sh", "scripts/lib/libtest.sh"):
       destination = root / name
       destination.parent.mkdir(parents=True, exist_ok=True)
       shutil.copy2(ROOT / name, destination)
@@ -65,6 +65,10 @@ elif sys.argv[1] == 'test':
             print('replay_unexpected_corpus: test')
     elif replay == 'run-fail':
         sys.exit(25)
+    elif replay != 'no-result':
+        passed = int(replay != 'empty')
+        ignored = int(replay == 'ignored')
+        print(f'test result: ok. {passed} passed; 0 failed; {ignored} ignored; 0 measured; 0 filtered out')
 """
     )
     cargo.chmod(0o755)
@@ -103,13 +107,13 @@ elif sys.argv[1] == 'test':
     lists = [c for c in commands if c[0] == "test" and "--list" in c]
     runs = [c for c in commands if c[0] == "test" and "--list" not in c]
     assert len(lists) == len(runs) == 1 and "--include-ignored" in runs[0], commands
-    for replay in ("missing", "extra", "renamed", "list-fail", "run-fail"):
+    for replay in ("missing", "extra", "renamed", "list-fail", "run-fail", "no-result", "empty", "ignored"):
       result, commands = run([], script="test-fuzz-asan.sh", replay=replay)
       assert result.returncode != 0, (replay, result.stdout)
       assert "replay passed" not in result.stdout, result.stdout
       if replay in ("missing", "extra", "renamed"):
         assert "inventory mismatch" in result.stderr, result.stderr
-      if replay != "run-fail":
+      if replay in ("missing", "extra", "renamed", "list-fail"):
         assert not any(c[0] == "test" and "--list" not in c for c in commands), commands
     for host in ("aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"):
       result, commands = run([], script="test-fuzz-asan.sh", FIXTURE_HOST=host, CHECK_ASAN_FLAGS="1")

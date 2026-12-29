@@ -105,7 +105,6 @@ fn deterministic_buffer(seed: u8, len: usize) -> Vec<u8> {
 fn all_chacha20_backends_match_portable_at_counter_zero() {
   let backends: Vec<_> = runnable_backends().collect();
   let mut cases = 0usize;
-  let mut kernel_calls = 0usize;
   let key = [0xA5u8; 32];
   let nonce = [0x5Au8; 12];
 
@@ -120,7 +119,6 @@ fn all_chacha20_backends_match_portable_at_counter_zero() {
       // SAFETY: `runnable_backends` proves the exact capability set; `TEST_SIZES` uses at most 65 blocks from zero.
       unsafe { (backend.xor_keystream)(&key, 0, &nonce, &mut actual) };
       cases = cases.strict_add(1);
-      kernel_calls = kernel_calls.strict_add(1);
       assert_eq!(
         actual, expected,
         "ChaCha20 backend {} diverged from portable at len={len}, counter=0",
@@ -128,7 +126,7 @@ fn all_chacha20_backends_match_portable_at_counter_zero() {
       );
     }
   }
-  report_backend_execution("counter-zero", &backends, cases, kernel_calls);
+  report_backend_execution("counter-zero", &backends, cases);
 }
 
 /// Backends must produce byte-identical output across mid-stream counter
@@ -139,7 +137,6 @@ fn all_chacha20_backends_match_portable_at_counter_zero() {
 fn all_chacha20_backends_match_portable_at_arbitrary_counters() {
   let backends: Vec<_> = runnable_backends().collect();
   let mut cases = 0usize;
-  let mut kernel_calls = 0usize;
   let key = [0x33u8; 32];
   let nonce = [0xCCu8; 12];
   // Counter values to exercise: 0 (already covered above), 1, 7 (small
@@ -160,7 +157,6 @@ fn all_chacha20_backends_match_portable_at_arbitrary_counters() {
         // counter, 0x1000_0000, stays within the `u32` counter range.
         unsafe { (backend.xor_keystream)(&key, counter, &nonce, &mut actual) };
         cases = cases.strict_add(1);
-        kernel_calls = kernel_calls.strict_add(1);
         assert_eq!(
           actual, expected,
           "ChaCha20 backend {} diverged from portable at len={len}, counter={counter}",
@@ -169,7 +165,7 @@ fn all_chacha20_backends_match_portable_at_arbitrary_counters() {
       }
     }
   }
-  report_backend_execution("arbitrary-counters", &backends, cases, kernel_calls);
+  report_backend_execution("arbitrary-counters", &backends, cases);
 }
 
 fn runnable_backends() -> impl Iterator<Item = &'static Backend> {
@@ -179,7 +175,7 @@ fn runnable_backends() -> impl Iterator<Item = &'static Backend> {
     .filter(move |backend| backend.required == Caps::NONE || caps.has(backend.required))
 }
 
-fn report_backend_execution(test: &str, backends: &[&Backend], cases: usize, kernel_calls: usize) {
+fn report_backend_execution(test: &str, backends: &[&Backend], cases: usize) {
   let caps = platform::caps();
   let dispatch = if cfg!(feature = "portable-only") {
     "portable-only"
@@ -217,7 +213,7 @@ fn report_backend_execution(test: &str, backends: &[&Backend], cases: usize, ker
     "compiled": compiled,
     "executed_backend_ids": executed,
     "executed_case_count": cases,
-    "kernel_call_count": kernel_calls,
+    "kernel_call_count": cases,
     "result": status,
   });
   use std::io::Write;

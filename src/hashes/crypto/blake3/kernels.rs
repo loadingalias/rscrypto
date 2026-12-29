@@ -693,8 +693,7 @@ pub(super) const fn counter_after<const LEN: usize>(counter: u64, inputs: usize)
 ///
 /// # Safety
 ///
-/// The CPU supports `kernel`. `out` is writable for one chaining value for each input, and it does not
-/// overlap an input.
+/// The CPU supports `kernel`. `out` is writable for one chaining value per input and overlaps neither inputs nor key.
 #[inline(never)]
 pub(crate) unsafe fn hash_many<const LEN: usize>(
   kernel: Kernel,
@@ -704,6 +703,7 @@ pub(crate) unsafe fn hash_many<const LEN: usize>(
   flags: u32,
   out: *mut u8,
 ) {
+  const { assert!(LEN == CHUNK_LEN || LEN == BLOCK_LEN) }
   // SAFETY: each kernel has the contract of this function.
   unsafe {
     match kernel {
@@ -773,15 +773,15 @@ pub(super) fn parent_level<'a>(
   flags: u32,
   out: &'a mut [MaybeUninit<CvBytes>],
 ) -> &'a mut [CvBytes] {
-  let (pairs, odd) = nodes.as_chunks::<2>();
+  const { assert!(BLOCK_LEN == 2 * OUT_LEN) }
+  let (blocks, odd) = nodes.as_flattened().as_chunks::<BLOCK_LEN>();
   let out = &mut out[..nodes.len().div_ceil(2)];
-  if let [odd] = odd {
-    out[pairs.len()].write(*odd);
+  if let Some(odd) = odd.first_chunk::<OUT_LEN>() {
+    out[blocks.len()].write(*odd);
   }
-  // SAFETY: a parent block has the layout of two chaining values. `out` is a separate borrow with one slot for each
-  // pair, and dispatch checked the CPU features. The call writes these slots, and an odd node has the last one.
+  // SAFETY: dispatch checked the CPU features. Each block initializes one disjoint output slot.
+  // The only possible remainder is one chaining value, copied above.
   unsafe {
-    let blocks = core::slice::from_raw_parts(pairs.as_ptr().cast::<[u8; BLOCK_LEN]>(), pairs.len());
     hash_many(kernel, blocks, key, 0, PARENT | flags, out.as_mut_ptr().cast());
     out.assume_init_mut()
   }
