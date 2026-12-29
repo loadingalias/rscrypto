@@ -211,6 +211,18 @@ fn exchange<S: Suite>(mut input: FuzzInput<'_>) {
       Err(_) if message.len() < 16 => Err(HpkeError::InvalidLength),
       Err(_) => Err(HpkeError::OpenFailed),
     };
+    let mut buffer = message.clone();
+    if let Ok(plain) = &expected {
+      // Reject both wrong lengths before retrying this message at the same sequence number.
+      let len = plain.len();
+      for size in [len.checked_sub(1), Some(len.strict_add(1))].into_iter().flatten() {
+        assert_eq!(
+          receiver.open(aad, &message, &mut buffer[..size]),
+          Err(HpkeError::InvalidLength)
+        );
+        assert_eq!(receiver.sequence(), boxed.sequence());
+      }
+    }
     assert_eq!(receiver.open_to_vec(aad, &message), expected);
     // The other forms write to the buffer of the caller, and clear it after a failure.
     let result = expected.as_ref().map(drop).map_err(|error| *error);
@@ -218,7 +230,6 @@ fn exchange<S: Suite>(mut input: FuzzInput<'_>) {
     if index == 0 {
       assert_eq!(open_once(aad, &message), (result, out.clone()), "single-shot open");
     }
-    let mut buffer = message.clone();
     let opened = match message.split_last_chunk::<16>() {
       Some((text, tag)) if index % 2 == 0 => {
         buffer.truncate(text.len());

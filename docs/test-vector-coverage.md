@@ -117,10 +117,11 @@ The committed inputs reach each rejection rule that hostile input can trigger, a
 | `auth_ecdsa_*`, `auth_p256_ecdh`, `auth_p384_ecdh` | RustCrypto `p256` and `p384` | Points, scalars at the limits of their range, coordinates near the order and the field prime, and each DER element |
 | `auth_ed25519*`, `auth_x25519` | `ed25519-dalek` with its strict check, and `x25519-dalek` | Points of small or mixed order, scalars above the order, and each DER element |
 | `auth_mldsa`, `auth_mlkem*`, `auth_xwing`, `auth_composite_mldsa`, `auth_slhdsa` | RustCrypto `ml-dsa`, `ml-kem`, `x-wing`, and `slh-dsa` | Keys in each private form, signatures, hints, ciphertexts, contexts, and each DER element |
-| `auth_hpke`, `provider_hpke` | `hpke` | Public keys, encapsulations, messages and their order, and the export length |
-| `auth_argon2*`, `auth_scrypt`, `auth_pbkdf2`, `auth_phc` | RustCrypto `argon2`, `scrypt`, `pbkdf2`, and `phc` | Costs, limits, memory, verifiers, and the text of a password record |
+| `auth_hpke`, `provider_hpke` | `hpke` | Public keys, encapsulations, messages, order and export length. `auth_hpke` retries each valid message after output length errors. |
+| `auth_argon2*`, `auth_scrypt`, `auth_pbkdf2`, `auth_phc` | RustCrypto `argon2`, `scrypt`, `pbkdf2`, and `phc` | Costs, limits, memory, verifiers and password records. Argon2i and Argon2id include segments of 128 and 129 blocks. |
 | `auth_hmac_*`, `auth_hkdf_*`, `auth_kmac*`, `auth_poly1305`, `auth_siphash` | RustCrypto `hmac`, `hkdf`, `cshake`, and `poly1305`; `siphasher` | Tags, lengths, and parts |
 | `hash_*`, `checksum_*`, `fast_*` | RustCrypto hashes, `blake3`, `bao`, `tiny-keccak`, `crc`, `simd-adler32`, `rapidhash`, and `xxhash-rust` | Parts, stream positions, Bao encodings, and the positions of BLAKE3 subtrees |
+| `traits_io` | `crc` and `blake3` | Short and vectored reads and writes, empty buffers and flushes. The target checks each step and the complete payload. |
 | `provider_*` | The implementations above, and rustls with verifiers that use them | Records, packets, tokens, tickets, key shares, signatures, certificate chains, and revocation lists |
 
 Some limits apply:

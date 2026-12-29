@@ -84,6 +84,11 @@ just bench sha256 baseline=benchmark_results/criterion/<previous-run-id>
 - Matching metadata does not prove the same thermal, power, or system-load conditions.
   Control those before you interpret a comparison.
 
+For a disputed regression, repeat only the affected workload on the same host.
+Check the inputs, outputs, errors and work per iteration. Use the same warm-up and measurement settings.
+Alternate the two builds for at least five runs each. Report each build's median and range.
+If the direction changes with run order or host load, report the result as inconclusive.
+
 ### Speedup
 
 ```text
@@ -142,7 +147,13 @@ just bench-compare --cases cases.txt
 - One comparison point is one comparison, variant, and input on one platform.
   Its ratio divides the fastest external median by the `rscrypto` median.
   The JSON output also gives an interval from the two medians' confidence intervals.
+- The [3% time target](specs/promises.md#the-promises) applies to all operations.
+  The scorer compares unrounded ratios with 100/103 and records `target_status`.
+  A median at or above that limit meets the target (`met`).
+  Below it, the scorer reports `loss` if the upper bound also falls below the limit, and `median_only` otherwise.
+  The headline tie band stays separate.
 - A comparison can name `competitor_benches`, which are other builds whose external rows also count.
+  Each external implementation needs a row for the same variant and input in every applicable build.
   The `rscrypto` row always comes from the comparison's own target.
 - A comparison can restrict `architectures` when no external library offers the operation elsewhere.
   Its required `availability` explanation names that limit. The rscrypto case still runs on every supported target.

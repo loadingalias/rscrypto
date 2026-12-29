@@ -1,6 +1,6 @@
 //! XXHash3 comparison benchmarks: rscrypto, xxhash-rust and runtime-dispatched twox-hash.
 //!
-//! Before timing, every row must return xxhash-rust's hash of its input.
+//! Before timing, check each hash against a different implementation.
 
 #[path = "common/criterion.rs"]
 mod bench_config;
@@ -58,7 +58,7 @@ fn xxh3_64(c: &mut Criterion) {
       BenchmarkId::new("xxhash-rust", len),
       checked(
         || xxhash_rust::xxh3::xxh3_64(black_box(data)),
-        |out| assert_eq!(out, expected),
+        |out| assert_eq!(out, twox_hash::XxHash3_64::oneshot(data)),
       ),
     );
   }
@@ -95,7 +95,7 @@ fn xxh3_128(c: &mut Criterion) {
       BenchmarkId::new("xxhash-rust", len),
       checked(
         || xxhash_rust::xxh3::xxh3_128(black_box(data)),
-        |out| assert_eq!(out, expected),
+        |out| assert_eq!(out, twox_hash::XxHash3_128::oneshot(data)),
       ),
     );
   }
@@ -143,7 +143,7 @@ fn xxh3_build_hasher(c: &mut Criterion) {
       BenchmarkId::new("xxhash-rust", len),
       checked(
         || upstream.hash_one(black_box(data.as_slice())),
-        |out| assert_eq!(out, expected),
+        |out| assert_eq!(out, dynamic.hash_one(data.as_slice())),
       ),
     );
   }

@@ -13,6 +13,7 @@ use rscrypto_rustls::ticket::ticketer_with;
 use rustls::{pki_types::UnixTime, time_provider::TimeProvider};
 
 const HOUR: u64 = 60 * 60;
+const MAX_PLAINTEXT: usize = 1 << 14;
 
 /// The oracle opens each ticket. A key seals tickets for six hours and opens them for twelve hours.
 pub(super) fn run(data: &[u8]) {
@@ -23,7 +24,8 @@ pub(super) fn run(data: &[u8]) {
   let start = u64::from(u32::from_le_bytes(some_or_return!(input.bytes())));
   let steps: [u8; 48] = some_or_return!(input.bytes());
   let (text, noise) = some_or_return!(input.split_rest());
-  let long_text = [text, &vec![0; usize::from(zeros)]].concat();
+  let mut long_text = vec![0; text.len().strict_add(usize::from(zeros))];
+  long_text[..text.len()].copy_from_slice(text);
 
   let clock = Arc::new(Clock(AtomicU64::new(start)));
   DRAWS.set(first_key.to_vec());
@@ -54,13 +56,17 @@ pub(super) fn run(data: &[u8]) {
 
     let open = |key: &Aes256Gcm, ticket: &[u8]| {
       let (nonce, msg) = ticket.split_first_chunk::<12>()?;
+      // AES-GCM checks the tag. The ticket format also limits the plaintext to 16 KiB.
+      if msg.len() > MAX_PLAINTEXT + 16 {
+        return None;
+      }
       let aad = b"rscrypto-rustls ticket v1";
       key.decrypt(&(*nonce).into(), Payload { msg, aad }).ok()
     };
     if action % 2 == 0 {
       let text = if selector % 4 == 3 { &long_text } else { text };
       let ticket = ours.encrypt(text);
-      assert_eq!(ticket.is_some(), has_time && can_seal && text.len() <= 1 << 14);
+      assert_eq!(ticket.is_some(), has_time && can_seal && text.len() <= MAX_PLAINTEXT);
       if let Some(ticket) = ticket {
         let newest = keys.len().strict_sub(1);
         assert_eq!(open(&keys[newest].0, &ticket).as_deref(), Some(text));

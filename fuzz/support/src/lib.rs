@@ -220,25 +220,25 @@ mod partial_io {
   /// regardless of the destination buffer size. Models adversarial short
   /// reads.
   #[derive(Clone, Debug)]
-  pub struct PartialReader {
-    pub data: Vec<u8>,
+  pub struct PartialReader<'a> {
+    data: &'a [u8],
     pub pos: usize,
     pub max_per_call: usize,
   }
 
-  impl PartialReader {
+  impl<'a> PartialReader<'a> {
     #[inline]
     #[must_use]
-    pub fn new(data: &[u8], max_per_call: usize) -> Self {
+    pub fn new(data: &'a [u8], max_per_call: usize) -> Self {
       Self {
-        data: data.to_vec(),
+        data,
         pos: 0,
         max_per_call,
       }
     }
   }
 
-  impl Read for PartialReader {
+  impl Read for PartialReader<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
       let remaining = &self.data[self.pos..];
       let n = remaining.len().min(buf.len()).min(self.max_per_call);

@@ -209,9 +209,25 @@ fn rotation_entropy_failure_suppresses_new_tickets_but_keeps_the_previous_key() 
   assert!(tickets.encrypt(b"retry").is_none());
 
   random.refuse.store(false, Ordering::Relaxed);
+  clock.set(START + 8 * HOUR);
   let recovered = tickets.encrypt(b"recovered").expect("a later rotation succeeds");
   assert_eq!(tickets.decrypt(&first).expect("previous key still kept"), b"first");
+  clock.set(START + 12 * HOUR);
+  assert!(
+    tickets.decrypt(&first).is_none(),
+    "recovery must not extend the first key's life"
+  );
   assert_eq!(tickets.decrypt(&recovered).expect("new key"), b"recovered");
+
+  random.refuse.store(true, Ordering::Relaxed);
+  clock.set(START + 14 * HOUR);
+  assert!(tickets.encrypt(b"refused again").is_none());
+  assert_eq!(tickets.decrypt(&recovered).expect("previous key"), b"recovered");
+  clock.set(START + 20 * HOUR);
+  assert!(
+    tickets.decrypt(&recovered).is_none(),
+    "a key expires even if every draw fails"
+  );
 
   for (refuse, available, expected) in [
     (true, true, rustls::Error::FailedToGetRandomBytes),

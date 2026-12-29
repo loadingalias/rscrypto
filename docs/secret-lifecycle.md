@@ -560,11 +560,12 @@ or sealing failure. The bounded counter cannot wrap. Temporary plaintext uses
 The adapter transfers successful decryption output to rustls through the required
 `Vec<u8>` interface; this transfer does not promise cleanup of rustls's copies.
 
-The six-hour rotator keeps current and previous clearing key owners, timed by
-the monotonic clock or a caller clock. Before each seal or open it drops a key
-twelve or more hours old; its view of time never moves backward, so a lagging
-clock cannot revive a key. A failed rotation keeps the previous key and issues
-no tickets. A key seals only in the process that created it. In a fork child,
+The rotator uses a monotonic clock or a caller clock. On first use after six hours,
+it switches the roles of two slots without moving the previous key.
+Before each seal or open it drops any key at least twelve hours old.
+A lagging clock cannot revive a key. A failed draw leaves the new slot empty.
+The next call retries that slot. The previous key can still open tickets until it expires.
+A key seals only in the process that created it. In a fork child,
 the first use rotates: the copied current key becomes the previous key, which
 only opens tickets, and a new key comes from the ticketer's source. A generator
 ticketer's source refuses in the child, so that child issues no tickets. On-use expiration can defer destruction while idle, and rustls

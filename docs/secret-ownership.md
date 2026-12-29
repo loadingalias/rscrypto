@@ -314,14 +314,14 @@ and only the final location clears.
 
 Each private ticket key owns a clearing `Aes256Gcm` context and an atomic public
 nonce counter. The rotator records the public `ProcessOrigin` of each key. A ticketer from
-`ticket::ticketer_with_rng` also owns a `replay::Stream` for its key draws, which
-clears when the ticketer drops; the ticketer's `Debug` does not show it. The
-provider's rotator owns the current and previous keys with
-their creation times on a monotonic or caller clock, and drops a key on its
-first use at or after twelve hours; a dropped key cannot return. A
-`SecretBytes<32>` protects entropy acquisition; the typed key and temporary owner
-clear after context construction. The adapter
-neither clones keys nor serializes them. Plaintext copies during seal/open stay
+`ticket::ticketer_with_rng` also owns a `replay::Stream` for its key draws.
+The stream clears when the ticketer drops. Its `Debug` output hides the stream.
+The rotator stores each key and its creation time in one of two slots.
+Rotation changes which slot can issue tickets. The previous key stays in its
+slot until the rotator drops it in place on [expiry](secret-lifecycle.md#rustls-session-tickets).
+`SecretBytes<32>` protects entropy acquisition. The typed key and temporary owner
+clear after context construction. The adapter neither clones nor serializes keys.
+Plaintext copies during seal/open stay
 in `SecretVec` until successful transfer to ciphertext or rustls-owned plaintext.
 The incoming borrowed plaintext and the returned plaintext belong to rustls.
 

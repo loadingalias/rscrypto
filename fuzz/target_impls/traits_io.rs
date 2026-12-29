@@ -1,14 +1,10 @@
-use std::io::{self, IoSlice, IoSliceMut, Read, Write};
+use std::io::{IoSlice, IoSliceMut, Read, Write};
 
 use rscrypto::{Blake3, Checksum as _, Crc32C, Digest as _};
-use rscrypto_fuzz::{FuzzInput, PartialReader, PartialWriter, some_or_return, split_at_ratio};
+use rscrypto_fuzz::{FuzzInput, PartialReader, PartialWriter, some_or_return};
 
-#[inline]
-fn scalar_len(control: u8) -> usize {
-  usize::from(control >> 2)
-}
+const CRC: crc::Crc<u32> = crc::Crc::<u32>::new(&crc::CRC_32_ISCSI);
 
-#[inline]
 fn vectored_lens(control: u8) -> [usize; 3] {
   [
     usize::from(control & 0x0F),
@@ -17,277 +13,120 @@ fn vectored_lens(control: u8) -> [usize; 3] {
   ]
 }
 
-#[inline]
-fn extend_prefix(dst: &mut Vec<u8>, chunks: &[&[u8]], mut remaining: usize) {
-  for chunk in chunks {
-    if remaining == 0 {
-      break;
+fn read_step(reader: &mut impl Read, data: &[u8], op: Option<u8>, limit: usize) -> usize {
+  // A scalar read requests at most 63 bytes. The three vectors request at most 15 + 16 + 15.
+  let mut buf = [0; 63];
+  let n = match op {
+    Some(op) if op.is_multiple_of(3) => reader.read(&mut buf[..usize::from(op >> 2)]),
+    Some(op) if op % 3 == 1 => {
+      let [a, b, c] = vectored_lens(op);
+      let (first, rest) = buf.split_at_mut(a);
+      let (second, rest) = rest.split_at_mut(b);
+      reader.read_vectored(&mut [
+        IoSliceMut::new(first),
+        IoSliceMut::new(second),
+        IoSliceMut::new(&mut rest[..c]),
+      ])
     }
-    let take = remaining.min(chunk.len());
-    if take == 0 {
-      continue;
+    Some(_) => {
+      assert_eq!(reader.read(&mut []).expect("empty read"), 0);
+      return 0;
     }
-    dst.extend_from_slice(&chunk[..take]);
-    remaining = remaining.strict_sub(take);
+    None => reader.read(&mut buf[..limit.strict_add(1)]),
   }
+  .expect("read");
+  assert_eq!(buf[..n], data[..n]);
+  n
 }
 
-#[inline]
-fn sequential_chunks(data: &[u8], lens: [usize; 3]) -> [&[u8]; 3] {
-  let first_len = lens[0].min(data.len());
-  let (first, rest) = data.split_at(first_len);
-  let second_len = lens[1].min(rest.len());
-  let (second, rest) = rest.split_at(second_len);
-  let third_len = lens[2].min(rest.len());
-  let (third, _) = rest.split_at(third_len);
-  [first, second, third]
-}
-
-fn reader_step<R: Read>(reader: &mut R, seen: &mut Vec<u8>, control: u8) -> io::Result<()> {
-  match control.rem_euclid(3) {
-    0 => {
-      let mut buf = vec![0u8; scalar_len(control)];
-      let n = reader.read(&mut buf)?;
-      seen.extend_from_slice(&buf[..n]);
+fn write_step(writer: &mut impl Write, data: &[u8], op: Option<u8>, limit: usize) -> usize {
+  match op {
+    Some(op) if op.is_multiple_of(4) => writer.write(&data[..data.len().min(usize::from(op >> 2))]),
+    Some(op) if op % 4 == 1 => {
+      let [a, b, c] = vectored_lens(op);
+      let (first, rest) = data.split_at(data.len().min(a));
+      let (second, rest) = rest.split_at(rest.len().min(b));
+      writer.write_vectored(&[
+        IoSlice::new(first),
+        IoSlice::new(second),
+        IoSlice::new(&rest[..rest.len().min(c)]),
+      ])
     }
-    1 => {
-      let lens = vectored_lens(control);
-      let mut first = vec![0u8; lens[0]];
-      let mut second = vec![0u8; lens[1]];
-      let mut third = vec![0u8; lens[2]];
-      let n = {
-        let mut bufs = [
-          IoSliceMut::new(first.as_mut_slice()),
-          IoSliceMut::new(second.as_mut_slice()),
-          IoSliceMut::new(third.as_mut_slice()),
-        ];
-        reader.read_vectored(&mut bufs)?
-      };
-      let chunks = [first.as_slice(), second.as_slice(), third.as_slice()];
-      extend_prefix(seen, &chunks, n);
+    Some(op) if op % 4 == 2 => {
+      assert_eq!(writer.write(&[]).expect("empty write"), 0);
+      return 0;
     }
-    _ => {
-      let n = reader.read(&mut [])?;
-      if n != 0 {
-        return Err(io::Error::other("zero-length read returned a nonzero length"));
-      }
-    }
+    Some(_) => writer.flush().map(|()| 0),
+    None => writer.write(&data[..data.len().min(limit.strict_add(1))]),
   }
-
-  Ok(())
-}
-
-fn writer_step<W: Write>(
-  writer: &mut W,
-  data: &[u8],
-  cursor: &mut usize,
-  accepted: &mut Vec<u8>,
-  control: u8,
-) -> io::Result<()> {
-  match control.rem_euclid(4) {
-    0 => {
-      let request = scalar_len(control).min(data.len().strict_sub(*cursor));
-      let end = cursor.strict_add(request);
-      let n = writer.write(&data[*cursor..end])?;
-      accepted.extend_from_slice(&data[*cursor..cursor.strict_add(n)]);
-      *cursor = cursor.strict_add(n);
-    }
-    1 => {
-      let chunks = sequential_chunks(&data[*cursor..], vectored_lens(control));
-      let bufs = [
-        IoSlice::new(chunks[0]),
-        IoSlice::new(chunks[1]),
-        IoSlice::new(chunks[2]),
-      ];
-      let n = writer.write_vectored(&bufs)?;
-      extend_prefix(accepted, &chunks, n);
-      *cursor = cursor.strict_add(n);
-    }
-    2 => {
-      let n = writer.write(&[])?;
-      if n != 0 {
-        return Err(io::Error::other("zero-length write returned a nonzero length"));
-      }
-    }
-    _ => writer.flush()?,
-  }
-
-  Ok(())
-}
-
-fn fuzz_checksum_reader(data: &[u8], ops: &[u8], max_per_call: usize) {
-  let mut reader = Crc32C::reader(PartialReader::new(data, max_per_call));
-  let mut seen = Vec::with_capacity(data.len());
-
-  reader_step(&mut reader, &mut seen, 0xFF).expect("checksum reader zero-length read");
-  reader_step(&mut reader, &mut seen, 0x95).expect("checksum reader vectored read");
-  assert_eq!(
-    reader.checksum(),
-    Crc32C::checksum(&seen),
-    "checksum reader prelude mismatch"
-  );
-
-  for &op in ops.iter().take(32) {
-    reader_step(&mut reader, &mut seen, op).expect("checksum reader step");
-    assert_eq!(
-      reader.checksum(),
-      Crc32C::checksum(&seen),
-      "checksum reader step mismatch"
-    );
-  }
-
-  loop {
-    let mut buf = [0u8; 17];
-    let n = reader.read(&mut buf).expect("checksum reader drain");
-    seen.extend_from_slice(&buf[..n]);
-    assert_eq!(
-      reader.checksum(),
-      Crc32C::checksum(&seen),
-      "checksum reader drain mismatch"
-    );
-    if n == 0 {
-      break;
-    }
-  }
-
-  assert_eq!(seen, data, "checksum reader returned different bytes");
-
-  let (inner, checksum) = reader.into_parts();
-  assert_eq!(inner.pos, data.len(), "checksum reader inner position mismatch");
-  assert_eq!(inner.data, data, "checksum reader inner payload mutated");
-  assert_eq!(checksum, Crc32C::checksum(data), "checksum reader final mismatch");
-}
-
-fn fuzz_digest_reader(data: &[u8], ops: &[u8], max_per_call: usize) {
-  let mut reader = Blake3::reader(PartialReader::new(data, max_per_call));
-  let mut seen = Vec::with_capacity(data.len());
-
-  reader_step(&mut reader, &mut seen, 0xFF).expect("digest reader zero-length read");
-  reader_step(&mut reader, &mut seen, 0x59).expect("digest reader vectored read");
-  assert_eq!(reader.digest(), Blake3::digest(&seen), "digest reader prelude mismatch");
-
-  for &op in ops.iter().take(32) {
-    reader_step(&mut reader, &mut seen, op).expect("digest reader step");
-    assert_eq!(reader.digest(), Blake3::digest(&seen), "digest reader step mismatch");
-  }
-
-  loop {
-    let mut buf = [0u8; 19];
-    let n = reader.read(&mut buf).expect("digest reader drain");
-    seen.extend_from_slice(&buf[..n]);
-    assert_eq!(reader.digest(), Blake3::digest(&seen), "digest reader drain mismatch");
-    if n == 0 {
-      break;
-    }
-  }
-
-  assert_eq!(seen, data, "digest reader returned different bytes");
-
-  let (inner, digest) = reader.into_parts();
-  assert_eq!(inner.pos, data.len(), "digest reader inner position mismatch");
-  assert_eq!(inner.data, data, "digest reader inner payload mutated");
-  assert_eq!(digest, Blake3::digest(data), "digest reader final mismatch");
-}
-
-fn fuzz_checksum_writer(data: &[u8], ops: &[u8], max_per_call: usize) {
-  let mut writer = Crc32C::writer(PartialWriter::new(max_per_call));
-  let mut accepted = Vec::with_capacity(data.len());
-  let mut cursor = 0usize;
-
-  writer_step(&mut writer, data, &mut cursor, &mut accepted, 0x02).expect("checksum writer zero-length write");
-  writer_step(&mut writer, data, &mut cursor, &mut accepted, 0x03).expect("checksum writer flush");
-  assert_eq!(
-    writer.checksum(),
-    Crc32C::checksum(&accepted),
-    "checksum writer prelude mismatch"
-  );
-
-  for &op in ops.iter().take(32) {
-    writer_step(&mut writer, data, &mut cursor, &mut accepted, op).expect("checksum writer step");
-    assert_eq!(
-      writer.checksum(),
-      Crc32C::checksum(&accepted),
-      "checksum writer step mismatch"
-    );
-  }
-
-  while cursor < data.len() {
-    let end = data.len().min(cursor.strict_add(max_per_call.strict_add(1)));
-    let n = writer.write(&data[cursor..end]).expect("checksum writer drain");
-    assert!(n > 0, "checksum writer made no progress");
-    accepted.extend_from_slice(&data[cursor..cursor.strict_add(n)]);
-    cursor = cursor.strict_add(n);
-    assert_eq!(
-      writer.checksum(),
-      Crc32C::checksum(&accepted),
-      "checksum writer drain mismatch"
-    );
-  }
-
-  assert_eq!(writer.write(&[]).expect("checksum writer final empty write"), 0);
-  writer.flush().expect("checksum writer final flush");
-  assert_eq!(accepted, data, "checksum writer accepted different bytes");
-
-  let (inner, checksum) = writer.into_parts();
-  assert_eq!(inner.inner, data, "checksum writer inner payload mismatch");
-  assert!(inner.flushes > 0, "checksum writer flush was not forwarded");
-  assert_eq!(checksum, Crc32C::checksum(data), "checksum writer final mismatch");
-}
-
-fn fuzz_digest_writer(data: &[u8], ops: &[u8], max_per_call: usize) {
-  let mut writer = Blake3::writer(PartialWriter::new(max_per_call));
-  let mut accepted = Vec::with_capacity(data.len());
-  let mut cursor = 0usize;
-
-  writer_step(&mut writer, data, &mut cursor, &mut accepted, 0x02).expect("digest writer zero-length write");
-  writer_step(&mut writer, data, &mut cursor, &mut accepted, 0x03).expect("digest writer flush");
-  assert_eq!(
-    writer.digest(),
-    Blake3::digest(&accepted),
-    "digest writer prelude mismatch"
-  );
-
-  for &op in ops.iter().take(32) {
-    writer_step(&mut writer, data, &mut cursor, &mut accepted, op).expect("digest writer step");
-    assert_eq!(
-      writer.digest(),
-      Blake3::digest(&accepted),
-      "digest writer step mismatch"
-    );
-  }
-
-  while cursor < data.len() {
-    let end = data.len().min(cursor.strict_add(max_per_call.strict_add(1)));
-    let n = writer.write(&data[cursor..end]).expect("digest writer drain");
-    assert!(n > 0, "digest writer made no progress");
-    accepted.extend_from_slice(&data[cursor..cursor.strict_add(n)]);
-    cursor = cursor.strict_add(n);
-    assert_eq!(
-      writer.digest(),
-      Blake3::digest(&accepted),
-      "digest writer drain mismatch"
-    );
-  }
-
-  assert_eq!(writer.write(&[]).expect("digest writer final empty write"), 0);
-  writer.flush().expect("digest writer final flush");
-  assert_eq!(accepted, data, "digest writer accepted different bytes");
-
-  let (inner, digest) = writer.into_parts();
-  assert_eq!(inner.inner, data, "digest writer inner payload mismatch");
-  assert!(inner.flushes > 0, "digest writer flush was not forwarded");
-  assert_eq!(digest, Blake3::digest(data), "digest writer final mismatch");
+  .expect("write")
 }
 
 pub(super) fn run(data: &[u8]) {
   let mut input = FuzzInput::new(data);
-  let reader_limit = usize::from(some_or_return!(input.byte()) % 32).strict_add(1);
-  let writer_limit = usize::from(some_or_return!(input.byte()) % 32).strict_add(1);
-  let split = some_or_return!(input.byte());
-  let (ops, payload) = split_at_ratio(input.rest(), split);
+  let [read, write] = some_or_return!(input.bytes()).map(|limit| usize::from(limit % 32).strict_add(1));
+  let (ops, payload) = some_or_return!(input.split_rest());
+  let ops = ops.iter().copied().take(32);
+  let expected = (CRC.checksum(payload), *blake3::hash(payload).as_bytes());
 
-  fuzz_checksum_reader(payload, ops, reader_limit);
-  fuzz_digest_reader(payload, ops, reader_limit);
-  fuzz_checksum_writer(payload, ops, writer_limit);
-  fuzz_digest_writer(payload, ops, writer_limit);
+  let mut checksum = Crc32C::reader(PartialReader::new(payload, read));
+  let mut digest = Blake3::reader(PartialReader::new(payload, read));
+  let mut crc = CRC.digest();
+  let mut hash = blake3::Hasher::new();
+  let mut rest = payload;
+  // Start with an empty read and a vectored read. Then drain through EOF.
+  let mut reads = [2, 1].into_iter().chain(ops.clone());
+  loop {
+    let op = reads.next();
+    let n = read_step(&mut checksum, rest, op, read);
+    assert_eq!(read_step(&mut digest, rest, op, read), n);
+    let (part, tail) = rest.split_at(n);
+    rest = tail;
+    crc.update(part);
+    hash.update(part);
+    assert_eq!(checksum.checksum(), crc.clone().finalize());
+    assert_eq!(digest.digest(), *hash.finalize().as_bytes());
+    if op.is_none() && n == 0 {
+      assert!(rest.is_empty());
+      break;
+    }
+  }
+  let (reader, sum) = checksum.into_parts();
+  let (other, result) = digest.into_parts();
+  assert_eq!([reader.pos, other.pos], [payload.len(); 2]);
+  assert_eq!((sum, result), expected);
+
+  let mut checksum = Crc32C::writer(PartialWriter::new(write));
+  let mut digest = Blake3::writer(PartialWriter::new(write));
+  let mut crc = CRC.digest();
+  let mut hash = blake3::Hasher::new();
+  let mut rest = payload;
+  // Start with an empty write and a flush. Check each short write until the payload is complete.
+  let mut writes = [2, 3].into_iter().chain(ops);
+  loop {
+    let op = writes.next();
+    if op.is_none() && rest.is_empty() {
+      break;
+    }
+    let n = write_step(&mut checksum, rest, op, write);
+    assert_eq!(write_step(&mut digest, rest, op, write), n);
+    assert!(op.is_some() || n > 0, "write made no progress");
+    let (part, tail) = rest.split_at(n);
+    rest = tail;
+    crc.update(part);
+    hash.update(part);
+    assert_eq!(checksum.checksum(), crc.clone().finalize());
+    assert_eq!(digest.digest(), *hash.finalize().as_bytes());
+  }
+  assert_eq!(checksum.write(&[]).expect("empty write"), 0);
+  assert_eq!(digest.write(&[]).expect("empty write"), 0);
+  checksum.flush().expect("flush");
+  digest.flush().expect("flush");
+  let (writer, sum) = checksum.into_parts();
+  let (other, result) = digest.into_parts();
+  for inner in [writer, other] {
+    assert_eq!(inner.inner, payload);
+    assert!(inner.flushes > 0, "writer did not forward flush");
+  }
+  assert_eq!((sum, result), expected);
 }

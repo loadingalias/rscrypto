@@ -30,6 +30,8 @@ from measure import verify
 
 # Ratios from 0.95x through 1.05x are ties.
 TIE = 0.05
+# The release target limits rscrypto time to 103% of the external time.
+TARGET_RATIO = 100 / 103
 CANONICAL = "rscrypto"
 
 
@@ -43,6 +45,12 @@ def classify(ratio: float) -> str:
   if ratio < 1 - TIE:
     return "slower"
   return "tie"
+
+
+def target_status(ratio: float, upper: float) -> str:
+  if ratio >= TARGET_RATIO:
+    return "met"
+  return "loss" if upper < TARGET_RATIO else "median_only"
 
 
 def geomean(values: list[float]) -> float:
@@ -105,18 +113,18 @@ def load_platform(catalog: dict, label: str, roots: list[Path]) -> tuple[dict[tu
 def points(catalog: dict, label: str, records: dict, arch: str | None = None, standalone: list[dict] | None = None) -> tuple[list[dict], list[str]]:
   """Pair each comparison point's canonical rscrypto row with its fastest external row.
 
-  With an architecture, a competitor build that applies there but has no rows makes the
-  comparison incomplete: without it, the fastest external would come from a weaker build.
+  On a known architecture each external case needs every applicable build.
   """
   rows = []
   problems = []
   for name, comparison in catalog["comparisons"].items():
     pattern = re.compile(comparison["cases"])
-    sources = [comparison["bench"], *comparison.get("competitor_benches", [])]
-    measured = {bench for bench, case in records if bench in sources and pattern.fullmatch(case)}
-    if arch and comparison["bench"] in measured:
-      absent = [bench for bench in sources[1:] if applies(catalog["benches"][bench], arch) and bench not in measured]
-      if absent:
+    sources = [comparison["bench"]]
+    sources.extend(bench for bench in comparison.get("competitor_benches", []) if not arch or applies(catalog["benches"][bench], arch))
+    if arch and len(sources) > 1:
+      measured = {bench for bench, case in records if bench in sources and pattern.fullmatch(case)}
+      absent = [bench for bench in sources[1:] if bench not in measured]
+      if comparison["bench"] in measured and absent:
         problems.append(f"{label}: {name} needs the competitor build {', '.join(absent)}")
         continue
     groups = defaultdict(lambda: {"rscrypto": [], "external": []})
@@ -139,12 +147,19 @@ def points(catalog: dict, label: str, records: dict, arch: str | None = None, st
         elif standalone is not None:
           standalone.append({"platform": label, "comparison": name, "case": group["rscrypto"][0]["case"], "reason": comparison["availability"]})
         continue
+      if arch and len(sources) > 1:
+        cases = sorted({row["case"] for row in group["external"]})
+        missing = [f"{bench} ({case})" for bench in sources for case in cases if (bench, case) not in records]
+        if missing:
+          problems.append(f"{label}: {name} needs the competitor build {', '.join(missing)}")
+          continue
       if len(group["rscrypto"]) != 1 or not group["external"]:
         problems.append(f"{where} needs one rscrypto row and an external row; found {len(group['rscrypto'])} and {len(group['external'])}")
         continue
       ours = group["rscrypto"][0]
       best = min(group["external"], key=lambda record: record["median"])
       ratio = best["median"] / ours["median"]
+      upper = best["upper"] / ours["lower"]
       rows.append(
         {
           "platform": label,
@@ -161,7 +176,8 @@ def points(catalog: dict, label: str, records: dict, arch: str | None = None, st
           "ratio": ratio,
           # Bounds from the two medians' confidence intervals; wider than either alone.
           "ratio_lower": best["lower"] / ours["upper"],
-          "ratio_upper": best["upper"] / ours["lower"],
+          "ratio_upper": upper,
+          "target_status": target_status(ratio, upper),
           "class": classify(ratio),
           "externals": sorted(record["implementation"] for record in group["external"]),
         }
@@ -251,8 +267,12 @@ def families(rows: list[dict], platforms: list[str]) -> list[list[str]]:
 def report(rows: list[dict], platforms: list[str]) -> str:
   headline = [row for row in rows if row["headline"]]
   summary = []
+  targets = []
   for platform in platforms:
-    selected = [row for row in headline if row["platform"] == platform]
+    measured = [row for row in rows if row["platform"] == platform]
+    statuses = [row["target_status"] for row in measured]
+    targets.append([platform, str(len(measured)), str(statuses.count("loss")), str(statuses.count("median_only"))])
+    selected = [row for row in measured if row["headline"]]
     if not selected:
       continue
     ratios = [row["ratio"] for row in selected]
@@ -263,6 +283,8 @@ def report(rows: list[dict], platforms: list[str]) -> str:
     "## Headline comparisons",
     f"Ratio = fastest external median / rscrypto median. Ties are {1 - TIE:.2f}x through {1 + TIE:.2f}x.",
     table(["Platform", "Points", "Faster", "Tie", "Slower", "Median", "Geomean"], summary),
+    "## All operations against the 3% target",
+    table(["Platform", "Points", "Losses", "Median only"], targets),
     "## Headline geometric mean by family (points)",
     table(["Family", *platforms], families(headline, platforms)),
   ]

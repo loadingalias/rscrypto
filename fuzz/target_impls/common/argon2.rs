@@ -16,7 +16,13 @@ pub(super) fn run(data: &[u8]) {
   ] = some_or_return!(input.bytes());
   let mutation = some_or_return!(input.bit_mutation());
   let (password, noise) = some_or_return!(input.split_rest());
-  let [memory, time, lanes] = [memory % 64, time % 4, lanes % 5].map(u32::from);
+  // With one lane, 512 and 516 KiB give 128 and 129 blocks per segment.
+  // Only the latter needs a second block of independent addresses.
+  let [memory, time, lanes] = if ALGORITHM != argon2::Algorithm::Argon2d && memory >= 254 {
+    [if memory == 254 { 512 } else { 516 }, 1, 1]
+  } else {
+    [memory % 64, time % 4, lanes % 5].map(u32::from)
+  };
   let salt = &pad_salt_to::<32>(noise, salt_len)[..usize::from(salt_len % 33)];
   let mut output = vec![0; usize::from(output_len % 101)];
 
@@ -41,8 +47,13 @@ pub(super) fn run(data: &[u8]) {
 
   let expected = oracle(output.len()).ok();
   let mut in_memory = output.clone();
-  let mut blocks = vec![Argon2Block::ZERO; memory_blocks.into()];
-  let has_memory = u32::from(memory_blocks) >= params.memory_blocks();
+  let blocks_len = if memory_blocks == u8::MAX {
+    memory
+  } else {
+    u32::from(memory_blocks)
+  };
+  let mut blocks = vec![Argon2Block::ZERO; usize::try_from(blocks_len).expect("at most 516 blocks")];
+  let has_memory = blocks_len >= params.memory_blocks();
   let results = if context.is_empty() {
     [
       Hasher::derive(&params, password, salt, &mut output),

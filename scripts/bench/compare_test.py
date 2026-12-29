@@ -139,6 +139,17 @@ class PairingTests(unittest.TestCase):
   def test_classification_band(self):
     self.assertEqual([compare.classify(value) for value in (0.94, 0.95, 1.0, 1.05, 1.06)], ["slower", "tie", "tie", "tie", "faster"])
 
+  def test_release_target_uses_time_and_unrounded_bounds(self):
+    records = {}
+    # Test equality at the median and the upper bound, then an upper bound between 0.97 and 100/103.
+    for size, time in enumerate((103.0, 104.0, 104.05)):
+      records["hashes", f"d1/rscrypto/{size}"] = record(time, 1.0)
+      records["hashes", f"d1/lib-a/{size}"] = record(100.0, 0.0)
+    rows, problems = compare.points(CATALOG, "arm", records, "aarch64")
+    self.assertEqual(problems, [])
+    self.assertEqual([row["target_status"] for row in rows], ["met", "median_only", "loss"])
+    self.assertIn("| arm | 3 | 1 | 1 |", compare.report(rows, ["arm"]))
+
   def test_undeclared_comparison_groups(self):
     cases = {
       "hashes": {
@@ -228,6 +239,17 @@ class RunTests(unittest.TestCase):
     with mock.patch.object(compare, "load_catalog", return_value=CATALOG), contextlib.redirect_stdout(io.StringIO()) as stdout, contextlib.redirect_stderr(io.StringIO()) as stderr:
       self.assertEqual(compare.main([f"x86={filtered}", "--partial"]), 0, stderr.getvalue())
     self.assertIn("1 comparison points are incomplete", stdout.getvalue())
+
+  def test_each_peer_needs_each_build_at_each_input(self):
+    cases = {f"d1/{peer}/{size}": time for size in (16, 17) for peer, time in (("rscrypto", 10), ("lib-a", 12), ("lib-b", 13))}
+    v4 = {"d1/lib-a/16": 11, "d1/lib-b/16": 14, "d1/lib-b/17": 15}
+    run = write_run(self.root / "filtered", {"hashes": cases, "hashes_v4": v4})
+    output = self.root / "points.json"
+    with mock.patch.object(compare, "load_catalog", return_value=CATALOG), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as stderr:
+      self.assertEqual(compare.main([f"x86={run}", "--partial", "--json", str(output)]), 1)
+    self.assertIn("hashes_v4", stderr.getvalue())
+    self.assertIn("d1/lib-a/17", stderr.getvalue())
+    self.assertEqual([row["input"] for row in json.loads(output.read_text())["points"]], ["16"])
 
   def test_undeclared_measured_group_fails_scoring(self):
     run = write_run(self.root / "run", {"hashes": {"d1/rscrypto/64": 10.0, "d1/lib-a/64": 20.0, "d9/rscrypto/64": 1.0, "d9/lib-a/64": 1.0}})

@@ -241,6 +241,8 @@ fuzz/corpus/auth_argon2i/seed-low-memory
 fuzz/corpus/auth_argon2i/seed-low-memory-for-lanes
 fuzz/corpus/auth_argon2i/seed-no-lanes
 fuzz/corpus/auth_argon2i/seed-no-time
+fuzz/corpus/auth_argon2i/seed-segment-128
+fuzz/corpus/auth_argon2i/seed-segment-129
 fuzz/corpus/auth_argon2i/seed-short-output
 fuzz/corpus/auth_argon2i/seed-short-salt
 fuzz/corpus/auth_argon2i/seed-shortest-output
@@ -258,6 +260,8 @@ fuzz/corpus/auth_argon2id/seed-low-memory
 fuzz/corpus/auth_argon2id/seed-low-memory-for-lanes
 fuzz/corpus/auth_argon2id/seed-no-lanes
 fuzz/corpus/auth_argon2id/seed-no-time
+fuzz/corpus/auth_argon2id/seed-segment-128
+fuzz/corpus/auth_argon2id/seed-segment-129
 fuzz/corpus/auth_argon2id/seed-short-output
 fuzz/corpus/auth_argon2id/seed-short-salt
 fuzz/corpus/auth_argon2id/seed-shortest-output
@@ -3757,3 +3761,4 @@ fuzz/corpus/serde_import/seed-p384-public-long
 fuzz/corpus/serde_import/seed-p384-public-ones
 fuzz/corpus/serde_import/seed-p384-public-short
 fuzz/corpus/traits_io/seed-basic
+fuzz/corpus/traits_io/seed-byte-drain

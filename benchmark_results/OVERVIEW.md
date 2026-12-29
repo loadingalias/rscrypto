@@ -39,17 +39,17 @@ The remaining ratios count as ties. The final column gives the geometric mean of
 
 The [3% target](../docs/specs/promises.md#the-promises) applies to every comparison, including setup, streaming and batch operations.
 The [scorer](../docs/benchmarking.md#scorecard) derives ratio bounds from the two medians’ confidence intervals.
-In 722 comparisons, the upper ratio bound was below 0.97. These count as losses.
-Another 26 medians missed the target with an upper bound of at least 0.97.
+The upper ratio bound fell below 100/103 in 728 comparisons. These count as losses.
+Another 20 medians missed the target, but their upper bounds reached or exceeded 100/103.
 
 | Platform | Comparisons | Losses | Median only | Lowest ratio |
 | --- | ---: | ---: | ---: | ---: |
-| Intel Linux | 2,270 | 130 | 4 | 0.148 |
-| AMD Linux | 2,270 | 115 | 6 | 0.150 |
+| Intel Linux | 2,270 | 131 | 3 | 0.148 |
+| AMD Linux | 2,270 | 118 | 3 | 0.150 |
 | Intel Windows | 2,270 | 144 | 6 | 0.273 |
-| AMD Windows | 2,270 | 160 | 5 | 0.151 |
+| AMD Windows | 2,270 | 162 | 3 | 0.151 |
 | Arm64 Linux | 2,236 | 173 | 5 | 0.150 |
-| Total | 11,316 | 722 | 26 | 0.148 |
+| Total | 11,316 | 728 | 20 | 0.148 |
 
 ### Faster operations in v0.16.1
 
@@ -94,17 +94,18 @@ So the speed of the new kernel for more than 16 chunks on Zen 5 depends on the p
 
 This table compares the December 25 survey of [`82fc0893`](https://github.com/loadingalias/rscrypto/commit/82fc0893d1c07b0a964fb7ab40ed7b90a14194b7) with v0.16.1.
 Each pair has the same platform, operation, input and set of peers.
+Both columns use the 100/103 threshold on the unrounded bounds from the two scorecards.
 The new survey adds 20 comparisons. Differences between runs do not identify a cause.
 
 | Workload | Matched points | December 25 losses | v0.16.1 losses |
 | --- | ---: | ---: | ---: |
 | BLAKE3 | 1,585 | 35 | 38 |
 | SHA-2 and HMAC-SHA-2 | 610 | 74 | 0 |
-| AEAD | 1,045 | 34 | 15 |
+| AEAD | 1,045 | 36 | 16 |
 | RSA | 235 | 34 | 34 |
-| Checksums and fast hashes | 1,701 | 388 | 400 |
-| TLS and QUIC providers | 2,300 | 184 | 64 |
-| All matched operations | 11,296 | 884 | 722 |
+| Checksums and fast hashes | 1,701 | 389 | 405 |
+| TLS and QUIC providers | 2,300 | 185 | 64 |
+| All matched operations | 11,296 | 893 | 728 |
 
 v0.16.0 overwrites the used stack after each call with a secret ([`163c2450`](https://github.com/loadingalias/rscrypto/commit/163c2450)).
 Three groups became slower with that change and lose now:
@@ -146,7 +147,7 @@ Each cell gives the rscrypto median and the ratio.
 ### Ratios by operation
 
 Each row names the catalog comparison, variant and input. The name omits empty fields.
-A dagger (†) marks a median outside the 3% target with an upper ratio bound of at least 0.97.
+A dagger (†) marks a median outside the 3% target with an upper ratio bound of at least 100/103.
 A dash means the median met the target or the comparison does not apply to that platform.
 The tables round ratios to three decimal places after classification.
 
@@ -326,7 +327,7 @@ The tables round ratios to three decimal places after classification.
 | `xxh3-baseline-build/xxh3-128/1024` | — | — | — | — | 0.968 |
 | `xxh3-baseline-build/xxh3-128/1048576` | — | — | — | — | 0.808 |
 | `xxh3-baseline-build/xxh3-128/128` | — | 0.968 | — | 0.970† | 0.971† |
-| `xxh3-baseline-build/xxh3-128/129` | — | 0.959 | — | 0.967† | — |
+| `xxh3-baseline-build/xxh3-128/129` | — | 0.959 | — | 0.967 | — |
 | `xxh3-baseline-build/xxh3-128/16` | 0.882 | — | — | — | — |
 | `xxh3-baseline-build/xxh3-128/16384` | — | — | — | — | 0.813 |
 | `xxh3-baseline-build/xxh3-128/17` | 0.909 | 0.944 | 0.968 | 0.952 | — |
@@ -356,7 +357,7 @@ The tables round ratios to three decimal places after classification.
 | `xxh3-buildhasher/16384` | 0.806 | 0.812 | 0.563 | 0.560 | 0.789 |
 | `xxh3-buildhasher/256` | 0.953 | 0.814 | 0.890 | 0.759 | 0.630 |
 | `xxh3-buildhasher/262144` | 0.886 | 0.841 | 0.635 | 0.540 | 0.805 |
-| `xxh3-buildhasher/32` | — | 0.944† | — | — | — |
+| `xxh3-buildhasher/32` | — | 0.944 | — | — | — |
 | `xxh3-buildhasher/4096` | 0.821 | 0.780 | 0.614 | 0.616 | 0.756 |
 | `xxh3-buildhasher/64` | — | 0.968 | — | — | — |
 | `xxh3-buildhasher/65536` | 0.878 | 0.836 | 0.635 | 0.543 | 0.801 |
@@ -369,13 +370,13 @@ The tables round ratios to three decimal places after classification.
 | `xxh3-v4-build/xxh3-128/17` | 0.883 | 0.904 | 0.872 | 0.817 | — |
 | `xxh3-v4-build/xxh3-128/240` | — | — | — | 0.933 | — |
 | `xxh3-v4-build/xxh3-128/241` | — | 0.968 | 0.943 | 0.948 | — |
-| `xxh3-v4-build/xxh3-128/256` | — | 0.970† | 0.936 | 0.948 | — |
+| `xxh3-v4-build/xxh3-128/256` | — | 0.970 | 0.936 | 0.948 | — |
 | `xxh3-v4-build/xxh3-128/32` | 0.875 | — | — | — | — |
 | `xxh3-v4-build/xxh3-128/4096` | — | 0.937 | 0.966 | — | — |
 | `xxh3-v4-build/xxh3-128/64` | — | 0.958 | — | — | — |
 | `xxh3-v4-build/xxh3-64/0` | 0.916 | — | 0.629 | — | — |
 | `xxh3-v4-build/xxh3-64/1` | 0.821 | — | 0.714 | — | — |
-| `xxh3-v4-build/xxh3-64/1024` | 0.970† | — | 0.967† | 0.855 | — |
+| `xxh3-v4-build/xxh3-64/1024` | 0.970 | — | 0.967† | 0.855 | — |
 | `xxh3-v4-build/xxh3-64/1048576` | — | 0.966 | — | — | — |
 | `xxh3-v4-build/xxh3-64/128` | 0.957 | 0.938 | 0.957 | 0.937 | — |
 | `xxh3-v4-build/xxh3-64/129` | 0.559 | 0.825 | 0.587 | 0.868 | — |
@@ -390,7 +391,7 @@ The tables round ratios to three decimal places after classification.
 | `xxh3/xxh3-128/1024` | 0.769 | 0.813 | — | 0.528 | 0.968 |
 | `xxh3/xxh3-128/1048576` | — | — | — | — | 0.808 |
 | `xxh3/xxh3-128/128` | — | 0.965 | — | 0.970† | 0.971† |
-| `xxh3/xxh3-128/129` | — | 0.959 | — | 0.967† | — |
+| `xxh3/xxh3-128/129` | — | 0.959 | — | 0.967 | — |
 | `xxh3/xxh3-128/16` | 0.882 | — | — | — | — |
 | `xxh3/xxh3-128/16384` | — | — | 0.967 | — | 0.813 |
 | `xxh3/xxh3-128/17` | 0.909 | 0.942 | 0.968 | 0.952 | — |
@@ -453,7 +454,7 @@ The tables round ratios to three decimal places after classification.
 | `aead-decrypt/aes-128-gcm/0` | — | — | — | 0.392 | — |
 | `aead-decrypt/aes-128-gcm/1048576` | — | — | — | — | 0.968† |
 | `aead-decrypt/aes-128-gcm/262144` | 0.950 | — | — | — | — |
-| `aead-decrypt/aes-128-gcm/65536` | 0.962 | 0.968† | — | — | — |
+| `aead-decrypt/aes-128-gcm/65536` | 0.962 | 0.968 | — | — | — |
 | `aead-decrypt/aes-256-gcm/0` | — | — | — | 0.404 | — |
 | `aead-decrypt/aes-256-gcm/1048576` | — | 0.955 | — | — | — |
 | `aead-decrypt/aes-256-gcm/262144` | 0.951 | 0.922 | — | — | — |

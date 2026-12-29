@@ -162,43 +162,44 @@ impl Generation {
   fn seals(&self, now: Duration) -> bool {
     self.age(now) < ROTATION && self.origin.is_current()
   }
+
+  fn expired(&self, now: Duration) -> bool {
+    self.age(now) >= ROTATION.saturating_mul(2)
+  }
 }
 
-#[derive(Default)]
 struct Keys {
-  current: Option<Generation>,
-  previous: Option<Generation>,
+  slots: [Option<Generation>; 2],
+  second_is_current: bool,
 }
 
 impl Keys {
+  fn current(&self) -> Option<&Generation> {
+    self.slots[usize::from(self.second_is_current)].as_ref()
+  }
+
+  fn previous(&self) -> Option<&Generation> {
+    self.slots[usize::from(!self.second_is_current)].as_ref()
+  }
+
   fn is_current(&self, now: Duration) -> bool {
-    self.current.as_ref().is_some_and(|key| key.seals(now))
-      && self
-        .previous
-        .as_ref()
-        .is_none_or(|key| key.age(now) < ROTATION.saturating_mul(2))
+    self.current().is_some_and(|key| key.seals(now)) && self.previous().is_none_or(|key| !key.expired(now))
   }
 
   fn rotate(&mut self, now: Duration, source: &Source) {
-    if self
-      .previous
-      .as_ref()
-      .is_some_and(|key| key.age(now) >= ROTATION.saturating_mul(2))
+    // Change roles without moving the expanded key. Retry a failed draw in the same empty slot.
+    if self.current().is_some_and(|key| !key.seals(now)) {
+      self.second_is_current = !self.second_is_current;
+      self.slots[usize::from(self.second_is_current)] = None;
+    }
+    if self.previous().is_some_and(|key| key.expired(now)) {
+      self.slots[usize::from(!self.second_is_current)] = None;
+    }
+    if self.current().is_none()
+      && let Ok(key) = TicketKey::generate_with(|out| source.fill(out))
     {
-      self.previous = None;
+      self.slots[usize::from(self.second_is_current)] = Some(Generation::new(key, now));
     }
-    if self.current.as_ref().is_some_and(|key| key.seals(now)) {
-      return;
-    }
-    // A current key that can still open tickets replaces `previous`; dropping a key clears it.
-    // This includes a key that a process fork copied: it opens its parent's tickets but seals
-    // nothing. After an earlier failed rotation there is no current key, and `previous` stays.
-    if let Some(current) = self.current.take() {
-      self.previous = (current.age(now) < ROTATION.saturating_mul(2)).then_some(current);
-    }
-    self.current = TicketKey::generate_with(|out| source.fill(out))
-      .ok()
-      .map(|key| Generation::new(key, now));
   }
 }
 
@@ -219,8 +220,8 @@ impl Rotator {
       clock,
       latest: AtomicU64::new(now.as_secs()),
       keys: RwLock::new(Keys {
-        current: Some(Generation::new(key, now)),
-        previous: None,
+        slots: [Some(Generation::new(key, now)), None],
+        second_is_current: false,
       }),
     })
   }
@@ -254,12 +255,12 @@ impl fmt::Debug for Rotator {
 
 impl TicketProducer for Rotator {
   fn encrypt(&self, plain: &[u8]) -> Option<Vec<u8>> {
-    self.with_keys(|keys| keys.current.as_ref()?.key.encrypt(plain))
+    self.with_keys(|keys| keys.current()?.key.encrypt(plain))
   }
 
   fn decrypt(&self, cipher: &[u8]) -> Option<Vec<u8>> {
     self.with_keys(|keys| {
-      [&keys.current, &keys.previous]
+      [keys.current(), keys.previous()]
         .into_iter()
         .flatten()
         .find_map(|generation| generation.key.decrypt(cipher))
