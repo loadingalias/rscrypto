@@ -47,10 +47,11 @@ run_gather() {
     aead::gather::driver_tests::batches_that_a_kernel_leaves_are_sealed_by_the_finish \
     aead::gather::tests::miri_gather_initialization_and_length_failure \
     aead::gather::tests::miri_gather_unwind_initializes_and_clears_output
-  run_miri "AEAD output cleanup across external implementations" aead aead_foundations \
+  run_miri "AEAD output and secret allocation cleanup" aead aead_foundations \
     gather_initialized_adapter_reinitializes_after_an_external_implementation \
     gather_append_rejects_an_external_implementation_that_does_not_initialize_its_output \
-    unwind_cleanup::allocating_helpers_clear_output_when_an_external_implementation_unwinds
+    unwind_cleanup::allocating_helpers_clear_output_when_an_external_implementation_unwinds \
+    unwind_cleanup::secret_vec_clears_partial_fills_before_free
 }
 
 echo "Testing: rscrypto"

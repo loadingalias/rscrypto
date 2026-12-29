@@ -50,10 +50,13 @@ impl Aead for DirtyRejectingAead {
     &self,
     nonce: &Self::Nonce,
     _: &[u8],
-    _: &mut [u8],
+    buffer: &mut [u8],
     _: rscrypto::aead::__SealToken,
   ) -> Result<Self::Tag, rscrypto::aead::SealError> {
     if nonce.as_bytes()[0] == 2 {
+      buffer.fill(0xa5);
+      #[cfg(feature = "alloc")]
+      unwind_cleanup::watch(buffer);
       panic!("external implementation panics while the buffer holds plaintext");
     }
     Err(rscrypto::aead::SealError::buffer())
@@ -66,6 +69,8 @@ impl Aead for DirtyRejectingAead {
   fn decrypt_in_place(&self, nonce: &Self::Nonce, _: &[u8], buffer: &mut [u8], _: &Self::Tag) -> Result<(), OpenError> {
     buffer.fill(0xA5);
     if nonce.as_bytes()[0] == 2 {
+      #[cfg(feature = "alloc")]
+      unwind_cleanup::watch(buffer);
       panic!("external implementation panics after it writes plaintext");
     }
     Err(OpenError::verification())
@@ -139,17 +144,20 @@ fn gather_initialized_adapter_reinitializes_after_an_external_implementation() {
 mod unwind_cleanup {
   use core::{
     alloc::{GlobalAlloc, Layout},
-    sync::atomic::{AtomicUsize, Ordering},
+    cell::Cell,
   };
   use std::alloc::System;
 
   use super::{Aead, AeadWithNonce, DirtyRejectingAead, Nonce96};
 
-  /// No other allocation in this test binary has this size.
-  const WATCHED_LEN: usize = 1031;
+  thread_local! {
+    static WATCH: Cell<Option<(*const u8, usize)>> = const { Cell::new(None) };
+    static CLEARED: Cell<bool> = const { Cell::new(false) };
+  }
 
-  /// Frees of `WATCHED_LEN`-byte blocks that still hold the `0xA5` plaintext of [`DirtyRejectingAead`].
-  static DIRTY_FREES: AtomicUsize = AtomicUsize::new(0);
+  pub(super) fn watch(bytes: &[u8]) {
+    WATCH.set(Some((bytes.as_ptr(), bytes.len())));
+  }
 
   struct FreedOutputCheck;
 
@@ -161,10 +169,14 @@ mod unwind_cleanup {
     }
 
     unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-      // SAFETY: only the helpers' zero-initialized `Vec<u8>` outputs have `WATCHED_LEN` bytes, and
-      // the block stays allocated until `System.dealloc` below.
-      if layout.size() == WATCHED_LEN && unsafe { core::slice::from_raw_parts(pointer, WATCHED_LEN) }.contains(&0xA5) {
-        DIRTY_FREES.fetch_add(1, Ordering::Relaxed);
+      if let Some((watched, len)) = WATCH.get()
+        && watched == pointer.cast_const()
+        && len <= layout.size()
+      {
+        WATCH.set(None);
+        // SAFETY: the watched slice identifies an initialized prefix of this still-live byte allocation.
+        let bytes = unsafe { core::slice::from_raw_parts(pointer, len) };
+        CLEARED.set(bytes.iter().all(|&byte| byte == 0));
       }
       // SAFETY: `pointer` and `layout` identify a block from `System.alloc`.
       unsafe { System.dealloc(pointer, layout) }
@@ -177,16 +189,46 @@ mod unwind_cleanup {
   #[test]
   fn allocating_helpers_clear_output_when_an_external_implementation_unwinds() {
     let nonce = Nonce96::from_bytes([2; Nonce96::LENGTH]);
-    let plaintext = [0xA5; WATCHED_LEN - DirtyRejectingAead::TAG_SIZE];
-    let ciphertext_and_tag = [0x11; WATCHED_LEN + DirtyRejectingAead::TAG_SIZE];
+    let plaintext = [0xA5; 1031 - DirtyRejectingAead::TAG_SIZE];
+    let ciphertext_and_tag = [0x11; 1031 + DirtyRejectingAead::TAG_SIZE];
     let seal = std::panic::catch_unwind(|| DirtyRejectingAead.encrypt_to_vec(&nonce, b"", &plaintext));
-    let open = std::panic::catch_unwind(|| DirtyRejectingAead.decrypt_to_vec(&nonce, b"", &ciphertext_and_tag));
-    assert!(seal.is_err() && open.is_err(), "both external calls unwind");
-    assert_eq!(
-      DIRTY_FREES.load(Ordering::Relaxed),
-      0,
-      "an unwinding helper must clear its plaintext before it frees it"
+    assert!(
+      seal.is_err() && CLEARED.take(),
+      "seal must clear the allocation before freeing it"
     );
+    let open = std::panic::catch_unwind(|| DirtyRejectingAead.decrypt_to_vec(&nonce, b"", &ciphertext_and_tag));
+    assert!(
+      open.is_err() && CLEARED.take(),
+      "open must clear the allocation before freeing it"
+    );
+  }
+
+  #[test]
+  fn secret_vec_clears_partial_fills_before_free() {
+    for unwind in [false, true] {
+      let result = std::panic::catch_unwind(|| {
+        rscrypto::SecretVec::try_fill_with(1031, |bytes| {
+          bytes[..513].fill(0xa5);
+          watch(bytes);
+          if unwind {
+            std::panic::resume_unwind(Box::new("partial fill"));
+          }
+          Err(17)
+        })
+      });
+      if unwind {
+        assert!(result.is_err());
+      } else {
+        assert!(matches!(
+          result,
+          Ok(Err(rscrypto::SecretVecConstructionError::Fill(17)))
+        ));
+      }
+      assert!(
+        CLEARED.take(),
+        "the failed fill must clear the allocation before freeing it"
+      );
+    }
   }
 }
 

@@ -94,12 +94,13 @@ fn ticket_format_matches_independent_aes_and_rejects_every_corruption_class() {
   for len in [0, OVERHEAD - 1, MAX_PLAINTEXT + OVERHEAD + 1] {
     assert!(key.decrypt(&vec![0; len]).is_none());
   }
-  TicketKey::generate_with(|out| {
+  let mut slot = None;
+  Generation::install(&mut slot, Duration::ZERO, |out| {
     out[..17].fill(0x42);
     Err(GetRandomFailed)
   })
-  .err()
-  .expect("partial entropy failure");
+  .expect_err("partial entropy failure");
+  assert!(slot.is_none());
 }
 
 #[test]

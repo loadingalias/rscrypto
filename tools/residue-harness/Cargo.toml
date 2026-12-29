@@ -7,14 +7,16 @@ license = "Apache-2.0"
 
 [dependencies]
 rscrypto = { path = "../..", default-features = false, features = ["alloc", "blake3", "hkdf", "ml-dsa", "ml-kem", "mldsa65-ecdsa-p256", "mldsa65-ed25519", "slh-dsa", "x-wing", "hpke", "aes-gcm", "chacha20poly1305", "pbkdf2"] }
+rscrypto-rustls = { path = "../../rscrypto-rustls", optional = true, default-features = false, features = ["aes-gcm", "chacha20-rng"] }
+rustls = { workspace = true, optional = true, features = ["std"] }
 sha2 = { version = "=0.11.1", default-features = false }
 # Independent BLAKE3 for the chaining-value needles; `pure` builds no C or assembly.
 blake3 = { version = "=1.8.7", default-features = false, features = ["pure"] }
 
 [features]
-portable-only = ["rscrypto/portable-only"]
+portable-only = ["rscrypto/portable-only", "rscrypto-rustls?/portable-only"]
 native-slhdsa = ["rscrypto/std"]
-native-secrets = ["rscrypto/std", "rscrypto/full", "rscrypto/os-entropy"]
+native-secrets = ["rscrypto/std", "rscrypto/full", "rscrypto/os-entropy", "dep:rscrypto-rustls", "dep:rustls"]
 
 [[bin]]
 name = "rscrypto-residue-harness"

@@ -130,8 +130,18 @@ impl Stream {
   /// Each draw refuses in a process other than the one that seeded the root
   /// of `rng`; see [Process copies](self#process-copies).
   #[must_use]
-  pub fn new(rng: ChaCha20Rng) -> Self {
-    Self(Arc::new(Mutex::new(rng)))
+  pub fn new(mut rng: ChaCha20Rng) -> Self {
+    Self::take(&mut rng)
+  }
+
+  // Build the allocation before it holds any secret. Swap out the caller's state so that
+  // its storage holds only the public initial state when the caller drops it.
+  #[inline(never)]
+  pub(crate) fn take(rng: &mut ChaCha20Rng) -> Self {
+    let mut stream = Arc::new(Mutex::new(ChaCha20Rng::from_seed([0; ChaCha20Rng::SEED_SIZE])));
+    let slot = Arc::get_mut(&mut stream).expect("the new stream has one owner");
+    core::mem::swap(rng, slot.get_mut().expect("the new lock is unpoisoned"));
+    Self(stream)
   }
 
   /// Fill `output` from this stream for the shared owner that owns it.

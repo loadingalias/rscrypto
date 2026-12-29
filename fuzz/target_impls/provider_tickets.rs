@@ -14,6 +14,7 @@ use rustls::{pki_types::UnixTime, time_provider::TimeProvider};
 
 const HOUR: u64 = 60 * 60;
 const MAX_PLAINTEXT: usize = 1 << 14;
+const AAD: &[u8] = b"rscrypto-rustls ticket v1";
 
 /// The oracle opens each ticket. A key seals tickets for six hours and opens them for twelve hours.
 pub(super) fn run(data: &[u8]) {
@@ -30,6 +31,7 @@ pub(super) fn run(data: &[u8]) {
   let clock = Arc::new(Clock(AtomicU64::new(start)));
   DRAWS.set(first_key.to_vec());
   let ours = ticketer_with(&Draws, clock.clone()).expect("the source has a key");
+  assert!(DRAWS.with_borrow(Vec::is_empty));
   // Each key with the time of its creation. The last draw can fail, and then no key seals a ticket.
   let mut keys = vec![(Aes256Gcm::new(&first_key.into()), start)];
   let mut can_seal = true;
@@ -45,6 +47,7 @@ pub(super) fn run(data: &[u8]) {
     DRAWS.set(if has_random { key.to_vec() } else { Vec::new() });
 
     // The first use after six hours draws a new key. The clock does not go back.
+    let previous_keys = keys.len();
     if has_time {
       latest = latest.max(time);
       let (_, created) = keys.last().expect("the first key stays");
@@ -60,8 +63,7 @@ pub(super) fn run(data: &[u8]) {
       if msg.len() > MAX_PLAINTEXT + 16 {
         return None;
       }
-      let aad = b"rscrypto-rustls ticket v1";
-      key.decrypt(&(*nonce).into(), Payload { msg, aad }).ok()
+      key.decrypt(&(*nonce).into(), Payload { msg, aad: AAD }).ok()
     };
     if action % 2 == 0 {
       let text = if selector % 4 == 3 { &long_text } else { text };
@@ -75,10 +77,24 @@ pub(super) fn run(data: &[u8]) {
         tickets.push((newest, ticket));
       }
     } else {
-      let ticket = tickets
-        .get(usize::from(selector / 8))
-        .map_or(noise, |(_, ticket)| ticket);
-      let mut ticket = ticket.to_vec();
+      // The eight steps cannot save a ninth ticket. Seal it independently, even above the provider limit.
+      let mut ticket = match usize::from(selector / 8) {
+        8 => {
+          let nonce = [0xff; 12];
+          let sealed = keys[0]
+            .0
+            .encrypt(
+              &nonce.into(),
+              Payload {
+                msg: &long_text,
+                aad: AAD,
+              },
+            )
+            .expect("bounded input");
+          [nonce.as_slice(), &sealed].concat()
+        }
+        index => tickets.get(index).map_or(noise, |(_, ticket)| ticket).to_vec(),
+      };
       mutation.change_any(*selector, noise, &mut ticket);
       let mut valid_keys = keys
         .iter()
@@ -88,6 +104,14 @@ pub(super) fn run(data: &[u8]) {
         valid_keys.find_map(|(key, _)| open(key, &ticket))
       );
     }
+    assert_eq!(
+      DRAWS.with_borrow(Vec::len),
+      if has_random && keys.len() == previous_keys {
+        32
+      } else {
+        0
+      }
+    );
   }
 }
 

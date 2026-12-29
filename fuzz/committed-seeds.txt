@@ -3252,6 +3252,7 @@ fuzz/corpus/provider_key_exchange/seed-x25519mlkem768-server-small-point-0
 fuzz/corpus/provider_key_exchange/seed-x25519mlkem768-server-valid
 fuzz/corpus/provider_quic_handshake/seed-basic
 fuzz/corpus/provider_quic_handshake/seed-client-hello
+fuzz/corpus/provider_quic_header/seed-chacha-last-counter
 fuzz/corpus/provider_quic_header/seed-first-0-192
 fuzz/corpus/provider_quic_header/seed-first-0-193
 fuzz/corpus/provider_quic_header/seed-first-0-194
@@ -3295,6 +3296,7 @@ fuzz/corpus/provider_quic_header/seed-number-length-3-0
 fuzz/corpus/provider_quic_header/seed-number-length-3-1
 fuzz/corpus/provider_quic_header/seed-number-length-3-3
 fuzz/corpus/provider_quic_header/seed-number-length-3-5
+fuzz/corpus/provider_quic_header/seed-number-length-3-8
 fuzz/corpus/provider_quic_header/seed-sample-length-0-0
 fuzz/corpus/provider_quic_header/seed-sample-length-0-15
 fuzz/corpus/provider_quic_header/seed-sample-length-0-17
@@ -3307,6 +3309,7 @@ fuzz/corpus/provider_quic_header/seed-sample-length-2-17
 fuzz/corpus/provider_quic_header/seed-sample-length-3-0
 fuzz/corpus/provider_quic_header/seed-sample-length-3-15
 fuzz/corpus/provider_quic_header/seed-sample-length-3-17
+fuzz/corpus/provider_quic_header/seed-sample-length-3-32
 fuzz/corpus/provider_quic_lb/seed-empty
 fuzz/corpus/provider_quic_lb/seed-longest
 fuzz/corpus/provider_quic_lb/seed-one-block
@@ -3385,6 +3388,8 @@ fuzz/corpus/provider_records/seed-aes128-tls12-longer-40
 fuzz/corpus/provider_records/seed-aes128-tls12-max-input
 fuzz/corpus/provider_records/seed-aes128-tls12-overwritten-40
 fuzz/corpus/provider_records/seed-aes128-tls12-replay
+fuzz/corpus/provider_records/seed-aes128-tls12-short-nonce
+fuzz/corpus/provider_records/seed-aes128-tls12-short-tag
 fuzz/corpus/provider_records/seed-aes128-tls12-shorter-40
 fuzz/corpus/provider_records/seed-aes128-tls12-valid
 fuzz/corpus/provider_records/seed-aes128-tls13-bit-0
@@ -3425,6 +3430,7 @@ fuzz/corpus/provider_records/seed-aes256-packet-number-4611686018427387903
 fuzz/corpus/provider_records/seed-aes256-packet-number-4611686018427387904
 fuzz/corpus/provider_records/seed-aes256-packet-overwritten-40
 fuzz/corpus/provider_records/seed-aes256-packet-replay
+fuzz/corpus/provider_records/seed-aes256-packet-short-tag
 fuzz/corpus/provider_records/seed-aes256-packet-shorter-40
 fuzz/corpus/provider_records/seed-aes256-packet-valid
 fuzz/corpus/provider_records/seed-aes256-tls12-bit-0
@@ -3500,6 +3506,7 @@ fuzz/corpus/provider_records/seed-chacha-tls13-longer-40
 fuzz/corpus/provider_records/seed-chacha-tls13-max-insert
 fuzz/corpus/provider_records/seed-chacha-tls13-overwritten-40
 fuzz/corpus/provider_records/seed-chacha-tls13-replay
+fuzz/corpus/provider_records/seed-chacha-tls13-short-tag
 fuzz/corpus/provider_records/seed-chacha-tls13-shorter-40
 fuzz/corpus/provider_records/seed-chacha-tls13-valid
 fuzz/corpus/provider_records/seed-chacha-type-0-20
@@ -3698,6 +3705,8 @@ fuzz/corpus/provider_signatures/seed-pss-sha512-signature-bit
 fuzz/corpus/provider_signatures/seed-pss-sha512-signature-longer
 fuzz/corpus/provider_signatures/seed-pss-sha512-signature-shorter
 fuzz/corpus/provider_signatures/seed-pss-sha512-valid
+fuzz/corpus/provider_tickets/seed-authenticated-16384
+fuzz/corpus/provider_tickets/seed-authenticated-16385
 fuzz/corpus/provider_tickets/seed-bit-0
 fuzz/corpus/provider_tickets/seed-bit-11
 fuzz/corpus/provider_tickets/seed-bit-12

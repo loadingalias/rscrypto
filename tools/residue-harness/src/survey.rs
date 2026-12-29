@@ -421,6 +421,97 @@ fn aeads(survey: &mut Survey) {
   }
 }
 
+fn tickets(survey: &mut Survey) {
+  use alloc::sync::Arc;
+  use core::{cell::RefCell, time::Duration};
+
+  use rscrypto_rustls::ticket::{ticketer_with, ticketer_with_rng};
+  use rustls::{
+    crypto::{GetRandomFailed, SecureRandom},
+    pki_types::UnixTime,
+    time_provider::TimeProvider,
+  };
+
+  #[derive(Debug)]
+  struct Clock(AtomicUsize);
+
+  impl TimeProvider for Clock {
+    fn current_time(&self) -> Option<UnixTime> {
+      Some(UnixTime::since_unix_epoch(Duration::from_secs(
+        self.0.load(Ordering::Relaxed) as u64,
+      )))
+    }
+  }
+
+  #[derive(Debug)]
+  struct Source;
+  thread_local! {
+    static DRAW: RefCell<([u8; 32], bool)> = const { RefCell::new(([0; 32], false)) };
+  }
+
+  impl SecureRandom for Source {
+    fn fill(&self, out: &mut [u8]) -> Result<(), GetRandomFailed> {
+      DRAW.with_borrow(|(key, fail)| {
+        if *fail {
+          out[..17].copy_from_slice(&key[..17]);
+          return Err(GetRandomFailed);
+        }
+        out.copy_from_slice(key);
+        Ok(())
+      })
+    }
+  }
+
+  survey.row("rustls tickets", |run| {
+    let clock = Arc::new(Clock(AtomicUsize::new(0)));
+    let mut owner = None;
+    DRAW.set((run.array(0), true));
+    run.call("partial first draw", || {
+      assert!(matches!(
+        ticketer_with(&Source, clock.clone()),
+        Err(rustls::Error::FailedToGetRandomBytes)
+      ));
+    });
+    DRAW.with_borrow_mut(|draw| draw.1 = false);
+    run.call("create", || {
+      owner = Some(ticketer_with(&Source, clock.clone()).expect("complete key draw"))
+    });
+    let keys = owner.as_ref().expect("created ticketer");
+    let plain = run.bytes(1, 73);
+    let mut ticket = Vec::new();
+    run.call("seal", || ticket = keys.encrypt(&plain).expect("fresh key"));
+    run.publish(&ticket);
+    let mut opened = None;
+    run.call("open", || opened = keys.decrypt(&ticket));
+    assert_eq!(opened.as_ref(), Some(&plain));
+    ticket[12] ^= 1;
+    run.call("reject", || assert!(keys.decrypt(&ticket).is_none()));
+    ticket[12] ^= 1;
+    clock.0.store(6 * 3600, Ordering::Relaxed);
+    DRAW.set((run.array(2), true));
+    run.call("partial rotation draw", || assert!(keys.encrypt(&plain).is_none()));
+    DRAW.with_borrow_mut(|draw| draw.1 = false);
+    run.call("retry and open previous", || assert!(keys.decrypt(&ticket).is_some()));
+    clock.0.store(12 * 3600, Ordering::Relaxed);
+    DRAW.set((run.array(3), false));
+    run.call("rotate and expire", || assert!(keys.decrypt(&ticket).is_none()));
+    run.call("drop", || drop(owner.take()));
+    // Transfer a generator that still holds unread output.
+    let mut generator = ManuallyDrop::new(ChaCha20Rng::from_seed(run.array(4)));
+    generator.fill_bytes(&mut [0; 1]);
+    run.call("create with generator", || {
+      owner = Some(ticketer_with_rng(consume(&generator), clock.clone()).expect("generator draw"));
+    });
+    let keys = owner.as_ref().expect("generator ticketer");
+    let ticket = keys.encrypt(&plain).expect("first generator key");
+    run.publish(&ticket);
+    clock.0.store(18 * 3600, Ordering::Relaxed);
+    run.call("rotate with generator", || opened = keys.decrypt(&ticket));
+    assert_eq!(opened.as_ref(), Some(&plain));
+    run.call("drop with generator", || drop(owner.take()));
+  });
+}
+
 fn header_masks(survey: &mut Survey) {
   macro_rules! mask {
     ($($name:literal, $cipher:ident, $key:ident;)+) => {$(
@@ -1982,6 +2073,7 @@ pub(crate) fn run_all() -> bool {
 
   let mut survey = Survey::new(filters);
   aeads(&mut survey);
+  tickets(&mut survey);
   header_masks(&mut survey);
   macs(&mut survey);
   key_derivation(&mut survey);
@@ -1993,5 +2085,5 @@ pub(crate) fn run_all() -> bool {
   key_encapsulation(&mut survey);
   signatures(&mut survey);
   println!("{} calls, {} with a secret on the stack", survey.calls, survey.finds);
-  survey.finds == 0
+  survey.calls > 0 && survey.finds == 0
 }

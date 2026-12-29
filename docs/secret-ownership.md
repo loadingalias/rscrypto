@@ -316,7 +316,8 @@ Each private ticket key owns a clearing `Aes256Gcm` context and an atomic public
 nonce counter. The rotator records the public `ProcessOrigin` of each key. A ticketer from
 `ticket::ticketer_with_rng` also owns a `replay::Stream` for its key draws.
 The stream clears when the ticketer drops. Its `Debug` output hides the stream.
-The rotator stores each key and its creation time in one of two slots.
+The rotator allocates both slots before the first key draw.
+The same worker installs the first key and each replacement in the selected slot.
 Rotation changes which slot can issue tickets. The previous key stays in its
 slot until the rotator drops it in place on [expiry](secret-lifecycle.md#rustls-session-tickets).
 `SecretBytes<32>` protects entropy acquisition. The typed key and temporary owner
@@ -325,17 +326,17 @@ Plaintext copies during seal/open stay
 in `SecretVec` until successful transfer to ciphertext or rustls-owned plaintext.
 The incoming borrowed plaintext and the returned plaintext belong to rustls.
 
-Optimized, non-portable little-endian GNU AArch64 construction uses an outlined
-worker and the existing construction scrub guard. The caller owns the returned
-ticket key above that worker's retired stack and drops the typed input key after
-the guard. Compiler-copy coverage remains specific to the reviewed artifact.
+The worker borrows the slot and returns only a status. The caller scrubs the
+retired stack after each draw, including failure and ordinary unwind.
+Compiler-copy evidence applies only to the [reviewed builds](secret-lifecycle.md#rustls-session-tickets).
 
 ### rustls replay streams
 
 `replay::Stream` owns one `ChaCha20Rng` in an `Arc<Mutex<_>>` allocation for its
 whole life. It is not `Clone`, and its derived `Debug` shows only the generator's
-redacted `Debug`. `Stream::new` moves the generator into the allocation, and that
-move copies the state once. `replay::scope` puts only an `Arc` clone in a
+redacted `Debug`. The stream swaps the supplied generator into its final allocation.
+The argument then holds only public initial state, which drops before the constructor returns.
+The stream draws no bytes from that initial state. `replay::scope` puts only an `Arc` clone in a
 thread-local slot, and it restores the previous slot when it returns or unwinds.
 So a scope copies no generator state. The generator clears when the last `Arc`
 drops. `ScopedRandom` holds no state. A per-thread flag marks a shared owner's

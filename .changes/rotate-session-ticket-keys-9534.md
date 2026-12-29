@@ -2,4 +2,5 @@
 "rscrypto-rustls" = "patch"
 ---
 
-Rotate session ticket keys in place to avoid copying the previous key when the ticketer draws its replacement.
+Install session ticket keys in their final slots and clear temporary stack storage after each draw.
+Rotate keys without moving the previous key. Clear the generator argument when a replay stream takes ownership.

@@ -33,11 +33,10 @@ const AAD: &[u8] = b"rscrypto-rustls ticket v1";
 /// Returns an error if OS entropy fails to produce the first key.
 #[cfg(feature = "os-entropy")]
 pub fn ticketer() -> Result<Arc<dyn TicketProducer>, rustls::Error> {
-  Rotator::new(
+  Rotator::shared(
     Source::Caller(crate::random::SECURE_RANDOM),
     Clock::Monotonic(Instant::now()),
   )
-  .map(|rotator| Arc::new(rotator) as Arc<dyn TicketProducer>)
 }
 
 /// Create a stateless ticketer with keys from `random` and rotation timed by `time`.
@@ -75,7 +74,7 @@ pub fn ticketer_with(
   random: &'static dyn SecureRandom,
   time: Arc<dyn TimeProvider>,
 ) -> Result<Arc<dyn TicketProducer>, rustls::Error> {
-  Rotator::new(Source::Caller(random), Clock::Caller(time)).map(|rotator| Arc::new(rotator) as Arc<dyn TicketProducer>)
+  Rotator::shared(Source::Caller(random), Clock::Caller(time))
 }
 
 /// Create a stateless ticketer that owns `rng`, with rotation timed by `time`.
@@ -92,11 +91,13 @@ pub fn ticketer_with(
 /// Returns an error if `time` has no reading, or if a process fork copied the root of `rng`.
 #[cfg(feature = "chacha20-rng")]
 pub fn ticketer_with_rng(
-  rng: rscrypto::ChaCha20Rng,
+  mut rng: rscrypto::ChaCha20Rng,
   time: Arc<dyn TimeProvider>,
 ) -> Result<Arc<dyn TicketProducer>, rustls::Error> {
-  Rotator::new(Source::Generator(crate::replay::Stream::new(rng)), Clock::Caller(time))
-    .map(|rotator| Arc::new(rotator) as Arc<dyn TicketProducer>)
+  Rotator::shared(
+    Source::Generator(crate::replay::Stream::take(&mut rng)),
+    Clock::Caller(time),
+  )
 }
 
 /// Where the ticketer draws its keys.
@@ -143,12 +144,21 @@ struct Generation {
 }
 
 impl Generation {
-  fn new(key: TicketKey, created: Duration) -> Self {
-    Self {
-      key,
+  // Publish only into the final slot. The caller clears this worker's frame after it returns.
+  #[inline(never)]
+  fn install(
+    slot: &mut Option<Self>,
+    created: Duration,
+    fill: impl FnOnce(&mut [u8; 32]) -> Result<(), GetRandomFailed>,
+  ) -> Result<(), GetRandomFailed> {
+    let secret = SecretBytes::try_fill_with(fill)?;
+    let key = Aes256GcmKey::from_bytes(*secret.as_bytes());
+    slot.get_or_insert_with(|| Self {
+      key: TicketKey::from_key(&key),
       created,
       origin: ProcessOrigin::current(),
-    }
+    });
+    Ok(())
   }
 
   fn age(&self, now: Duration) -> Duration {
@@ -186,7 +196,7 @@ impl Keys {
     self.current().is_some_and(|key| key.seals(now)) && self.previous().is_none_or(|key| !key.expired(now))
   }
 
-  fn rotate(&mut self, now: Duration, source: &Source) {
+  fn rotate(&mut self, now: Duration, source: &Source) -> Result<(), GetRandomFailed> {
     // Change roles without moving the expanded key. Retry a failed draw in the same empty slot.
     if self.current().is_some_and(|key| !key.seals(now)) {
       self.second_is_current = !self.second_is_current;
@@ -195,11 +205,12 @@ impl Keys {
     if self.previous().is_some_and(|key| key.expired(now)) {
       self.slots[usize::from(!self.second_is_current)] = None;
     }
-    if self.current().is_none()
-      && let Ok(key) = TicketKey::generate_with(|out| source.fill(out))
-    {
-      self.slots[usize::from(self.second_is_current)] = Some(Generation::new(key, now));
+    let slot = &mut self.slots[usize::from(self.second_is_current)];
+    if slot.is_none() {
+      let _scrub = crate::aead::ConstructionStackScrub;
+      Generation::install(slot, now, |out| source.fill(out))?;
     }
+    Ok(())
   }
 }
 
@@ -212,18 +223,24 @@ struct Rotator {
 }
 
 impl Rotator {
-  fn new(source: Source, clock: Clock) -> Result<Self, rustls::Error> {
+  fn shared(source: Source, clock: Clock) -> Result<Arc<dyn TicketProducer>, rustls::Error> {
     let now = Duration::from_secs(clock.now().ok_or(rustls::Error::FailedToGetCurrentTime)?.as_secs());
-    let key = TicketKey::generate_with(|out| source.fill(out))?;
-    Ok(Self {
+    let mut owner = Arc::new(Self {
       source,
       clock,
       latest: AtomicU64::new(now.as_secs()),
       keys: RwLock::new(Keys {
-        slots: [Some(Generation::new(key, now)), None],
+        slots: [None, None],
         second_is_current: false,
       }),
-    })
+    });
+    let this = Arc::get_mut(&mut owner).expect("the new rotator has one owner");
+    this
+      .keys
+      .get_mut()
+      .expect("the new lock is unpoisoned")
+      .rotate(now, &this.source)?;
+    Ok(owner)
   }
 
   fn now(&self) -> Option<Duration> {
@@ -242,7 +259,8 @@ impl Rotator {
       }
     }
     let mut keys = self.keys.write().ok()?;
-    keys.rotate(now, &self.source);
+    // A failed draw leaves the previous key available to open tickets.
+    let _draw = keys.rotate(now, &self.source);
     use_keys(&keys)
   }
 }
@@ -278,37 +296,6 @@ struct TicketKey {
 }
 
 impl TicketKey {
-  fn generate_with(fill: impl FnOnce(&mut [u8; 32]) -> Result<(), GetRandomFailed>) -> Result<Self, GetRandomFailed> {
-    let secret = SecretBytes::try_fill_with(fill)?;
-    let key = Aes256GcmKey::generate(|out| {
-      out.copy_from_slice(secret.as_bytes());
-    });
-    // The worker retires before this guard clears its key-derived staging.
-    // On ordinary unwind, the guard also runs before the typed input key drops.
-    #[cfg(all(
-      target_arch = "aarch64",
-      target_endian = "little",
-      target_os = "linux",
-      target_env = "gnu",
-      not(debug_assertions),
-      not(feature = "portable-only")
-    ))]
-    let _scrub = crate::aead::ConstructionStackScrub;
-    Ok(Self::from_key(&key))
-  }
-
-  // Keep construction below the caller's post-call clearing boundary.
-  #[cfg_attr(
-    all(
-      target_arch = "aarch64",
-      target_endian = "little",
-      target_os = "linux",
-      target_env = "gnu",
-      not(debug_assertions),
-      not(feature = "portable-only")
-    ),
-    inline(never)
-  )]
   fn from_key(key: &Aes256GcmKey) -> Self {
     Self {
       cipher: Aes256Gcm::new(key),

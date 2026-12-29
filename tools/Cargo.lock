@@ -939,6 +939,8 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "rscrypto",
+ "rscrypto-rustls",
+ "rustls",
  "sha2",
 ]
 

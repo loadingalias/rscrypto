@@ -11,6 +11,7 @@ use hkdf::Hkdf;
 use rscrypto_fuzz::{FuzzInput, some_or_return};
 use rscrypto_rustls::quic::{self, initial_keys};
 use rustls::{
+  Error,
   crypto::cipher::AeadKey,
   quic::{DirectionalKeys, HeaderProtectionKey, Side, Version},
 };
@@ -25,7 +26,8 @@ pub(super) fn run(data: &[u8]) {
   let key: [u8; 32] = some_or_return!(input.bytes());
   let packet = Packet {
     first,
-    number: &number[..usize::from(number_len % 9)],
+    number,
+    number_len: usize::from(number_len % 9),
     sample: &sample[..usize::from(sample_len % 33)],
   };
 
@@ -97,7 +99,8 @@ fn chacha20_mask(key: &[u8; 32], sample: [u8; 16]) -> [u8; 5] {
 
 struct Packet<'a> {
   first: u8,
-  number: &'a [u8],
+  number: [u8; 8],
+  number_len: usize,
   sample: &'a [u8],
 }
 
@@ -125,28 +128,29 @@ impl Packet<'_> {
 
   /// The mask covers the low bits of the first byte, and the packet number, whose length is in the last two bits.
   fn assert_header(&self, ours: &dyn HeaderProtectionKey, mask: impl Fn([u8; 16]) -> [u8; 5]) {
+    assert_eq!(ours.sample_len(), 16);
+    let mask = self.sample.try_into().ok().map(mask);
     let masked = |is_protected: bool| {
-      let [first_mask, mask @ ..] = mask(self.sample.try_into().ok()?);
+      let [first_mask, mask @ ..] = mask?;
       let first = self.first ^ first_mask & if self.first < 0x80 { 0x1f } else { 0x0f };
       let plain = if is_protected { first } else { self.first };
-      let mut number = self.number.to_vec();
-      let covered = number.get_mut(..=usize::from(plain % 4))?;
+      let mut number = self.number;
+      let covered = number[..self.number_len].get_mut(..=usize::from(plain % 4))?;
       covered.iter_mut().zip(mask).for_each(|(byte, mask)| *byte ^= mask);
-      (number.len() <= 4).then_some((first, number))
+      (self.number_len <= 4).then_some((first, number))
     };
     for is_protected in [false, true] {
-      let (mut first, mut number) = (self.first, self.number.to_vec());
+      let (mut first, mut number) = (self.first, self.number);
+      let field = &mut number[..self.number_len];
       let result = if is_protected {
-        ours.decrypt_in_place(self.sample, &mut first, &mut number)
+        ours.decrypt_in_place(self.sample, &mut first, field)
       } else {
-        ours.encrypt_in_place(self.sample, &mut first, &mut number)
+        ours.encrypt_in_place(self.sample, &mut first, field)
       };
       let expected = masked(is_protected);
       assert_eq!(result.is_ok(), expected.is_some());
-      assert_eq!(
-        (first, number),
-        expected.unwrap_or_else(|| (self.first, self.number.to_vec()))
-      );
+      assert!(matches!(result, Ok(()) | Err(Error::General(_))));
+      assert_eq!((first, number), expected.unwrap_or((self.first, self.number)));
     }
   }
 }

@@ -158,7 +158,12 @@ impl<O: Aead + KeyInit> Case<'_, O> {
       .as_deref()
       .ok_or(Error::DecryptError)
       .and_then(|inner| tls13_plain(self.received_typ, inner));
-    self.assert_incoming(ours.decrypter(self.key(), Iv::from(self.iv)), &mut sealed, 0, expected);
+    self.assert_incoming(
+      ours.decrypter(self.key(), Iv::from(self.iv)),
+      &mut sealed,
+      None,
+      expected,
+    );
   }
 
   /// The IV is the fixed part of each nonce, and the first explicit part of the sender (RFC 5288, section 3).
@@ -193,7 +198,12 @@ impl<O: Aead + KeyInit> Case<'_, O> {
           .ok_or(Error::DecryptError)
       }
     };
-    self.assert_incoming(ours.decrypter(self.key(), fixed), &mut sealed, explicit_len, expected);
+    self.assert_incoming(
+      ours.decrypter(self.key(), fixed),
+      &mut sealed,
+      Some(explicit_len),
+      expected,
+    );
   }
 
   fn assert_packet(&self, ours: &dyn Algorithm, path: Option<u32>) {
@@ -213,9 +223,17 @@ impl<O: Aead + KeyInit> Case<'_, O> {
 
     self.mutation.change_any(self.kind, noise, &mut sealed);
     let expected = received.and_then(|number| self.open(nonce(number), header, &sealed));
+    if expected.is_none() {
+      buffer.clone_from(&sealed);
+      if received.is_some() {
+        clear_body(&mut buffer, 0);
+      }
+    }
     let result = ours.decrypt_in_place(self.received, header, &mut sealed, path);
     assert_eq!(result, expected.as_deref().ok_or(Error::DecryptError));
-    assert!(result.is_ok() || received.is_none() || is_cleared(&sealed));
+    if expected.is_none() {
+      assert_eq!(sealed, buffer);
+    }
   }
 
   fn assert_outgoing(
@@ -249,16 +267,26 @@ impl<O: Aead + KeyInit> Case<'_, O> {
     &self,
     mut ours: Box<dyn RecordDecrypter>,
     sealed: &mut [u8],
-    explicit_len: usize,
+    tls12_explicit_len: Option<usize>,
     expected: Result<Plain<'_>, Error>,
   ) {
+    // TLS 1.2 rejects oversized records before authentication. TLS 1.3 checks the inner size afterward.
+    let rejected = match expected {
+      Err(Error::PeerSentOversizedRecord) if tls12_explicit_len.is_some() => Some(sealed.to_vec()),
+      Err(Error::DecryptError) => {
+        let mut before = sealed.to_vec();
+        clear_body(&mut before, tls12_explicit_len.unwrap_or(0));
+        Some(before)
+      }
+      _ => None,
+    };
     let record = Record::new(ContentType(self.received_typ), TLS12, InboundOpaque(sealed));
     let result = ours
       .decrypt(record, self.received)
       .map(|r| (r.typ, r.version, r.payload));
     assert_eq!(result, expected);
-    if result == Err(Error::DecryptError) {
-      assert!(is_cleared(sealed.get(explicit_len..).unwrap_or_default()));
+    if let Some(rejected) = rejected {
+      assert_eq!(sealed, rejected);
     }
   }
 
@@ -297,8 +325,11 @@ fn header(typ: u8, len: usize) -> [u8; 5] {
   [typ, 3, 3, high, low]
 }
 
-/// Whether the text before the tag is zero.
-fn is_cleared(sealed: &[u8]) -> bool {
-  let (text, _) = sealed.split_at(sealed.len().saturating_sub(TAG_LEN));
-  text.iter().all(|byte| *byte == 0)
+/// A short record stays intact. Failed authentication clears only the body.
+fn clear_body(sealed: &mut [u8], explicit_len: usize) {
+  if let Some(end) = sealed.len().checked_sub(TAG_LEN)
+    && let Some(body) = sealed.get_mut(explicit_len..end)
+  {
+    body.fill(0);
+  }
 }

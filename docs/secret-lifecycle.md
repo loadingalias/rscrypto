@@ -571,14 +571,21 @@ only opens tickets, and a new key comes from the ticketer's source. A generator
 ticketer's source refuses in the child, so that child issues no tickets. On-use expiration can defer destruction while idle, and rustls
 configuration sharing can extend the rotator's lifetime. Tests cover independent
 AES-GCM, hostile tickets, concurrent exhaustion, entropy and clock failure,
-rotation on a simulated clock, and resumption. They do not qualify compiler-made copies or linked-code erasure.
+rotation on a simulated clock, and resumption.
 
-Optimized, non-portable little-endian GNU AArch64 ticket construction outlines
-the context worker below a post-call construction guard. The returned ticket
-key stays in caller-owned output above the scrub. The guard runs before the
-typed input key drops on return or ordinary unwind. Its existing 32 KiB plus
-64-byte window needs exact linked worker, copy, upper-slot and unwind coverage;
-this source boundary does not establish a whole-ticket lifecycle claim.
+The rotator allocates both slots before it draws a key. A worker installs the key
+in the empty slot. On return or ordinary unwind, the caller overwrites 32 KiB
+of retired stack, plus 64 bytes on GNU/Linux AArch64.
+
+The `rustls tickets` row of the [native survey](#native-results) checks 12 calls.
+They cover construction, partial draws, seal, open, rejection, retry, rotation,
+expiry and drop. The generator case starts with unread output.
+On 2026-12-29, the native and portable `release-symbols` builds with
+`nightly-2026-10-24` left no repeatable secret-dependent word on the measured stack.
+The runs covered GNU/Linux and macOS on AArch64 and x86-64.
+The macOS x86-64 runs used Rosetta.
+The survey uses synthetic inputs and aborts on panic. It cannot establish
+cleanup during unwind, inside an arbitrary entropy source, or in other builds.
 
 ### rustls replay streams
 
@@ -626,6 +633,12 @@ This difference is intentional.
 They do not claim to clear spare capacity,
 because these owners do not expose it as initialized memory.
 `SecretBytes<N>` always clears all `N` bytes.
+
+The allocator test in `tests/aead_foundations.rs` checks every initialized byte
+before deallocation when a `SecretVec` filler returns an error or unwinds after a partial write.
+On macOS AArch64, the linked release test cleared all 1,031 bytes after a 513-byte write
+on both paths (`nightly-2026-10-24`, reviewed 2026-12-29).
+This check covers the watched allocation. It cannot detect copies elsewhere.
 
 When panic unwinding is enabled,
 an owner that already wraps callback storage is dropped during the unwind.

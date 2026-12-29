@@ -893,7 +893,8 @@ capabilities, so that each kernel runs.
 - A 4-byte word is a find when each set leaves the same word both times, and the two sets leave different words.
   So the survey needs no list of secrets, and it also finds intermediate values.
 - Bytes that a call makes public and heap addresses do not count. A find fails the run.
-- `rscrypto-secrets-residue-native NAME` runs only the rows whose names contain `NAME`.
+- `rscrypto-secrets-residue-native NAME` runs only the rows whose names contain `NAME`. An empty selection fails.
+  Use `"rustls tickets"` for ticket construction, use, rotation, expiry and drop.
 
 It does not cover registers or the heap.
 
