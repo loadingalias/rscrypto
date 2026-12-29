@@ -229,6 +229,10 @@ unsafe extern "C" fn group_pair<const LEN: usize>(
     vmovdqa64 zmm22, zmm6
     vmovdqa64 zmm23, zmm7
 
+    // Align the loop for chunks. Parents take only one pass.
+    .if {len} == {chunk_len}
+    .p2align 6
+    .endif
     // The next block. ecx counts the blocks that remain, and the low byte of r8 holds the flags of this one.
   2:
     .irp part, 0, 16, 32, 48
