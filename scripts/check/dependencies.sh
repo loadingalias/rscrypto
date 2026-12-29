@@ -17,4 +17,9 @@ cargo metadata --locked --all-features --format-version 1 | jq '
 # without those dev edges, then retain every other rule on the complete graph.
 cargo deny --locked --workspace --all-features --exclude-dev check -D warnings bans
 cargo deny --locked --workspace --all-features check -D warnings -A duplicate all
-cargo audit
+# Refresh RustSec once. Audit each independent lockfile against the same database.
+cargo audit --file Cargo.lock
+git ls-files -z --cached --others --exclude-standard -- '*/Cargo.lock' |
+  while IFS= read -r -d '' lockfile; do
+    cargo audit --no-fetch --file "$lockfile"
+  done

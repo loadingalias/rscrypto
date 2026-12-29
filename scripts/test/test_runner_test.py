@@ -14,7 +14,15 @@ ROOT = Path(__file__).resolve().parents[2]
 def main():
   with tempfile.TemporaryDirectory() as temporary:
     root = Path(temporary)
-    for name in ("scripts/test/test.sh", "scripts/lib/python.sh", "scripts/lib/rail-plan.sh", "scripts/lib/workspace_features.py", "Cargo.toml", "rscrypto-rustls/Cargo.toml"):
+    for name in (
+      "scripts/test/test.sh",
+      "scripts/test/test-miri.sh",
+      "scripts/lib/python.sh",
+      "scripts/lib/rail-plan.sh",
+      "scripts/lib/workspace_features.py",
+      "Cargo.toml",
+      "rscrypto-rustls/Cargo.toml",
+    ):
       path = root / name
       path.parent.mkdir(parents=True, exist_ok=True)
       shutil.copy2(ROOT / name, path)
@@ -23,7 +31,7 @@ def main():
     toolchain.chmod(0o755)
     binary = root / "bin"
     binary.mkdir()
-    for name in ("bash", "cat", "dirname", "jq", "mktemp", "rm"):
+    for name in ("awk", "bash", "cat", "dirname", "jq", "mktemp", "rm"):
       executable = shutil.which(name)
       assert executable, name
       (binary / name).symlink_to(executable)
@@ -44,6 +52,7 @@ if args[:2] == ['rail', 'plan']:
     print(json.dumps({'plan_contract_version': 9, 'identity': 'plan-v9:sha256:fixture', 'required': [],
                       'work': {'cargo.test': row, 'cargo.doctest': row}}))
 else:
+  if args[:2] == ['miri', 'test']: print(os.environ['MIRI_REPORT'])
   sys.exit(int(os.environ.get('RUN_EXIT', '0')))
 """
     )
@@ -54,11 +63,24 @@ else:
     env = {key: value for key, value in os.environ.items() if key not in ("BASH_ENV", "ENV") and not key.startswith(("BASH_FUNC_", "RSCRYPTO_", "RAIL_", "NEXTEST_"))}
     env.update(PATH=str(binary), PYTHON=sys.executable, TEST_LOG=str(log))
 
-    def run(args, **extra):
+    def run(args, script="test.sh", **extra):
       log.write_text("")
-      result = subprocess.run(["bash", str(root / "scripts/test/test.sh"), *args], check=False, cwd=root, env={**env, **extra}, capture_output=True, text=True, timeout=20)
+      result = subprocess.run(["bash", str(root / "scripts/test" / script), *args], check=False, cwd=root, env={**env, **extra}, capture_output=True, text=True, timeout=20)
       rows = [json.loads(line) for line in log.read_text().splitlines()]
       return result, rows
+
+    # libtest returns success even if a filter selects no tests.
+    for scope, passed, ignored, cargo_status, status in (
+      ("--focused", 0, 0, 0, 1),
+      ("--rsa", 2, 0, 0, 1),
+      ("--rsa", 3, 1, 0, 1),
+      ("--rsa", 4, 0, 0, 1),
+      ("--rsa", 3, 0, 0, 0),
+      ("--rsa", 3, 0, 23, 23),
+    ):
+      report = f"test result: ok. {passed} passed; 0 failed; {ignored} ignored; 0 measured; 7 filtered out"
+      result, rows = run([scope], script="test-miri.sh", MIRI_REPORT=report, RUN_EXIT=str(cargo_status))
+      assert result.returncode == status and len(rows) == 1, (result, rows)
 
     forwarded = ["--release", "--no-run", "--test", "two words", "-E", r"test(/foo|bar/)", "--test-threads", "3", "--", "--skip", "quote'and\"space", "--exact", "test name"]
     result, rows = run(["--portable", "--", *forwarded], RSCRYPTO_TEST_THREADS="1")

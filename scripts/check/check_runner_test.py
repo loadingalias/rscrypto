@@ -176,6 +176,8 @@ if name == 'cargo' and 'clippy' in args:
 if name == 'cargo' and args[0] == 'deny':
     scope = 'normal' if '--exclude-dev' in args else 'complete'
     if os.environ.get('CHECK_DENY_FAIL') == scope: sys.exit(9)
+if name == 'cargo' and args[0] == 'audit' and os.environ.get('CHECK_AUDIT_FAIL') in args:
+    sys.exit(10)
 """
     )
     stub.chmod(0o755)
@@ -200,10 +202,10 @@ if name == 'cargo' and args[0] == 'deny':
     payload.write_bytes(b"abc")
     (vectors / "SHA256SUMS").write_text("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  vector.bin\n")
 
-    def run(mode, *args, **extra):
+    def run(*args, script="check.sh", **extra):
       log.write_text("")
       result = subprocess.run(
-        ["bash", str(root / "scripts/check/check.sh"), mode, *args], check=False, cwd=root, env={**environment, **extra}, capture_output=True, text=True, timeout=30
+        ["bash", str(root / "scripts/check" / script), *args], check=False, cwd=root, env={**environment, **extra}, capture_output=True, text=True, timeout=30
       )
       return result, [json.loads(line) for line in log.read_text().splitlines()]
 
@@ -316,14 +318,24 @@ if name == 'cargo' and args[0] == 'deny':
     assert result.returncode == 7 and not any(c[:2] == ["cargo", "doc"] for c in commands)
     # The policy stops at the first failing scope and never reaches the audit.
     for scope, count in (("normal", 1), ("complete", 2)):
-      log.write_text("")
-      result = subprocess.run(
-        ["bash", str(root / "scripts/check/dependencies.sh")], check=False, cwd=root, env={**environment, "CHECK_DENY_FAIL": scope}, capture_output=True, text=True, timeout=30
-      )
-      commands = [json.loads(line) for line in log.read_text().splitlines()]
+      result, commands = run(script="dependencies.sh", CHECK_DENY_FAIL=scope)
       assert result.returncode == 9, result.stderr
       assert len([c for c in commands if c[:2] == ["cargo", "deny"]]) == count
-      assert ["cargo", "audit"] not in commands
+      assert not any(c[:2] == ["cargo", "audit"] for c in commands)
+    # Include new workspaces before commit. Ignore local build artifacts.
+    (root / ".gitignore").write_text("/target/\n")
+    locks = ["Cargo.lock", "fuzz/Cargo.lock", "tools/Cargo.lock", "tools/new workspace/Cargo.lock"]
+    for lock in [*locks, "target/Cargo.lock"]:
+      (root / lock).parent.mkdir(parents=True, exist_ok=True)
+      (root / lock).touch()
+    subprocess.run(["git", "add", *locks[:3]], cwd=root, env=environment, check=True)
+    result, commands = run(script="dependencies.sh")
+    assert result.returncode == 0, result.stderr
+    audits = [c for c in commands if c[:2] == ["cargo", "audit"]]
+    assert sorted(c[c.index("--file") + 1] for c in audits) == locks, audits
+    assert ["--no-fetch" in c for c in audits] == [False, True, True, True], audits
+    result, _ = run(script="dependencies.sh", CHECK_AUDIT_FAIL="fuzz/Cargo.lock")
+    assert result.returncode == 10, result.stderr
     result, commands = run("check", CHECK_INVENTORY_EXIT="19")
     assert result.returncode == 19 and not any(c[0] == "cargo" for c in commands)
     for args in (("bogus",), ("target",), ("native", "extra"), ("fix",), ("local",)):

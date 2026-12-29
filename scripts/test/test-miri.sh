@@ -29,50 +29,29 @@ if [[ $# -ne 0 ]]; then
   exit 2
 fi
 
-run_miri_lib_filter() {
-  local label="$1"
-  local filter="$2"
+# Count completed tests in the same invocation. A missing or ignored test must fail the gate.
+run_miri() {
+  local label=$1 features=$2 expected=$3
+  shift 3
 
   echo ""
   echo "━━━ $label ━━━"
-  cargo miri test --locked --lib --features "$MIRI_FEATURES" "$filter"
-}
-
-run_miri_filter_features() {
-  local label=$1 filter=$2 features=$3 expected_count=$4 listing count
-  shift 4
-  if [[ $# -eq 0 ]]; then set -- --lib; fi
-
-  echo ""
-  echo "━━━ $label ━━━"
-  listing=$(cargo miri test --locked "$@" --features "$features" "$filter" -- --list)
-  printf '%s\n' "$listing"
-  count=$(awk '/: test$/ { count++ } END { print count + 0 }' <<<"$listing")
-  if [ "$count" -ne "$expected_count" ]; then
-    echo "Expected $expected_count Miri tests matching '$filter'; found $count" >&2
-    return 1
-  fi
-  cargo miri test --locked "$@" --features "$features" "$filter"
-}
-
-run_miri_test_target() {
-  local label="$1"
-  local target="$2"
-  local features="$3"
-
-  echo ""
-  echo "━━━ $label ━━━"
-  cargo miri test --locked --test "$target" --features "$features"
+  cargo miri test --locked --features "$features" "$@" --format pretty --color never |
+    awk -v expected="$expected" '
+      { print; fflush() }
+      /^test result: ok\. / { passed = $4; ignored = $8 }
+      END {
+        if (passed > 0 && (expected == "all" || (passed == expected && ignored == 0))) exit 0
+        print "Expected " expected " Miri tests to pass; found " passed + 0 > "/dev/stderr"
+        exit 1
+      }'
 }
 
 run_gather() {
-  run_miri_filter_features "AEAD gather output initialization and cleanup under Miri" \
-    "aead::gather::" \
-    "std,aes-gcm,chacha20poly1305" \
-    3
-  run_miri_filter_features "Initialized gather adapter against a deinitializing external implementation" \
-    "gather_initialized_adapter_reinitializes_after_an_external_implementation" \
-    "aead" 1 --test aead_foundations
+  run_miri "AEAD gather output initialization and cleanup" "std,aes-gcm,chacha20poly1305" 3 \
+    --lib -- aead::gather::
+  run_miri "Initialized gather adapter against a deinitializing external implementation" aead 1 \
+    --test aead_foundations -- --exact gather_initialized_adapter_reinitializes_after_an_external_implementation
 }
 
 echo "Testing: rscrypto"
@@ -83,39 +62,33 @@ echo ""
 
 case "$MIRI_SCOPE" in
   focused)
-    echo "Scope: explicit UB-risk surface + deterministic shadow invariants"
-
-    run_miri_lib_filter "portable dispatch and checksum shadow invariants" "miri_shadow_tests"
-    run_miri_lib_filter "platform detection under Miri" "platform::detect::tests::test_miri_returns_portable"
-    run_miri_lib_filter "detection cache publication and panic recovery under Miri" "platform::detect::tests::cache_"
-    run_miri_lib_filter "X25519 portable path under Miri" "auth::x25519::tests::miri_uses_portable_x25519_path"
-    run_miri_lib_filter "P-256 ECDH portable path under Miri" \
-      "auth::p256_ecdh::tests::miri_uses_portable_p256_ecdh_path"
-    run_miri_lib_filter "P-384 ECDH portable path under Miri" \
-      "auth::p384_ecdh::tests::miri_uses_portable_p384_ecdh_path"
-    run_miri_filter_features "ML-KEM portable round trip and rejection under Miri" \
-      "auth::mlkem::operations::tests::miri_mlkem512_portable_round_trip_and_rejection" "ml-kem" 1
-    run_miri_test_target "Argon2 MatrixView/portable kernel under Miri" "argon2_miri" "argon2"
-    run_miri_filter_features "scrypt caller work-memory byte view under Miri" \
-      "auth::scrypt::tests::caller_memory" "scrypt" 2
-    run_miri_filter_features "BLAKE3 reader initialized-prefix storage under Miri" \
-      "hashes::crypto::blake3::io::tests::miri_" "blake3,std" 2
+    run_miri "X25519 portable public keys and key agreement (RFC 7748)" x25519 1 \
+      --test x25519_vectors -- --exact rfc_7748_diffie_hellman_vector_matches
+    run_miri "Portable dispatch, checksums, detection cache and ECDH" "$MIRI_FEATURES" 9 --lib -- --exact \
+      miri_shadow_tests::miri_shadow_caps_boolean_algebra \
+      miri_shadow_tests::miri_shadow_crc16_ccitt_invariants \
+      miri_shadow_tests::miri_shadow_crc32c_invariants \
+      miri_shadow_tests::miri_shadow_crc64_nvme_invariants \
+      platform::detect::tests::test_miri_returns_portable \
+      platform::detect::tests::cache_publishes_one_result_to_concurrent_first_callers \
+      platform::detect::tests::cache_survives_a_panicking_probe \
+      auth::p256_ecdh::tests::miri_uses_portable_p256_ecdh_path \
+      auth::p384_ecdh::tests::miri_uses_portable_p384_ecdh_path
+    run_miri "ML-KEM portable round trip and rejection" ml-kem 1 \
+      --lib -- --exact auth::mlkem::operations::tests::miri_mlkem512_portable_round_trip_and_rejection
+    run_miri "Argon2 MatrixView and portable kernel" argon2 3 --test argon2_miri --
+    run_miri "scrypt caller work-memory byte view" scrypt 2 --lib -- auth::scrypt::tests::caller_memory
+    run_miri "BLAKE3 reader initialized-prefix storage" blake3,std 2 --lib -- hashes::crypto::blake3::io::tests::miri_
     run_gather
     ;;
   aead-gather)
-    echo "Scope: gather output initialization, spare capacity, bounds and unwind cleanup"
     run_gather
     ;;
   rsa)
-    echo "Scope: RSA volatile fixed-window reads, private scratch/clearing layouts, and small-number Miller-Rabin"
-    echo "Full-size import, private operations, rejection, keygen, vectors, leakage, and assembly stay in native lanes"
-
-    run_miri_filter_features "RSA focused unsafe-boundary proofs under Miri" \
-      "rsa_miri_proof_" "rsa" 3
+    run_miri "RSA volatile reads, private scratch cleanup and Miller-Rabin" rsa 3 --lib -- rsa_miri_proof_
     ;;
   exhaustive)
-    echo "Scope: exhaustive lib tests under Miri"
-    cargo miri test --locked --lib --features "$MIRI_FEATURES"
+    run_miri "All library tests" "$MIRI_FEATURES" all --lib --
     ;;
   *)
     echo "Invalid RSCRYPTO_MIRI_SCOPE: $MIRI_SCOPE"

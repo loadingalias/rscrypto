@@ -2,7 +2,7 @@ use aes_gcm::{
   KeyInit,
   aead::{Aead, Payload},
 };
-use rscrypto_fuzz::{BitMutation, Cuts, FuzzInput, some_or_return};
+use rscrypto_fuzz::{BitMutation, Cuts, FuzzInput, some_or_return, split_at_ratio};
 use rscrypto_rustls::{aead, quic};
 use rustls::{
   Error,
@@ -39,14 +39,26 @@ fn assert_suite<O: Aead + KeyInit>(
   quic: &dyn Algorithm,
 ) {
   let [protocol, typ, inner_typ, kind, is_replay] = some_or_return!(input.bytes());
-  let zeros = u16::from_le_bytes(some_or_return!(input.bytes())) % 17_000;
+  let zeros = u16::from_le_bytes(some_or_return!(input.bytes()));
+  let zeros = &[0; ZERO_LENGTHS][..usize::from(zeros) % ZERO_LENGTHS];
   let number = u64::from_le_bytes(some_or_return!(input.bytes()));
   let path = u32::from_le_bytes(some_or_return!(input.bytes()));
   let mutation = some_or_return!(input.bit_mutation());
   let key: [u8; 32] = some_or_return!(input.bytes());
   let iv = some_or_return!(input.bytes());
   let cuts = some_or_return!(input.cuts());
-  let (text, noise) = some_or_return!(input.split_rest());
+  let ratio = some_or_return!(input.byte());
+  let rest = input.rest();
+
+  // Insertion can put all the noise on the wire. Reserve the tag, zeros and type or explicit nonce before splitting.
+  let protocol = protocol % 3;
+  let room = usize::from(u16::MAX).strict_sub(TAG_LEN).strict_sub(zeros.len());
+  let limit = match protocol {
+    0 => room.strict_sub(1),
+    1 => room.strict_sub(explicit_len),
+    _ => rest.len(),
+  };
+  let (text, noise) = split_at_ratio(&rest[..rest.len().min(limit)], ratio);
 
   let case = Case {
     cipher: O::new_from_slice(&key[..O::key_size()]).expect("the length is valid"),
@@ -55,14 +67,14 @@ fn assert_suite<O: Aead + KeyInit>(
     number,
     received: number ^ u64::from(is_replay % 4 == 3),
     typ,
-    zeros: vec![0; usize::from(zeros)],
+    zeros,
     cuts,
     text,
     noise,
     kind,
     mutation,
   };
-  match protocol % 3 {
+  match protocol {
     0 => case.assert_tls13(tls13, inner_typ),
     1 => case.assert_tls12(tls12, explicit_len),
     _ => case.assert_packet(quic, (path != 0).then_some(path)),
@@ -77,7 +89,7 @@ struct Case<'a, O> {
   /// The number that the receiver uses.
   received: u64,
   typ: u8,
-  zeros: Vec<u8>,
+  zeros: &'static [u8],
   cuts: Cuts,
   text: &'a [u8],
   noise: &'a [u8],
@@ -87,22 +99,24 @@ struct Case<'a, O> {
 
 /// The longest text of a record.
 const MAX_TEXT: usize = 1 << 14;
+const TAG_LEN: usize = 16;
+const ZERO_LENGTHS: usize = 17_000;
 const TLS12: EncodableVersion = EncodableVersion::Legacy(ProtocolVersion::TLSv1_2);
 const TLS13: EncodableVersion = EncodableVersion::Legacy(ProtocolVersion::TLSv1_3);
 
 impl<O: Aead + KeyInit> Case<'_, O> {
   fn assert_tls13(&self, ours: &dyn Tls13AeadAlgorithm, inner_typ: u8) {
-    let text = [self.text, &self.zeros].concat();
+    let text = [self.text, self.zeros].concat();
     let inner = [&text[..], &[inner_typ]].concat();
-    let header = header(23, inner.len().strict_add(16));
+    let header = header(23, inner.len().strict_add(TAG_LEN));
     let sealed = self.seal(self.nonce(0, self.number), &header, &inner);
     let encrypter = ours.encrypter(self.key(), Iv::from(self.iv));
     self.assert_outgoing(encrypter, inner_typ, TLS13, &text, &[&header, &sealed[..]].concat());
 
-    let mut inner = [self.text, &[inner_typ], &self.zeros].concat();
+    let mut inner = [self.text, &[inner_typ], self.zeros].concat();
     let mut sealed = self.seal(
       self.nonce(0, self.number),
-      &self::header(self.typ, inner.len().strict_add(16)),
+      &self::header(self.typ, inner.len().strict_add(TAG_LEN)),
       &inner,
     );
     self.mutation.change_any(self.kind, self.noise, &mut sealed);
@@ -122,7 +136,7 @@ impl<O: Aead + KeyInit> Case<'_, O> {
 
   /// The IV is the fixed part of each nonce, and the first explicit part of the sender (RFC 5288, section 3).
   fn assert_tls12(&self, ours: &dyn Tls12AeadAlgorithm, explicit_len: usize) {
-    let text = [self.text, &self.zeros].concat();
+    let text = [self.text, self.zeros].concat();
     let (fixed, extra) = self.iv.split_at(self.iv.len().strict_sub(explicit_len));
     let shape = ours.key_block_shape();
     assert_eq!(
@@ -139,7 +153,7 @@ impl<O: Aead + KeyInit> Case<'_, O> {
 
     self.mutation.change_any(self.kind, self.noise, &mut sealed);
     let mut opened = Vec::new();
-    let expected = match sealed.len().checked_sub(explicit_len.strict_add(16)) {
+    let expected = match sealed.len().checked_sub(explicit_len.strict_add(TAG_LEN)) {
       None => Err(Error::DecryptError),
       Some(len) if len > MAX_TEXT => Err(Error::PeerSentOversizedRecord),
       Some(len) => {
@@ -260,6 +274,6 @@ fn header(typ: u8, len: usize) -> [u8; 5] {
 
 /// Whether the text before the tag is zero.
 fn is_cleared(sealed: &[u8]) -> bool {
-  let (text, _) = sealed.split_at(sealed.len().saturating_sub(16));
+  let (text, _) = sealed.split_at(sealed.len().saturating_sub(TAG_LEN));
   text.iter().all(|byte| *byte == 0)
 }
