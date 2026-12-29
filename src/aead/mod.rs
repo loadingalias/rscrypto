@@ -14,7 +14,7 @@
 //! ```rust
 //! # #[cfg(feature = "aes-gcm")]
 //! # {
-//! use rscrypto::{Aead, Aes256Gcm, Aes256GcmKey, aead::NonceCounter};
+//! use rscrypto::{Aes256Gcm, Aes256GcmKey, aead::NonceCounter};
 //!
 //! let cipher = Aes256Gcm::new(&Aes256GcmKey::from_bytes([0x11; 32]));
 //! let mut nonces = NonceCounter::<Aes256Gcm>::new(*b"sess");
@@ -29,15 +29,13 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! # Feature Selection
+//! # Feature selection
+//!
+//! Use `aes-gcm` for the example, `chacha20poly1305` for ChaCha20-Poly1305, or `aead` for all AEADs.
 //!
 //! ```toml
 //! [dependencies]
-//! # ChaCha20-Poly1305 only
-//! rscrypto = { version = "0.16", default-features = false, features = ["chacha20poly1305"] }
-//!
-//! # All AEADs
-//! rscrypto = { version = "0.16", default-features = false, features = ["aead"] }
+//! rscrypto = { version = "0.16.1", default-features = false, features = ["aes-gcm"] }
 //! ```
 //!
 //! # API Conventions

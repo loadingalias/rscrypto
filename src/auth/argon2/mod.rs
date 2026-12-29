@@ -46,10 +46,9 @@
 //!
 //! # Compliance
 //!
-//! Argon2 is **not FIPS 140-3 approved**. NIST SP 800-132 only covers
-//! PBKDF2 for password-based key derivation; deployments under FIPS
-//! policy should use [`crate::Pbkdf2Sha256`]. This module is suitable
-//! for OWASP-aligned password hashing outside strict FIPS boundaries.
+//! Argon2 falls outside NIST SP 800-132.
+//! For PBKDF2 with SHA-256, enable `pbkdf2` and use `Pbkdf2Sha256`.
+//! The crate has no [FIPS 140-3 validation](https://github.com/loadingalias/rscrypto/blob/main/docs/compliance.md).
 //!
 //! # Memory and features
 //!

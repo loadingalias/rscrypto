@@ -50,14 +50,13 @@ A kernel that keeps each secret word in registers needs no scrub. These are the 
 instructions, the BLAKE3 kernels for one lane on AArch64 and in AVX-512 rows, and the AES-NI and AES-CE kernels.
 The AVX2 ChaCha20-Poly1305 kernels clear their own frame.
 
-`just stack-frames` checks on five Linux targets that each worker fits in its scrub. The
-[native results](#native-results) check the dead stack after each call.
+`just stack-frames` checks the configured worker depths against their scrub sizes on five Linux targets.
+The [native survey](#native-results) checks the stack after selected calls.
 
-Rust does not clear a moved value. So a call that returns a secret by value returns a copy of its local owner, and
-the owner then clears itself. If the caller moves the returned value, that move can leave a copy. The `*_in` forms
-return a box, so a later move copies only a pointer.
-
-**Not claimed:** registers, a copy that the caller makes, and a process that aborts.
+Moving a value can leave bytes in its old location.
+Rust does not run a destructor on the moved value there.
+When a constructor returns a box, moving the box leaves the secret in its allocation.
+The [limits of the residue results](#limits-of-the-residue-results) apply to each build.
 
 ### BLAKE3
 
@@ -553,33 +552,33 @@ cleared state after every read.
 
 ### rustls session tickets
 
-Ticket generation fails on partial entropy acquisition without exposing a key.
-A nonce reservation is never returned to the counter, including after allocation
-or sealing failure. The bounded counter cannot wrap. Temporary plaintext uses
-`SecretVec::try_fill_with`, which clears initialized bytes on failure or unwind.
-The adapter transfers successful decryption output to rustls through the required
-`Vec<u8>` interface; this transfer does not promise cleanup of rustls's copies.
+The [ticketer](../rscrypto-rustls/README.md#share-session-tickets) accepts at most 16 KiB of plaintext.
+Each key seals at most 2²⁴ tickets.
+Allocation or sealing failure consumes any nonce already reserved.
+Temporary plaintext stays in a [`SecretVec`](#export-and-capacity) until the operation succeeds.
+After a successful open, rustls owns the returned `Vec<u8>` and its cleanup.
 
-The rotator uses a monotonic clock or a caller clock. On first use after six hours,
-it switches the roles of two slots without moving the previous key.
-Before each seal or open it drops any key at least twelve hours old.
-A lagging clock cannot revive a key. A failed draw leaves the new slot empty.
-The next call retries that slot. The previous key can still open tickets until it expires.
-A key seals only in the process that created it. In a fork child,
-the first use rotates: the copied current key becomes the previous key, which
-only opens tickets, and a new key comes from the ticketer's source. A generator
-ticketer's source refuses in the child, so that child issues no tickets. On-use expiration can defer destruction while idle, and rustls
-configuration sharing can extend the rotator's lifetime. Tests cover independent
-AES-GCM, hostile tickets, concurrent exhaustion, entropy and clock failure,
-rotation on a simulated clock, and resumption.
+The rotator allocates [two slots](secret-ownership.md#rustls-session-tickets) before the first key draw.
+A worker installs each new key directly into the empty slot.
+If a draw fails, the worker clears the partial key and leaves the slot empty.
+After the worker returns or unwinds, the caller overwrites 32 KiB of retired stack.
+On GNU/Linux AArch64, it overwrites an additional 64 bytes.
 
-The rotator allocates both slots before it draws a key. A worker installs the key
-in the empty slot. On return or ordinary unwind, the caller overwrites 32 KiB
-of retired stack, plus 64 bytes on GNU/Linux AArch64.
+- At six hours, the next seal or open switches slots without moving the previous key.
+- After a failed rotation, the next call with a clock reading retries the draw.
+  The previous key can still open tickets until it expires.
+- At twelve hours, the next call with a clock reading drops the expired key before use.
+  Idle configurations can retain keys until use or drop.
+- A lagging clock cannot revive a key.
+  A missing reading prevents both operations for that call.
+
+After a fork, the child can use the copied current key only to open the parent's tickets.
+It needs a fresh key to issue tickets.
+A ticketer with a copied generator refuses new draws in the child.
 
 The `rustls tickets` row of the [native survey](#native-results) checks 12 calls.
-They cover construction, partial draws, seal, open, rejection, retry, rotation,
-expiry and drop. The generator case starts with unread output.
+They cover construction, partial draws, seal, open, rejection, retry, rotation, expiry and drop.
+The generator case starts with unread output.
 On 2026-12-29, the native and portable `release-symbols` builds with
 `nightly-2026-10-24` left no repeatable secret-dependent word on the measured stack.
 The runs covered GNU/Linux and macOS on AArch64 and x86-64.
@@ -627,23 +626,21 @@ compiler-created copies or establish native timing evidence.
 - `SecretVec::into_unprotected_vec()` moves the existing allocation without clearing it.
 - `SecretString::into_unprotected_string()` does the same for a UTF-8 allocation.
 
-This difference is intentional.
-
 `SecretVec` and `SecretString` clear every byte in their initialized length.
-They do not claim to clear spare capacity,
-because these owners do not expose it as initialized memory.
+Spare capacity lies outside this guarantee.
 `SecretBytes<N>` always clears all `N` bytes.
 
-The allocator test in `tests/aead_foundations.rs` checks every initialized byte
-before deallocation when a `SecretVec` filler returns an error or unwinds after a partial write.
-On macOS AArch64, the linked release test cleared all 1,031 bytes after a 513-byte write
-on both paths (`nightly-2026-10-24`, reviewed 2026-12-29).
-This check covers the watched allocation. It cannot detect copies elsewhere.
+`SecretVec::try_fill_with` reserves and initializes the storage before it calls the filler.
+Allocation failure skips the filler.
+If the filler returns an error or unwinds, the owner clears all initialized bytes before release.
+The [allocator test](../tests/aead_foundations.rs) checks each byte at that point.
+On macOS AArch64, the linked release test cleared all 1,031 bytes
+after a 513-byte write on both paths (`nightly-2026-10-24`, reviewed 2026-12-29).
+This check covers the watched allocation.
+It cannot detect copies elsewhere.
 
-When panic unwinding is enabled,
-an owner that already wraps callback storage is dropped during the unwind.
-Process abort, termination, and power loss do not run destructors.
-They have no cleanup claim.
+Process abort, termination, and power loss can prevent destructors from running.
+The cleanup guarantee excludes these cases.
 
 ## Optimized evidence
 

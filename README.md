@@ -38,7 +38,7 @@ Use SHA-256 for a complete message or feed it one chunk at a time.
 
 ```toml
 [dependencies]
-rscrypto = { version = "0.16", default-features = false, features = ["sha2"] }
+rscrypto = { version = "0.16.1", default-features = false, features = ["sha2"] }
 ```
 
 ```rust
@@ -60,7 +60,7 @@ Messages can have different lengths. The operation needs neither `alloc` nor `st
 
 ```toml
 [dependencies]
-rscrypto = { version = "0.16", default-features = false, features = ["blake2b"] }
+rscrypto = { version = "0.16.1", default-features = false, features = ["blake2b"] }
 ```
 
 ```rust
@@ -85,7 +85,7 @@ This example uses the operating system to generate a key and a random nonce.
 
 ```toml
 [dependencies]
-rscrypto = { version = "0.16", features = ["xchacha20poly1305", "os-entropy"] }
+rscrypto = { version = "0.16.1", features = ["xchacha20poly1305", "os-entropy"] }
 ```
 
 ```rust
@@ -147,8 +147,9 @@ The [API compatibility notes](docs/api-compatibility.md) cover the migrations fr
 
 ## TLS and QUIC provider
 
-Use [`rscrypto-rustls` 0.4](rscrypto-rustls/README.md#install) with `rscrypto` 0.16 and `std`.
-If you depend on rustls directly, pin it to `=0.24.0-dev.3` so the configuration types match the [provider](rscrypto-rustls/Cargo.toml).
+Use [`rscrypto-rustls` 0.4.1](rscrypto-rustls/README.md#install) with `rscrypto` 0.16.1 and `std`.
+For a direct rustls dependency, use the [provider's version](rscrypto-rustls/Cargo.toml) `=0.24.0-dev.3`.
+This keeps the configuration types compatible.
 The [provider quick start](rscrypto-rustls/README.md#quick-start) shows how to prefer or require hybrid key exchange.
 
 | Capability | Coverage |
@@ -159,8 +160,11 @@ The [provider quick start](rscrypto-rustls/README.md#quick-start) shows how to p
 | Authentication | ECDSA P-256/P-384, Ed25519, RSA. Opt in to [ML-DSA-44/65/87](rscrypto-rustls/README.md#require-post-quantum-key-exchange-and-authentication) with `ml-dsa`. The composite features `mldsa65-ed25519` and `mldsa65-ecdsa-p256` use provisional code points. |
 | QUIC | Packet and header protection for QUIC v1 and v2 through rustls. Any transport can use Initial keys, Retry tags, connection IDs, and reset and address tokens. |
 
-The provider supports mutual authentication, session resumption, stateless tickets, and caller-supplied entropy.
-rustls implements TLS. rustls-webpki validates certificate paths. Your application supplies the QUIC transport.
+The provider supports mutual authentication and caller-supplied entropy.
+Use [stateless tickets](rscrypto-rustls/README.md#share-session-tickets) for session resumption.
+`rustls` implements TLS.
+`rustls-webpki` validates certificate paths.
+Your application supplies the QUIC transport.
 
 ## Platforms and dispatch
 
@@ -179,7 +183,10 @@ The project makes no claim of FIPS 140-3 validation, formal verification, or con
 
 A security claim applies only while its evidence passes. Missing or stale evidence removes the claim.
 
-- **Correctness.** Tests use NIST, RFC, upstream, and Wycheproof vectors, independent implementations, property tests, negative tests, and Miri.
+- **Correctness.**
+  Tests use NIST, RFC, upstream, and Wycheproof vectors.
+  They also use independent implementations, property tests, and negative tests.
+  [Miri](docs/test-vector-coverage.md#miri) checks selected portable paths.
 - **Fuzzing.** Fuzz targets compare each result and each rejection with an independent implementation where one exists.
   Tests replay minimized inputs. A separate job runs them with sanitizers.
 - **Backends.** Differential tests compare accelerated backends with portable Rust on native targets.
@@ -191,9 +198,12 @@ A security claim applies only while its evidence passes. Missing or stale eviden
   Checks include linked binary inspection, BINSEC proofs for fixed-shape kernels, DudeCT timing tests, and Valgrind Memcheck on Linux.
   Each claim covers only the tested operation, target, features, compiler, and profile.
   Branchless source alone cannot establish constant-time execution.
-- **Secrets.** Secret owners redact `Debug` output and clear initialized storage on drop.
-  Calls with a secret also overwrite the stack that they used.
-  [Copy rules](docs/secret-ownership.md) vary by type. For example, keyed BLAKE2 and BLAKE3 states support `Clone`.
+- **Secrets.**
+  `SecretBytes`, `SecretVec` and `SecretString` redact `Debug` output and clear initialized storage on drop.
+  [Selected operations](docs/secret-lifecycle.md#dead-stack-scrub) also overwrite temporary stack storage.
+  [Residue checks](docs/secret-lifecycle.md#limits-of-the-residue-results) cover specific builds and exclude registers.
+  [Copy rules](docs/secret-ownership.md) vary by type.
+  For example, keyed BLAKE2 and BLAKE3 states support `Clone`.
 - **Failures.** Verification errors hide the reason for failure. A failed AEAD open clears unauthenticated plaintext.
 
 See the [threat model](THREAT_MODEL.md), [test evidence](docs/test-vector-coverage.md),
@@ -214,8 +224,9 @@ Three groups of operations take [less time than in v0.16.0](benchmark_results/OV
 | SHA-384 and SHA-512, from 256 B | 29% less | 28% less |
 | First TLS 1.3 flight with X25519MLKEM768 | 18% less | 26% less |
 
-The [operation tables](benchmark_results/OVERVIEW.md#ratios-by-operation) list 748 medians that missed the stricter 3% target across 11,316 comparisons.
-In 722 cases, the full ratio interval fell below 0.97.
+Across 11,316 comparisons, 748 medians missed the [3% time target](docs/benchmarking.md#scorecard).
+The [operation tables](benchmark_results/OVERVIEW.md#ratios-by-operation) show 728 losses.
+In the other 20 cases, the interval still reached the target.
 
 ## Project
 

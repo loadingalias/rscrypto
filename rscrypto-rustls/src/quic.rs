@@ -1,23 +1,21 @@
 //! QUIC v1 and v2 cryptography for any transport (RFC 9000, RFC 9001, and RFC 9369).
 //!
-//! The [`AES_128_GCM`], [`AES_256_GCM`], and [`CHACHA20_POLY1305`] algorithms
-//! supply packet and header protection to rustls's QUIC API. With `aes-gcm`, this
-//! module also supplies the endpoint cryptography that rustls does not own,
-//! independent of any transport crate. Every item except [`LoadBalancerConfig`]
-//! also needs `hkdf`.
+//! Choose packet and header protection for the [rustls QUIC API](rustls::quic).
+//! Enable `aes-gcm` for `AES_128_GCM` and `AES_256_GCM`, or `chacha20poly1305` for `CHACHA20_POLY1305`.
+//! With `aes-gcm`, `LoadBalancerConfig` also issues and decodes QUIC-LB connection IDs
+//! (draft-ietf-quic-load-balancers-22).
 //!
-//! - [`initial_keys`] derives Initial packet keys (RFC 9001, section 5.2).
-//! - [`retry_integrity_tag`] and [`is_valid_retry`] compute and check Retry
+//! Enable both `aes-gcm` and `hkdf` for these endpoint operations in any transport.
+//!
+//! - `initial_keys` derives Initial packet keys (RFC 9001, section 5.2).
+//! - `retry_integrity_tag` and `is_valid_retry` compute and check Retry
 //!   integrity tags (RFC 9001, section 5.8).
-//! - [`LoadBalancerConfig`] issues QUIC-LB connection IDs that route to a server and decodes
-//!   their server IDs (draft-ietf-quic-load-balancers-22).
-//! - [`StatelessResetKey`] derives stateless-reset tokens (RFC 9000, section 10.3).
-//! - [`AddressTokenKey`] seals and opens Retry and NEW_TOKEN address tokens
+//! - `StatelessResetKey` derives stateless-reset tokens (RFC 9000, section 10.3).
+//! - `AddressTokenKey` seals and opens Retry and NEW_TOKEN address tokens
 //!   (RFC 9000, section 8.1).
 //!
-//! The first three items take the [`Version`](rustls::quic::Version) of the connection. Version 2 has
-//! its own Initial salt, labels, and Retry key (RFC 9369, section 3.3). The other items are the same
-//! for both versions.
+//! Pass the connection [`Version`](rustls::quic::Version) to the Initial and Retry functions.
+//! Version 2 has its own Initial salt, labels, and Retry key (RFC 9369, section 3.3).
 //!
 //! # Entropy
 //!
@@ -32,12 +30,13 @@
 //!
 //! # Example
 //!
-//! A server answers a client's first Initial packet with a Retry: it issues a
+//! This example requires `aes-gcm`, `hkdf`, and `os-entropy`.
+//! A server answers a client's first Initial packet with a Retry. It issues a
 //! connection ID that routes to itself, seals the client's original ID into an
 //! address token in its own format, and appends the integrity tag. The client
 //! checks the tag, and the server opens the token that the client returns.
 //!
-//! ```
+//! ```rust
 //! # #[cfg(all(feature = "aes-gcm", feature = "hkdf", feature = "os-entropy"))]
 //! # {
 //! use rscrypto_rustls::quic::{self, AddressTokenKey, FirstOctet, LoadBalancerConfig, LoadBalancerKey, RotationId};

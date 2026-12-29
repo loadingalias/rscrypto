@@ -782,9 +782,9 @@ macro_rules! define_aes_gcm {
     /// - [`crate::aead::NonceCounter`] issues deterministic nonces with a 32-bit prefix.
     ///   This crate's deterministic profile limits each key to 2^48 invocations.
     ///   Each counter enforces the limit for one stream.
-    /// - [`Aes256GcmSiv`](crate::Aes256GcmSiv) — nonce-misuse resistant (degrades to deterministic
-    ///   encryption on reuse, but never leaks the auth key).
-    /// - `XChaCha20Poly1305` supports independent, uniformly random 192-bit nonces.
+    /// - Enable `aes-gcm-siv` for `Aes256GcmSiv`, which resists nonce misuse.
+    ///   Reuse makes encryption deterministic without revealing the authentication key.
+    /// - Enable `xchacha20poly1305` for `XChaCha20Poly1305` with independent, uniformly random 192-bit nonces.
     ///   At 2^64 messages per key, the nonce collision probability is below 2^-65.
     ///   At 2^96 messages, it is about 39%.
     ///

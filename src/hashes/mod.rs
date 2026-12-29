@@ -9,7 +9,7 @@
 //! ```rust
 //! # #[cfg(feature = "sha2")]
 //! # {
-//! use rscrypto::{Digest, Sha256};
+//! use rscrypto::Sha256;
 //!
 //! let digest = Sha256::digest(b"hello");
 //!
@@ -38,23 +38,14 @@
 //! # }
 //! ```
 //!
-//! # Feature Selection
+//! # Feature selection
 //!
-//! Pick leaves for minimum size and bundles for category intent:
+//! The examples use `sha2`, `sha3`, and `xxh3`, respectively.
+//! For a whole family, choose `crypto-hashes`, `fast-hashes`, or `hashes` for both.
 //!
 //! ```toml
 //! [dependencies]
-//! # Smallest SHA-2-only build
-//! rscrypto = { version = "0.16", default-features = false, features = ["sha2"] }
-//!
-//! # All cryptographic hashes
-//! rscrypto = { version = "0.16", default-features = false, features = ["crypto-hashes"] }
-//!
-//! # Fast non-cryptographic hashes only
-//! rscrypto = { version = "0.16", default-features = false, features = ["fast-hashes"] }
-//!
-//! # Everything hash-related
-//! rscrypto = { version = "0.16", default-features = false, features = ["hashes"] }
+//! rscrypto = { version = "0.16.1", default-features = false, features = ["sha2", "sha3", "xxh3"] }
 //! ```
 //!
 //! The compatibility-only `websocket-sha1` feature is deliberately absent

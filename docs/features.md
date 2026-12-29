@@ -6,14 +6,18 @@ Select the smallest feature set that gives you the primitives you use.
 ## Start here
 
 The default feature is `std`, and `std` enables `alloc`.
-For `no_std`, disable the default features, then name each primitive you need:
+Choose one entry for the `[dependencies]` section of `Cargo.toml`.
+
+For SHA-2 in a `no_std` build, disable the default features.
 
 ```toml
-# no_std SHA-2
-rscrypto = { version = "0.16", default-features = false, features = ["sha2"] }
+rscrypto = { version = "0.16.1", default-features = false, features = ["sha2"] }
+```
 
-# All primitives, with operating-system randomness
-rscrypto = { version = "0.16", features = ["full", "os-entropy"] }
+For all primitive families with operating-system randomness, keep the defaults.
+
+```toml
+rscrypto = { version = "0.16.1", features = ["full", "os-entropy"] }
 ```
 
 Umbrella features are convenient, but they make the build larger:

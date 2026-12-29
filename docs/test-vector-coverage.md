@@ -104,11 +104,10 @@ The OpenSSL exchanges run only where `openssl` is installed.
 
 ### Fuzz targets
 
-A target in `fuzz/target_impls/` makes a genuine key, message, signature, record, or encoding from its input.
-The input also selects the changes, so it can reach the rules after the length checks.
-An independent implementation judges the genuine form and the changed form.
-rscrypto must give the same verdict, and the same bytes after an acceptance.
-The committed inputs reach each rejection rule that hostile input can trigger, and `just test-fuzz-asan` replays them.
+Targets in [`fuzz/target_impls/`](../fuzz/target_impls/) construct valid inputs and change selected fields.
+Where an independent implementation exists, the target compares acceptance and output bytes.
+The [committed inputs](../fuzz/committed-seeds.txt) exercise specific boundaries and rejection paths.
+Passing the corpus does not establish that every reachable rejection ran.
 
 | Targets | Independent implementation | What the input changes |
 | --- | --- | --- |
@@ -122,7 +121,7 @@ The committed inputs reach each rejection rule that hostile input can trigger, a
 | `auth_hmac_*`, `auth_hkdf_*`, `auth_kmac*`, `auth_poly1305`, `auth_siphash` | RustCrypto `hmac`, `hkdf`, `cshake`, and `poly1305`; `siphasher` | Tags, lengths, and parts |
 | `hash_*`, `checksum_*`, `fast_*` | RustCrypto hashes, `blake3`, `bao`, `tiny-keccak`, `crc`, `simd-adler32`, `rapidhash`, and `xxhash-rust` | Parts, stream positions, Bao encodings, and the positions of BLAKE3 subtrees |
 | `traits_io` | `crc` and `blake3` | Short and vectored reads and writes, empty buffers and flushes. The target checks each step and the complete payload. |
-| `provider_*` | The implementations above, and rustls with verifiers that use them | Records, packets, tokens, tickets, key shares, signatures, certificate chains, and revocation lists |
+| `provider_*` | The implementations above, and rustls with verifiers that use them | [Records, tickets and QUIC headers](#provider-boundaries), tokens, key shares, signatures, certificate chains and revocation lists |
 
 Some limits apply:
 
@@ -133,19 +132,59 @@ Some limits apply:
 - `hash_ascon_cxof` and the connection IDs of `provider_quic_lb` have no independent implementation there.
   The published vectors cover them.
 
+### Provider boundaries
+
+- [`provider_records`](../fuzz/target_impls/provider_records.rs) checks TLS and QUIC with RustCrypto AES-GCM and ChaCha20-Poly1305.
+  Short tags, short explicit nonces and invalid QUIC packet numbers leave the input intact.
+  Failed authentication clears the body and preserves the tag and any explicit nonce.
+  TLS 1.2 rejects oversized plaintext before decryption.
+  TLS 1.3 checks the inner length after authentication.
+- [`provider_tickets`](../fuzz/target_impls/provider_tickets.rs) uses independent AES-256-GCM tickets at 16,384 and 16,385 plaintext bytes.
+  Only the first size fits the provider limit.
+  The target checks nonce uniqueness and entropy consumption.
+  It exercises rotation at six hours, retries, clock rollback and expiry at twelve hours.
+  [Provider tests](../rscrypto-rustls/src/tests/ticket.rs) also cover concurrent exhaustion and TLS resumption.
+- [`provider_quic_header`](../fuzz/target_impls/provider_quic_header.rs) computes masks independently with AES and ChaCha20.
+  It checks sample lengths from 0 to 32 bytes and packet number buffers from 0 to 8 bytes.
+  Both protection and removal must preserve the first byte and packet number on rejection.
+
+### Miri
+
+The [Miri runner](../scripts/test/test-miri.sh) checks selected portable paths.
+Each focused selection must run its exact test count without skips.
+
+- `just test-miri` includes P-256 and P-384 agreement and Argon2id cases with expected bytes from RustCrypto.
+- `just test-miri --aead-gather` checks gather buffers, unwinding and [partial secret fills](secret-lifecycle.md#export-and-capacity).
+- `just test-miri --rsa` runs the separate RSA selection.
+- `just test-miri --all` runs library tests only.
+  Integration tests such as the allocation checks still need the focused run.
+
+Miri cannot show which copies remain in an optimized binary.
+See [optimized cleanup evidence](secret-lifecycle.md#optimized-evidence).
+
 ## Run the evidence
 
+Run `just test --all` for the workspace tests and doctests.
+Use the [pinned toolchain](../rust-toolchain.toml) and Cargo Nextest.
+From the repository root, replay the three provider targets with this command.
+
 ```bash
-just test --all
-just test-fuzz
+cargo nextest run --locked --manifest-path fuzz/Cargo.toml --test corpus_replay \
+  -E 'test(/replay_(provider_records|provider_tickets|provider_quic_header)_corpus/)' --success-output final
 ```
 
-`just --list` shows the specialized Miri, target, constant-time, and leakage recipes.
+Expect three passing tests, each with a nonempty corpus.
+The default selects committed seeds.
+Set `RSCRYPTO_FUZZ_CORPUS=local` to include local discoveries.
+
+Both of the following commands require `cargo-fuzz`.
+Use `just test-fuzz-asan` to replay all target corpora under AddressSanitizer.
+Use `just test-fuzz` to start a live campaign across all targets.
 
 The [Fuzz workflow](../.github/workflows/fuzz.yml) runs every day at 06:17 UTC on `main`, with a rotation of
 eight targets that the UTC date selects, and on manual dispatch.
 Manual runs select x86-64, ARM64, or both.
-Each run also includes focused x86-64 Miri checks.
+Each run also includes the focused and RSA [Miri selections](#miri) on x86-64.
 Each fuzz job first replays the committed corpus and the restored corpus checkpoint
 under AddressSanitizer, then runs a bounded live campaign.
 Each release runs it on the exact source commit, covering both architectures,

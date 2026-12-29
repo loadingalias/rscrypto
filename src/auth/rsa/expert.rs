@@ -3,10 +3,10 @@ use super::{RsaBlindingPair, RsaPrivateOpError, RsaPrivateScratch};
 /// RSAES-PKCS1-v1_5 decryption of legacy data, with implicit rejection.
 ///
 /// Import this trait explicitly only to decrypt existing RSAES-PKCS1-v1_5
-/// data, such as OpenPGP, CMS key-transport, or JWE `RSA1_5` messages. New
-/// protocols must use RSAES-OAEP through
-/// [`RsaPrivateKey::decrypt_oaep`](super::RsaPrivateKey::decrypt_oaep). Do not
-/// expose this operation as an online decryption endpoint.
+/// data, such as OpenPGP, CMS key-transport, or JWE `RSA1_5` messages.
+/// Do not expose this operation as an online decryption endpoint.
+/// New protocols must use RSAES-OAEP.
+/// To call `decrypt_oaep` on [`RsaPrivateKey`](super::RsaPrivateKey), enable `os-entropy`.
 ///
 /// Decryption follows the implicit rejection of
 /// [draft-irtf-cfrg-rsa-guidance-10](https://datatracker.ietf.org/doc/draft-irtf-cfrg-rsa-guidance/10/)

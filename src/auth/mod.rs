@@ -40,35 +40,15 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! # Feature Selection
+//! # Feature selection
 //!
-//! Use leaves for minimum size and bundles when you want the category:
+//! Use `auth` for the complete example, or select just the operations you need.
+//! For example, `hkdf` selects HKDF, `x25519` selects key agreement, and `macs` selects all MACs.
+//! For signatures, choose `ed25519`, `ecdsa`, `rsa`, or the `signatures` family.
 //!
 //! ```toml
 //! [dependencies]
-//! # MAC bundle: HMAC-SHA-2/SHA-3, KMAC128/256, standalone Poly1305, and SipHash
-//! rscrypto = { version = "0.16", default-features = false, features = ["macs"] }
-//!
-//! # HKDF only
-//! rscrypto = { version = "0.16", default-features = false, features = ["hkdf"] }
-//!
-//! # Ed25519 only
-//! rscrypto = { version = "0.16", default-features = false, features = ["ed25519"] }
-//!
-//! # ECDSA P-256/P-384 signing and verification
-//! rscrypto = { version = "0.16", default-features = false, features = ["ecdsa"] }
-//!
-//! # RSA
-//! rscrypto = { version = "0.16", default-features = false, features = ["rsa"] }
-//!
-//! # Signature primitives
-//! rscrypto = { version = "0.16", default-features = false, features = ["signatures"] }
-//!
-//! # X25519 only
-//! rscrypto = { version = "0.16", default-features = false, features = ["x25519"] }
-//!
-//! # Everything in auth/key-derivation
-//! rscrypto = { version = "0.16", default-features = false, features = ["auth"] }
+//! rscrypto = { version = "0.16.1", default-features = false, features = ["auth"] }
 //! ```
 //!
 //! # API Conventions

@@ -142,16 +142,23 @@ just bench all --list > cases.txt
 just bench-compare --cases cases.txt
 ```
 
+Check the exit status before you use the JSON.
+The [scorer](../scripts/bench/compare.py) can write the file before it reports an incomplete comparison.
+Regular runs store comparisons in `points`.
+Quick runs report `coverage` and omit rankings.
+
 - Each argument is `PLATFORM=RUN_DIRECTORY`.
   Repeat a label to combine runs from one host. The scorer rejects runs from different hosts under one label.
 - One comparison point is one comparison, variant, and input on one platform.
   Its ratio divides the fastest external median by the `rscrypto` median.
   The JSON output also gives an interval from the two medians' confidence intervals.
 - The [3% time target](specs/promises.md#the-promises) applies to all operations.
-  The scorer compares unrounded ratios with 100/103 and records `target_status`.
-  A median at or above that limit meets the target (`met`).
-  Below it, the scorer reports `loss` if the upper bound also falls below the limit, and `median_only` otherwise.
-  The headline tie band stays separate.
+  The scorer compares unrounded ratios with 100/103 because the denominator is the `rscrypto` time.
+  Read `target_status` in each JSON point to check this target.
+  A `ratio` at or above 100/103 gives `met`.
+  A lower ratio gives `loss` if `ratio_upper` also falls below 100/103, or `median_only` otherwise.
+  The separate `class` field uses the [headline tie band](#speedup).
+  A ratio of 0.96 counts as a headline tie but misses the 3% target on the median.
 - A comparison can name `competitor_benches`, which are other builds whose external rows also count.
   Each external implementation needs a row for the same variant and input in every applicable build.
   The `rscrypto` row always comes from the comparison's own target.

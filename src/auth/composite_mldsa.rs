@@ -4,8 +4,8 @@
 //!
 //! | Type | Algorithm | OID | Feature |
 //! | --- | --- | --- | --- |
-//! | [`MlDsa65Ed25519`] | `id-MLDSA65-Ed25519-SHA512` | 1.3.6.1.5.5.7.6.48 | `mldsa65-ed25519` |
-//! | [`MlDsa65EcdsaP256`] | `id-MLDSA65-ECDSA-P256-SHA512` | 1.3.6.1.5.5.7.6.45 | `mldsa65-ecdsa-p256` |
+//! | `MlDsa65Ed25519` | `id-MLDSA65-Ed25519-SHA512` | 1.3.6.1.5.5.7.6.48 | `mldsa65-ed25519` |
+//! | `MlDsa65EcdsaP256` | `id-MLDSA65-ECDSA-P256-SHA512` | 1.3.6.1.5.5.7.6.45 | `mldsa65-ecdsa-p256` |
 //!
 //! A composite signs the message representative
 //! `M' = Prefix || Label || len(ctx) || ctx || SHA-512(M)` with pure ML-DSA-65,
@@ -30,19 +30,21 @@
 //!
 //! RFC 10073 forbids reusing component keys outside the composite, so keys
 //! come only from fresh generation or from composite encodings. The one
-//! exception is [`MlDsa65EcdsaP256PublicKey::from_components`], for
+//! exception is `MlDsa65EcdsaP256PublicKey::from_components`, for
 //! component keys that external signers hold, such as Windows CNG, a TPM, or
 //! a Secure Enclave. Its caller generates both component keys fresh for that
 //! one composite (section 3.1.1), and
 //! `rscrypto::expert::MlDsa65EcdsaP256PendingSignature` assembles their
-//! signatures. ECDSA signatures are malleable, so [`MlDsa65EcdsaP256`] is not
+//! signatures. ECDSA signatures are malleable, so `MlDsa65EcdsaP256` is not
 //! strongly unforgeable.
 //!
 //! Signing needs tens of KiB of stack, like ML-DSA-65. With `alloc`,
 //! `prepare_in` expands the ML-DSA key once into allocated storage for
 //! repeated signing.
 //!
-//! ```
+//! This example requires `mldsa65-ed25519`.
+//!
+//! ```rust
 //! # #[cfg(feature = "mldsa65-ed25519")] {
 //! use rscrypto::{MlDsa65Ed25519, MlDsa65Ed25519PublicKey};
 //! // A fixed filler keeps the example reproducible; use fresh randomness

@@ -47,15 +47,13 @@
 //! # }
 //! ```
 //!
-//! # Feature Selection
+//! # Feature selection
+//!
+//! Use `crc32` for the example or `checksums` for all checksum families.
 //!
 //! ```toml
 //! [dependencies]
-//! # Smallest CRC-32-only build
-//! rscrypto = { version = "0.16", default-features = false, features = ["crc32"] }
-//!
-//! # All checksum families
-//! rscrypto = { version = "0.16", default-features = false, features = ["checksums"] }
+//! rscrypto = { version = "0.16.1", default-features = false, features = ["crc32"] }
 //! ```
 //!
 //! # API Conventions
@@ -75,12 +73,7 @@
 //!
 //! # no_std Support
 //!
-//! This module is `no_std` compatible. Disable the `std` feature for embedded use:
-//!
-//! ```toml
-//! [dependencies]
-//! rscrypto = { version = "0.16", default-features = false, features = ["crc32"] }
-//! ```
+//! The dependency above disables `std` for embedded use.
 
 // Internal macros must be declared before modules that use them.
 #[cfg(all(

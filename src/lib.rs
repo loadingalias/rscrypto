@@ -15,7 +15,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! rscrypto = { version = "0.16", default-features = false, features = ["sha2"] }
+//! rscrypto = { version = "0.16.1", default-features = false, features = ["sha2"] }
 //! ```
 //!
 //! # Guides
@@ -51,7 +51,7 @@ Enable XChaCha20-Poly1305 and operating-system randomness. The default `std` fea
 
 ```toml
 [dependencies]
-rscrypto = { version = "0.16", features = ["xchacha20poly1305", "os-entropy"] }
+rscrypto = { version = "0.16.1", features = ["xchacha20poly1305", "os-entropy"] }
 ```
 
 ```rust
@@ -119,10 +119,11 @@ assert!(
 //! - `aead`: AES-GCM, AES-GCM-SIV, AES-SIV-CMAC, ChaCha20-Poly1305, XChaCha20-Poly1305, AEGIS-256,
 //!   Ascon-AEAD128.
 //! - `chacha20-rng`: the seeded ChaCha20 random generator, `ChaCha20Rng`.
-//! - `os-entropy`: [`entropy::fill`] and the helpers that read operating-system entropy.
+//! - `os-entropy`: `entropy::fill` and the helpers that read operating-system entropy.
 //! - `full`: all public primitive families.
 //!
-//! Leaf features are available for size-conscious builds.
+//! See the [feature guide](https://github.com/loadingalias/rscrypto/blob/main/docs/features.md)
+//! to select individual primitives.
 //!
 //! # Security Posture
 //!
@@ -132,9 +133,10 @@ assert!(
 //! RSA representatives may fail before the full primitive work. Opaque
 //! verification errors leak no failure detail. Generated-code constant-time
 //! claims remain compiler-, target-, feature-, and release-evidence-bound.
-//! Zeroize on drop for every secret-bearing type. `strict_*` arithmetic on
-//! counters and lengths; release builds keep `overflow-checks = true`.
-//! Fuzz targets exercise production paths; Miri covers the portable backends.
+//! [Cleanup on drop](https://github.com/loadingalias/rscrypto/blob/main/docs/secret-ownership.md)
+//! depends on the type. For example, `SipHashKey` clears its key. A `SipHash13` hasher does not clear its state.
+//! The workspace release profile keeps `overflow-checks = true`.
+//! Fuzz targets exercise production paths. Miri checks selected portable paths.
 //!
 //! `rscrypto` is a primitives crate, not a FIPS 140-3 validated module. It
 //! exposes FIPS-aligned primitives (AES-GCM, SHA-2, SHA-3 / SHAKE, HMAC, KMAC,

@@ -5,10 +5,9 @@
 //! (`RsaSigningKeySizes` can require 3,072 bits) and public exponent 65,537.
 //! RSA keys sign RSA-PSS, and also PKCS#1 v1.5 for TLS 1.2 peers; rustls never
 //! offers PKCS#1 v1.5 in TLS 1.3. Each ECDSA key signs with one scheme in every
-//! TLS version: P-256 with SHA-256, and P-384 with SHA-384. [`Provider::new`]
-//! takes the entropy source for key validation and signing; [`KEY_PROVIDER`]
-//! uses OS entropy and requires `os-entropy`. With `chacha20-rng`,
-//! `Provider::scoped` loads keys for replayable runs.
+//! TLS version: P-256 with SHA-256, and P-384 with SHA-384.
+//! Use [`Provider::new`] with your own entropy source for key validation and signing.
+//! Enable `os-entropy` for `KEY_PROVIDER` or `chacha20-rng` for `Provider::scoped`.
 
 use alloc::boxed::Box;
 use rustls::Error;
@@ -71,7 +70,7 @@ mod mldsa;
 /// Containers larger than 16 KiB, unsupported formats, and invalid keys are
 /// rejected. Successful keys return SPKI for `rustls::crypto::Credentials::new`.
 /// Owned input DER is cleared on every return path. This provider uses OS entropy
-/// and prepares ML-DSA keys for repeated signing; see [`Provider::compact`].
+/// and prepares enabled ML-DSA keys for repeated signing. Use `Provider::compact` to save memory.
 #[cfg(feature = "os-entropy")]
 pub static KEY_PROVIDER: &dyn KeyProvider = &Provider::new(crate::random::SECURE_RANDOM);
 
@@ -153,7 +152,7 @@ impl Provider {
   ///
   /// The source must provide cryptographically secure random bytes. Its failures
   /// propagate without fallback to the OS. Key formats, bounds, and owned DER
-  /// cleanup match [`KEY_PROVIDER`]. The blinding refreshes of an RSA key are
+  /// cleanup match the OS-backed `KEY_PROVIDER`. The blinding refreshes of an RSA key are
   /// draws by a shared owner, which `replay::ScopedRandom` refuses; for that
   /// source, use `Provider::scoped`.
   #[must_use]
@@ -213,13 +212,11 @@ impl Provider {
   /// compact key. A compact key prepares that storage again for every
   /// signature, which is slower and produces the same signatures.
   ///
-  /// By default each loaded RSA key also keeps idle signing workspaces, at
-  /// most one per available CPU and never more than 64. A workspace holds
-  /// private-operation scratch and a blinding pair that the next signature
-  /// squares instead of drawing, inverting, and exponentiating a new factor;
-  /// see [`rscrypto::RsaSigningWorkspace`]. A compact RSA key builds a
-  /// workspace and draws a new blinding factor for every signature. Other
-  /// algorithms are unaffected.
+  /// With `rsa`, each loaded RSA key keeps at most one idle `rscrypto::RsaSigningWorkspace`
+  /// per available CPU, up to 64. Each workspace holds scratch space and a blinding pair.
+  /// The next signature squares the pair instead of drawing, inverting, and exponentiating a new factor.
+  /// A compact RSA key builds a workspace and draws a new blinding factor for each signature.
+  /// Other algorithms are unaffected.
   #[cfg(any(
     feature = "ml-dsa",
     feature = "rsa",

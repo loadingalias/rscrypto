@@ -1,4 +1,8 @@
 //! Stateless session tickets with AES-256-GCM and time-based key rotation.
+//!
+//! Enable `aes-gcm` for this module. The default features include `os-entropy` for `ticketer()`.
+//! Use [`ticketer_with`] for a custom entropy source and clock.
+//! For deterministic replay, also enable `chacha20-rng` and use `ticketer_with_rng`.
 
 use alloc::{sync::Arc, vec::Vec};
 use core::fmt;
@@ -45,31 +49,32 @@ pub fn ticketer() -> Result<Arc<dyn TicketProducer>, rustls::Error> {
 /// connections that should share resumption state. Pass the same clock as `ServerConfig`'s time
 /// provider. The ticketer draws a 32-byte key from `random` now, and one more each time it rotates.
 ///
-/// A key encrypts new tickets for six hours and opens them for twelve; the advertised ticket
-/// lifetime is six hours. Rotation happens on use: the first encryption or decryption after a key
-/// is six hours old replaces it, keeps it to open earlier tickets, and erases the key before it.
-/// A key twelve or more hours old is erased on the first use, even after a long idle period. Idle
-/// keys stay resident until then. Each key encrypts at most 2^24 tickets, using unique counter
-/// nonces; exhaustion disables new tickets until rotation. Plaintext tickets are bounded to 16 KiB.
+/// The advertised ticket lifetime is six hours. Each key seals at most 2^24 tickets with unique
+/// counter nonces. Exhaustion stops issuance until rotation. The plaintext limit is 16 KiB.
 ///
-/// `time` alone decides key age. The ticketer never lets its view of time move backward: a clock
-/// that falls behind delays rotation until it passes its latest reading. If `time` returns no
-/// reading, the ticketer issues and opens no tickets for that call. If `random` fails during
-/// rotation, no new tickets are issued until a later rotation succeeds; the previous key still
-/// opens its tickets. These failures fall back to full handshakes and never fail the connection.
+/// The first seal or open at a key age of six hours or more triggers rotation.
+/// The previous key can only open tickets. At twelve hours, the next use discards the key
+/// before processing the ticket. Idle keys stay resident until use or drop.
+///
+/// The ticketer uses the latest reading from `time` to determine key age.
+/// A lagging clock cannot revive an expired key.
+/// Without a reading, the ticketer issues and opens no tickets for that call.
+/// If a rotation draw fails, the next call with a clock reading retries it.
+/// Until a draw succeeds, the ticketer issues no tickets but can open tickets with an unexpired previous key.
+/// If a client cannot resume, rustls can proceed with a full handshake.
 ///
 /// Keys are not serialized, and the ticket wire format is private to this implementation. A
 /// process fork copies the keys and their nonce counters, so a key seals tickets only in the
 /// process that created it. In a fork child, the first use replaces the copied current key with a
 /// new key from `random` and keeps the copy only to open the parent's tickets.
 ///
-/// The ticketer is a shared owner: each key draw comes from `random` outside the scope of any
-/// connection. So [`replay::ScopedRandom`](crate::replay::ScopedRandom) refuses it, and this
-/// function returns an error over that source. Use [`ticketer_with_rng`] there.
+/// A ticketer shares keys across connections. The connection source `replay::ScopedRandom`
+/// refuses these draws. Use `ticketer_with_rng` with a separate generator for replay.
 ///
 /// # Errors
 ///
-/// Returns an error if `time` has no reading or `random` fails to produce the first key.
+/// Returns `rustls::Error::FailedToGetCurrentTime` if `time` has no reading.
+/// Returns `rustls::Error::FailedToGetRandomBytes` if the first key draw fails.
 pub fn ticketer_with(
   random: &'static dyn SecureRandom,
   time: Arc<dyn TimeProvider>,

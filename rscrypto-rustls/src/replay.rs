@@ -16,8 +16,7 @@
 //! A shared owner is a value that many connections use. It never draws from
 //! the stream of a connection:
 //!
-//! - A ticketer from [`ticketer_with_rng`](crate::ticket::ticketer_with_rng)
-//!   owns the generator that you give it, such as
+//! - With `aes-gcm`, `ticket::ticketer_with_rng` owns the generator you supply, such as
 //!   `endpoint.child(b"tickets\0", 0)`. It draws its first key and each
 //!   rotated key from that generator.
 //! - An RSA key that [`Provider::scoped`](crate::sign::Provider::scoped) loads
@@ -26,10 +25,9 @@
 //!   load the key in a scope of its own child, such as
 //!   `endpoint.child(b"rsa-key\0", 0)`.
 //!
-//! [`ScopedRandom`] refuses a draw by a shared owner. So
-//! [`ticketer_with`](crate::ticket::ticketer_with) over [`ScopedRandom`]
-//! fails, and an RSA key that [`Provider::new`](crate::sign::Provider::new)
-//! loads over [`ScopedRandom`] fails to sign.
+//! [`ScopedRandom`] refuses a draw by a shared owner.
+//! With that source, `ticket::ticketer_with` fails to create a ticketer.
+//! An RSA key that [`Provider::new`](crate::sign::Provider::new) loads with that source fails to sign.
 //!
 //! A signature draws its salt or nonce from the stream of the connection that
 //! signs. So the position of a connection stream depends only on the
@@ -53,7 +51,7 @@
 //! holds for a stream that a fork child builds from a copied generator. After a
 //! fork, a connection over a copied stream fails, an RSA key from
 //! [`Provider::scoped`](crate::sign::Provider::scoped) fails to sign, and a
-//! ticketer from [`ticketer_with_rng`](crate::ticket::ticketer_with_rng) seals
+//! ticketer from `ticket::ticketer_with_rng` seals
 //! no tickets. Give each process its own root seed. Fork detection has the
 //! targets and limits of [`ProcessOrigin`](rscrypto::platform::ProcessOrigin).
 //!
@@ -62,7 +60,9 @@
 //! unsafe code, copies no generator state, and lets a connection move between
 //! threads.
 //!
-//! ```
+//! The example also requires `hkdf`, `aes-gcm`, `x25519`, and `ecdsa-p256`.
+//!
+//! ```rust
 //! # #[cfg(all(feature = "hkdf", feature = "aes-gcm", feature = "x25519", feature = "ecdsa-p256"))]
 //! # {
 //! use std::sync::Arc;

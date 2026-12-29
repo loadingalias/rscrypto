@@ -27,11 +27,12 @@ third-party security audit. See [Limits](#limits).
 
 ```toml
 [dependencies]
-rscrypto-rustls = "0.4"
+rscrypto-rustls = "0.4.1"
 rustls = "=0.24.0-dev.3"
 ```
 
-The provider uses rscrypto 0.16. Use the same rustls version as the provider so that the configuration types match.
+The provider requires rscrypto 0.16.1 or a compatible patch release.
+Use the same rustls version as the provider so that the configuration types match.
 The crate needs `std` and Rust 1.100.0 or later.
 
 ## Quick start
@@ -39,17 +40,22 @@ The crate needs `std` and Rust 1.100.0 or later.
 Use `default_provider()` to prefer `X25519MLKEM768`. This group combines X25519 with ML-KEM-768.
 The default provider can also use a classical group.
 
+Run this example with `cargo run` in a binary crate.
+It builds a client configuration and exits without opening a connection.
+The empty root store trusts no certificate authorities.
+Add your trust anchors before you connect.
+
 ```rust
 use std::sync::Arc;
 
-// Add the trust anchors that the client accepts.
-let roots = rustls::RootCertStore::empty();
-let provider = Arc::new(rscrypto_rustls::default_provider());
-let config = rustls::ClientConfig::builder(provider)
-  .with_root_certificates(roots)
-  .with_no_client_auth()?;
-# let _ = config;
-# Ok::<(), rustls::Error>(())
+fn main() -> Result<(), rustls::Error> {
+  let roots = rustls::RootCertStore::empty();
+  let provider = Arc::new(rscrypto_rustls::default_provider());
+  let _config = rustls::ClientConfig::builder(provider)
+    .with_root_certificates(roots)
+    .with_no_client_auth()?;
+  Ok(())
+}
 ```
 
 To require hybrid key exchange, replace `default_provider()` with `post_quantum_required_provider()`.
@@ -166,7 +172,7 @@ The [platform guide](https://github.com/loadingalias/rscrypto/blob/main/docs/pla
 | Signatures | ECDSA P-256 and P-384, Ed25519, RSA-PSS, RSA PKCS#1 v1.5 | ML-DSA; composite ML-DSA-65 with Ed25519 or ECDSA P-256 |
 | TLS 1.2 | — | Six ECDHE suites with AES-GCM or ChaCha20-Poly1305 |
 | QUIC v1 and v2 | Initial keys, Retry tags, QUIC-LB IDs, reset and address tokens | — |
-| Session tickets | Stateless tickets; their keys rotate every six hours | `ticket::ticketer_with` for your own entropy and clock |
+| [Session tickets](#share-session-tickets) | AES-256-GCM with rotation on use | Your own entropy source, generator and clock |
 
 - To offer an opt-in group, add it to the provider's `kx_groups`.
 - To enable TLS 1.2, set the provider's `tls12_cipher_suites` to
@@ -181,6 +187,27 @@ The [platform guide](https://github.com/loadingalias/rscrypto/blob/main/docs/pla
 - The builder's `with_algorithms` applies the catalog's certificate algorithms to each chain link and its TLS mapping to handshake signatures.
   Rustls checks these chains directly.
   Use `with_tls_signature_mapping` to restrict only handshake signatures and keep prepared roots.
+
+## Share session tickets
+
+With default features, call `ticket::ticketer()` once for each server resumption policy.
+If the first key draw fails, the call returns `rustls::Error::FailedToGetRandomBytes`.
+On success, assign the returned owner to `ServerConfig::ticketer` as `Some(owner)`.
+Share it only across connections that can resume each other's sessions.
+A new owner cannot open the old tickets.
+Clients can still perform a full handshake.
+
+The `ticket` module requires `aes-gcm`.
+The default constructor also requires `os-entropy` and uses a monotonic clock.
+Use `ticket::ticketer_with` for your own entropy source and the same clock as the server.
+For deterministic replay, enable `chacha20-rng` and give `ticket::ticketer_with_rng` a separate generator.
+
+The server advertises a six-hour lifetime.
+The first seal or open after six hours triggers a key draw.
+If the draw fails, issuance stops and the next call with a clock reading retries it.
+The previous key can open tickets until the key reaches twelve hours.
+A missing clock reading prevents both operations for that call.
+See [ticket ownership and cleanup](https://github.com/loadingalias/rscrypto/blob/main/docs/secret-lifecycle.md#rustls-session-tickets).
 
 ## Limits
 

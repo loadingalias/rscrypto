@@ -140,10 +140,13 @@ impl SecretVec {
 
   /// Allocate a zero-initialized secret vector and fill it in place.
   ///
-  /// Allocation failure and filler failure remain distinct. If `fill` returns
-  /// an error after writing only part of the destination, every byte in the
-  /// initialized length is cleared before this method returns. Spare capacity
-  /// outside that initialized length is not claimed to be cleared.
+  /// If `fill` returns an error or unwinds, the owner clears all `len` bytes before deallocation.
+  /// This excludes spare capacity. Process abort skips cleanup.
+  ///
+  /// # Errors
+  ///
+  /// [`SecretVecConstructionError::Allocation`] means allocation failed before `fill` ran.
+  /// [`SecretVecConstructionError::Fill`] carries the error from `fill`.
   #[inline]
   pub fn try_fill_with<E>(
     len: usize,

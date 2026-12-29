@@ -1,9 +1,9 @@
 //! TLS 1.3 and TLS 1.2 cipher suites.
 //!
-//! Each TLS 1.3 suite includes QUIC packet and header protection. The TLS 1.2
-//! suites are ECDHE with an AEAD only (no CBC or RSA key transport), are TCP
-//! only, and are opt-in: add [`ALL_TLS12_CIPHER_SUITES`] to a provider's
-//! `tls12_cipher_suites`.
+//! Each TLS 1.3 suite includes QUIC packet and header protection.
+//! TLS 1.2 supports only ECDHE with an AEAD over TCP.
+//! Enable `hmac` or `hkdf` and at least one of `aes-gcm` and `chacha20poly1305`.
+//! To opt in, set the provider's `tls12_cipher_suites` to `ALL_TLS12_CIPHER_SUITES`.
 
 #[cfg(all(
   any(feature = "hmac", feature = "hkdf"),

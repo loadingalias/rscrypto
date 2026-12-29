@@ -4,10 +4,9 @@
 //! `X25519MLKEM768`, `SECP256R1MLKEM768`, and `SECP384R1MLKEM1024` need their
 //! classical curve feature and `ml-kem`; the pure ML-KEM groups need `ml-kem`.
 //! Construct a group with `new` to use a caller-supplied
-//! [`rustls::crypto::SecureRandom`] for all its entropy requests. The constants
-//! and [`ALL_KX_GROUPS`] use OS entropy and also require `os-entropy`.
-//!
-//! [`ALL_KX_GROUPS`] offers `X25519MLKEM768` first, then the classical curves.
+//! [`rustls::crypto::SecureRandom`] for all its entropy requests.
+//! Enable `os-entropy` for the group constants and `ALL_KX_GROUPS`.
+//! This list offers `X25519MLKEM768` first when enabled, then the enabled classical curves.
 //! The other hybrids and the pure ML-KEM groups are opt-in: add them to a
 //! provider's `kx_groups` explicitly. Hybrid share layouts follow RFC 10024;
 //! pure ML-KEM follows draft-ietf-tls-mlkem-11.
