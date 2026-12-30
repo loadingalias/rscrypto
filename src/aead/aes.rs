@@ -583,7 +583,8 @@ impl<const N: usize> AesEncKey<N> {
   /// The CPU must support AES-NI and SSSE3.
   #[target_feature(enable = "aes,ssse3")]
   #[inline]
-  fn expand_x86(key: &[u8]) -> Self {
+  #[expect(improper_ctypes_definitions, reason = "no foreign caller; see `backend::stack`")]
+  extern "sysv64" fn expand_x86(key: &[u8]) -> Self {
     Self {
       // SAFETY: this function enables AES-NI and SSSE3.
       inner: KeyInner::X86AesNi(unsafe { ni::expand_key(ni::load_key::<N>(key)) }),
@@ -854,7 +855,8 @@ where
   /// The CPU must support AES-NI and SSSE3.
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
   #[target_feature(enable = "aes,ssse3")]
-  fn expand_gcm_x86(
+  #[expect(improper_ctypes_definitions, reason = "no foreign caller; see `backend::stack`")]
+  extern "sysv64" fn expand_gcm_x86(
     slot: &mut core::mem::MaybeUninit<Self>,
     key: &<Self as AesKey>::Bytes,
   ) -> core::arch::x86_64::__m128i {

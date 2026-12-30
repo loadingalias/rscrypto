@@ -50,8 +50,21 @@ A kernel that keeps each secret word in registers needs no scrub. These are the 
 instructions, the BLAKE3 kernels for one lane on AArch64 and in AVX-512 rows, and the AES-NI and AES-CE kernels.
 The AVX2 ChaCha20-Poly1305 kernels clear their own frame.
 
-`just stack-frames` checks the configured worker depths against their scrub sizes on five Linux targets.
+x86-64 Windows has three more rules:
+
+- A function saves the vector registers `xmm6` to `xmm15` of its caller before it uses them. So a scrub also follows
+  the SHA-2 kernels there. The AVX-512 ChaCha20-Poly1305 seal clears these registers before it computes the tag.
+- A function with a large frame starts with a stack probe, which saves `r10` and `r11`. So the BLAKE3 kernel for
+  Zen 5 clears them before it returns.
+- The calling convention passes a vector in the stack frame of the caller, which no scrub overwrites. So an x86-64
+  function that takes a secret from such a frame has the System V convention on each system. That convention passes
+  vectors in registers.
+
+`just stack-frames` checks the depth of each worker against its scrub on nine targets: the five Linux targets,
+Windows on x86-64 and Arm64, macOS on Arm64, and Thumbv6-M.
 The [native survey](#native-results) checks the stack after selected calls.
+Both use the release profile of this repository. With another profile, a worker can use more stack than its scrub
+overwrites. With the default release profile of Cargo, some workers do.
 
 Moving a value can leave bytes in its old location.
 Rust does not run a destructor on the moved value there.
@@ -374,7 +387,7 @@ clear the entire output.
 
 - Software AES, and the POWER, IBM Z, and RISC-V kernels, run in out-of-line workers.
   After the last worker, also on ordinary unwind, the caller overwrites 3 KiB of dead stack.
-  `just stack-frames` checks on the reviewed Linux targets that each worker fits in that region.
+  `just stack-frames` checks that each worker fits in that region.
 - The AES-NI and AES-CE kernels load each round key and hash power from an owner that clears it, and keep the
   keystream, the hash state, and the tag mask in registers. Only the AVX-512 finishing pass needs a scrub.
 - The [native results](#native-results) check both on the dead stack. They do not cover registers.
@@ -452,8 +465,8 @@ block 1 with masked loads and stores and writes the Poly1305 key from block 0 di
 registers through an inlined scalar tag check and write plaintext only on a match. Their worker
 is followed by a 320-byte dead-stack scrub, because Poly1305 state and spilled registers remain in
 its frame. Batches of sixteen blocks spill keystream; their out-of-line worker is followed by a
-1,280-byte scrub. These scrubs store whole 64-byte registers into an eight-byte-aligned buffer.
-`just stack-frames` checks on the reviewed x86-64 Linux artifact that each linked worker fits
+1,664-byte scrub. These scrubs store whole 64-byte registers into an eight-byte-aligned buffer.
+`just stack-frames` checks on the reviewed x86-64 artifacts that each linked worker fits
 within its scrub; it bounds stack depth, not register contents.
 Without AVX-512, Linux x86-64 ChaCha20 gathers give the block-aligned prefix of their first span to
 the existing integrated seal kernel, which reads it directly. At most one block of remaining
@@ -686,19 +699,20 @@ Each constructor runs by value and in place.
 
 `--native-secrets` and `--native-slhdsa` run native code on a private painted stack.
 
-- **Each family under [Dead-stack scrub](#dead-stack-scrub)**, on macOS AArch64, and on x86-64 with AVX2 and with
-  SSE4.1 under Rosetta (2026-12-27): 2,333 calls left no 4-byte word that depends on a secret, also after a rejected
-  input. Linux x86-64 and AArch64 gave the same result for 2,282 calls (2026-12-26). The runs cover both dispatch
-  configurations, and each CPU without some of its capabilities, so that each kernel of that CPU runs.
-- **SLH-DSA-SHA2-128s**, on the same three targets (2026-12-26): signing, key generation, both imports, and each
-  failure path leave no SK.seed, SK.prf, or `addrnd`, and no unrevealed WOTS+ chain value or FORS leaf secret.
+- **Each family under [Dead-stack scrub](#dead-stack-scrub)**, on Linux and Windows x86-64, and on Linux and macOS
+  AArch64 (2026-12-30): 2,441 calls left no 4-byte word that depends on a secret, also after a rejected input. The
+  runs cover both dispatch configurations, and each CPU without some of its capabilities, so that each kernel of
+  that CPU runs.
+- **SLH-DSA-SHA2-128s**, on macOS AArch64, and on Linux x86-64 and AArch64 (2026-12-26): signing, key generation,
+  both imports, and each failure path leave no SK.seed, SK.prf, or `addrnd`, and no unrevealed WOTS+ chain value or
+  FORS leaf secret.
   No call allocates from the global allocator.
 
 ### Limits of the residue results
 
 - A clean scan is an observation of one build. It does not prove that every slot is always overwritten.
 - The scans read the dead stack, not registers. The board runs also read the freed allocations.
-- No native run covers Windows, or the AVX-512 kernels of BLAKE3 and SHA-512 from 2026-12-27.
+- No native run covers Windows on AArch64, or the x86-64 kernels that use the SHA-512 instructions.
 - The board runs search only for the listed secrets. The native survey also finds a value that a call computes
   from them.
 

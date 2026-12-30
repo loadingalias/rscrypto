@@ -416,7 +416,8 @@ unsafe fn store(source: &Source<'_>, dst: *mut u8, len: usize, offset: usize, ke
   reason = "constant indices keep the keystream in registers; iterators leave it in stack temporaries"
 )]
 #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq")]
-unsafe fn columns(
+#[expect(improper_ctypes_definitions, reason = "no foreign caller; see `backend::stack`")]
+unsafe extern "sysv64" fn columns(
   key: &[u8; KEY_SIZE],
   nonce: __m128i,
   first: u32,
@@ -463,7 +464,8 @@ unsafe fn columns(
 /// that the source holds `len` bytes, and that the message's blocks fit the counter range from `first`.
 #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq")]
 #[inline(never)]
-pub(crate) unsafe fn xor_from(
+#[expect(improper_ctypes_definitions, reason = "no foreign caller; see `backend::stack`")]
+pub(crate) unsafe extern "sysv64" fn xor_from(
   key: &[u8; KEY_SIZE],
   nonce: __m128i,
   first: u32,

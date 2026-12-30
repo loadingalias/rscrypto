@@ -54,7 +54,8 @@ impl Sha256KernelId {
 
   /// Overwrite what this kernel left on the stack below the caller's frame.
   ///
-  /// The SHA-256 instructions keep every word in registers, so their kernels leave nothing.
+  /// The SHA-256 instructions keep every word in registers, so their kernels leave nothing. The Windows x64
+  /// calling convention is the exception: there the kernel saves ten vector registers of its caller.
   #[inline(always)]
   #[cfg(feature = "hmac")]
   pub(crate) fn scrub(self) {
@@ -62,7 +63,10 @@ impl Sha256KernelId {
       #[cfg(target_arch = "aarch64")]
       Self::Aarch64Sha2 => {}
       #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-      Self::X86Sha => {}
+      Self::X86Sha => {
+        #[cfg(any(windows, target_os = "uefi"))]
+        scrub_dead_stack::<X86_SHA_SCRUB_WORDS>();
+      }
       #[cfg(target_arch = "s390x")]
       Self::S390xKimd => {}
       _ => scrub_dead_stack::<STACK_SCRUB_WORDS>(),
@@ -73,9 +77,17 @@ impl Sha256KernelId {
 /// Eight-byte stack words that a scalar kernel and the hasher operation above it can use.
 #[cfg(feature = "hmac")]
 const STACK_SCRUB_WORDS: usize = cfg_select! {
-  target_arch = "s390x" => 96,
+  any(target_arch = "s390x", target_pointer_width = "32") => 96,
   _ => 80,
 };
+/// The same for the kernel that uses the SHA-256 instructions under the Windows x64 calling convention.
+#[cfg(all(
+  feature = "hmac",
+  target_arch = "x86_64",
+  target_feature = "sse2",
+  any(windows, target_os = "uefi")
+))]
+const X86_SHA_SCRUB_WORDS: usize = 40;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]

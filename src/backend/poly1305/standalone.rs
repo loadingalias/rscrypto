@@ -12,9 +12,15 @@
 use crate::backend::stack::scrubbed;
 
 /// Eight-byte words of stack that one scalar chain can use. The complete state of the chain fits in
-/// the registers of AArch64.
+/// the registers of AArch64. But a system can reserve one of them, as Windows does with `x18`. Then the
+/// chain saves a register of its caller.
 const CHAIN_SCRUB_WORDS: usize = cfg_select! {
-  all(target_arch = "aarch64", not(feature = "portable-only")) => 0,
+  all(
+    target_arch = "aarch64",
+    any(target_os = "linux", target_os = "macos"),
+    not(feature = "portable-only")
+  ) => 0,
+  all(target_arch = "aarch64", not(feature = "portable-only")) => 8,
   all(target_arch = "x86_64", not(feature = "portable-only")) => 32,
   target_arch = "powerpc64" => 96,
   _ => 72,

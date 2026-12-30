@@ -195,6 +195,8 @@ def build(binary: str, target_dir: Path, backend: str, *features: str, board: Bo
     environment["CARGO_ENCODED_RUSTFLAGS"] = f"-Clink-arg=-T{CRATE / 'link' / board.script}"
     command += ["--target", board.target]
     target_dir /= board.target
+  elif platform.system() == "Windows":
+    binary += ".exe"
   subprocess.run(command, check=True, env=environment, cwd=ROOT)
   return target_dir / "release-symbols" / binary
 
@@ -248,6 +250,8 @@ SURVEY_RUNS = {
   "aarch64": [[], ["sha"], ["sve2"]],
   "arm64": [[], ["sha"]],
 }
+# Windows has its own name for x86-64.
+SURVEY_RUNS["AMD64"] = SURVEY_RUNS["x86_64"]
 
 
 def survey() -> int:

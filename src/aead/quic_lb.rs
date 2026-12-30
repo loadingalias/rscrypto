@@ -19,6 +19,7 @@ const MAX_LEN: usize = 19;
 const SINGLE_PASS_LEN: usize = 16;
 /// Eight-byte words of dead stack that [`QuicLbCipher::new`] overwrites.
 const NEW_SCRUB_WORDS: usize = cfg_select! {
+  all(target_arch = "x86_64", any(windows, target_os = "uefi")) => 272,
   any(target_arch = "x86_64", target_arch = "aarch64") => 256,
   _ => 544,
 };

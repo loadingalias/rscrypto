@@ -1,6 +1,6 @@
 use core::arch::asm;
 
-use super::{Backend, Block, KEY_SIZE, NONCE_SIZE, Payload, Portable};
+use super::{Aegis256Tag, Backend, Block, KEY_SIZE, NONCE_SIZE, Payload, Portable};
 
 /// Single AES round via Zvkned: SubBytes + ShiftRows + MixColumns + AddRoundKey.
 #[target_feature(enable = "v", enable = "zvkned")]
@@ -84,6 +84,6 @@ pub(super) unsafe fn crypt<const OPEN: bool>(
   nonce: &[u8; NONCE_SIZE],
   aad: &[u8],
   payload: Payload<'_>,
-) -> Block {
+) -> Aegis256Tag {
   super::crypt::<_, OPEN>(&Zvkned(()), key, nonce, aad, payload)
 }

@@ -17,6 +17,12 @@ const NONCE_SIZE: usize = Nonce96::LENGTH;
 const MAX_PLAINTEXT_LEN: u64 = (u32::MAX as u64) * (chacha20::BLOCK_SIZE as u64);
 /// Eight-byte words that the composed kernels can use below their caller.
 const STACK_SCRUB_WORDS: usize = 256;
+/// The same for an open over segments, which keeps the state of the authenticator above the kernels.
+const SEGMENTS_STACK_SCRUB_WORDS: usize = cfg_select! {
+  all(target_arch = "x86_64", any(windows, target_os = "uefi")) => 392,
+  target_arch = "x86_64" => 320,
+  _ => 296,
+};
 /// The same for one portable ChaCha20 block and a short Poly1305 message.
 #[cfg(any(
   all(target_arch = "x86_64", target_feature = "sse2"),
@@ -823,7 +829,7 @@ impl ChaCha20Poly1305 {
     len: usize,
     tag: &ChaCha20Poly1305Tag,
   ) -> bool {
-    scrubbed::<STACK_SCRUB_WORDS, _>(true, || {
+    scrubbed::<SEGMENTS_STACK_SCRUB_WORDS, _>(true, || {
       let mut poly_key = chacha20::poly1305_key_gen(self.key.as_bytes(), nonce.as_bytes());
       let open = OpenSegments {
         key: &self.key,

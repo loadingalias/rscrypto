@@ -9,6 +9,13 @@
 //!
 //! A scrub does not reach the frame that calls it, and Rust does not clear a moved value. So a function
 //! that returns a secret by value returns a copy of its local owner, and the local owner clears itself.
+//!
+//! The Windows calling convention passes a vector, and each integer after the fourth, in the frame of the
+//! caller. The compiler can also turn a reference to a secret into such an argument. So on x86-64, a
+//! function that takes a secret from a frame that no scrub overwrites is `extern "sysv64"`. That
+//! convention passes eight vectors and six integers in registers on every system. It also lets the
+//! function return with a secret in `xmm6` to `xmm15`. A later function with the Windows convention saves
+//! these registers in its own frame, so clear them when no scrub overwrites that frame.
 
 /// Runs `work` below the caller's frame. When `secret` is set, this then overwrites `WORDS` eight-byte
 /// words of the stack that `work` used, also when it unwinds.

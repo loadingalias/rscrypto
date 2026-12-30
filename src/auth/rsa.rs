@@ -123,7 +123,7 @@ mod rsa_x86_64_ifma;
 
 /// Eight-byte words of dead stack that each private-key operation overwrites.
 const STACK_SCRUB_WORDS: usize = cfg_select! {
-  target_arch = "x86_64" => 896,
+  target_arch = "x86_64" => 928,
   _ => 640,
 };
 

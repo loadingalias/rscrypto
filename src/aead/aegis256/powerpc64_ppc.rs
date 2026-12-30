@@ -3,7 +3,7 @@ use core::{
   simd::{ToBytes, i64x2, u8x16},
 };
 
-use super::{Backend, Block, KEY_SIZE, NONCE_SIZE, Payload};
+use super::{Aegis256Tag, Backend, Block, KEY_SIZE, NONCE_SIZE, Payload};
 
 /// Single AES round: vcipher(state, round_key).
 ///
@@ -85,6 +85,6 @@ pub(super) unsafe fn crypt<const OPEN: bool>(
   nonce: &[u8; NONCE_SIZE],
   aad: &[u8],
   payload: Payload<'_>,
-) -> Block {
+) -> Aegis256Tag {
   super::crypt::<_, OPEN>(&Power8(()), key, nonce, aad, payload)
 }

@@ -6,7 +6,10 @@ publish = false
 license = "Apache-2.0"
 
 [dependencies]
-rscrypto = { path = "../..", default-features = false, features = ["aegis256", "aes-gcm", "aes-gcm-siv", "aes-siv", "argon2", "ascon-aead", "blake2b", "blake2s", "blake3", "chacha20-rng", "chacha20poly1305", "ecdsa-p256", "ecdsa-p384", "ed25519", "hmac-sha3", "hpke", "kmac", "ml-dsa", "ml-kem", "mldsa65-ecdsa-p256", "mldsa65-ed25519", "os-entropy", "p256-ecdh", "p384-ecdh", "pbkdf2", "phc-strings", "poly1305", "rsa", "scrypt", "slh-dsa", "std", "x-wing", "x25519", "xchacha20poly1305"] }
+rscrypto = { path = "../..", default-features = false, features = ["aegis256", "aes-gcm", "aes-gcm-siv", "aes-siv", "argon2", "ascon-aead", "blake2b", "blake2s", "blake3", "chacha20-rng", "chacha20poly1305", "ecdsa-p256", "ecdsa-p384", "ed25519", "hmac-sha3", "hpke", "kmac", "ml-dsa", "ml-kem", "mldsa65-ecdsa-p256", "mldsa65-ed25519", "p256-ecdh", "p384-ecdh", "pbkdf2", "phc-strings", "poly1305", "rsa", "scrypt", "slh-dsa", "x-wing", "x25519", "xchacha20poly1305"] }
+
+[target.'cfg(not(target_os = "none"))'.dependencies]
+rscrypto = { path = "../..", default-features = false, features = ["os-entropy", "std"] }
 
 [[bin]]
 name = "rscrypto-frame-review"

@@ -17,8 +17,18 @@ const KEY_SIZE: usize = chacha20::KEY_SIZE;
 const TAG_SIZE: usize = 16;
 const NONCE_SIZE: usize = Nonce192::LENGTH;
 const MAX_PLAINTEXT_LEN: u64 = (u32::MAX as u64) * (chacha20::BLOCK_SIZE as u64);
-/// Eight-byte words that one operation can use below its caller.
-const STACK_SCRUB_WORDS: usize = 256;
+/// Eight-byte words that an operation in one buffer can use below its caller.
+const STACK_SCRUB_WORDS: usize = cfg_select! {
+  all(target_arch = "x86_64", any(windows, target_os = "uefi")) => 272,
+  _ => 256,
+};
+/// The same between two buffers, which keeps the state of the authenticator above the kernels.
+const DIRECT_STACK_SCRUB_WORDS: usize = cfg_select! {
+  all(target_arch = "x86_64", any(windows, target_os = "uefi")) => 360,
+  target_arch = "x86_64" => 312,
+  target_arch = "aarch64" => 424,
+  _ => 264,
+};
 
 define_aead_key_type!(XChaCha20Poly1305Key, KEY_SIZE, "XChaCha20-Poly1305 secret key bytes.");
 
@@ -204,7 +214,7 @@ unsafe impl DirectKernel for XChaCha20Poly1305 {
     aad: &[u8],
     buffers: DirectBuffers<'_, '_>,
   ) -> Self::Tag {
-    scrubbed::<STACK_SCRUB_WORDS, _>(true, || {
+    scrubbed::<DIRECT_STACK_SCRUB_WORDS, _>(true, || {
       let mut subkey = ZeroizingBytes::<KEY_SIZE>::zeroed();
       let ietf_nonce = self.derive_subkey_and_nonce(nonce, subkey.as_mut_array());
       let mut poly_key = chacha20::poly1305_key_gen(subkey.as_array(), &ietf_nonce);

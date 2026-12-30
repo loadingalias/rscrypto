@@ -1,6 +1,6 @@
 use core::{arch::asm, simd::i64x2};
 
-use super::{Backend, Block, KEY_SIZE, NONCE_SIZE, Payload};
+use super::{Aegis256Tag, Backend, Block, KEY_SIZE, NONCE_SIZE, Payload};
 use crate::aead::aes_vperm::{
   AES_AFFINE, MC_ROT1, MC_ROT2, NIBBLE_MASK, VPERM_INV_HI, VPERM_INV_LO, VPERM_IPT_HI, VPERM_IPT_LO, VPERM_SBOT,
   VPERM_SBOU, VPERM_SR, XTIME_REDUCE,
@@ -345,6 +345,6 @@ pub(super) unsafe fn crypt<const OPEN: bool>(
   nonce: &[u8; NONCE_SIZE],
   aad: &[u8],
   payload: Payload<'_>,
-) -> Block {
+) -> Aegis256Tag {
   super::crypt::<_, OPEN>(&VpermTables::load(), key, nonce, aad, payload)
 }

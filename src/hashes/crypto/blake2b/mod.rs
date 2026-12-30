@@ -80,6 +80,7 @@ const MAX_OUTPUT_LEN_U8: u8 = 64;
 const MAX_OUTPUT_LEN: usize = MAX_OUTPUT_LEN_U8 as usize;
 /// Eight-byte words that one keyed operation can use below its caller.
 const STACK_SCRUB_WORDS: usize = cfg_select! {
+  all(target_arch = "x86_64", any(windows, target_os = "uefi")) => 208,
   target_arch = "x86_64" => 192,
   _ => 128,
 };

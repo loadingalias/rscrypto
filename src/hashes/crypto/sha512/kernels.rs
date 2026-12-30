@@ -52,7 +52,8 @@ impl Sha512KernelId {
 
   /// Overwrite what this kernel left on the stack below the caller's frame.
   ///
-  /// The SHA-512 instructions keep every word in registers, so their kernels leave nothing.
+  /// The SHA-512 instructions keep every word in registers, so their kernels leave nothing. The Windows x64
+  /// calling convention is the exception: there the kernel saves ten vector registers of its caller.
   #[inline(always)]
   #[cfg(feature = "hmac")]
   pub(crate) fn scrub(self) {
@@ -60,7 +61,10 @@ impl Sha512KernelId {
       #[cfg(target_arch = "aarch64")]
       Self::Aarch64Sha512 => {}
       #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-      Self::X86Sha512 => {}
+      Self::X86Sha512 => {
+        #[cfg(any(windows, target_os = "uefi"))]
+        scrub_dead_stack::<X86_SHA512_SCRUB_WORDS>();
+      }
       #[cfg(target_arch = "s390x")]
       Self::S390xKimd => {}
       _ => scrub_dead_stack::<STACK_SCRUB_WORDS>(),
@@ -71,7 +75,19 @@ impl Sha512KernelId {
 /// Eight-byte stack words that a software kernel and the hasher operation above it can use. The x86-64
 /// vector kernels use the most, for the message schedule of two blocks.
 #[cfg(feature = "hmac")]
-const STACK_SCRUB_WORDS: usize = 136;
+const STACK_SCRUB_WORDS: usize = cfg_select! {
+  all(target_arch = "x86_64", any(windows, target_os = "uefi")) => 152,
+  target_pointer_width = "32" => 176,
+  _ => 136,
+};
+/// The same for the kernel that uses the SHA-512 instructions under the Windows x64 calling convention.
+#[cfg(all(
+  feature = "hmac",
+  target_arch = "x86_64",
+  target_feature = "sse2",
+  any(windows, target_os = "uefi")
+))]
+const X86_SHA512_SCRUB_WORDS: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]

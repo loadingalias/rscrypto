@@ -1,4 +1,4 @@
-use super::{Backend, Block, KEY_SIZE, NONCE_SIZE, Payload};
+use super::{Aegis256Tag, Backend, Block, KEY_SIZE, NONCE_SIZE, Payload};
 
 crate::aead::rv64_aes_wrappers!("zkne": aes64esm(rs1, rs2));
 
@@ -63,6 +63,6 @@ pub(super) unsafe fn crypt<const OPEN: bool>(
   nonce: &[u8; NONCE_SIZE],
   aad: &[u8],
   payload: Payload<'_>,
-) -> Block {
+) -> Aegis256Tag {
   super::crypt::<_, OPEN>(&Zkne(()), key, nonce, aad, payload)
 }

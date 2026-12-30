@@ -12,9 +12,9 @@
 //! selects the rows whose names contain it.
 
 cfg_select! {
-  all(
-    any(target_arch = "aarch64", target_arch = "x86_64"),
-    any(target_os = "macos", target_os = "linux")
+  any(
+    all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")),
+    all(target_arch = "x86_64", any(target_os = "macos", target_os = "linux", windows))
   ) => {
     mod native_stack;
     mod survey;
@@ -25,7 +25,7 @@ cfg_select! {
   }
   _ => {
     fn main() {
-      eprintln!("the native residue survey requires macOS or Linux on AArch64 or x86-64");
+      eprintln!("the native residue survey requires macOS or Linux on AArch64 or x86-64, or Windows on x86-64");
       std::process::exit(2);
     }
   }

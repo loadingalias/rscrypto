@@ -28,7 +28,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TypedDict
 
-from frames import ARCHES, run, sha256, stack_budget
+from frames import LINUX_TARGETS, run, sha256, stack_budget
 
 ROOT = Path(__file__).resolve().parents[2]
 CRATE = ROOT / "tools" / "stack-paint"
@@ -503,7 +503,7 @@ def main(argv: list[str] | None = None) -> int:
     return 0
   elif args.measurement == "library":
     configurations = [False, True] if args.all_configurations else [args.portable]
-    for library_target in [args.target] if args.target else list(ARCHES):
+    for library_target in [args.target] if args.target else LINUX_TARGETS:
       for portable in configurations:
         frames = library_frames(library_target, portable)
         function, size = max(frames.items(), key=lambda item: (item[1], item[0]))

@@ -1,6 +1,6 @@
 use core::arch::x86_64::*;
 
-use super::{Backend, Block, KEY_SIZE, NONCE_SIZE, Payload};
+use super::{Aegis256Tag, Backend, Block, KEY_SIZE, NONCE_SIZE, Payload};
 
 /// AES-NI and AVX.
 struct AesNi {
@@ -108,7 +108,7 @@ pub(super) unsafe fn crypt<const OPEN: bool>(
   nonce: &[u8; NONCE_SIZE],
   aad: &[u8],
   payload: Payload<'_>,
-) -> Block {
+) -> Aegis256Tag {
   use crate::platform::caps::x86;
   let avx512vl = cfg!(not(miri)) && crate::platform::caps().has(x86::AVX512F.union(x86::AVX512VL));
   super::crypt::<_, OPEN>(&AesNi { avx512vl }, key, nonce, aad, payload)

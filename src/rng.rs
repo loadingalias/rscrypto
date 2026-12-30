@@ -56,7 +56,10 @@ const CHUNK_SIZE: usize = 512;
 /// Output bytes per refill. The final 32 keystream bytes become the next key.
 const OUTPUT_SIZE: usize = CHUNK_SIZE - SEED_SIZE;
 /// Eight-byte words that a refill can use below its caller.
-const REFILL_STACK_SCRUB_WORDS: usize = 200;
+const REFILL_STACK_SCRUB_WORDS: usize = cfg_select! {
+  all(target_arch = "x86_64", any(windows, target_os = "uefi")) => 248,
+  _ => 200,
+};
 /// The same for the construction of a generator.
 const SEED_STACK_SCRUB_WORDS: usize = 144;
 

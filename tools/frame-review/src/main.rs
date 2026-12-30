@@ -6,17 +6,21 @@
 //! exactly as an ordinary caller would link it. Inputs pass through
 //! `black_box` so constant folding cannot remove or specialize those paths.
 
+#![cfg_attr(target_os = "none", no_std, no_main)]
+
 extern crate alloc;
 
+#[cfg(target_os = "none")]
+mod bare_metal;
 mod scrubbed;
 
 use alloc::alloc::Global;
 use alloc::boxed::Box;
+use alloc::vec;
 use core::alloc::{AllocError, Allocator, Layout};
-use core::cell::UnsafeCell;
+use core::cell::{Cell, UnsafeCell};
 use core::hint::black_box;
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicUsize, Ordering};
 
 use rscrypto::aead::{Nonce96, OpenError, SealError, expert::AeadWithNonce};
 use rscrypto::{
@@ -354,40 +358,36 @@ const ARENA_BYTES: usize = 256 * 1024;
 /// the buffer is full. `deallocate` keeps the block reserved.
 struct ReviewArena {
   buffer: UnsafeCell<[u8; ARENA_BYTES]>,
-  used: AtomicUsize,
+  used: Cell<usize>,
 }
 
-// SAFETY: `ReviewArena` writes no byte of `buffer`. Each byte belongs to at
-// most one block: `allocate` reserves `[start, end)` with one atomic update of
-// `used`, and `used` never decreases. So threads that share the arena reach
-// each byte only through the single block that holds it.
+// SAFETY: this program has one thread.
 unsafe impl Sync for ReviewArena {}
 
 static ARENA: ReviewArena = ReviewArena {
   buffer: UnsafeCell::new([0; ARENA_BYTES]),
-  used: AtomicUsize::new(0),
+  used: Cell::new(0),
 };
 
 // SAFETY: A block is a reserved range of the static `buffer`, so it stays
-// valid for the whole program, and `deallocate` never makes it available
-// again. `&ReviewArena` is `Copy`; every copy refers to the one `ARENA` and
-// shares its reservations, so a block from any copy is valid for all of them.
+// valid for the whole program: `used` never decreases, and `deallocate` never
+// makes a block available again. `&ReviewArena` is `Copy`; every copy refers to
+// the one `ARENA` and shares its reservations, so a block from any copy is
+// valid for all of them.
 unsafe impl Allocator for &ReviewArena {
   fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
     let base = self.buffer.get().cast::<u8>();
-    let mut start = 0;
-    self
-      .used
-      .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-        let aligned = base
-          .addr()
-          .checked_add(used)?
-          .checked_next_multiple_of(layout.align())?;
-        start = aligned.checked_sub(base.addr())?;
-        let end = start.checked_add(layout.size())?;
-        (end <= ARENA_BYTES).then_some(end)
-      })
-      .map_err(|_| AllocError)?;
+    let reserve = || {
+      let aligned = base
+        .addr()
+        .checked_add(self.used.get())?
+        .checked_next_multiple_of(layout.align())?;
+      let start = aligned.checked_sub(base.addr())?;
+      let end = start.checked_add(layout.size())?;
+      (end <= ARENA_BYTES).then_some((start, end))
+    };
+    let (start, end) = reserve().ok_or(AllocError)?;
+    self.used.set(end);
     // `start + size <= ARENA_BYTES`, so the block lies inside `buffer` and keeps its provenance.
     let block = NonNull::new(base.wrapping_add(start)).ok_or(AllocError)?;
     Ok(NonNull::slice_from_raw_parts(block, layout.size()))
@@ -620,6 +620,7 @@ macro_rules! records {
 macro_rules! hmac_boundaries {
   ($module:ident, $hmac:ident, $hkdf:ident) => {
     mod $module {
+      use alloc::vec;
       use core::hint::black_box;
       use rscrypto::{Mac, $hkdf as Hkdf, $hmac as Hmac};
 
@@ -695,6 +696,7 @@ fn pbkdf2_sha512(password: &[u8], key: &mut [u8]) {
 /// Keyed BLAKE3 and its key derivation. The lengths reach one lane, each group of lanes, each partial
 /// group, and each tail.
 mod blake3 {
+  use alloc::vec;
   use core::hint::black_box;
   use rscrypto::{Blake3, Blake3KeyedHash, Blake3XofReader, Digest, Xof, hashes::expert::blake3_tree::Blake3Tree};
 

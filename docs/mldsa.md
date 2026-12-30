@@ -252,7 +252,7 @@ With the `alloc` feature, these functions take an `Allocator` and return `Box<Se
   Signing packs candidate hints only after every rejection check passes.
 - **Secrets clear on drop.** This covers secret polynomials, SHAKE state, byte buffers, and rejected outputs.
   Each private call also overwrites the stack that it used.
-  `just stack-frames` checks on five Linux targets that the overwrite covers the call.
+  `just stack-frames` checks on [nine targets](secret-lifecycle.md#dead-stack-scrub) that the overwrite covers the call.
   Registers, and a copy that the caller makes, stay outside the claim.
   See [the secret lifecycle](secret-lifecycle.md#ml-dsa).
 - Agreement with an external library does not prove side-channel resistance.

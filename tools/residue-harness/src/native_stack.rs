@@ -15,6 +15,9 @@ pub(crate) const PAINT: u8 = 0xa5;
 /// callee-saved register on the original stack and clears it, and no value of the harness reaches the
 /// private stack. Nothing writes that stack after the callback returns.
 ///
+/// On Windows, a function with a large frame reads the limit of the thread's stack. So the wrapper also moves the
+/// base, the limit, and the allocation of that stack in the thread environment block.
+///
 /// # Safety
 ///
 /// `top` must be the 16-byte aligned end of a writable stack that nothing else uses, with enough space
@@ -68,7 +71,85 @@ unsafe extern "C" fn call_on_stack(callback: extern "C" fn(*mut c_void), top: *m
     "ldp x29, x30, [sp], #160",
     "ret",
   );
-  #[cfg(target_arch = "x86_64")]
+  #[cfg(all(target_arch = "x86_64", windows))]
+  core::arch::naked_asm!(
+    "push rbp",
+    "push rbx",
+    "push rsi",
+    "push rdi",
+    "push r12",
+    "push r13",
+    "push r14",
+    "push r15",
+    "sub rsp, 168",
+    "movaps [rsp], xmm6",
+    "movaps [rsp + 16], xmm7",
+    "movaps [rsp + 32], xmm8",
+    "movaps [rsp + 48], xmm9",
+    "movaps [rsp + 64], xmm10",
+    "movaps [rsp + 80], xmm11",
+    "movaps [rsp + 96], xmm12",
+    "movaps [rsp + 112], xmm13",
+    "movaps [rsp + 128], xmm14",
+    "movaps [rsp + 144], xmm15",
+    "push qword ptr gs:[0x08]",
+    "push qword ptr gs:[0x10]",
+    "push qword ptr gs:[0x1478]",
+    "mov r12, rsp",
+    "mov gs:[0x08], rdx",
+    "lea rax, [rdx - {stack}]",
+    "mov gs:[0x10], rax",
+    "sub rax, {stack}",
+    "mov gs:[0x1478], rax",
+    "mov rax, rcx",
+    // The callback can write its arguments to the 32 bytes above its return address.
+    "lea rsp, [rdx - 32]",
+    "mov rcx, r8",
+    "xor ebp, ebp",
+    "xor ebx, ebx",
+    "xor esi, esi",
+    "xor edi, edi",
+    "xor r13d, r13d",
+    "xor r14d, r14d",
+    "xor r15d, r15d",
+    "xorps xmm6, xmm6",
+    "xorps xmm7, xmm7",
+    "xorps xmm8, xmm8",
+    "xorps xmm9, xmm9",
+    "xorps xmm10, xmm10",
+    "xorps xmm11, xmm11",
+    "xorps xmm12, xmm12",
+    "xorps xmm13, xmm13",
+    "xorps xmm14, xmm14",
+    "xorps xmm15, xmm15",
+    "call rax",
+    "mov rsp, r12",
+    "pop qword ptr gs:[0x1478]",
+    "pop qword ptr gs:[0x10]",
+    "pop qword ptr gs:[0x08]",
+    "movaps xmm6, [rsp]",
+    "movaps xmm7, [rsp + 16]",
+    "movaps xmm8, [rsp + 32]",
+    "movaps xmm9, [rsp + 48]",
+    "movaps xmm10, [rsp + 64]",
+    "movaps xmm11, [rsp + 80]",
+    "movaps xmm12, [rsp + 96]",
+    "movaps xmm13, [rsp + 112]",
+    "movaps xmm14, [rsp + 128]",
+    "movaps xmm15, [rsp + 144]",
+    "add rsp, 168",
+    "pop r15",
+    "pop r14",
+    "pop r13",
+    "pop r12",
+    "pop rdi",
+    "pop rsi",
+    "pop rbx",
+    "pop rbp",
+    "ret",
+    stack = const STACK_BYTES,
+  );
+  #[cfg(all(target_arch = "x86_64", unix))]
   core::arch::naked_asm!(
     "push rbp",
     "push rbx",
@@ -97,11 +178,103 @@ unsafe extern "C" fn call_on_stack(callback: extern "C" fn(*mut c_void), top: *m
   );
 }
 
-unsafe extern "C" {
-  fn mmap(address: *mut c_void, length: usize, protection: i32, flags: i32, fd: i32, offset: i64) -> *mut c_void;
-  fn mprotect(address: *mut c_void, length: usize, protection: i32) -> i32;
-  fn munmap(address: *mut c_void, length: usize) -> i32;
-  fn getpagesize() -> i32;
+#[cfg(unix)]
+mod os {
+  use core::ffi::c_void;
+
+  // These signatures and constants come from `sys/mman.h` of macOS and Linux.
+  unsafe extern "C" {
+    fn mmap(address: *mut c_void, length: usize, protection: i32, flags: i32, fd: i32, offset: i64) -> *mut c_void;
+    fn mprotect(address: *mut c_void, length: usize, protection: i32) -> i32;
+    fn munmap(address: *mut c_void, length: usize) -> i32;
+  }
+  const PROT_NONE: i32 = 0;
+  const PROT_READ_WRITE: i32 = 3;
+  const MAP_PRIVATE: i32 = 2;
+  const MAP_ANONYMOUS: i32 = if cfg!(target_os = "macos") { 0x1000 } else { 0x20 };
+
+  /// Reserves `bytes` of address space without access.
+  pub(super) fn reserve(bytes: usize) -> *mut c_void {
+    // SAFETY: a null address asks for a new private mapping, which changes no other memory.
+    let allocation = unsafe {
+      mmap(
+        core::ptr::null_mut(),
+        bytes,
+        PROT_NONE,
+        MAP_PRIVATE | MAP_ANONYMOUS,
+        -1,
+        0,
+      )
+    };
+    assert!(
+      allocation.addr() != usize::MAX,
+      "mmap failed: {}",
+      std::io::Error::last_os_error()
+    );
+    allocation
+  }
+
+  /// Makes a part of a reservation readable and writable.
+  pub(super) fn commit(address: *mut c_void, bytes: usize) {
+    // SAFETY: the caller owns the range, and no view of it is live.
+    let result = unsafe { mprotect(address, bytes, PROT_READ_WRITE) };
+    assert_eq!(result, 0, "mprotect failed: {}", std::io::Error::last_os_error());
+  }
+
+  /// Releases a whole reservation.
+  pub(super) fn release(allocation: *mut c_void, bytes: usize) {
+    // SAFETY: the caller owns the reservation, and no view of it is live.
+    let result = unsafe { munmap(allocation, bytes) };
+    assert_eq!(result, 0, "munmap failed: {}", std::io::Error::last_os_error());
+  }
+}
+
+#[cfg(windows)]
+mod os {
+  use core::ffi::c_void;
+
+  // These signatures and constants come from `memoryapi.h` and `winnt.h`.
+  #[link(name = "kernel32")]
+  unsafe extern "system" {
+    fn VirtualAlloc(address: *mut c_void, size: usize, kind: u32, protection: u32) -> *mut c_void;
+    fn VirtualFree(address: *mut c_void, size: usize, kind: u32) -> i32;
+  }
+  const MEM_COMMIT: u32 = 0x1000;
+  const MEM_RESERVE: u32 = 0x2000;
+  const MEM_RELEASE: u32 = 0x8000;
+  const PAGE_NOACCESS: u32 = 0x01;
+  const PAGE_READWRITE: u32 = 0x04;
+
+  /// Reserves `bytes` of address space without access.
+  pub(super) fn reserve(bytes: usize) -> *mut c_void {
+    // SAFETY: a null address asks for a new range, which changes no other memory.
+    let allocation = unsafe { VirtualAlloc(core::ptr::null_mut(), bytes, MEM_RESERVE, PAGE_NOACCESS) };
+    assert!(
+      !allocation.is_null(),
+      "VirtualAlloc failed: {}",
+      std::io::Error::last_os_error()
+    );
+    allocation
+  }
+
+  /// Makes a part of a reservation readable and writable.
+  pub(super) fn commit(address: *mut c_void, bytes: usize) {
+    // SAFETY: the caller owns the range, and no view of it is live.
+    let result = unsafe { VirtualAlloc(address, bytes, MEM_COMMIT, PAGE_READWRITE) };
+    assert_eq!(
+      result,
+      address,
+      "VirtualAlloc failed: {}",
+      std::io::Error::last_os_error()
+    );
+  }
+
+  /// Releases a whole reservation.
+  pub(super) fn release(allocation: *mut c_void, _: usize) {
+    // SAFETY: the caller owns the reservation, and no view of it is live.
+    let result = unsafe { VirtualFree(allocation, 0, MEM_RELEASE) };
+    assert_ne!(result, 0, "VirtualFree failed: {}", std::io::Error::last_os_error());
+  }
 }
 
 /// A 1 MiB writable stack between two 1 MiB inaccessible guard ranges.
@@ -114,50 +287,18 @@ struct GuardedStack {
 
 impl GuardedStack {
   fn new() -> Self {
-    // SAFETY: getpagesize has no arguments or memory effects visible to Rust.
-    let page = usize::try_from(unsafe { getpagesize() }).expect("positive page size");
-    assert!(
-      page != 0 && STACK_BYTES.is_multiple_of(page),
-      "stack and guards must be page aligned"
-    );
-    #[cfg(target_os = "macos")]
-    const ANONYMOUS: i32 = 0x1000;
-    #[cfg(target_os = "linux")]
-    const ANONYMOUS: i32 = 0x20;
-    // SAFETY: null requests a fresh mapping; MAP_PRIVATE|MAP_ANONYMOUS, fd=-1,
-    // offset=0 reserves three aligned MiB with PROT_NONE. These constants and
-    // signatures come from the macOS and Linux sys/mman.h platform ABIs.
-    let allocation = unsafe {
-      mmap(
-        core::ptr::null_mut(),
-        STACK_BYTES.strict_mul(3),
-        0,
-        2 | ANONYMOUS,
-        -1,
-        0,
-      )
-    };
-    assert!(
-      allocation.addr() != usize::MAX,
-      "mmap failed: {}",
-      std::io::Error::last_os_error()
-    );
-    // SAFETY: the middle MiB lies inside the successful three-MiB mapping.
+    let allocation = os::reserve(STACK_BYTES.strict_mul(3));
+    // SAFETY: the middle MiB lies inside the reservation of three MiB.
     let middle = unsafe { allocation.cast::<u8>().add(STACK_BYTES) };
-    // SAFETY: `middle` and STACK_BYTES are page aligned and wholly inside the
-    // mapping. PROT_READ|PROT_WRITE changes only the active stack's protection.
-    let result = unsafe { mprotect(middle.cast(), STACK_BYTES, 3) };
-    assert_eq!(result, 0, "mprotect failed: {}", std::io::Error::last_os_error());
+    os::commit(middle.cast(), STACK_BYTES);
     Self { allocation, middle }
   }
 }
 
 impl Drop for GuardedStack {
   fn drop(&mut self) {
-    // SAFETY: this owner uniquely retains the original mapping. All callbacks
-    // have returned and all byte views ended before the owner is dropped.
-    let result = unsafe { munmap(self.allocation, STACK_BYTES.strict_mul(3)) };
-    assert_eq!(result, 0, "munmap failed");
+    // All callbacks have returned, and all views of the stack ended.
+    os::release(self.allocation, STACK_BYTES.strict_mul(3));
   }
 }
 

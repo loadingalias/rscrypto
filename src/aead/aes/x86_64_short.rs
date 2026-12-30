@@ -406,16 +406,13 @@ unsafe fn open_final<const N: usize, const G: usize>(
 /// valid for writes of the whole range and either equals `src` or does not
 /// overlap it or the tail. The counters of the range's blocks fit in 32 bits,
 /// and `length_block` encodes the AAD and whole-message bit lengths.
-#[expect(
-  clippy::too_many_arguments,
-  reason = "a kernel boundary: key, nonce, counter, GHASH state, ranges and tables"
-)]
 // Out of line: the assembly batch calls before it must not carry hoisted
 // round keys or keystream across their clobbers, and the scrub after it
 // overwrites the frame the worker released.
 #[inline(never)]
 #[target_feature(enable = "aes,sse2,ssse3,avx512f,avx512vl,avx512bw,avx512dq,vaes,vpclmulqdq,pclmulqdq")]
-unsafe fn seal_worker<const N: usize>(
+#[expect(improper_ctypes_definitions, reason = "no foreign caller; see `backend::stack`")]
+unsafe extern "sysv64" fn seal_worker<const N: usize>(
   rk: &[__m128i; N],
   j0: __m128i,
   first: u32,
@@ -477,16 +474,13 @@ unsafe fn seal_worker<const N: usize>(
 /// The caller must establish the features of [`seal`]. `data` is valid for
 /// `len` reads and writes, the counters of its blocks fit in 32 bits, and
 /// `length_block` encodes the AAD and whole-message bit lengths.
-#[expect(
-  clippy::too_many_arguments,
-  reason = "a kernel boundary: key, nonce, counter, GHASH state, ranges and tables"
-)]
 // Out of line: the assembly batch calls before it must not carry hoisted
 // round keys or keystream across their clobbers, and the scrub after it
 // overwrites the frame the worker released.
 #[inline(never)]
 #[target_feature(enable = "aes,sse2,ssse3,avx512f,avx512vl,avx512bw,avx512dq,vaes,vpclmulqdq,pclmulqdq")]
-unsafe fn open_worker<const N: usize>(
+#[expect(improper_ctypes_definitions, reason = "no foreign caller; see `backend::stack`")]
+unsafe extern "sysv64" fn open_worker<const N: usize>(
   rk: &[__m128i; N],
   j0: __m128i,
   first: u32,

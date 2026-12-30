@@ -286,7 +286,13 @@ pub(super) unsafe fn compress_blocks_avx2(
 /// The current CPU must support SSE4.1 and SSSE3. The other requirements are those of [`parent_cv`].
 #[target_feature(enable = "sse4.1,ssse3")]
 #[inline(never)]
-pub(crate) unsafe fn parent_cv_sse41(left: *const u8, right: *const u8, key: &[u32; 8], flags: u32, out: *mut u8) {
+pub(crate) unsafe extern "sysv64" fn parent_cv_sse41(
+  left: *const u8,
+  right: *const u8,
+  key: &[u32; 8],
+  flags: u32,
+  out: *mut u8,
+) {
   // SAFETY: this function enables SSE4.1.
   unsafe { parent_cv(left, right, key, flags, out) }
 }
@@ -298,7 +304,13 @@ pub(crate) unsafe fn parent_cv_sse41(left: *const u8, right: *const u8, key: &[u
 /// The current CPU must support AVX2, SSE4.1, and SSSE3. The other requirements are those of [`parent_cv`].
 #[target_feature(enable = "avx2,sse4.1,ssse3")]
 #[inline(never)]
-pub(crate) unsafe fn parent_cv_avx2(left: *const u8, right: *const u8, key: &[u32; 8], flags: u32, out: *mut u8) {
+pub(crate) unsafe extern "sysv64" fn parent_cv_avx2(
+  left: *const u8,
+  right: *const u8,
+  key: &[u32; 8],
+  flags: u32,
+  out: *mut u8,
+) {
   // SAFETY: this function enables SSE4.1.
   unsafe { parent_cv(left, right, key, flags, out) }
 }

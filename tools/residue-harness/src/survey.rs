@@ -370,6 +370,38 @@ fn aeads(survey: &mut Survey) {
     "chacha20-poly1305", ChaCha20Poly1305, ChaCha20Poly1305Key;
   }
 
+  macro_rules! direct {
+    ($($name:literal, $aead:ident, $key:ident;)+) => {$(
+      for (length, aad) in LENGTHS {
+        survey.row(&format!("{} of {length} bytes into another buffer, AAD {aad}", $name), |run| {
+          let cipher = $aead::new(&$key::from_bytes(run.array(0)));
+          let [nonce, other] = [1, 2].map(|tag| <$aead as Aead>::Nonce::from_bytes(Run::new(0).array(tag)));
+          let (plaintext, aad) = (run.bytes(3, length), public(4, aad));
+          let (mut text, mut opened, mut tag) = (vec![0; length], vec![0; length], None);
+          run.call("seal", || {
+            tag = cipher.encrypt_into(&nonce, black_box(&aad), black_box(&plaintext), black_box(&mut text)).ok();
+          });
+          let tag = tag.expect("a short message");
+          let mut valid = false;
+          for (call, nonce, expected) in [("open", &nonce, true), ("reject", &other, false)] {
+            run.call(call, || {
+              valid = cipher
+                .decrypt_into(nonce, black_box(&aad), black_box(&text), black_box(&tag), black_box(&mut opened))
+                .is_ok();
+            });
+            assert_eq!(valid, expected, "a wrong verdict");
+          }
+          run.publish(&text);
+          run.publish(tag);
+        });
+      }
+    )+};
+  }
+  direct! {
+    "xchacha20-poly1305", XChaCha20Poly1305, XChaCha20Poly1305Key;
+    "aegis-256", Aegis256, Aegis256Key;
+  }
+
   for (length, aad) in LENGTHS {
     survey.row(&format!("aes-siv of {length} bytes, AAD {aad}"), |run| {
       let key = AesSivCmac256Key::from_bytes(run.array(0));

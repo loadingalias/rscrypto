@@ -1,6 +1,6 @@
 use core::arch::aarch64::*;
 
-use super::{Backend, Block, KEY_SIZE, NONCE_SIZE, Payload};
+use super::{Aegis256Tag, Backend, Block, KEY_SIZE, NONCE_SIZE, Payload};
 
 /// AES-CE and NEON.
 struct Ce(());
@@ -71,6 +71,6 @@ pub(super) unsafe fn crypt<const OPEN: bool>(
   nonce: &[u8; NONCE_SIZE],
   aad: &[u8],
   payload: Payload<'_>,
-) -> Block {
+) -> Aegis256Tag {
   super::crypt::<_, OPEN>(&Ce(()), key, nonce, aad, payload)
 }

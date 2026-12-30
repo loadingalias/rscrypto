@@ -179,17 +179,21 @@ impl Kernel {
 // The stack that a kernel leaves behind.
 //
 // A kernel does not clear its own frame. In the secret modes, a scrub follows the call. So each kernel function
-// stays out of line. `just stack-frames` checks each size on Linux. The x86-64 sizes have a margin for Windows, where
-// a function saves more registers.
+// stays out of line. `just stack-frames` checks each size. A function saves ten more vector registers under the Windows
+// x64 calling convention.
 
 /// Eight-byte words that cover the code for one lane.
 const LANE_SCRUB_WORDS: usize = cfg_select! {
   target_arch = "s390x" => 88,
+  all(target_arch = "x86_64", any(windows, target_os = "uefi")) => 72,
   _ => 64,
 };
 /// Eight-byte words that cover the code for one lane of Zen 5.
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-const ZEN5_SCRUB_WORDS: usize = 48;
+const ZEN5_SCRUB_WORDS: usize = cfg_select! {
+  any(windows, target_os = "uefi") => 72,
+  _ => 48,
+};
 /// Eight-byte words that cover the code for groups of lanes, and the tree code between two scrubs.
 const GROUP_SCRUB_WORDS: usize = cfg_select! {
   target_arch = "x86_64" => 512,

@@ -35,7 +35,10 @@ const NONCE_SIZE: usize = Nonce256::LENGTH;
 const TAG_SIZE: usize = 16;
 const BLOCK_SIZE: usize = 16;
 /// Eight-byte words that a kernel with secrets in memory can use below its caller.
-const STACK_SCRUB_WORDS: usize = 144;
+const STACK_SCRUB_WORDS: usize = cfg_select! {
+  target_pointer_width = "32" => 184,
+  _ => 144,
+};
 
 /// Fibonacci-derived constant C0.
 const C0: [u8; 16] = [
@@ -110,7 +113,7 @@ fn crypt<B: Backend, const OPEN: bool>(
   nonce: &[u8; NONCE_SIZE],
   aad: &[u8],
   payload: Payload<'_>,
-) -> Block {
+) -> Aegis256Tag {
   let [key, nonce] = [key, nonce].map(|bytes| bytes.as_chunks::<BLOCK_SIZE>().0);
   let (k0, k1) = (backend.load(&key[0]), backend.load(&key[1]));
   let (c0, c1) = (backend.load(&C0), backend.load(&C1));
@@ -160,7 +163,7 @@ fn crypt<B: Backend, const OPEN: bool>(
   }
   let [s0, s1, s2, s3, s4, s5] = state;
   let first = backend.xor(backend.xor(s0, s1), backend.xor(s2, s3));
-  backend.store(backend.xor(first, backend.xor(s4, s5)))
+  Aegis256Tag::from_bytes(backend.store(backend.xor(first, backend.xor(s4, s5))))
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -402,7 +405,8 @@ impl Payload<'_> {
 }
 
 impl Aegis256 {
-  fn crypt<const OPEN: bool>(&self, nonce: &Nonce256, aad: &[u8], payload: Payload<'_>) -> Block {
+  /// The kernels return the tag in its own type. A conversion here would leave a copy of a rejected tag.
+  fn crypt<const OPEN: bool>(&self, nonce: &Nonce256, aad: &[u8], payload: Payload<'_>) -> Aegis256Tag {
     let key = self.key.as_bytes();
     let nonce = nonce.as_bytes();
     // The next two kernels keep each secret in a register.
@@ -457,7 +461,7 @@ unsafe impl DirectKernel for Aegis256 {
     aad: &[u8],
     buffers: DirectBuffers<'_, '_>,
   ) -> Aegis256Tag {
-    Aegis256Tag::from_bytes(self.crypt::<OPEN>(nonce, aad, Payload::Direct(buffers)))
+    self.crypt::<OPEN>(nonce, aad, Payload::Direct(buffers))
   }
 }
 
@@ -504,11 +508,7 @@ impl Aead for Aegis256 {
   ) -> Result<Self::Tag, SealError> {
     super::seal_bit_lengths(aad.len(), buffer.len())?;
 
-    Ok(Aegis256Tag::from_bytes(self.crypt::<false>(
-      nonce,
-      aad,
-      Payload::InPlace(buffer),
-    )))
+    Ok(self.crypt::<false>(nonce, aad, Payload::InPlace(buffer)))
   }
 
   fn decrypt_in_place(
@@ -521,7 +521,7 @@ impl Aead for Aegis256 {
     super::open_bit_lengths(aad.len(), buffer.len())?;
 
     let mut computed = self.crypt::<true>(nonce, aad, Payload::InPlace(buffer));
-    super::verify(&mut computed, tag.as_bytes(), buffer)
+    super::verify(&mut computed.0, tag.as_bytes(), buffer)
   }
 }
 

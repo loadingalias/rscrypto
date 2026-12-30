@@ -600,12 +600,14 @@ Release callers, and manual runs with no diagnostic input, keep the full require
 | Script             | Caller |
 | ------------------ | ------ |
 | `stack/frames.py`  | `just stack-frames [--target TARGET]... [--portable \| --all-configurations] [--rustflags FLAGS] [--json PATH] [--evidence DIR] [--whole-calls GROUPS \| --mldsa-preparation] [--allowances FILE] [--budgets FILE] [--write-budgets FILE]`, `just stack-budgets` |
+| `stack/msvc-link.sh` | `stack/frames.py`, as the linker of its Windows programs |
 | `stack/residue.py` | `just stack-residue [--board BOARD]... [--backend native\|portable]... [--output DIR]`, or `--native-secrets`, or `--native-slhdsa --output DIR` |
 | `stack/painted.py` | `just stack-allowances [--check [FILE]] [--output DIR]`, `just stack-worker [--all-configurations \| --portable] [--debug] [--check [FILE]] [--output DIR]`, `just stack-debug-frames [--target TARGET] [--portable \| --all-configurations]` (also the CI `debug frames` job), `scripts/test/cross.py`, `painted.py judge REPORT... --expect TARGET...` (the CI `stack` job) |
 
 ### Frame review
 
-`stack/frames.py` reviews each scrubbed secret-worker boundary in a linked release binary.
+`stack/frames.py` reviews each scrubbed secret-worker boundary in a linked release binary. It covers the five Linux
+targets, Windows on x86-64 and Arm64, macOS on Arm64, and Thumbv6-M.
 `--whole-calls GROUPS` instead reviews whole public calls, for comma-separated groups or `all`:
 `mldsa-preparation` (owned and borrowed preparation for all three parameter sets, with separate
 roots that include successful destruction), `mldsa-signing` (deterministic, prepared hedged
@@ -623,26 +625,33 @@ source hashes, compiler identity, and reports in a new directory.
 - It builds `tools/frame-review` with the shipping release profile, `-Z emit-stack-sizes`, and
   `-C llvm-args=-emit-jump-table-sizes-section`. Each flag adds only a non-allocated ELF section
   of compiler records: frame sizes, and the address and entry count of each jump table.
+  Windows and macOS programs have no such sections. For them, the compiler writes each frame size as a remark, and
+  the build keeps the remarks next to the binary.
   The binary runs every ML-DSA, ML-KEM, X-Wing, HPKE, and composite ML-DSA public operation once, each public
   operation that uses the `scrubbed` helper once, and
   AES-GCM and ChaCha20-Poly1305 seal and open at lengths that reach each length-selected worker.
 - The review finds each linked worker of the `scrubbed` helper in `src/backend/stack.rs`. The name of a worker
-  carries the size of its scrub. The review fails when a primitive uses the helper and the binary links no
-  worker of it. `BOUNDARIES` in `frames.py` names the workers with a scrub of their own.
+  carries the size of its scrub. `BOUNDARIES` in `frames.py` names the workers with a scrub of their own.
+- The build also lists the workers in the compiled library. The review fails when the binary links none for one of
+  their functions. The library does not hold an inline or generic function that nothing calls, so the list cannot
+  show it.
 - A named boundary can state the targets whose artifact links its workers, and whether a
   `--portable` build does; elsewhere it is skipped rather than failed.
 - The SHA-2 and BLAKE3 kernels also process public data. For them, the review starts from each function that
   calls the scrub: what this function calls on a path to a kernel must fit. A kernel without a scrub must
-  not use the stack.
+  not use the stack. On x86-64 Windows, the SHA-2 kernels with hash instructions have a scrub of their own size,
+  because they save vector registers of their caller.
 - The depth of a `scrubbed` worker stops at another worker with its own scrub, and at a libc call. For that
   call it adds 512 bytes, because the first frames of a libc routine save the registers of the worker.
 - Linux targets other than the host link through `ct/zig-cc.sh`, with the pinned Zig on the Mac.
   POWER links against glibc 2.32,
   the first release with the IEEE-128 `printf` entry points that Zig's ppc64le libunwind calls.
+  Windows programs link through `stack/msvc-link.sh`, which needs no Windows SDK: each missing symbol becomes an
+  import. Thumb links with the linker of the toolchain.
   The linked binaries are reviewed, never run.
-- Frame sizes come from the compiler's `.stack_sizes` records.
-  Calls come from the linked disassembly, resolved by address.
-- On x86-64 and AArch64, code without a record, such as hand-written assembly, gets a frame from
+- Frame sizes come from the compiler's records. A frame that starts at a multiple of a large alignment also gets
+  the gap that its record leaves out. Calls come from the linked disassembly, resolved by address.
+- On x86-64, AArch64, and Thumb, code without a record, such as hand-written assembly, gets a frame from
   its instructions. One region covers the symbols that a routine reaches by direct jumps or by running
   off its end, because ELF-visible labels split a routine and a jump keeps its frame. The frame is the
   sum of the region's stack decrements: pushes, immediate subtractions, and on x86-64
@@ -681,6 +690,8 @@ source hashes, compiler identity, and reports in a new directory.
   The residual assumption is that the index is in range, unless the program already has undefined
   behavior. A binary without the record, such as a `--binary` artifact built without the flag,
   keeps such a jump unresolved.
+- On Thumb, the table follows its jump. The jump is resolved when it ends the compiler's own sequence of steps, and
+  no branch enters that sequence.
 - Each resolved table appears in the report's assumptions, and a table that no bound check
   proves appears as an `unchecked jump table`. Any other register jump stays an indirect transfer.
 
@@ -688,8 +699,9 @@ The review fails when:
 
 - a worker's depth below its caller is larger than the scrub buffer;
 - a worker of a named boundary reaches capability detection;
-- a caller of a worker does not also call the scrub. A worker of the same boundary can call another
-  one: its depth includes the other's, and its own callers must call the scrub;
+- a caller of a worker does not also call the scrub, or it ends with a jump to the worker. A worker of the
+  same boundary can call another one: its depth includes the other's, and its own callers must call the scrub.
+  A closure that calls a worker and has no scrub is a worker too;
 - a path cannot be bounded: a function without a frame record or derivable frame, an indirect transfer,
   an unresolved import, or recursion.
   These paths are reported, never dropped.
@@ -885,8 +897,8 @@ They are not device timing evidence or device stack evidence.
 `stack/residue_test.py` (part of `just test-scripts`) checks the parsing and the judgement on synthetic logs.
 
 `just stack-residue --native-secrets` surveys the dead stack after each call that takes or returns a secret. It runs
-on macOS and Linux, on AArch64 and x86-64, with both backends. It repeats the native run without some CPU
-capabilities, so that each kernel runs.
+on macOS and Linux, on AArch64 and x86-64, and on x86-64 Windows, with both backends. It repeats the native run
+without some CPU capabilities, so that each kernel runs.
 
 - Each row runs its calls on a private painted 1 MiB stack between inaccessible guard ranges,
   two times with each of two input sets.

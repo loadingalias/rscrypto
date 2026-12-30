@@ -510,9 +510,13 @@ unsafe extern "C" fn scalar(cv: *const u8, low: *const u8, high: *const u8, coun
   8:
     mov rsp, [rsp + 120]
     "#,
+    // The three cleared registers hold state words. The stack probe of a later function can save them.
     #[cfg(any(windows, target_os = "uefi"))]
     "pop rsi
-    pop rdi",
+    pop rdi
+    xor ecx, ecx
+    xor r10d, r10d
+    xor r11d, r11d",
     r#"
     pop r15
     pop r14

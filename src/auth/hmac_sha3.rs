@@ -21,7 +21,7 @@ const OPAD: u8 = 0x5c;
 /// Eight-byte words that one operation can use below its caller.
 const STACK_SCRUB_WORDS: usize = cfg_select! {
   any(target_arch = "x86_64", target_arch = "powerpc64") => 256,
-  _ => 200,
+  _ => 224,
 };
 
 define_hmac_tag_type!(HmacSha3_224Tag, SHA3_224_TAG_SIZE, "HMAC-SHA3-224 authentication tag.");

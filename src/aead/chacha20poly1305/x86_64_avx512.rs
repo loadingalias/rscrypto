@@ -10,6 +10,8 @@
 //! scrub follows each from the same frame; `just stack-frames` checks that the
 //! linked worker fits within it.
 
+#[cfg(any(windows, target_os = "uefi"))]
+use core::arch::asm;
 use core::arch::x86_64::{
   __m128i, _mm256_storeu_si256, _mm512_castsi512_si256, _mm512_mask_storeu_epi8, _mm512_setzero_si512, _mm512_xor_si512,
 };
@@ -66,7 +68,8 @@ pub(super) fn with_mac<W: poly1305::WithAeadMac>(poly_key: &[u8; 32], aad: &[u8]
 /// equals the head or is disjoint from the source. The message holds `len`
 /// bytes within ChaCha20's 2³²-block limit.
 #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq")]
-pub(super) unsafe fn seal(
+#[expect(improper_ctypes_definitions, reason = "no foreign caller; see `backend::stack`")]
+pub(super) unsafe extern "sysv64" fn seal(
   key: &[u8; KEY_SIZE],
   nonce: __m128i,
   aad: &[u8],
@@ -77,6 +80,19 @@ pub(super) unsafe fn seal(
   let mut poly_key = [0u8; 32];
   // SAFETY: the caller establishes the features and ranges.
   unsafe { x86_xor_from(key, nonce, 1, source, dst, len, Some(&mut poly_key)) };
+  // The pass leaves plaintext in these registers, and the Windows calling convention lets the next
+  // function save them in its frame.
+  #[cfg(any(windows, target_os = "uefi"))]
+  // SAFETY: the caller establishes AVX, and the block changes only registers that it declares.
+  unsafe {
+    asm!(
+      ".irp n, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15",
+      "vpxor xmm\\n, xmm\\n, xmm\\n",
+      ".endr",
+      clobber_abi("sysv64"),
+      options(nomem, nostack, preserves_flags),
+    );
+  }
   // SAFETY: the pass above initialized all `len` bytes of `dst`, and no other
   // borrow of them is live.
   let ciphertext = unsafe { core::slice::from_raw_parts(dst, len) };
@@ -99,7 +115,8 @@ pub(super) unsafe fn seal(
 /// The caller must establish AVX512F, AVX512VL, AVX512BW, and AVX512DQ, and
 /// `data` valid for `len` reads and writes within ChaCha20's 2³²-block limit.
 #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq")]
-pub(super) unsafe fn open(
+#[expect(improper_ctypes_definitions, reason = "no foreign caller; see `backend::stack`")]
+pub(super) unsafe extern "sysv64" fn open(
   key: &[u8; KEY_SIZE],
   nonce: __m128i,
   aad: &[u8],
@@ -162,7 +179,8 @@ pub(super) unsafe fn open(
 /// The contract of [`open`], with `len.div_ceil(64) + 1 <= 4 * G`.
 #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq")]
 #[inline(never)]
-unsafe fn open_one_pass<const G: usize>(
+#[expect(improper_ctypes_definitions, reason = "no foreign caller; see `backend::stack`")]
+unsafe extern "sysv64" fn open_one_pass<const G: usize>(
   key: &[u8; KEY_SIZE],
   nonce: __m128i,
   aad: &[u8],

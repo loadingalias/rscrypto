@@ -72,7 +72,7 @@ const fn signing_scrub_words(n: usize) -> usize {
 
 /// The same for a generation and an import, which hash one subtree.
 const fn subtree_scrub_words(n: usize) -> usize {
-  n.strict_mul(12).strict_add(272)
+  n.strict_mul(12).strict_add(288)
 }
 
 /// SLH-DSA key generation or signing failure.

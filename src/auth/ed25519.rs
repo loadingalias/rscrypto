@@ -136,7 +136,7 @@ const _: fn(&scalar::Scalar, &scalar::Scalar, &scalar::Scalar) -> scalar::Scalar
 /// Eight-byte words of dead stack that each private-key operation overwrites.
 const STACK_SCRUB_WORDS: usize = cfg_select! {
   target_pointer_width = "64" => 640,
-  _ => 384,
+  _ => 448,
 };
 
 /// DER contents of `id-Ed25519`, 1.3.101.112 (RFC 8410 section 3).
