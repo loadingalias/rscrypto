@@ -29,6 +29,7 @@ uv = "0.13.13"
 rustup = "1.29.3"
 zig = "0.17.1"
 nasm = "3.02"
+sde = "10.17.0"
 strawberry-perl = "5.42.3.1"
 
 [linux]
@@ -194,6 +195,11 @@ sha256 = "d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a"
 [x86_64-linux.assets.wasmtime]
 url = "https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.0/wasmtime-v51.0.0-x86_64-linux.tar.xz"
 sha256 = "a18020674fac4107f329bc9ed720ea9c88e4b30a61e8a527787bcce051123d32"
+
+# Intel publishes the SHA-512 of this archive on its download page.
+[x86_64-linux.assets.sde]
+url = "https://downloadmirror.intel.com/934942/sde-external-10.17.0-2026-12-02-lin.tar.xz"
+sha256 = "3e09681a4580a9385fb9446b949797ac2a36478aa0af6486ccab96481361035c"
 
 [aarch64-win]
 os = "Windows 11 Enterprise ARM64"

@@ -1114,6 +1114,8 @@ CI calls the same installers with `--ci` on Linux or `-Ci` on Windows.
   Both test commands include doctests.
 - Only Linux x86-64 adds the `ci-policy` tools and runs `check/dependencies.sh`.
   Cargo Deny checks the full target graph in `deny.toml`, and Cargo Audit checks the lockfile.
+- Only Linux x86-64 adds Intel SDE. After the native tests, `ci.yml` runs the SHA-512 tests again
+  on the Arrow Lake CPU that SDE emulates, because no runner has the x86-64 SHA-512 instructions.
 - Every host keeps native and portable Clippy, independent-workspace linting, documentation,
   and runtime tests.
   RISC-V, POWER, and IBM Z run their compilation checks on the cross-build host,

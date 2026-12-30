@@ -115,13 +115,16 @@ install_archives() {
       directory="$("$python" "$SCRIPT_DIR/catalog.py" install-archive "$platform" cargo-binstall "$prefix")"
       printf 'cargo-binstall\t%s\n' "$directory" > "$temporary/archives"
     fi
-    if [[ "$profile" == ci-compat || "$profile" == ci-cross-build || "$profile" == ci-stack ]]; then
-      mapfile -t profile_assets < <(catalog_get "$profile" assets)
-      for asset in "${profile_assets[@]}"; do
-        directory="$("$python" "$SCRIPT_DIR/catalog.py" install-archive "$platform" "$asset" "$prefix")"
-        printf '%s\t%s\n' "$asset" "$directory" >> "$temporary/archives"
-      done
-    fi
+    profile_assets=()
+    case "$profile:$platform" in
+      ci-compat:*|ci-cross-build:*|ci-stack:*) mapfile -t profile_assets < <(catalog_get "$profile" assets) ;;
+      # The native x86-64 row emulates the SHA-512 instructions, which no runner has.
+      ci:x86_64-linux) profile_assets=(sde) ;;
+    esac
+    for asset in "${profile_assets[@]}"; do
+      directory="$("$python" "$SCRIPT_DIR/catalog.py" install-archive "$platform" "$asset" "$prefix")"
+      printf '%s\t%s\n' "$asset" "$directory" >> "$temporary/archives"
+    done
   else
     "$python" "$SCRIPT_DIR/catalog.py" install-archives "$platform" "$prefix" > "$temporary/archives"
   fi

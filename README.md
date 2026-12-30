@@ -191,7 +191,8 @@ A security claim applies only while its evidence passes. Missing or stale eviden
   Tests replay minimized inputs. A separate job runs them with sanitizers.
 - **Backends.** Differential tests compare accelerated backends with portable Rust on native targets.
   They cover lengths, alignments, tails, state transitions, dispatch, and fallback.
-  One backend has no CI host: SHA-512 with the [x86-64 SHA-512 instructions](docs/platforms.md#notes-by-primitive).
+  CI emulates the CPU features that its hosts do not have, such as the
+  [x86-64 SHA-512 instructions](docs/platforms.md#notes-by-primitive).
 - **TLS and QUIC.** Provider tests compare results with ring and AWS-LC.
   [Interoperability tests](scripts/README.md#test-entry-points) use OpenSSL, Go TLS, quic-go, and a defined BoGo TLS 1.2/1.3 profile.
 - **Constant time.** [`ct.toml`](ct.toml) lists the operations under test.

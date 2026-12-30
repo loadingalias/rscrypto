@@ -141,6 +141,21 @@ jobs:
           just test --all --release --portable
           if [[ "$PLATFORM" == x86_64-linux || "$PLATFORM" == aarch64-linux ]]; then just test-musl; fi
           git diff --exit-code HEAD
+      # No runner has the x86-64 SHA-512 instructions. Intel SDE emulates an Arrow Lake CPU, which has them, so the
+      # kernel that uses them runs against the oracles and in TLS handshakes. The step proves function only, not
+      # timing, constant time, or speed. It reuses the native release build.
+      - name: Run the SHA-512 instructions on an emulated Intel CPU
+        if: matrix.platform == 'x86_64-linux'
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sde64 -arl --
+          RSCRYPTO_REQUIRE_X86_SHA512: "1"
+        run: |
+          source "$HOME/.local/share/rscrypto-tooling/environment.sh"
+          # SDE attaches to the process that it runs. Yama refuses that by default.
+          sudo sysctl -w kernel.yama.ptrace_scope=0
+          just test --all --release -- --profile emulated -E '
+            test(/sha384|sha512/) | binary(=ed25519_rfc8032_vectors) |
+            test(=tests::authentication::authenticated_handshakes_use_each_credential_in_both_roles)'
 
       - name: Download cross-compiled suites from this workflow run
         if: matrix.target
