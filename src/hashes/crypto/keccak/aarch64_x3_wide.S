@@ -141,356 +141,356 @@
   eor x28, x30, x28, ror #2
   .p2align 5
 2:
-  eor x0, x9, x0, ror #22
-  eor v27.16b, v0.16b, v25.16b
-  eor x29, x15, x7, ror #38
-  xar v30.2d, v6.2d, v26.2d, #20
-  bic x7, x29, x0, ror #34
-  eor x13, x3, x13, ror #42
-  xar v6.2d, v18.2d, v29.2d, #43
-  eor x30, x20, x27, ror #36
-  xar v18.2d, v24.2d, v31.2d, #50
   eor x26, x28, x26, ror #4
+  eor x0, x9, x0, ror #22
+  eor x8, x3, x8, ror #3
+  xar v30.2d, v6.2d, v26.2d, #20
+  eor x29, x15, x7, ror #38
+  xar v6.2d, v18.2d, v29.2d, #43
+  eor v27.16b, v0.16b, v25.16b
+  xar v18.2d, v24.2d, v31.2d, #50
+  eor x30, x20, x27, ror #36
+  bic x7, x29, x0, ror #34
   eor x20, x26, x7, ror #35
-  xar v24.2d, v12.2d, v28.2d, #21
+  eor x13, x3, x13, ror #42
   bic x7, x0, x26, ror #59
-  eor x7, x30, x7, ror #53
-  bcax v0.16b, v27.16b, v24.16b, v30.16b
+  xar v24.2d, v12.2d, v28.2d, #21
   bic x26, x26, x30, ror #16
-  bcax v12.16b, v30.16b, v6.16b, v24.16b
   eor x26, x13, x26, ror #37
+  eor x7, x30, x7, ror #53
   bic x30, x30, x13, ror #11
-  bcax v24.16b, v24.16b, v18.16b, v6.16b
+  eor x2, x2, x15, ror #63
   bic x13, x13, x29, ror #8
-  bcax v6.16b, v6.16b, v27.16b, v18.16b
+  eor x4, x27, x4, ror #7
+  xar v10.2d, v10.2d, v25.2d, #61
+  bcax v12.16b, v30.16b, v6.16b, v24.16b
   eor x0, x13, x0, ror #42
+  bcax v0.16b, v27.16b, v24.16b, v30.16b
+  bcax v24.16b, v24.16b, v18.16b, v6.16b
+  bcax v6.16b, v6.16b, v27.16b, v18.16b
   eor x13, x30, x29, ror #19
   bcax v18.16b, v18.16b, v30.16b, v27.16b
-  ldr x29, [x1, #32]
-  eor x0, x0, x29
-  ldr q27, [x1, #0]
-  eor x4, x27, x4, ror #7
-  eor v0.16b, v0.16b, v27.16b
-  eor x29, x10, x28, ror #5
-  bic x10, x29, x4, ror #56
-  xar v27.2d, v3.2d, v29.2d, #36
   eor x30, x9, x11, ror #10
-  xar v30.2d, v9.2d, v31.2d, #44
+  ldr x29, [x1, #32]
+  eor x6, x9, x6, ror #40
+  eor x19, x3, x19, ror #11
+  ldr q27, [x1, #0]
+  eor x21, x28, x21, ror #3
+  eor x0, x0, x29
+  eor x23, x15, x23, ror #3
   eor x11, x3, x24, ror #33
-  eor x10, x11, x10, ror #44
-  xar v10.2d, v10.2d, v25.2d, #61
+  eor v0.16b, v0.16b, v27.16b
   eor x24, x15, x17, ror #18
+  eor x29, x10, x28, ror #5
+  eor x5, x5, x28, ror #14
   bic x17, x30, x29, ror #51
-  xar v9.2d, v22.2d, v28.2d, #3
+  bic x10, x29, x4, ror #56
+  eor x10, x11, x10, ror #44
   eor x17, x4, x17, ror #21
+  xar v30.2d, v9.2d, v31.2d, #44
+  xar v9.2d, v22.2d, v28.2d, #3
   xar v22.2d, v16.2d, v26.2d, #19
   bic x4, x4, x11, ror #28
   bic x11, x11, x24, ror #25
+  xar v27.2d, v3.2d, v29.2d, #36
+  xar v20.2d, v20.2d, v25.2d, #46
   bcax v16.16b, v27.16b, v10.16b, v30.16b
+  bcax v3.16b, v30.16b, v22.16b, v10.16b
   eor x11, x11, x30, ror #57
   bic x30, x24, x30, ror #32
-  bcax v3.16b, v30.16b, v22.16b, v10.16b
+  eor x16, x9, x16, ror #55
   eor x24, x4, x24, ror #53
   bcax v10.16b, v10.16b, v9.16b, v22.16b
   eor x4, x29, x30, ror #45
-  eor x2, x2, x15, ror #63
-  bcax v22.16b, v22.16b, v27.16b, v9.16b
-  eor x8, x3, x8, ror #3
-  bcax v9.16b, v9.16b, v30.16b, v27.16b
   bic x29, x8, x2, ror #15
   eor x30, x27, x14, ror #61
-  xar v27.2d, v1.2d, v26.2d, #63
-  eor x21, x28, x21, ror #3
+  bcax v22.16b, v22.16b, v27.16b, v9.16b
   eor x14, x22, x9, ror #30
-  xar v30.2d, v7.2d, v28.2d, #58
+  bcax v9.16b, v9.16b, v30.16b, v27.16b
+  xar v27.2d, v1.2d, v26.2d, #63
   eor x22, x29, x14, ror #21
-  xar v1.2d, v13.2d, v29.2d, #39
   bic x29, x14, x21, ror #49
   bic x14, x2, x14, ror #6
-  xar v13.2d, v19.2d, v31.2d, #56
+  xar v1.2d, v13.2d, v29.2d, #39
   eor x14, x21, x14, ror #9
-  xar v20.2d, v20.2d, v25.2d, #46
   bic x21, x21, x30, ror #42
+  xar v30.2d, v7.2d, v28.2d, #58
   eor x21, x21, x8, ror #58
-  bcax v7.16b, v27.16b, v1.16b, v30.16b
+  xar v13.2d, v19.2d, v31.2d, #56
   bic x8, x30, x8, ror #16
+  bic x9, x23, x16, ror #15
+  bcax v7.16b, v27.16b, v1.16b, v30.16b
   eor x8, x2, x8, ror #33
   bcax v19.16b, v30.16b, v13.16b, v1.16b
-  eor x2, x30, x29, ror #37
   bcax v1.16b, v1.16b, v20.16b, v13.16b
-  eor x5, x5, x28, ror #14
-  eor x6, x9, x6, ror #40
   bcax v13.16b, v13.16b, v27.16b, v20.16b
-  eor x29, x12, x15, ror #9
   bcax v20.16b, v20.16b, v30.16b, v27.16b
-  bic x12, x29, x6, ror #37
-  eor x19, x3, x19, ror #11
-  xar v27.2d, v4.2d, v31.2d, #37
+  eor x2, x30, x29, ror #37
   eor x30, x27, x25, ror #19
+  eor x29, x12, x15, ror #9
+  xar v27.2d, v4.2d, v31.2d, #37
+  bic x12, x29, x6, ror #37
   eor x25, x12, x5, ror #41
   xar v30.2d, v5.2d, v25.2d, #28
   bic x12, x6, x5, ror #4
   xar v4.2d, v17.2d, v28.2d, #49
-  eor x12, x30, x12, ror #16
-  bic x5, x5, x30, ror #44
   xar v17.2d, v11.2d, v26.2d, #54
+  eor x12, x30, x12, ror #16
+  xar v26.2d, v21.2d, v26.2d, #62
+  bic x5, x5, x30, ror #44
   eor x5, x5, x19, ror #18
   bic x30, x30, x19, ror #38
-  xar v11.2d, v23.2d, v29.2d, #8
   bic x19, x19, x29, ror #5
-  bcax v23.16b, v27.16b, v17.16b, v30.16b
   eor x6, x6, x19, ror #22
-  eor x19, x30, x29, ror #43
-  bcax v5.16b, v30.16b, v4.16b, v17.16b
-  ldr x29, [sp, #0]
-  bcax v17.16b, v17.16b, v11.16b, v4.16b
-  eor x29, x3, x29, ror #21
-  ldr x30, [sp, #8]
-  bcax v4.16b, v4.16b, v27.16b, v11.16b
-  eor x30, x27, x30, ror #36
-  ldr x3, [sp, #16]
-  bcax v11.16b, v11.16b, v30.16b, v27.16b
-  eor x3, x28, x3, ror #50
-  xar v28.2d, v2.2d, v28.2d, #2
-  eor x16, x9, x16, ror #55
-  eor x23, x15, x23, ror #3
-  xar v29.2d, v8.2d, v29.2d, #9
-  bic x15, x3, x30, ror #43
-  xar v31.2d, v14.2d, v31.2d, #25
-  eor x15, x15, x29, ror #33
-  bic x27, x16, x3, ror #11
   xar v25.2d, v15.2d, v25.2d, #23
-  bic x9, x23, x16, ror #15
+  xar v11.2d, v23.2d, v29.2d, #8
+  xar v31.2d, v14.2d, v31.2d, #25
+  eor x19, x30, x29, ror #43
+  ldr x30, [sp, #8]
+  ldr x29, [sp, #0]
+  bcax v5.16b, v30.16b, v4.16b, v17.16b
+  eor x29, x3, x29, ror #21
+  xar v29.2d, v8.2d, v29.2d, #9
+  ldr x3, [sp, #16]
+  eor x3, x28, x3, ror #50
+  bcax v23.16b, v27.16b, v17.16b, v30.16b
+  xar v28.2d, v2.2d, v28.2d, #2
+  eor x30, x27, x30, ror #36
+  bcax v17.16b, v17.16b, v11.16b, v4.16b
   eor x9, x3, x9, ror #38
-  xar v26.2d, v21.2d, v26.2d, #62
+  bic x15, x3, x30, ror #43
+  str x26, [sp, #0]
   bic x28, x29, x23, ror #5
-  bcax v14.16b, v28.16b, v31.16b, v29.16b
-  eor x16, x16, x28, ror #44
+  bcax v4.16b, v4.16b, v27.16b, v11.16b
+  bic x27, x16, x3, ror #11
   bic x3, x30, x29, ror #54
-  bcax v21.16b, v29.16b, v25.16b, v31.16b
   eor x3, x3, x23, ror #59
-  bcax v8.16b, v31.16b, v26.16b, v25.16b
+  bcax v11.16b, v11.16b, v30.16b, v27.16b
   eor x23, x30, x27, ror #10
   eor x27, x11, x26, ror #18
-  bcax v15.16b, v25.16b, v28.16b, v26.16b
+  bcax v21.16b, v29.16b, v25.16b, v31.16b
   eor x27, x27, x2, ror #39
-  eor x27, x27, x19, ror #8
-  bcax v2.16b, v26.16b, v29.16b, v28.16b
-  eor x27, x27, x9, ror #30
-  eor3 v27.16b, v0.16b, v16.16b, v7.16b
-  str x26, [sp, #0]
-  eor x28, x7, x24, ror #29
-  eor3 v28.16b, v12.16b, v3.16b, v19.16b
-  eor x28, x28, x14, ror #54
-  eor x28, x28, x5, ror #21
-  eor3 v29.16b, v24.16b, v10.16b, v1.16b
-  eor x28, x28, x16, ror #12
-  eor3 v30.16b, v6.16b, v22.16b, v13.16b
-  str x24, [sp, #8]
-  eor x29, x20, x10, ror #9
-  eor3 v31.16b, v18.16b, v9.16b, v20.16b
-  eor x29, x29, x22
-  eor3 v27.16b, v27.16b, v23.16b, v14.16b
-  eor x29, x29, x12, ror #17
-  eor x29, x29, x3, ror #18
-  eor3 v28.16b, v28.16b, v5.16b, v21.16b
-  str x22, [sp, #16]
   eor x30, x17, x0, ror #46
-  eor3 v29.16b, v29.16b, v17.16b, v8.16b
+  bcax v2.16b, v26.16b, v29.16b, v28.16b
+  eor x27, x27, x19, ror #8
   eor x30, x8, x30, ror #30
-  eor3 v30.16b, v30.16b, v4.16b, v15.16b
-  eor x30, x30, x25, ror #45
-  eor x30, x30, x15, ror #24
-  eor3 v31.16b, v31.16b, v11.16b, v2.16b
+  bcax v8.16b, v31.16b, v26.16b, v25.16b
   eor x26, x4, x13, ror #27
+  bcax v14.16b, v28.16b, v31.16b, v29.16b
+  bcax v15.16b, v25.16b, v28.16b, v26.16b
+  eor3 v28.16b, v12.16b, v3.16b, v19.16b
+  str x22, [sp, #16]
+  eor3 v31.16b, v18.16b, v9.16b, v20.16b
+  eor3 v27.16b, v0.16b, v16.16b, v7.16b
+  eor x16, x16, x28, ror #44
+  eor3 v29.16b, v24.16b, v10.16b, v1.16b
+  eor x28, x7, x24, ror #29
+  eor3 v30.16b, v6.16b, v22.16b, v13.16b
+  eor x15, x15, x29, ror #33
+  eor3 v28.16b, v28.16b, v5.16b, v21.16b
+  eor3 v31.16b, v31.16b, v11.16b, v2.16b
   rax1 v25.2d, v31.2d, v28.2d
+  eor3 v30.16b, v30.16b, v4.16b, v15.16b
   eor x26, x21, x26, ror #47
   eor x26, x26, x6, ror #27
-  rax1 v26.2d, v27.2d, v29.2d
+  eor x28, x28, x14, ror #54
   eor x26, x26, x23, ror #12
-  eor x24, x26, x29, ror #59
+  eor x28, x28, x5, ror #21
+  eor x29, x20, x10, ror #9
+  str x24, [sp, #8]
+  eor x30, x30, x25, ror #45
+  eor x28, x28, x16, ror #12
+  eor3 v29.16b, v29.16b, v17.16b, v8.16b
+  eor3 v27.16b, v27.16b, v23.16b, v14.16b
+  eor x29, x29, x22
   rax1 v28.2d, v28.2d, v30.2d
-  eor x22, x30, x27, ror #57
-  rax1 v29.2d, v29.2d, v31.2d
+  eor x29, x29, x12, ror #17
+  eor x29, x29, x3, ror #18
+  eor x27, x27, x9, ror #30
+  eor x24, x26, x29, ror #59
   eor x26, x26, x28, ror #9
-  eor x27, x27, x29, ror #54
-  rax1 v31.2d, v30.2d, v27.2d
+  eor x30, x30, x15, ror #24
   eor x28, x30, x28, ror #2
-  eor x0, x24, x0, ror #22
-  eor v27.16b, v0.16b, v25.16b
-  eor x29, x22, x4, ror #38
-  xar v30.2d, v3.2d, v26.2d, #20
-  bic x4, x29, x0, ror #34
-  eor x2, x26, x2, ror #42
-  xar v3.2d, v4.2d, v29.2d, #43
-  eor x30, x5, x27, ror #36
-  xar v4.2d, v2.2d, v31.2d, #50
+  xar v7.2d, v7.2d, v25.2d, #61
+  eor x12, x28, x12, ror #3
+  eor x22, x30, x27, ror #57
+  eor x27, x27, x29, ror #54
+  rax1 v26.2d, v27.2d, v29.2d
   eor x3, x28, x3, ror #4
-  eor x5, x3, x4, ror #35
+  rax1 v29.2d, v29.2d, v31.2d
+  eor x29, x22, x4, ror #38
+  eor x30, x5, x27, ror #36
+  rax1 v31.2d, v30.2d, v27.2d
+  xar v30.2d, v3.2d, v26.2d, #20
+  eor v27.16b, v0.16b, v25.16b
+  xar v3.2d, v4.2d, v29.2d, #43
+  xar v4.2d, v2.2d, v31.2d, #50
   xar v2.2d, v1.2d, v28.2d, #21
-  bic x4, x0, x3, ror #59
-  eor x4, x30, x4, ror #53
-  bcax v0.16b, v27.16b, v2.16b, v30.16b
-  bic x3, x3, x30, ror #16
+  eor x0, x24, x0, ror #22
+  bic x4, x29, x0, ror #34
   bcax v1.16b, v30.16b, v3.16b, v2.16b
-  eor x3, x2, x3, ror #37
-  bic x30, x30, x2, ror #11
+  eor x20, x20, x28, ror #14
+  bcax v0.16b, v27.16b, v2.16b, v30.16b
+  eor x2, x26, x2, ror #42
+  eor x5, x3, x4, ror #35
+  bic x4, x0, x3, ror #59
   bcax v2.16b, v2.16b, v4.16b, v3.16b
-  bic x2, x2, x29, ror #8
   bcax v3.16b, v3.16b, v27.16b, v4.16b
-  eor x0, x2, x0, ror #42
-  eor x2, x30, x29, ror #19
   bcax v4.16b, v4.16b, v30.16b, v27.16b
+  eor x4, x30, x4, ror #53
+  xar v30.2d, v9.2d, v31.2d, #44
+  bic x3, x3, x30, ror #16
+  eor x3, x2, x3, ror #37
+  xar v9.2d, v8.2d, v28.2d, #3
+  bic x30, x30, x2, ror #11
+  bic x2, x2, x29, ror #8
+  eor x7, x27, x7, ror #7
+  eor x0, x2, x0, ror #42
+  eor x11, x26, x11, ror #3
+  eor x2, x30, x29, ror #19
+  xar v8.2d, v5.2d, v26.2d, #19
+  xar v14.2d, v14.2d, v25.2d, #46
+  ldr q27, [x1, #16]
+  eor v0.16b, v0.16b, v27.16b
   ldr x29, [x1, #40]
   eor x0, x0, x29
-  ldr q27, [x1, #16]
-  eor x7, x27, x7, ror #7
-  eor v0.16b, v0.16b, v27.16b
-  eor x29, x10, x28, ror #5
-  bic x10, x29, x7, ror #56
   xar v27.2d, v6.2d, v29.2d, #36
   eor x30, x24, x8, ror #10
-  xar v30.2d, v9.2d, v31.2d, #44
+  eor x29, x10, x28, ror #5
   eor x8, x26, x9, ror #33
-  eor x10, x8, x10, ror #44
-  xar v7.2d, v7.2d, v25.2d, #61
+  bcax v5.16b, v27.16b, v7.16b, v30.16b
+  bcax v6.16b, v30.16b, v8.16b, v7.16b
+  bcax v7.16b, v7.16b, v9.16b, v8.16b
   eor x9, x22, x6, ror #18
+  bcax v8.16b, v8.16b, v27.16b, v9.16b
+  eor x19, x26, x19, ror #11
   bic x6, x30, x29, ror #51
-  xar v9.2d, v8.2d, v28.2d, #3
+  bcax v9.16b, v9.16b, v30.16b, v27.16b
+  eor x13, x13, x22, ror #63
+  xar v30.2d, v10.2d, v28.2d, #58
+  xar v27.2d, v12.2d, v26.2d, #63
   eor x6, x7, x6, ror #21
-  xar v8.2d, v5.2d, v26.2d, #19
+  xar v12.2d, v13.2d, v29.2d, #39
+  bic x10, x29, x7, ror #56
+  eor x10, x8, x10, ror #44
+  bcax v10.16b, v27.16b, v12.16b, v30.16b
   bic x7, x7, x8, ror #28
   bic x8, x8, x9, ror #25
-  bcax v5.16b, v27.16b, v7.16b, v30.16b
-  eor x8, x8, x30, ror #57
-  bic x30, x9, x30, ror #32
-  bcax v6.16b, v30.16b, v8.16b, v7.16b
-  eor x9, x7, x9, ror #53
-  bcax v7.16b, v7.16b, v9.16b, v8.16b
-  eor x7, x29, x30, ror #45
-  eor x13, x13, x22, ror #63
-  bcax v8.16b, v8.16b, v27.16b, v9.16b
-  eor x11, x26, x11, ror #3
-  bcax v9.16b, v9.16b, v30.16b, v27.16b
-  bic x29, x11, x13, ror #15
-  eor x30, x27, x14, ror #61
-  xar v27.2d, v12.2d, v26.2d, #63
-  eor x12, x28, x12, ror #3
-  eor x14, x15, x24, ror #30
-  xar v30.2d, v10.2d, v28.2d, #58
-  eor x15, x29, x14, ror #21
-  xar v12.2d, v13.2d, v29.2d, #39
-  bic x29, x14, x12, ror #49
-  bic x14, x13, x14, ror #6
   xar v13.2d, v11.2d, v31.2d, #56
+  eor x8, x8, x30, ror #57
+  bcax v11.16b, v30.16b, v13.16b, v12.16b
+  bic x30, x9, x30, ror #32
+  eor x9, x7, x9, ror #53
+  eor x7, x29, x30, ror #45
+  bcax v12.16b, v12.16b, v14.16b, v13.16b
+  eor x30, x27, x14, ror #61
+  bcax v13.16b, v13.16b, v27.16b, v14.16b
+  eor x23, x22, x23, ror #3
+  eor x14, x15, x24, ror #30
+  eor x17, x24, x17, ror #40
+  bcax v14.16b, v14.16b, v30.16b, v27.16b
+  bic x29, x11, x13, ror #15
+  eor x15, x29, x14, ror #21
+  bic x29, x14, x12, ror #49
+  xar v30.2d, v16.2d, v25.2d, #28
+  bic x14, x13, x14, ror #6
+  xar v27.2d, v18.2d, v31.2d, #37
   eor x14, x12, x14, ror #9
-  xar v14.2d, v14.2d, v25.2d, #46
+  xar v18.2d, v17.2d, v28.2d, #49
+  xar v17.2d, v19.2d, v26.2d, #54
   bic x12, x12, x30, ror #42
   eor x12, x12, x11, ror #58
-  bcax v10.16b, v27.16b, v12.16b, v30.16b
+  xar v25.2d, v23.2d, v25.2d, #23
   bic x11, x30, x11, ror #16
   eor x11, x13, x11, ror #33
-  bcax v11.16b, v30.16b, v13.16b, v12.16b
-  eor x13, x30, x29, ror #37
-  bcax v12.16b, v12.16b, v14.16b, v13.16b
-  eor x20, x20, x28, ror #14
-  eor x17, x24, x17, ror #40
-  bcax v13.16b, v13.16b, v27.16b, v14.16b
-  eor x29, x21, x22, ror #9
-  bcax v14.16b, v14.16b, v30.16b, v27.16b
-  bic x21, x29, x17, ror #37
-  eor x19, x26, x19, ror #11
-  xar v27.2d, v18.2d, v31.2d, #37
-  eor x30, x27, x16, ror #19
-  eor x16, x21, x20, ror #41
-  xar v30.2d, v16.2d, v25.2d, #28
-  bic x21, x17, x20, ror #4
-  xar v18.2d, v17.2d, v28.2d, #49
-  eor x21, x30, x21, ror #16
-  bic x20, x20, x30, ror #44
-  xar v17.2d, v19.2d, v26.2d, #54
-  eor x20, x20, x19, ror #18
-  bic x30, x30, x19, ror #38
   xar v19.2d, v15.2d, v29.2d, #8
-  bic x19, x19, x29, ror #5
+  eor x13, x30, x29, ror #37
+  eor x29, x21, x22, ror #9
+  xar v29.2d, v22.2d, v29.2d, #9
+  xar v26.2d, v21.2d, v26.2d, #62
+  bic x21, x29, x17, ror #37
+  eor x30, x27, x16, ror #19
   bcax v15.16b, v27.16b, v17.16b, v30.16b
+  eor x16, x21, x20, ror #41
+  bic x21, x17, x20, ror #4
+  eor x21, x30, x21, ror #16
+  xar v31.2d, v20.2d, v31.2d, #25
+  eor x25, x24, x25, ror #55
+  bic x24, x23, x25, ror #15
+  bic x20, x20, x30, ror #44
+  bic x30, x30, x19, ror #38
+  xar v28.2d, v24.2d, v28.2d, #2
+  eor x20, x20, x19, ror #18
+  bcax v16.16b, v30.16b, v18.16b, v17.16b
+  bic x19, x19, x29, ror #5
   eor x17, x17, x19, ror #22
   eor x19, x30, x29, ror #43
-  bcax v16.16b, v30.16b, v18.16b, v17.16b
+  bcax v22.16b, v31.16b, v26.16b, v25.16b
   ldr x29, [sp, #0]
   bcax v17.16b, v17.16b, v19.16b, v18.16b
   eor x29, x26, x29, ror #21
-  ldr x30, [sp, #8]
   bcax v18.16b, v18.16b, v27.16b, v19.16b
-  eor x30, x27, x30, ror #36
-  ldr x26, [sp, #16]
-  bcax v19.16b, v19.16b, v30.16b, v27.16b
-  eor x26, x28, x26, ror #50
-  xar v28.2d, v24.2d, v28.2d, #2
-  eor x25, x24, x25, ror #55
-  eor x23, x22, x23, ror #3
-  xar v29.2d, v22.2d, v29.2d, #9
-  bic x22, x26, x30, ror #43
-  xar v31.2d, v20.2d, v31.2d, #25
-  eor x22, x22, x29, ror #33
-  bic x27, x25, x26, ror #11
-  xar v25.2d, v23.2d, v25.2d, #23
-  bic x24, x23, x25, ror #15
-  eor x24, x26, x24, ror #38
-  xar v26.2d, v21.2d, v26.2d, #62
-  bic x28, x29, x23, ror #5
+  ldr x30, [sp, #8]
   bcax v20.16b, v28.16b, v31.16b, v29.16b
+  ldr x26, [sp, #16]
+  eor x30, x27, x30, ror #36
+  eor x26, x28, x26, ror #50
+  bic x28, x29, x23, ror #5
+  eor x24, x26, x24, ror #38
+  bic x27, x25, x26, ror #11
+  bic x22, x26, x30, ror #43
   eor x25, x25, x28, ror #44
-  bic x26, x30, x29, ror #54
-  bcax v21.16b, v29.16b, v25.16b, v31.16b
-  eor x26, x26, x23, ror #59
-  bcax v22.16b, v31.16b, v26.16b, v25.16b
-  eor x23, x30, x27, ror #10
-  eor x27, x8, x3, ror #18
-  bcax v23.16b, v25.16b, v28.16b, v26.16b
-  eor x27, x27, x13, ror #39
-  eor x27, x27, x19, ror #8
   bcax v24.16b, v26.16b, v29.16b, v28.16b
-  eor x27, x27, x24, ror #30
-  eor3 v27.16b, v0.16b, v5.16b, v10.16b
-  str x3, [sp, #0]
-  eor x28, x4, x9, ror #29
-  eor3 v28.16b, v1.16b, v6.16b, v11.16b
-  eor x28, x28, x14, ror #54
-  eor x28, x28, x20, ror #21
-  eor3 v29.16b, v2.16b, v7.16b, v12.16b
-  eor x28, x28, x25, ror #12
-  eor3 v30.16b, v3.16b, v8.16b, v13.16b
-  str x9, [sp, #8]
-  eor x29, x5, x10, ror #9
+  bcax v21.16b, v29.16b, v25.16b, v31.16b
+  eor x22, x22, x29, ror #33
+  bic x26, x30, x29, ror #54
   eor3 v31.16b, v4.16b, v9.16b, v14.16b
-  eor x29, x29, x15
-  eor3 v27.16b, v27.16b, v15.16b, v20.16b
-  eor x29, x29, x21, ror #17
-  eor x29, x29, x26, ror #18
-  eor3 v28.16b, v28.16b, v16.16b, v21.16b
-  str x15, [sp, #16]
+  eor x26, x26, x23, ror #59
+  eor x28, x4, x9, ror #29
+  eor x23, x30, x27, ror #10
+  str x3, [sp, #0]
+  bcax v23.16b, v25.16b, v28.16b, v26.16b
+  bcax v19.16b, v19.16b, v30.16b, v27.16b
   eor x30, x6, x0, ror #46
-  eor3 v29.16b, v29.16b, v17.16b, v22.16b
+  eor x29, x5, x10, ror #9
+  eor x27, x8, x3, ror #18
   eor x30, x11, x30, ror #30
-  eor3 v30.16b, v30.16b, v18.16b, v23.16b
-  eor x30, x30, x16, ror #45
-  eor x30, x30, x22, ror #24
+  eor3 v27.16b, v0.16b, v5.16b, v10.16b
+  eor x28, x28, x14, ror #54
+  str x15, [sp, #16]
   eor3 v31.16b, v31.16b, v19.16b, v24.16b
+  str x9, [sp, #8]
+  eor3 v30.16b, v3.16b, v8.16b, v13.16b
+  eor x30, x30, x16, ror #45
+  eor x29, x29, x15
+  eor3 v28.16b, v1.16b, v6.16b, v11.16b
+  eor x28, x28, x20, ror #21
+  eor x28, x28, x25, ror #12
+  eor3 v29.16b, v2.16b, v7.16b, v12.16b
   eor x3, x7, x2, ror #27
-  rax1 v25.2d, v31.2d, v28.2d
+  eor3 v28.16b, v28.16b, v16.16b, v21.16b
+  eor x29, x29, x21, ror #17
+  eor3 v29.16b, v29.16b, v17.16b, v22.16b
+  eor x30, x30, x22, ror #24
+  eor x27, x27, x13, ror #39
+  eor3 v30.16b, v30.16b, v18.16b, v23.16b
   eor x3, x12, x3, ror #47
-  eor x3, x3, x17, ror #27
+  eor3 v27.16b, v27.16b, v15.16b, v20.16b
+  rax1 v25.2d, v31.2d, v28.2d
   rax1 v26.2d, v27.2d, v29.2d
+  eor x3, x3, x17, ror #27
+  eor x29, x29, x26, ror #18
   eor x3, x3, x23, ror #12
   eor x9, x3, x29, ror #59
+  eor x3, x3, x28, ror #9
+  rax1 v29.2d, v29.2d, v31.2d
+  eor x27, x27, x19, ror #8
+  eor x27, x27, x24, ror #30
   rax1 v28.2d, v28.2d, v30.2d
   eor x15, x30, x27, ror #57
-  rax1 v29.2d, v29.2d, v31.2d
-  eor x3, x3, x28, ror #9
-  eor x27, x27, x29, ror #54
   rax1 v31.2d, v30.2d, v27.2d
   eor x28, x30, x28, ror #2
+  eor x27, x27, x29, ror #54
   ldr x29, [x1, #48]!
   cbnz x29, 2b
   ldr x3, [sp, #0]

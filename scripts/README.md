@@ -125,7 +125,7 @@ are detected.
 
 `asm/keccak_aarch64.py` generates the AArch64 Keccak-f[1600] kernels `src/hashes/crypto/keccak/aarch64_x*.S` for one,
 two, and three states. Its docstring explains their structure.
-`asm/keccak_aarch64_orders.json` holds the instruction orders that a search found by measurement on Neoverse V2.
+`asm/keccak_aarch64_orders.json` holds the instruction orders that a search found by measurement on Neoverse V2 and V3.
 `asm/keccak.py` has the same `check`, `write`, and `simulate [--cases N]` modes as `asm/p384.py`.
 Its simulator compares each kernel with the permutation of FIPS 202. It also checks that a kernel restores the
 registers of its caller and leaves no lane on the stack.

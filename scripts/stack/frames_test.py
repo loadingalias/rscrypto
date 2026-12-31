@@ -270,7 +270,7 @@ def test_aarch64_leaf_assembly_frames(directory: Path) -> None:
       (0x1000, CALLER, 32, ["    1000:      \tbl\t0x2000 <worker>", "    1004:      \tbl\t0x3000 <scrub>"]),
       (0x2000, WORKER, 1888, ["    2000:      \tbl\t0x5000 <kernel>", "    2004:      \tret"]),
       (0x3000, SCRUB.replace("256", "512"), 4112, ["    3000:      \tret"]),
-      (0x5000, "rscrypto_keccakf1600_aarch64_sve2_sha3_x4", None, list(body)),
+      (0x5000, "rscrypto_blake3_hash4_chunks_aarch64_sve2", None, list(body)),
     ]
     return worker_report(review(program("aarch64-unknown-linux-gnu", functions), [boundary(directory, words=512)]))
 
@@ -283,7 +283,7 @@ def test_aarch64_leaf_assembly_frames(directory: Path) -> None:
     "    5014:      \tret",
   )
   assert derived["depth"] == 1888 + 96 + 16 and not derived["problems"], derived
-  assert derived["assumptions"] == ["rscrypto_keccakf1600_aarch64_sve2_sha3_x4: leaf assembly frame 112 B"], derived
+  assert derived["assumptions"] == ["rscrypto_blake3_hash4_chunks_aarch64_sve2: leaf assembly frame 112 B"], derived
   for body in (["    5000:      \tmov\tsp, x9"], ["    5000:      \tsub\tsp, sp, x9"], ["    5000:      \tbl\t0x2000"]):
     unknown = quad(*body, "    5004:      \tret")
     assert any(item["reason"] in {"no frame record", "recursion"} for item in unknown["unbounded"]), unknown

@@ -66,75 +66,77 @@
   rax1 v31.2d, v30.2d, v27.2d
   .p2align 5
 2:
-  eor v27.16b, v0.16b, v25.16b
+  xar v10.2d, v10.2d, v25.2d, #61
   xar v30.2d, v6.2d, v26.2d, #20
   xar v6.2d, v18.2d, v29.2d, #43
   xar v18.2d, v24.2d, v31.2d, #50
   xar v24.2d, v12.2d, v28.2d, #21
-  bcax v0.16b, v27.16b, v24.16b, v30.16b
   bcax v12.16b, v30.16b, v6.16b, v24.16b
+  eor v27.16b, v0.16b, v25.16b
+  bcax v0.16b, v27.16b, v24.16b, v30.16b
   bcax v24.16b, v24.16b, v18.16b, v6.16b
   bcax v6.16b, v6.16b, v27.16b, v18.16b
   bcax v18.16b, v18.16b, v30.16b, v27.16b
   ldr q27, [x2, #0]
+  xar v30.2d, v9.2d, v31.2d, #44
+  xar v9.2d, v22.2d, v28.2d, #3
+  xar v20.2d, v20.2d, v25.2d, #46
+  xar v22.2d, v16.2d, v26.2d, #19
   eor v0.16b, v0.16b, v27.16b
   xar v27.2d, v3.2d, v29.2d, #36
-  xar v30.2d, v9.2d, v31.2d, #44
-  xar v10.2d, v10.2d, v25.2d, #61
-  xar v9.2d, v22.2d, v28.2d, #3
-  xar v22.2d, v16.2d, v26.2d, #19
   bcax v16.16b, v27.16b, v10.16b, v30.16b
   bcax v3.16b, v30.16b, v22.16b, v10.16b
   bcax v10.16b, v10.16b, v9.16b, v22.16b
   bcax v22.16b, v22.16b, v27.16b, v9.16b
   bcax v9.16b, v9.16b, v30.16b, v27.16b
   xar v27.2d, v1.2d, v26.2d, #63
-  xar v30.2d, v7.2d, v28.2d, #58
   xar v1.2d, v13.2d, v29.2d, #39
   xar v13.2d, v19.2d, v31.2d, #56
-  xar v20.2d, v20.2d, v25.2d, #46
+  xar v30.2d, v7.2d, v28.2d, #58
   bcax v7.16b, v27.16b, v1.16b, v30.16b
   bcax v19.16b, v30.16b, v13.16b, v1.16b
   bcax v1.16b, v1.16b, v20.16b, v13.16b
   bcax v13.16b, v13.16b, v27.16b, v20.16b
   bcax v20.16b, v20.16b, v30.16b, v27.16b
   xar v27.2d, v4.2d, v31.2d, #37
-  xar v30.2d, v5.2d, v25.2d, #28
   xar v4.2d, v17.2d, v28.2d, #49
   xar v17.2d, v11.2d, v26.2d, #54
+  xar v30.2d, v5.2d, v25.2d, #28
   xar v11.2d, v23.2d, v29.2d, #8
+  xar v26.2d, v21.2d, v26.2d, #62
+  xar v29.2d, v8.2d, v29.2d, #9
+  xar v31.2d, v14.2d, v31.2d, #25
+  xar v25.2d, v15.2d, v25.2d, #23
+  xar v28.2d, v2.2d, v28.2d, #2
   bcax v23.16b, v27.16b, v17.16b, v30.16b
   bcax v5.16b, v30.16b, v4.16b, v17.16b
   bcax v17.16b, v17.16b, v11.16b, v4.16b
   bcax v4.16b, v4.16b, v27.16b, v11.16b
   bcax v11.16b, v11.16b, v30.16b, v27.16b
-  xar v28.2d, v2.2d, v28.2d, #2
-  xar v29.2d, v8.2d, v29.2d, #9
-  xar v31.2d, v14.2d, v31.2d, #25
-  xar v25.2d, v15.2d, v25.2d, #23
-  xar v26.2d, v21.2d, v26.2d, #62
+  eor3 v27.16b, v0.16b, v16.16b, v7.16b
+  eor3 v30.16b, v6.16b, v22.16b, v13.16b
+  bcax v15.16b, v25.16b, v28.16b, v26.16b
   bcax v14.16b, v28.16b, v31.16b, v29.16b
+  bcax v2.16b, v26.16b, v29.16b, v28.16b
   bcax v21.16b, v29.16b, v25.16b, v31.16b
   bcax v8.16b, v31.16b, v26.16b, v25.16b
-  bcax v15.16b, v25.16b, v28.16b, v26.16b
-  bcax v2.16b, v26.16b, v29.16b, v28.16b
-  eor3 v27.16b, v0.16b, v16.16b, v7.16b
-  eor3 v28.16b, v12.16b, v3.16b, v19.16b
   eor3 v29.16b, v24.16b, v10.16b, v1.16b
-  eor3 v30.16b, v6.16b, v22.16b, v13.16b
+  eor3 v28.16b, v12.16b, v3.16b, v19.16b
   eor3 v31.16b, v18.16b, v9.16b, v20.16b
+  eor3 v30.16b, v30.16b, v4.16b, v15.16b
   eor3 v27.16b, v27.16b, v23.16b, v14.16b
+  eor3 v31.16b, v31.16b, v11.16b, v2.16b
   eor3 v28.16b, v28.16b, v5.16b, v21.16b
   eor3 v29.16b, v29.16b, v17.16b, v8.16b
-  eor3 v30.16b, v30.16b, v4.16b, v15.16b
-  eor3 v31.16b, v31.16b, v11.16b, v2.16b
-  rax1 v25.2d, v31.2d, v28.2d
   rax1 v26.2d, v27.2d, v29.2d
-  rax1 v28.2d, v28.2d, v30.2d
   rax1 v29.2d, v29.2d, v31.2d
+  rax1 v25.2d, v31.2d, v28.2d
+  rax1 v28.2d, v28.2d, v30.2d
   rax1 v31.2d, v30.2d, v27.2d
-  eor v27.16b, v0.16b, v25.16b
   xar v30.2d, v3.2d, v26.2d, #20
+  xar v14.2d, v14.2d, v25.2d, #46
+  xar v7.2d, v7.2d, v25.2d, #61
+  eor v27.16b, v0.16b, v25.16b
   xar v3.2d, v4.2d, v29.2d, #43
   xar v4.2d, v2.2d, v31.2d, #50
   xar v2.2d, v1.2d, v28.2d, #21
@@ -143,63 +145,61 @@
   bcax v2.16b, v2.16b, v4.16b, v3.16b
   bcax v3.16b, v3.16b, v27.16b, v4.16b
   bcax v4.16b, v4.16b, v30.16b, v27.16b
+  xar v30.2d, v9.2d, v31.2d, #44
+  xar v9.2d, v8.2d, v28.2d, #3
   ldr q27, [x2, #16]
+  xar v8.2d, v5.2d, v26.2d, #19
   eor v0.16b, v0.16b, v27.16b
   xar v27.2d, v6.2d, v29.2d, #36
-  xar v30.2d, v9.2d, v31.2d, #44
-  xar v7.2d, v7.2d, v25.2d, #61
-  xar v9.2d, v8.2d, v28.2d, #3
-  xar v8.2d, v5.2d, v26.2d, #19
   bcax v5.16b, v27.16b, v7.16b, v30.16b
   bcax v6.16b, v30.16b, v8.16b, v7.16b
   bcax v7.16b, v7.16b, v9.16b, v8.16b
   bcax v8.16b, v8.16b, v27.16b, v9.16b
   bcax v9.16b, v9.16b, v30.16b, v27.16b
   xar v27.2d, v12.2d, v26.2d, #63
-  xar v30.2d, v10.2d, v28.2d, #58
   xar v12.2d, v13.2d, v29.2d, #39
   xar v13.2d, v11.2d, v31.2d, #56
-  xar v14.2d, v14.2d, v25.2d, #46
+  xar v30.2d, v10.2d, v28.2d, #58
   bcax v10.16b, v27.16b, v12.16b, v30.16b
   bcax v11.16b, v30.16b, v13.16b, v12.16b
   bcax v12.16b, v12.16b, v14.16b, v13.16b
   bcax v13.16b, v13.16b, v27.16b, v14.16b
   bcax v14.16b, v14.16b, v30.16b, v27.16b
   xar v27.2d, v18.2d, v31.2d, #37
-  xar v30.2d, v16.2d, v25.2d, #28
   xar v18.2d, v17.2d, v28.2d, #49
   xar v17.2d, v19.2d, v26.2d, #54
+  xar v30.2d, v16.2d, v25.2d, #28
   xar v19.2d, v15.2d, v29.2d, #8
-  bcax v15.16b, v27.16b, v17.16b, v30.16b
+  xar v29.2d, v22.2d, v29.2d, #9
+  xar v25.2d, v23.2d, v25.2d, #23
+  xar v31.2d, v20.2d, v31.2d, #25
+  xar v28.2d, v24.2d, v28.2d, #2
+  xar v26.2d, v21.2d, v26.2d, #62
   bcax v16.16b, v30.16b, v18.16b, v17.16b
+  bcax v15.16b, v27.16b, v17.16b, v30.16b
   bcax v17.16b, v17.16b, v19.16b, v18.16b
   bcax v18.16b, v18.16b, v27.16b, v19.16b
   bcax v19.16b, v19.16b, v30.16b, v27.16b
-  xar v28.2d, v24.2d, v28.2d, #2
-  xar v29.2d, v22.2d, v29.2d, #9
-  xar v31.2d, v20.2d, v31.2d, #25
-  xar v25.2d, v23.2d, v25.2d, #23
-  xar v26.2d, v21.2d, v26.2d, #62
-  bcax v20.16b, v28.16b, v31.16b, v29.16b
-  bcax v21.16b, v29.16b, v25.16b, v31.16b
-  bcax v22.16b, v31.16b, v26.16b, v25.16b
-  bcax v23.16b, v25.16b, v28.16b, v26.16b
-  bcax v24.16b, v26.16b, v29.16b, v28.16b
   eor3 v27.16b, v0.16b, v5.16b, v10.16b
-  eor3 v28.16b, v1.16b, v6.16b, v11.16b
+  bcax v20.16b, v28.16b, v31.16b, v29.16b
+  bcax v22.16b, v31.16b, v26.16b, v25.16b
+  bcax v24.16b, v26.16b, v29.16b, v28.16b
+  bcax v23.16b, v25.16b, v28.16b, v26.16b
+  bcax v21.16b, v29.16b, v25.16b, v31.16b
   eor3 v29.16b, v2.16b, v7.16b, v12.16b
   eor3 v30.16b, v3.16b, v8.16b, v13.16b
-  eor3 v31.16b, v4.16b, v9.16b, v14.16b
-  eor3 v27.16b, v27.16b, v15.16b, v20.16b
-  eor3 v28.16b, v28.16b, v16.16b, v21.16b
   eor3 v29.16b, v29.16b, v17.16b, v22.16b
+  eor3 v27.16b, v27.16b, v15.16b, v20.16b
   eor3 v30.16b, v30.16b, v18.16b, v23.16b
+  eor3 v28.16b, v1.16b, v6.16b, v11.16b
+  eor3 v31.16b, v4.16b, v9.16b, v14.16b
+  rax1 v26.2d, v27.2d, v29.2d
+  eor3 v28.16b, v28.16b, v16.16b, v21.16b
   eor3 v31.16b, v31.16b, v19.16b, v24.16b
   rax1 v25.2d, v31.2d, v28.2d
-  rax1 v26.2d, v27.2d, v29.2d
-  rax1 v28.2d, v28.2d, v30.2d
   rax1 v29.2d, v29.2d, v31.2d
   rax1 v31.2d, v30.2d, v27.2d
+  rax1 v28.2d, v28.2d, v30.2d
   ldr x3, [x2, #48]!
   cbnz x3, 2b
   zip1 v25.2d, v0.2d, v1.2d

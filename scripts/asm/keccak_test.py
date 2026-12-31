@@ -12,8 +12,8 @@ import keccak_aarch64
 import keccak_simulate
 
 KERNELS = {name: keccak_aarch64.kernel(name) for name in keccak_aarch64.KERNELS}
-VECTOR = [name for name in KERNELS if name != "x1"]
-SCALAR = [name for name in KERNELS if name in ("x1", "x3_narrow", "x3_wide")]
+SCALAR = [name for name in KERNELS if name[1] != "2" and name != "x1_vector"]
+VECTOR = [name for name in KERNELS if name[1] != "1" or name == "x1_vector"]
 
 
 def check_committed_source_is_current():
