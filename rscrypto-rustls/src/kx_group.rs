@@ -5,26 +5,30 @@
 //! classical curve feature and `ml-kem`; the pure ML-KEM groups need `ml-kem`.
 //! Construct a group with `new` to use a caller-supplied
 //! [`rustls::crypto::SecureRandom`] for all its entropy requests.
-//! Enable `os-entropy` for the group constants and `ALL_KX_GROUPS`.
-//! This list offers `X25519MLKEM768` first when enabled, then the enabled classical curves.
-//! The other hybrids and the pure ML-KEM groups are opt-in: add them to a
-//! provider's `kx_groups` explicitly. Hybrid share layouts follow RFC 10024;
-//! pure ML-KEM follows draft-ietf-tls-mlkem-11.
+//! Enable `os-entropy` for the group constants and `ALL_KX_GROUPS`, the default list.
+//! `SECP256R1MLKEM768` and `MLKEM768` are opt-in: add them to a provider's
+//! `kx_groups` explicitly. Hybrid share layouts follow RFC 10024; pure ML-KEM
+//! follows draft-ietf-tls-mlkem-11.
 
-/// All enabled groups with OS entropy: hybrid first, then X25519, P-256, and P-384.
+/// The default groups with OS entropy, in order of preference.
 ///
-/// `SECP256R1MLKEM768`, `SECP384R1MLKEM1024`, `MLKEM768`, and `MLKEM1024` are
-/// not included; add them explicitly.
+/// The enabled post-quantum groups come first: `X25519MLKEM768`, `SECP384R1MLKEM1024`, then
+/// `MLKEM1024`. The enabled classical curves follow as fallback: P-384, X25519, then P-256.
+/// `SECP256R1MLKEM768` and `MLKEM768` are not included; add them explicitly.
 #[cfg(feature = "os-entropy")]
 pub static ALL_KX_GROUPS: &[&dyn rustls::crypto::kx::SupportedKxGroup] = &[
   #[cfg(all(feature = "x25519", feature = "ml-kem"))]
   X25519MLKEM768,
+  #[cfg(all(feature = "p384-ecdh", feature = "ml-kem"))]
+  SECP384R1MLKEM1024,
+  #[cfg(feature = "ml-kem")]
+  MLKEM1024,
+  #[cfg(feature = "p384-ecdh")]
+  SECP384R1,
   #[cfg(feature = "x25519")]
   X25519,
   #[cfg(feature = "p256-ecdh")]
   SECP256R1,
-  #[cfg(feature = "p384-ecdh")]
-  SECP384R1,
 ];
 
 #[cfg(feature = "p256-ecdh")]
@@ -463,7 +467,7 @@ mod implementation {
       static: $static:ident,
       group: $group:ident,
       name: $name:ident,
-      doc: $doc:literal,
+      doc: $doc:literal $(/ $static_note:literal)?,
       kem: $kem:ident / $encapsulation_key:ident / $ciphertext:ident / $decapsulation_key:ident $(,)?
     ) => {
       mod $module {
@@ -472,7 +476,7 @@ mod implementation {
         use rscrypto::{Kem, MlKemError, $ciphertext, $decapsulation_key, $encapsulation_key, $kem};
         use rustls::crypto::kx::CompletedKeyExchange;
 
-        #[doc = concat!($doc, ", as specified by draft-ietf-tls-mlkem-11. Opt-in only.")]
+        #[doc = concat!($doc, ", as specified by draft-ietf-tls-mlkem-11." $(, $static_note)?)]
         #[cfg(feature = "os-entropy")]
         pub static $static: &dyn SupportedKxGroup = &$group {
           random: crate::random::SECURE_RANDOM,
@@ -618,7 +622,7 @@ mod implementation {
     static: MLKEM768,
     group: MlKem768Group,
     name: MLKEM768,
-    doc: "Pure ML-KEM-768",
+    doc: "Pure ML-KEM-768" / " Opt-in only.",
     kem: MlKem768 / MlKem768EncapsulationKey / MlKem768Ciphertext / MlKem768PreparedDecapsulationKey,
   );
   #[cfg(all(feature = "os-entropy", feature = "ml-kem"))]

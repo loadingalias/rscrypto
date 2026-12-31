@@ -8,7 +8,8 @@ QUIC v1 and v2 endpoint cryptography.
 
 - **No C toolchain.** Cargo builds it with no C compiler or C build tool. Its normal and build
   dependency graph has no ring, AWS-LC, OpenSSL, or BoringSSL.
-- **Hybrid key exchange preferred.** See [Quick start](#quick-start) to require it.
+- **Post-quantum key exchange preferred.** A client prefers a hybrid group, and you can
+  [require one](#quick-start). A server needs [one setting](#prefer-post-quantum-groups-on-a-server).
 - **Measured primitives.** rscrypto selects SIMD and assembly kernels for the CPU, with portable
   Rust as the reference. Its [benchmark record](https://github.com/loadingalias/rscrypto/blob/main/benchmark_results/OVERVIEW.md)
   compares operations with external libraries on the listed platforms.
@@ -37,8 +38,8 @@ The crate needs `std` and Rust 1.100.0 or later.
 
 ## Quick start
 
-Use `default_provider()` to prefer `X25519MLKEM768`. This group combines X25519 with ML-KEM-768.
-The default provider can also use a classical group.
+With `default_provider()`, a client prefers `X25519MLKEM768`. This group combines X25519 with ML-KEM-768.
+The default provider can also use a classical group. P-384 is the first one.
 
 Run this example with `cargo run` in a binary crate.
 It builds a client configuration and exits without opening a connection.
@@ -59,8 +60,32 @@ fn main() -> Result<(), rustls::Error> {
 ```
 
 To require hybrid key exchange, replace `default_provider()` with `post_quantum_required_provider()`.
-The provider borrows a static list with one group, `X25519MLKEM768`.
-The handshake fails if the peer cannot use that group. Both providers use the same certificate checks.
+That provider has only `X25519MLKEM768` and `SecP384r1MLKEM1024`.
+The handshake fails if the peer has neither group. Both providers use the same certificate checks.
+
+## Prefer post-quantum groups on a server
+
+A rustls server selects the first group of the client that the server also has.
+Thus a client that prefers a classical group gets that group, although both peers have a post-quantum group.
+To use the order of the provider instead, set `kx_selector`:
+
+```rust
+use std::sync::Arc;
+
+use rustls::server::PreferServerOrder;
+use rustls::{ServerConfig, crypto::Identity, pki_types::PrivateKeyDer};
+
+fn server(identity: Arc<Identity<'static>>, key: PrivateKeyDer<'static>) -> Result<ServerConfig, rustls::Error> {
+  let mut config = ServerConfig::builder(Arc::new(rscrypto_rustls::default_provider()))
+    .with_no_client_auth()
+    .with_single_cert(identity, key)?;
+  config.kx_selector = &PreferServerOrder;
+  Ok(config)
+}
+```
+
+This setting also overrides a client that prefers `SecP384r1MLKEM1024` and has `X25519MLKEM768`.
+That client gets `X25519MLKEM768`. If it sent no key share for that group, the handshake takes one more round trip.
 
 ## Require post-quantum key exchange and authentication
 
@@ -72,7 +97,7 @@ The [example](examples/pqc-migration.rs) disables resumption on the strict clien
 Run the example with the public `localhost` fixtures. Cargo builds test dependencies that need a C toolchain.
 
 ```sh
-cargo run -p rscrypto-rustls --example pqc-migration --features ml-dsa
+cargo run -p rscrypto-rustls --example pqc-migration
 ```
 
 It shows a hybrid handshake with a classical certificate, refusal of classical-only key exchange,
@@ -135,18 +160,19 @@ For caller-supplied randomness, construct `hpke::X25519HkdfSha256Aes128Gcm::new(
 | --- | --- |
 | `default_provider()` | An owned provider for a rustls config builder |
 | `DEFAULT_PROVIDER` | An API that borrows a provider, such as `WebPkiServerVerifier::builder` |
-| `post_quantum_required_provider()` | Connections that must use X25519MLKEM768 |
+| `post_quantum_required_provider()` | Connections that must use a hybrid: X25519MLKEM768 or SecP384r1MLKEM1024 |
 | `cnsa2_provider()` | The [CNSA 2.0 TLS 1.3 profile](https://datatracker.ietf.org/doc/draft-becker-cnsa2-tls-profile/07/): ML-KEM-1024, ML-DSA-87, and AES-256-GCM only |
 | `ClientProvider::new(random)` | A TLS 1.3 client over your own `SecureRandom`, with no OS entropy |
 
 The first four use OS entropy and need the `os-entropy` feature. `cnsa2_provider()` also needs
 `ml-kem` and `ml-dsa`. It loads only ML-DSA-87 keys and fails closed on any peer outside the
 profile. You still install ML-DSA-87 trust anchors and certificates that follow the CNSA certificate
-profile, check revocation, and leave early data disabled. No constructor installs a global provider.
+profile, check revocation, and leave early data disabled. A peer with `default_provider()` can connect
+to it if each certificate uses ML-DSA-87. No constructor installs a global provider.
 
 ## Features
 
-The default features enable the TLS 1.3 suites, client ECH support, the default key-exchange groups, classical signatures, and `os-entropy`.
+The default features enable the TLS 1.3 suites, client ECH support, the default key-exchange groups, classical and ML-DSA signatures, and `os-entropy`.
 The `ech` feature selects rscrypto's `hpke`, `x25519`, and `aes-gcm` features.
 
 On `wasm32-unknown-unknown`, set `default-features = false` and select the algorithms you need.
@@ -157,10 +183,20 @@ The [platform guide](https://github.com/loadingalias/rscrypto/blob/main/docs/pla
 
 | Opt-in feature | Adds |
 | --- | --- |
-| `ml-dsa` | ML-DSA-44, ML-DSA-65, and ML-DSA-87 authentication |
 | `mldsa65-ed25519`, `mldsa65-ecdsa-p256` | Composite ML-DSA authentication, experimental |
 | `chacha20-rng` | The `replay` module: one seeded random stream for each connection |
 | `portable-only` | rscrypto's portable code only, for validation |
+
+For a CNSA 2.0 product, select only the algorithms of `cnsa2_provider()`. This build has no elliptic curve and no RSA.
+
+```toml
+rscrypto-rustls = { version = "0.4.1", default-features = false, features = ["os-entropy", "hkdf", "aes-gcm", "ml-kem", "ml-dsa"] }
+```
+
+The [feature guide](https://github.com/loadingalias/rscrypto/blob/main/docs/features.md#list-the-algorithms-of-a-product) shows
+how to list the algorithms of your product and how to refuse one in CI.
+The [migration guide](https://github.com/loadingalias/rscrypto/blob/main/docs/cryptographic-resilience.md#algorithm-status) gives
+the NIST status and the replacement of each algorithm.
 
 ## What it supports
 
@@ -168,13 +204,13 @@ The [platform guide](https://github.com/loadingalias/rscrypto/blob/main/docs/pla
 | --- | --- | --- |
 | TLS 1.3 suites | AES-256-GCM, AES-128-GCM, ChaCha20-Poly1305 | — |
 | Client ECH | X25519, HKDF-SHA256, AES-128-GCM | Supply the server's ECH configuration to offer it |
-| Key exchange | X25519MLKEM768, X25519, P-256, P-384 | SecP256r1MLKEM768, SecP384r1MLKEM1024, MLKEM768, MLKEM1024 |
-| Signatures | ECDSA P-256 and P-384, Ed25519, RSA-PSS, RSA PKCS#1 v1.5 | ML-DSA; composite ML-DSA-65 with Ed25519 or ECDSA P-256 |
+| Key exchange, in this order | X25519MLKEM768, SecP384r1MLKEM1024, MLKEM1024, P-384, X25519, P-256 | SecP256r1MLKEM768, MLKEM768 |
+| Signatures | ML-DSA-44, ML-DSA-65, and ML-DSA-87, ECDSA P-256 and P-384, Ed25519, RSA-PSS, RSA PKCS#1 v1.5 | Composite ML-DSA-65 with Ed25519 or ECDSA P-256 |
 | TLS 1.2 | — | Six ECDHE suites with AES-GCM or ChaCha20-Poly1305 |
 | QUIC v1 and v2 | Initial keys, Retry tags, QUIC-LB IDs, reset and address tokens | — |
 | [Session tickets](#share-session-tickets) | AES-256-GCM with rotation on use | Your own entropy source, generator and clock |
 
-- To offer an opt-in group, add it to the provider's `kx_groups`.
+- To offer an opt-in group, add it to the provider's `kx_groups`. That list also sets the order.
 - To enable TLS 1.2, set the provider's `tls12_cipher_suites` to
   `cipher_suite::ALL_TLS12_CIPHER_SUITES`. Each TLS 1.2 connection requires the extended master
   secret.

@@ -11,8 +11,8 @@ use crate::{cipher_suite, verify};
 
 /// TLS 1.3 client cryptography over a caller-owned entropy source.
 ///
-/// [`Self::provider`] offers the enabled cipher suites, the enabled key
-/// exchange groups (hybrid first, then X25519, P-256, and P-384), and the
+/// [`Self::provider`] offers the enabled cipher suites, the enabled default key
+/// exchange groups in the order of `kx_group::ALL_KX_GROUPS`, and the
 /// certificate algorithms of [`verify::SUPPORTED_ALGORITHMS`]. Every entropy
 /// request goes to the caller's source, and its failures propagate without
 /// fallback. The provider loads no private keys and builds no ticketers, so it
@@ -56,13 +56,17 @@ use crate::{cipher_suite, verify};
 pub struct ClientProvider {
   random: &'static dyn SecureRandom,
   #[cfg(all(feature = "x25519", feature = "ml-kem"))]
-  hybrid: crate::kx_group::X25519MlKem768Group,
+  x25519_mlkem768: crate::kx_group::X25519MlKem768Group,
+  #[cfg(all(feature = "p384-ecdh", feature = "ml-kem"))]
+  p384_mlkem1024: crate::kx_group::P384MlKem1024Group,
+  #[cfg(feature = "ml-kem")]
+  mlkem1024: crate::kx_group::MlKem1024Group,
+  #[cfg(feature = "p384-ecdh")]
+  p384: crate::kx_group::P384Group,
   #[cfg(feature = "x25519")]
   x25519: crate::kx_group::X25519Group,
   #[cfg(feature = "p256-ecdh")]
   p256: crate::kx_group::P256Group,
-  #[cfg(feature = "p384-ecdh")]
-  p384: crate::kx_group::P384Group,
 }
 
 impl ClientProvider {
@@ -74,13 +78,17 @@ impl ClientProvider {
     Self {
       random,
       #[cfg(all(feature = "x25519", feature = "ml-kem"))]
-      hybrid: crate::kx_group::X25519MlKem768Group::new(random),
+      x25519_mlkem768: crate::kx_group::X25519MlKem768Group::new(random),
+      #[cfg(all(feature = "p384-ecdh", feature = "ml-kem"))]
+      p384_mlkem1024: crate::kx_group::P384MlKem1024Group::new(random),
+      #[cfg(feature = "ml-kem")]
+      mlkem1024: crate::kx_group::MlKem1024Group::new(random),
+      #[cfg(feature = "p384-ecdh")]
+      p384: crate::kx_group::P384Group::new(random),
       #[cfg(feature = "x25519")]
       x25519: crate::kx_group::X25519Group::new(random),
       #[cfg(feature = "p256-ecdh")]
       p256: crate::kx_group::P256Group::new(random),
-      #[cfg(feature = "p384-ecdh")]
-      p384: crate::kx_group::P384Group::new(random),
     }
   }
 
@@ -89,13 +97,17 @@ impl ClientProvider {
   pub fn provider(&'static self) -> CryptoProvider {
     let kx_groups: &[&'static dyn SupportedKxGroup] = &[
       #[cfg(all(feature = "x25519", feature = "ml-kem"))]
-      &self.hybrid,
+      &self.x25519_mlkem768,
+      #[cfg(all(feature = "p384-ecdh", feature = "ml-kem"))]
+      &self.p384_mlkem1024,
+      #[cfg(feature = "ml-kem")]
+      &self.mlkem1024,
+      #[cfg(feature = "p384-ecdh")]
+      &self.p384,
       #[cfg(feature = "x25519")]
       &self.x25519,
       #[cfg(feature = "p256-ecdh")]
       &self.p256,
-      #[cfg(feature = "p384-ecdh")]
-      &self.p384,
     ];
     CryptoProvider {
       tls12_cipher_suites: Cow::Borrowed(&[]),

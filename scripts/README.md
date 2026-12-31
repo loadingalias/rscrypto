@@ -55,6 +55,7 @@ the compatibility row. Usable TLS and QUIC feature
 bundles also execute the connection matrix in native and portable modes:
 mutual authentication, stateful/stateless resumption where available, exporters,
 key updates, and closure against independent rustls crypto backends.
+The `tls-cnsa2-aes` bundle has no curve and no RSA. It must run the `cnsa2_provider()` tests.
 The `quic-endpoint` bundle (`aes-gcm` and `hkdf` only) runs the transport-neutral
 QUIC key, Retry, and Initial-key tests without `os-entropy`.
 Each feature row also runs `cargo tree -p rscrypto-rustls -e normal,build --target all`.
@@ -189,7 +190,7 @@ It does not download upstream archives.
   qualification. `--protocol tls12` runs only the opt-in TLS 1.2 suites, with the
   classical credentials and groups and the extended master secret required;
   `--protocol tls13` runs only the TLS 1.3 matrix. `--group NAME` (repeatable) restricts the TLS 1.3 groups,
-  including the provider's opt-in SecP256r1MLKEM768, SecP384r1MLKEM1024, MLKEM768, and MLKEM1024; Go 1.27 has
+  including the provider's opt-in SecP256r1MLKEM768 and MLKEM768; Go 1.27 has
   no MLKEM768, so those rows run against OpenSSL only. The ephemeral session files and exporter values protect only
   public test fixtures. The runner enforces timeouts and reaps peer processes.
   `just test-provider-interop --peer openssl --protocol tls13 --quick` also runs the documented ECH client.

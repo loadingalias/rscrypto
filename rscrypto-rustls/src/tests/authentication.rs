@@ -517,3 +517,35 @@ fn required_pq_refuses_classical_peers_in_both_roles() {
     assert!(client.connection.is_handshaking() && server.connection.is_handshaking());
   }
 }
+
+/// The required-hybrid client takes the P-384 hybrid of a server that also has P-384, and it does not
+/// fall back to pure ML-KEM.
+#[cfg(feature = "os-entropy")]
+#[test]
+fn required_pq_negotiates_the_p384_hybrid_and_refuses_pure_ml_kem() {
+  use rustls::HandshakeKind;
+  use rustls::crypto::CryptoProvider;
+  use rustls::crypto::kx::NamedGroup;
+  use rustls::error::PeerIncompatible;
+  use rustls_aws_lc_rs::kx_group::{MLKEM1024, SECP384R1, SECP384R1MLKEM1024};
+
+  let negotiate = |server_groups: Vec<_>| {
+    let server = CryptoProvider {
+      kx_groups: server_groups.into(),
+      ..rustls_aws_lc_rs::DEFAULT_TLS13_PROVIDER
+    };
+    let (client, server) = tls::configs(crate::post_quantum_required_provider(), server, Credential::P256, false);
+    let (mut client, mut server) = tls::connections_from_configs(Arc::new(client), Arc::new(server));
+    tls::drive(&mut client, &mut server)?;
+    let group = client.negotiated_key_exchange_group().expect("group").name();
+    Ok((group, client.handshake_kind().expect("completed handshake")))
+  };
+  assert_eq!(
+    negotiate(vec![SECP384R1, SECP384R1MLKEM1024]),
+    Ok((NamedGroup::secp384r1MLKEM1024, HandshakeKind::FullWithHelloRetryRequest))
+  );
+  assert_matches!(
+    negotiate(vec![MLKEM1024]),
+    Err(Error::PeerIncompatible(PeerIncompatible::NoKxGroupsInCommon))
+  );
+}

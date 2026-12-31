@@ -22,10 +22,10 @@
 //!
 //! # Post-Quantum Migration
 //!
-//! Ed25519 is a classical signature scheme. For new deployments with a
-//! long-lived trust horizon, plan a hybrid migration path rather than
-//! treating Ed25519 as the end state. The repository roadmap tracks
-//! `ML-DSA` as the post-quantum signature direction.
+//! NIST deprecates Ed25519 and disallows new signatures after 2027. Use
+//! `MlDsa65` for new keys. See the [algorithm status][status].
+//!
+//! [status]: https://github.com/loadingalias/rscrypto/blob/main/docs/cryptographic-resilience.md#algorithm-status
 
 #[cfg(feature = "alloc")]
 use alloc::boxed::Box;

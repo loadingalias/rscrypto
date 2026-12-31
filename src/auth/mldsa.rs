@@ -162,9 +162,10 @@ fn seed_expansion_error(error: MlDsaError) -> MlDsaKeyError {
 /// Standard hash identifiers for HashML-DSA.
 ///
 /// Choosing a prehash limits the signature's collision security to that of the
-/// hash. SHA-224 and SHA-512/224 provide 112 bits; the 256-bit digests and SHAKE128
-/// provide 128; 384-bit digests provide 192; SHA-512, SHA3-512, and SHAKE256 provide
-/// 256. Select a profile with enough strength for the application and parameter set.
+/// hash. The 224-bit digests provide 112 bits, and NIST disallows them for new
+/// signatures after 2030. The 256-bit digests and SHAKE128 provide 128; 384-bit
+/// digests provide 192; SHA-512, SHA3-512, and SHAKE256 provide 256. Select a profile
+/// with enough strength for the application and parameter set.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MlDsaPrehashAlgorithm {
   /// SHA-224, 28 bytes.

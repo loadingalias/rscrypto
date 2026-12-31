@@ -51,10 +51,10 @@ pub use client::ClientProvider;
 
 /// Default TLS 1.3 cryptography, available by reference without construction.
 ///
-/// The enabled features determine the supported algorithms, with hybrid key
-/// exchange preferred and classical fallback. Use this constant when a builder
-/// accepts a provider reference. Use [`default_provider`] for an owned provider
-/// that can be customized through its copy-on-write algorithm lists.
+/// The enabled features determine the supported algorithms. Use this constant
+/// when a builder accepts a provider reference. Use [`default_provider`] for an
+/// owned provider that can be customized through its copy-on-write algorithm
+/// lists; it documents the key exchange preference of a client and of a server.
 /// Requires `os-entropy` and at least one signature-verification feature.
 #[cfg(all(
   feature = "os-entropy",
@@ -78,9 +78,14 @@ pub const DEFAULT_PROVIDER: rustls::crypto::CryptoProvider = rustls::crypto::Cry
   ticketer_factory: &TicketerFactory,
 };
 
-/// TLS 1.3 cryptography with hybrid key exchange preferred and classical fallback.
+/// TLS 1.3 cryptography with post-quantum key exchange and classical fallback.
 ///
 /// The enabled Cargo features determine the suite, group, and signature lists.
+/// A client prefers the groups in the order of [`kx_group::ALL_KX_GROUPS`], where
+/// the post-quantum groups come first. A server follows the order of its client.
+/// To apply the order of the server, set [`rustls::ServerConfig::kx_selector`] to
+/// `&`[`rustls::server::PreferServerOrder`].
+///
 /// Pass this provider explicitly to rustls's configuration builder. This
 /// constructor requires `os-entropy` and at least one signature-verification
 /// feature; rustls rejects an empty signature-verification catalog. For a client
@@ -116,14 +121,17 @@ pub fn default_provider() -> rustls::crypto::CryptoProvider {
   DEFAULT_PROVIDER
 }
 
-/// TLS 1.3 cryptography that requires `X25519MLKEM768` for key establishment.
+/// TLS 1.3 cryptography that requires hybrid key exchange.
 ///
-/// Classical-only peers fail negotiation. This selects key exchange; it does
-/// not require a post-quantum certificate chain or add fresh entropy at KeyUpdate.
+/// The provider offers and accepts only the enabled hybrids of `X25519MLKEM768`
+/// and `SecP384r1MLKEM1024`. A peer without one of them fails negotiation: there
+/// is no fallback to a classical group or to pure ML-KEM. This selects key
+/// exchange; it does not require a post-quantum certificate chain or add fresh
+/// entropy at KeyUpdate.
 #[cfg(all(
   feature = "os-entropy",
-  feature = "x25519",
   feature = "ml-kem",
+  any(feature = "x25519", feature = "p384-ecdh"),
   any(
     feature = "ecdsa-p256",
     feature = "ecdsa-p384",
@@ -136,8 +144,14 @@ pub fn default_provider() -> rustls::crypto::CryptoProvider {
 ))]
 #[must_use]
 pub fn post_quantum_required_provider() -> rustls::crypto::CryptoProvider {
+  static KX_GROUPS: &[&dyn rustls::crypto::kx::SupportedKxGroup] = &[
+    #[cfg(feature = "x25519")]
+    kx_group::X25519MLKEM768,
+    #[cfg(feature = "p384-ecdh")]
+    kx_group::SECP384R1MLKEM1024,
+  ];
   rustls::crypto::CryptoProvider {
-    kx_groups: alloc::borrow::Cow::Borrowed(core::slice::from_ref(&kx_group::X25519MLKEM768)),
+    kx_groups: alloc::borrow::Cow::Borrowed(KX_GROUPS),
     ..DEFAULT_PROVIDER
   }
 }

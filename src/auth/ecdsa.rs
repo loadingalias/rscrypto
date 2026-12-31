@@ -2,6 +2,14 @@
 //!
 //! Signing uses P-256/SHA-256 or P-384/SHA-384. Verification also supports
 //! P-256/SHA-384 and P-384/SHA-256 through explicit hash-specific methods.
+//!
+//! # Post-Quantum Migration
+//!
+//! NIST disallows new P-256 signatures after 2027 and new P-384 signatures
+//! after 2032. Use `MlDsa65` or `MlDsa87` for new keys. See the
+//! [algorithm status][status].
+//!
+//! [status]: https://github.com/loadingalias/rscrypto/blob/main/docs/cryptographic-resilience.md#algorithm-status
 
 #[cfg(feature = "alloc")]
 use alloc::boxed::Box;

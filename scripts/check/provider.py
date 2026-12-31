@@ -26,6 +26,8 @@ def runtime_matrix():
     ("tls-hybrid-ed25519-chacha", ["os-entropy", "hkdf", "chacha20poly1305", "x25519", "ml-kem", "ed25519"]),
     ("tls-hybrid-mldsa-aes", ["os-entropy", "hkdf", "aes-gcm", "x25519", "ml-kem", "ml-dsa"]),
     ("tls-x25519-mldsa-chacha", ["os-entropy", "hkdf", "chacha20poly1305", "x25519", "ml-dsa"]),
+    # The CNSA 2.0 profile alone, without a curve, RSA, or a composite.
+    ("tls-cnsa2-aes", ["os-entropy", "hkdf", "aes-gcm", "ml-kem", "ml-dsa"]),
     # Composite ML-DSA alone, without stand-alone ML-DSA or a traditional signature feature.
     ("tls-hybrid-composite-aes", ["os-entropy", "hkdf", "aes-gcm", "x25519", "ml-kem", "mldsa65-ed25519", "mldsa65-ecdsa-p256"]),
     # A client that supplies its own entropy, so no os-entropy.
@@ -46,6 +48,8 @@ def runtime_suites(name, features):
     yield "tests::profiles::"
     if name == "tls-caller-entropy":
       yield "tests::tls12::"
+    elif name == "tls-cnsa2-aes":
+      yield "tests::profiles::cnsa2_"
   if name == "quic-endpoint" or {"aes-gcm", "hkdf"}.issubset(features):
     yield "quic::"
 
@@ -72,7 +76,7 @@ def feature_matrix(root=ROOT, *, target=None):
     ("all", sorted(available)),
     *[("kx-" + feature, ["os-entropy", feature]) for feature in ("x25519", "p256-ecdh", "p384-ecdh")],
     ("kx-hybrid", ["os-entropy", "x25519", "ml-kem"]),
-    # Opt-in groups: each NIST-curve hybrid and pure ML-KEM alone.
+    # Each NIST-curve hybrid and pure ML-KEM alone.
     ("kx-p256-hybrid", ["os-entropy", "p256-ecdh", "ml-kem"]),
     ("kx-p384-hybrid", ["os-entropy", "p384-ecdh", "ml-kem"]),
     ("kx-mlkem", ["os-entropy", "ml-kem"]),

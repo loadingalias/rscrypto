@@ -28,6 +28,12 @@
 //! The X-Wing suite follows `draft-ietf-hpke-pq-05` for its KEM identifier and
 //! `DeriveKeyPair`. The `hpke` feature alone gives no suite.
 //!
+//! Use the X-Wing suite for new protocols. Use the X25519 suite only for peers
+//! that need it: it gives no post-quantum protection, and NIST does not approve
+//! X25519 outside a hybrid. See the [algorithm status][status].
+//!
+//! [status]: https://github.com/loadingalias/rscrypto/blob/main/docs/cryptographic-resilience.md#algorithm-status
+//!
 //! A sender runs [`HpkeSender::setup`] with the recipient's public key and
 //! sends the encapsulation with its ciphertexts. The recipient runs
 //! [`HpkeReceiver::setup`] with the encapsulation and its private key. Each
@@ -41,8 +47,8 @@
 //! the box moves only a pointer.
 //!
 //! ```
-//! # #[cfg(all(feature = "x25519", feature = "aes-gcm"))] {
-//! use rscrypto::{HpkeReceiver, HpkeSender, HpkeSuite, HpkeX25519HkdfSha256Aes128Gcm as Suite};
+//! # #[cfg(all(feature = "x-wing", feature = "chacha20poly1305"))] {
+//! use rscrypto::{HpkeReceiver, HpkeSender, HpkeSuite, HpkeXWingHkdfSha256ChaCha20Poly1305 as Suite};
 //!
 //! // A fixed filler keeps the example reproducible. Use fresh randomness
 //! // for real keys.
@@ -51,7 +57,8 @@
 //!   Ok(())
 //! };
 //! let recipient = Suite::derive_keypair(b"recipient input keying material");
-//! let (encapsulation, mut sender) = HpkeSender::<Suite>::setup(&recipient.public_key(), b"info", fill)?;
+//! let public_key = recipient.encapsulation_key().prepare();
+//! let (encapsulation, mut sender) = HpkeSender::<Suite>::setup(&public_key, b"info", fill)?;
 //! let mut ciphertext = [0u8; 5 + Suite::TAG_SIZE];
 //! sender.seal(b"aad", b"hello", &mut ciphertext)?;
 //!

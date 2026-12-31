@@ -42,21 +42,21 @@ fn caller_entropy_reaches_x25519_key_generation() {
 
 #[test]
 fn group_inventory_and_both_roles_agree_with_independent_peers() {
-  let aws = rustls_aws_lc_rs::DEFAULT_TLS13_PROVIDER;
   let ring = rustls_ring::DEFAULT_TLS13_PROVIDER;
   let expected = [
     (NamedGroup::X25519MLKEM768, 1216, 1120, 64),
+    (NamedGroup::secp384r1MLKEM1024, 1665, 1665, 80),
+    (NamedGroup::MLKEM1024, 1568, 1568, 32),
+    (NamedGroup::secp384r1, 97, 97, 48),
     (NamedGroup::X25519, 32, 32, 32),
     (NamedGroup::secp256r1, 65, 65, 32),
-    (NamedGroup::secp384r1, 97, 97, 48),
   ];
   assert_eq!(ALL_KX_GROUPS.len(), expected.len());
   for (ours, (name, client_len, server_len, secret_len)) in ALL_KX_GROUPS.iter().zip(expected) {
     assert_eq!(ours.name(), name);
     assert!(ours.ffdhe_group().is_none());
     assert_eq!(ours.fips(), rustls::pki_types::FipsStatus::Unvalidated);
-    for peer in aws
-      .kx_groups
+    for peer in rustls_aws_lc_rs::ALL_KX_GROUPS
       .iter()
       .chain(ring.kx_groups.iter())
       .filter(|p| p.name() == name)
@@ -178,43 +178,54 @@ fn hybrid_rejects_invalid_lengths_encapsulation_keys_and_classical_shares() {
   feature = "ecdsa-p256"
 ))]
 #[test]
-fn negotiation_uses_hybrid_fallback_and_hello_retry_request() {
+fn negotiation_prefers_post_quantum_groups_then_p384() {
   use crate::tests::tls;
-  use rustls::HandshakeKind;
+  use rustls::HandshakeKind::{Full, FullWithHelloRetryRequest as Retry};
 
-  let all = ALL_KX_GROUPS.to_vec();
-  for (client_groups, server_groups, group, kind) in [
-    (
-      all.clone(),
-      all.clone(),
-      NamedGroup::X25519MLKEM768,
-      HandshakeKind::Full,
-    ),
-    (all.clone(), vec![X25519], NamedGroup::X25519, HandshakeKind::Full),
-    (
-      all.clone(),
-      vec![SECP256R1],
-      NamedGroup::secp256r1,
-      HandshakeKind::FullWithHelloRetryRequest,
-    ),
+  let all = ALL_KX_GROUPS;
+  let p384 = &[SECP384R1MLKEM1024, SECP384R1][..];
+  // rustls's default server follows the client. `server_order` selects `PreferServerOrder`.
+  for (client_groups, server_groups, server_order, group, kind) in [
+    (all, all, false, NamedGroup::X25519MLKEM768, Full),
+    // P-384 is the first classical fallback, and the client sends its share.
     (
       all,
-      vec![SECP384R1],
+      &[SECP384R1, X25519, SECP256R1][..],
+      false,
       NamedGroup::secp384r1,
-      HandshakeKind::FullWithHelloRetryRequest,
+      Full,
     ),
+    (all, &[SECP384R1][..], false, NamedGroup::secp384r1, Full),
+    (all, &[X25519][..], false, NamedGroup::X25519, Retry),
+    (all, &[SECP256R1][..], false, NamedGroup::secp256r1, Retry),
+    // A peer with P-384 and its hybrid gets the hybrid in both roles.
+    (all, p384, false, NamedGroup::secp384r1MLKEM1024, Retry),
+    (p384, all, false, NamedGroup::secp384r1MLKEM1024, Full),
+    // With its own order, a server gets a post-quantum group from a client that prefers X25519.
     (
-      vec![SECP256R1MLKEM768, X25519MLKEM768],
-      vec![X25519MLKEM768],
+      &[X25519, X25519MLKEM768][..],
+      all,
+      true,
       NamedGroup::X25519MLKEM768,
-      HandshakeKind::FullWithHelloRetryRequest,
+      Full,
+    ),
+    // That order also overrides a client that prefers the larger hybrid, and costs one round trip.
+    (
+      &[SECP384R1MLKEM1024, X25519MLKEM768][..],
+      all,
+      true,
+      NamedGroup::X25519MLKEM768,
+      Retry,
     ),
   ] {
-    let mut client_provider = crate::tests::tls::provider();
-    client_provider.kx_groups = client_groups.into();
-    let mut server_provider = crate::tests::tls::provider();
-    server_provider.kx_groups = server_groups.into();
-    let (client, server) = tls::configs(client_provider, server_provider, tls::Credential::P256, false);
+    let mut client_provider = tls::provider();
+    client_provider.kx_groups = client_groups.to_vec().into();
+    let mut server_provider = tls::provider();
+    server_provider.kx_groups = server_groups.to_vec().into();
+    let (client, mut server) = tls::configs(client_provider, server_provider, tls::Credential::P256, false);
+    if server_order {
+      server.kx_selector = &rustls::server::PreferServerOrder;
+    }
     let (mut client, mut server) =
       tls::connections_from_configs(alloc::sync::Arc::new(client), alloc::sync::Arc::new(server));
     tls::drive(&mut client, &mut server).expect("key exchange");
@@ -229,12 +240,10 @@ fn negotiation_uses_hybrid_fallback_and_hello_retry_request() {
   }
 }
 
-/// rustls's own RFC 10024 composer over aws-lc-rs and ring components: an
-/// independent implementation of the share layout and secret order for groups
-/// that no pinned rustls provider ships (SecP384r1MLKEM1024), and a second
-/// classical implementation for SecP256r1MLKEM768.
-static PEER_SECP384R1MLKEM1024_AWS: rustls::crypto::kx::Hybrid = rustls::crypto::kx::Hybrid {
-  classical: rustls_aws_lc_rs::kx_group::SECP384R1,
+/// rustls's own RFC 10024 composer over ring curves and AWS-LC ML-KEM: a second
+/// classical implementation for each NIST-curve hybrid.
+static PEER_SECP384R1MLKEM1024_RING: rustls::crypto::kx::Hybrid = rustls::crypto::kx::Hybrid {
+  classical: rustls_ring::kx_group::SECP384R1,
   post_quantum: rustls_aws_lc_rs::kx_group::MLKEM1024,
   name: NamedGroup::secp384r1MLKEM1024,
   layout: rustls::crypto::kx::HybridLayout {
@@ -243,10 +252,6 @@ static PEER_SECP384R1MLKEM1024_AWS: rustls::crypto::kx::Hybrid = rustls::crypto:
     post_quantum_server_share_len: 1568,
     post_quantum_first: false,
   },
-};
-static PEER_SECP384R1MLKEM1024_RING: rustls::crypto::kx::Hybrid = rustls::crypto::kx::Hybrid {
-  classical: rustls_ring::kx_group::SECP384R1,
-  ..PEER_SECP384R1MLKEM1024_AWS
 };
 static PEER_SECP256R1MLKEM768_RING: rustls::crypto::kx::Hybrid = rustls::crypto::kx::Hybrid {
   classical: rustls_ring::kx_group::SECP256R1,
@@ -260,8 +265,8 @@ static PEER_SECP256R1MLKEM768_RING: rustls::crypto::kx::Hybrid = rustls::crypto:
   },
 };
 
-/// One opt-in group: ours, independent peers, and RFC lengths in bytes.
-type OptInGroup = (
+/// One NIST-curve hybrid or pure ML-KEM group: ours, independent peers, and RFC lengths in bytes.
+type NistGroup = (
   &'static dyn SupportedKxGroup,
   Vec<&'static dyn SupportedKxGroup>,
   NamedGroup,
@@ -271,7 +276,7 @@ type OptInGroup = (
   usize, // classical share, first; zero for pure ML-KEM
 );
 
-fn opt_in_groups() -> [OptInGroup; 4] {
+fn nist_groups() -> [NistGroup; 4] {
   [
     (
       SECP256R1MLKEM768,
@@ -287,7 +292,10 @@ fn opt_in_groups() -> [OptInGroup; 4] {
     ),
     (
       SECP384R1MLKEM1024,
-      vec![&PEER_SECP384R1MLKEM1024_AWS, &PEER_SECP384R1MLKEM1024_RING],
+      vec![
+        rustls_aws_lc_rs::kx_group::SECP384R1MLKEM1024,
+        &PEER_SECP384R1MLKEM1024_RING,
+      ],
       NamedGroup::secp384r1MLKEM1024,
       1665,
       1665,
@@ -316,13 +324,11 @@ fn opt_in_groups() -> [OptInGroup; 4] {
 }
 
 #[test]
-fn opt_in_groups_agree_with_independent_peers_in_both_roles() {
-  for (ours, peers, name, client_len, server_len, secret_len, _) in opt_in_groups() {
+fn nist_groups_agree_with_independent_peers_in_both_roles() {
+  for (ours, peers, name, client_len, server_len, secret_len, _) in nist_groups() {
     assert_eq!(ours.name(), name);
     assert!(ours.ffdhe_group().is_none());
     assert_eq!(ours.fips(), rustls::pki_types::FipsStatus::Unvalidated);
-    // Opt-in: no default list offers these groups.
-    assert!(ALL_KX_GROUPS.iter().all(|group| group.name() != name));
     for peer in peers {
       for (client, server) in [(ours, peer), (peer, ours)] {
         let client = client.start().expect("key exchange");
@@ -342,7 +348,7 @@ fn opt_in_groups_agree_with_independent_peers_in_both_roles() {
 #[test]
 #[expect(clippy::panic, reason = "each NIST-curve hybrid must return its component exchange")]
 fn nist_hybrids_put_the_classical_component_first_per_rfc10024() {
-  for (ours, peers, name, _, _, _, classical_len) in opt_in_groups() {
+  for (ours, peers, name, _, _, _, classical_len) in nist_groups() {
     if classical_len == 0 {
       continue;
     }
@@ -381,11 +387,11 @@ fn nist_hybrids_put_the_classical_component_first_per_rfc10024() {
 }
 
 #[test]
-fn opt_in_groups_reject_invalid_lengths_keys_and_classical_shares() {
+fn nist_groups_reject_invalid_lengths_keys_and_classical_shares() {
   fn invalid(result: Result<impl Sized, Error>) -> bool {
     matches!(result, Err(Error::PeerMisbehaved(PeerMisbehaved::InvalidKeyShare)))
   }
-  for (ours, peers, name, client_len, server_len, _, classical_len) in opt_in_groups() {
+  for (ours, peers, name, client_len, server_len, _, classical_len) in nist_groups() {
     let client = ours.start().expect("key exchange");
     let share = client.pub_key().to_vec();
     for peer in [&[][..], &share[..client_len - 1], &[share.as_slice(), &[0]].concat()] {
@@ -431,7 +437,7 @@ fn opt_in_groups_reject_invalid_lengths_keys_and_classical_shares() {
 }
 
 #[test]
-fn opt_in_groups_fail_on_entropy_after_validating_peer_keys() {
+fn nist_groups_fail_on_entropy_after_validating_peer_keys() {
   use core::sync::atomic::{AtomicUsize, Ordering};
   use rustls::crypto::{GetRandomFailed, SecureRandom};
 
@@ -505,11 +511,11 @@ fn opt_in_groups_fail_on_entropy_after_validating_peer_keys() {
   feature = "ecdsa-p256"
 ))]
 #[test]
-fn opt_in_groups_negotiate_tls13_with_independent_peers() {
+fn nist_groups_negotiate_tls13_with_independent_peers() {
   use crate::tests::tls;
   use rustls::HandshakeKind;
 
-  for (ours, peers, name, ..) in opt_in_groups() {
+  for (ours, peers, name, ..) in nist_groups() {
     for peer in peers {
       for ours_is_client in [true, false] {
         let mut provider = tls::provider();
@@ -532,14 +538,13 @@ fn opt_in_groups_negotiate_tls13_with_independent_peers() {
       }
     }
   }
-  // A client that prefers the default hybrid reaches an opt-in-only server
-  // through HelloRetryRequest.
-  for (ours, _, name, ..) in opt_in_groups() {
-    let client_provider = tls::provider();
+  // A client that prefers X25519MLKEM768 reaches a server with only one of
+  // these groups through HelloRetryRequest.
+  for (ours, _, name, ..) in nist_groups() {
+    let mut client_provider = tls::provider();
+    client_provider.kx_groups = vec![X25519MLKEM768, ours].into();
     let mut server_provider = tls::provider();
     server_provider.kx_groups = vec![ours].into();
-    let mut client_provider = client_provider;
-    client_provider.kx_groups.to_mut().push(ours);
     let (client, server) = tls::configs(client_provider, server_provider, tls::Credential::P256, false);
     let (mut client, mut server) =
       tls::connections_from_configs(alloc::sync::Arc::new(client), alloc::sync::Arc::new(server));
@@ -551,7 +556,7 @@ fn opt_in_groups_negotiate_tls13_with_independent_peers() {
   }
 }
 
-/// The groups of [`super::ALL_KX_GROUPS`] and the opt-in groups over test entropy.
+/// The groups of [`super::ALL_KX_GROUPS`] and the two opt-in groups over test entropy.
 #[cfg(not(feature = "os-entropy"))]
 mod caller {
   use super::super::{
@@ -569,5 +574,12 @@ mod caller {
   pub(super) static X25519: &dyn SupportedKxGroup = &X25519Group::new(&RANDOM);
   pub(super) static SECP256R1: &dyn SupportedKxGroup = &P256Group::new(&RANDOM);
   pub(super) static SECP384R1: &dyn SupportedKxGroup = &P384Group::new(&RANDOM);
-  pub(super) static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[X25519MLKEM768, X25519, SECP256R1, SECP384R1];
+  pub(super) static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
+    X25519MLKEM768,
+    SECP384R1MLKEM1024,
+    MLKEM1024,
+    SECP384R1,
+    X25519,
+    SECP256R1,
+  ];
 }

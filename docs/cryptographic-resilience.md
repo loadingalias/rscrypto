@@ -33,6 +33,60 @@ For example, the prehash can limit the collision strength of an
 An algorithm's post-quantum analysis does not establish resistance to every future mathematical
 advance. No current rscrypto evidence supports an unconditional "AI-proof" claim.
 
+## Algorithm status
+
+This table gives the NIST status of the algorithms in rscrypto.
+It comes from the [NIST transition timelines](https://csrc.nist.gov/projects/crypto-transitions/timelines) of 2026-12-30, read on 2026-12-31.
+NIST can change a status or a date. Read that page before you plan a migration.
+
+- **Acceptable:** NIST approves the use.
+- **Deprecated:** NIST permits the use, but you must assess its risk.
+- **Disallowed:** NIST does not permit the use.
+- **Legacy use:** you can only process data that was protected while the algorithm was acceptable or deprecated.
+- **CNSA:** the NSA suite for US national security systems that contains the algorithm.
+  [RFC 9151](https://www.rfc-editor.org/rfc/rfc9151) describes CNSA 1.0 for TLS, and a
+  [draft profile](https://datatracker.ietf.org/doc/draft-becker-cnsa2-tls-profile/07/) describes CNSA 2.0.
+
+| Algorithm | New use | Existing data | Replacement | CNSA |
+| --- | --- | --- | --- | --- |
+| RSAES-PKCS1-v1_5 encryption | Disallowed | Legacy use, if the FIPS 140 guidance allowed the original use | RSA-OAEP now, then ML-KEM | 1.0, for [S/MIME](https://www.rfc-editor.org/rfc/rfc8755) |
+| X25519 | Disallowed outside a hybrid | Legacy use, if the FIPS 140 guidance allowed the original use | ML-KEM-768 or ML-KEM-1024. In TLS: X25519MLKEM768 or SecP384r1MLKEM1024 | No |
+| HMAC and KMAC with a key strength below 112 bits | Disallowed | HMAC: legacy use. KMAC: disallowed | A key strength of 128 bits or more | No |
+| P-256 ECDH | Deprecated. Disallowed after 2027 | Deprecated. Legacy use after 2027 | ML-KEM-768 or ML-KEM-1024. In TLS: X25519MLKEM768 or SecP384r1MLKEM1024 | No |
+| ECDSA P-256 and Ed25519 | Deprecated. Disallowed after 2027 | Deprecated. Legacy use after 2027 | ML-DSA-65 or ML-DSA-87 | No |
+| SHA-224, SHA3-224, HMAC-SHA3-224, and 224-bit ML-DSA prehashes | Deprecated. Disallowed after 2030 | Acceptable. Legacy use after 2030 | SHA-256 or SHA3-256 | No |
+| HMAC and KMAC with a key strength of 112 to 127 bits | Acceptable. Disallowed after 2030 | Acceptable. Legacy use after 2030 | A key strength of 128 bits or more | No |
+| P-384 ECDH and ECDSA P-384 | Acceptable. Deprecated after 2028. Disallowed after 2032 | Acceptable. Deprecated after 2028. Legacy use after 2032 | ML-KEM-1024 and ML-DSA-87 | 1.0 |
+| RSA-OAEP and RSA signatures from 2,048 bits | The same dates as P-384 | The same dates as P-384 | ML-KEM and ML-DSA | 1.0, from 3,072 bits |
+| ML-KEM, ML-DSA, and SLH-DSA | Acceptable | Acceptable | Not necessary. NIST recommends ML-KEM-768 and ML-DSA-65 by default | 2.0: ML-KEM-1024 and ML-DSA-87 |
+| AES-GCM, Ascon, SHA-256 and longer, SHA3-256 and longer, SHAKE, cSHAKE, HKDF, PBKDF2, and HMAC and KMAC from 128 bits | Acceptable | Acceptable | Not necessary | 1.0: AES-256-GCM and SHA-384. 2.0: also SHA-512 |
+| X-Wing, AES-GCM-SIV, AES-SIV-CMAC, ChaCha20-Poly1305, XChaCha20-Poly1305, AEGIS-256, Poly1305, SipHash, BLAKE2, BLAKE3, Argon2, scrypt, and `ChaCha20Rng` | Not named | Not named | — | No |
+
+For the curves below 384 bits, NIST recommends migration now.
+The default groups of the [TLS provider](../rscrypto-rustls/README.md#what-it-supports) end with X25519 and P-256, for older peers.
+Some approvals have conditions. Examples are the nonce rules of AES-GCM, the salt length of PBKDF2, and HKDF only as in SP 800-56C.
+
+The NIST page does not name X25519. The
+[FIPS 140-3 Implementation Guidance](https://csrc.nist.gov/csrc/media/Projects/cryptographic-module-validation-program/documents/fips%20140-3/FIPS%20140-3%20IG.pdf)
+of 2026-12-03 says in C.K that X25519 does not comply with SP 800-56A.
+The NIST page disallows each elliptic-curve scheme that does not comply.
+
+A hybrid can keep a disallowed algorithm if another part is approved.
+Key establishment also needs an approved combiner. Thus X25519MLKEM768 and composite ML-DSA can continue after the end dates of their curves.
+The guidance says in D.S that X-Wing cannot meet the requirements for an approved hybrid yet.
+
+For new data with HPKE, use the suite with X-Wing and ChaCha20-Poly1305.
+Its shared key stays secret while ML-KEM-768 or X25519 is secure.
+Use the X25519 suite only for peers that need it, such as servers with Encrypted Client Hello.
+NIST approves neither suite.
+
+`websocket-sha1` contains SHA-1 only for the WebSocket handshake.
+[RFC 6455](https://www.rfc-editor.org/rfc/rfc6455#section-10.8) says that this handshake does not depend on a security property of SHA-1.
+
+To find or refuse an algorithm in a product, [list its features](features.md#list-the-algorithms-of-a-product).
+A status is not a compliance claim. rscrypto is not a FIPS 140-3 validated module, and an acceptable algorithm
+does not make a product compliant. See [Compliance](compliance.md).
+
 ## Plan the migration at the protocol boundary
 
 Record the algorithms, parameter sets, specification revisions, credential formats, trust

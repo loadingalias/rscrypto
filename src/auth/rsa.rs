@@ -44,6 +44,14 @@
 //! are blinded and fault-checked. With the `rsa` feature alone, the caller
 //! supplies the randomness for signing and key generation. The `os-entropy`
 //! feature adds forms that read the operating system.
+//!
+//! # Post-Quantum Migration
+//!
+//! NIST deprecates RSA after 2028 and disallows new use after 2032. It
+//! disallows PKCS #1 v1.5 encryption now. Use `MlDsa65` for signatures and
+//! `MlKem768` for key establishment. See the [algorithm status][status].
+//!
+//! [status]: https://github.com/loadingalias/rscrypto/blob/main/docs/cryptographic-resilience.md#algorithm-status
 
 mod arithmetic;
 mod exponentiation;

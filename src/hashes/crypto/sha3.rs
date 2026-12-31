@@ -87,6 +87,11 @@ pub struct Sha3_256 {
 ///
 /// Standardized in FIPS 202.
 ///
+/// NIST deprecates SHA3-224 and disallows it for new protection after 2030,
+/// also in HMAC. Use [`Sha3_256`] instead. See the [algorithm status][status].
+///
+/// [status]: https://github.com/loadingalias/rscrypto/blob/main/docs/cryptographic-resilience.md#algorithm-status
+///
 /// # Examples
 ///
 /// ```

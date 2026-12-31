@@ -64,12 +64,16 @@ fn client_provider_offers_the_catalog_and_uses_only_the_caller_source() {
   let expected = [
     #[cfg(all(feature = "x25519", feature = "ml-kem"))]
     NamedGroup::X25519MLKEM768,
+    #[cfg(all(feature = "p384-ecdh", feature = "ml-kem"))]
+    NamedGroup::secp384r1MLKEM1024,
+    #[cfg(feature = "ml-kem")]
+    NamedGroup::MLKEM1024,
+    #[cfg(feature = "p384-ecdh")]
+    NamedGroup::secp384r1,
     #[cfg(feature = "x25519")]
     NamedGroup::X25519,
     #[cfg(feature = "p256-ecdh")]
     NamedGroup::secp256r1,
-    #[cfg(feature = "p384-ecdh")]
-    NamedGroup::secp384r1,
   ];
   assert_eq!(
     provider.kx_groups.iter().map(|group| group.name()).collect::<Vec<_>>(),
@@ -89,13 +93,10 @@ fn client_provider_offers_the_catalog_and_uses_only_the_caller_source() {
   );
 
   // Each group, against independent servers, draws entropy only from the caller.
-  for peer in [
-    rustls_ring::DEFAULT_TLS13_PROVIDER,
-    rustls_aws_lc_rs::DEFAULT_TLS13_PROVIDER,
-  ] {
+  for peer in [rustls_ring::DEFAULT_TLS13_PROVIDER, super::profiles::aws_lc()] {
     for group in CLIENT.provider().kx_groups.iter() {
       if !peer.kx_groups.iter().any(|candidate| candidate.name() == group.name()) {
-        continue; // ring has no hybrid group.
+        continue; // ring has no ML-KEM; AWS-LC has every group.
       }
       let mut client = CLIENT.provider();
       client

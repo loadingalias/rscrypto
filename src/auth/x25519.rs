@@ -21,10 +21,10 @@
 //!
 //! # Post-Quantum Migration
 //!
-//! X25519 is a classical key-exchange primitive. For systems with a
-//! long-lived confidentiality requirement, plan a hybrid migration path
-//! instead of treating X25519 as the end state. The repository roadmap
-//! tracks `ML-KEM` as the post-quantum key-establishment direction.
+//! NIST does not approve X25519 outside a hybrid. Use `MlKem768` for new
+//! protocols, or `XWing` for a hybrid. See the [algorithm status][status].
+//!
+//! [status]: https://github.com/loadingalias/rscrypto/blob/main/docs/cryptographic-resilience.md#algorithm-status
 
 use core::{
   fmt,

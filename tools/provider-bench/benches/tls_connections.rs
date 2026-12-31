@@ -14,8 +14,8 @@ use bench_config::checked_routine;
 use core::hint::black_box;
 use criterion::{Criterion, Throughput};
 use rscrypto_provider_bench::{
-  BACKENDS, COMPOSITE_CREDENTIALS, CREDENTIALS, Fixture, GROUPS, OPT_IN_GROUPS, Profile, RSA_CREDENTIALS, SUITES,
-  TLS12_CREDENTIALS, TLS12_GROUPS, Workload, supports,
+  BACKENDS, COMPOSITE_CREDENTIALS, CREDENTIALS, Fixture, GROUPS, Profile, RSA_CREDENTIALS, SINGLE_CREDENTIAL_GROUPS,
+  SUITES, TLS12_CREDENTIALS, TLS12_GROUPS, Workload, supports,
 };
 
 use rustls::enums::ProtocolVersion;
@@ -223,10 +223,10 @@ fn composite_connections(c: &mut Criterion) {
   }
 }
 
-fn opt_in_groups(c: &mut Criterion) {
-  // The default groups above carry the full credential matrix. Opt-in groups
-  // hold the credential fixed so their rows compare key exchange alone.
-  for group in OPT_IN_GROUPS {
+fn single_credential_groups(c: &mut Criterion) {
+  // The groups above carry the full credential matrix. These groups hold the
+  // credential fixed so their rows compare key exchange alone.
+  for group in SINGLE_CREDENTIAL_GROUPS {
     for suite in SUITES {
       for resumed in [false, true] {
         let mode = if resumed { "resumed" } else { "full" };
@@ -851,7 +851,7 @@ fn main() {
     first_flights,
     connections,
     composite_connections,
-    opt_in_groups,
+    single_credential_groups,
     expanded,
     traffic,
     key_schedule::key_schedule,

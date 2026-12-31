@@ -36,6 +36,11 @@ const MAX_MESSAGE_LEN: u64 = u64::MAX / 8;
 ///
 /// Standardized in FIPS 180-4.
 ///
+/// NIST deprecates SHA-224 and disallows it for new protection after 2030. Use
+/// [`Sha256`](crate::Sha256) instead. See the [algorithm status][status].
+///
+/// [status]: https://github.com/loadingalias/rscrypto/blob/main/docs/cryptographic-resilience.md#algorithm-status
+///
 /// # Examples
 ///
 /// ```

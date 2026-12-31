@@ -5,6 +5,13 @@
 //! ECDH does not authenticate either party. Callers must authenticate the
 //! exchanged public keys or a transcript that binds them, then feed the raw
 //! shared x-coordinate into a protocol-specific KDF.
+//!
+//! # Post-Quantum Migration
+//!
+//! NIST deprecates P-256 and disallows new key agreement after 2027. Use
+//! `MlKem768` for new protocols. See the [algorithm status][status].
+//!
+//! [status]: https://github.com/loadingalias/rscrypto/blob/main/docs/cryptographic-resilience.md#algorithm-status
 
 use core::{
   fmt,

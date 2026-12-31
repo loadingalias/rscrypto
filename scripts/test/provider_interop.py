@@ -23,7 +23,7 @@ import openssl_peer
 FIXTURES = ROOT / "rscrypto-rustls/tests/vectors/credentials"
 PAYLOAD = b"rscrypto provider interoperability\n"
 SUITES = ["TLS13_AES_128_GCM_SHA256", "TLS13_AES_256_GCM_SHA384", "TLS13_CHACHA20_POLY1305_SHA256"]
-# rustls group names and their OpenSSL names. The last four are opt-in provider groups.
+# rustls group names and their OpenSSL names. SecP256r1MLKEM768 and MLKEM768 are opt-in provider groups.
 GROUPS = {
   "X25519": "X25519",
   "secp256r1": "P-256",

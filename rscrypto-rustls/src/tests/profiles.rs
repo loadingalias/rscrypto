@@ -9,6 +9,15 @@ use rustls::{ClientSide, Error, HandshakeKind, ServerSide};
 
 use super::tls::{self, Credential};
 
+/// AWS-LC with each group that it implements. Its default list has no SecP384r1MLKEM1024 and no
+/// pure ML-KEM.
+pub(super) fn aws_lc() -> CryptoProvider {
+  CryptoProvider {
+    kx_groups: rustls_aws_lc_rs::ALL_KX_GROUPS.into(),
+    ..rustls_aws_lc_rs::DEFAULT_TLS13_PROVIDER
+  }
+}
+
 fn select(mut provider: CryptoProvider, group: NamedGroup, suite: CipherSuite) -> CryptoProvider {
   provider
     .kx_groups
@@ -64,7 +73,7 @@ fn profile_matrix(credential: Credential) {
       (|| rustls_ring::DEFAULT_TLS13_PROVIDER.ticketer_factory.ticketer()),
     ),
     (
-      (|| rustls_aws_lc_rs::DEFAULT_TLS13_PROVIDER),
+      aws_lc,
       (|| rustls_aws_lc_rs::DEFAULT_TLS13_PROVIDER.ticketer_factory.ticketer()),
     ),
   ];
@@ -79,7 +88,7 @@ fn profile_matrix(credential: Credential) {
     }
     for group in tls::provider().kx_groups.iter() {
       if !peer_provider().kx_groups.iter().any(|peer| peer.name() == group.name()) {
-        continue; // ring has no hybrid group; AWS-LC covers it in both roles.
+        continue; // ring has no ML-KEM; AWS-LC covers it in both roles.
       }
       for suite in crate::cipher_suite::ALL_CIPHER_SUITES {
         for ours_client in [true, false] {
@@ -204,24 +213,25 @@ fn mldsa87_profiles() {
 }
 
 /// The CNSA 2.0 preset completes full and resumed mutually authenticated handshakes with AWS-LC
-/// in both roles, on the profile's suite and group alone.
+/// and with the default provider in both roles, on the profile's suite and group alone.
 #[cfg(all(feature = "os-entropy", feature = "aes-gcm", feature = "ml-kem", feature = "ml-dsa"))]
 #[test]
-fn cnsa2_interoperates_with_aws_lc_in_both_roles() {
-  let peer = || {
-    let mut provider = rustls_aws_lc_rs::DEFAULT_TLS13_PROVIDER;
-    provider.kx_groups = alloc::vec![rustls_aws_lc_rs::kx_group::MLKEM1024].into();
-    provider
-  };
-  for ours_client in [true, false] {
-    let (client, server) = if ours_client {
-      (crate::cnsa2_provider(), peer())
+fn cnsa2_interoperates_with_aws_lc_and_the_default_provider_in_both_roles() {
+  for (client, server) in [
+    (crate::cnsa2_provider(), aws_lc()),
+    (aws_lc(), crate::cnsa2_provider()),
+    (crate::cnsa2_provider(), crate::default_provider()),
+    (crate::default_provider(), crate::cnsa2_provider()),
+  ] {
+    // A client that prefers another post-quantum group sends no ML-KEM-1024 share before a retry.
+    let first = if client.kx_groups[0].name() == NamedGroup::MLKEM1024 {
+      HandshakeKind::Full
     } else {
-      (peer(), crate::cnsa2_provider())
+      HandshakeKind::FullWithHelloRetryRequest
     };
     let (client, server) = tls::configs(client, server, Credential::MlDsa87, true);
     let (client, server) = (Arc::new(client), Arc::new(server));
-    for expected in [HandshakeKind::Full, HandshakeKind::Resumed] {
+    for expected in [first, HandshakeKind::Resumed] {
       let (mut client, mut server) = tls::connections_from_configs(client.clone(), server.clone());
       tls::drive(&mut client, &mut server).expect("CNSA 2.0 handshake");
       for connection in [&*client, &*server] {
@@ -245,24 +255,29 @@ fn cnsa2_interoperates_with_aws_lc_in_both_roles() {
 #[cfg(all(feature = "os-entropy", feature = "aes-gcm", feature = "ml-kem", feature = "ml-dsa"))]
 #[test]
 fn cnsa2_refuses_peers_and_keys_outside_the_profile() {
+  use rustls::error::PeerIncompatible;
   use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 
+  // AWS-LC's default groups are X25519MLKEM768 and three curves.
   for (client, server) in [
-    (crate::cnsa2_provider(), crate::default_provider()),
-    (crate::default_provider(), crate::cnsa2_provider()),
+    (crate::cnsa2_provider(), rustls_aws_lc_rs::DEFAULT_TLS13_PROVIDER),
+    (rustls_aws_lc_rs::DEFAULT_TLS13_PROVIDER, crate::cnsa2_provider()),
   ] {
     let (client, server) = tls::configs(client, server, Credential::MlDsa87, false);
     let (mut client, mut server) = tls::connections_from_configs(Arc::new(client), Arc::new(server));
     assert!(matches!(
       tls::drive(&mut client, &mut server),
-      Err(Error::PeerIncompatible(_))
+      Err(Error::PeerIncompatible(PeerIncompatible::NoKxGroupsInCommon))
     ));
   }
 
   // The server meets the suite and group but holds an ML-DSA-65 certificate.
-  let mut server = crate::default_provider();
-  server.kx_groups = alloc::vec![crate::kx_group::MLKEM1024].into();
-  let (client, server) = tls::configs(crate::cnsa2_provider(), server, Credential::MlDsa65, false);
+  let (client, server) = tls::configs(
+    crate::cnsa2_provider(),
+    crate::default_provider(),
+    Credential::MlDsa65,
+    false,
+  );
   let (mut client, mut server) = tls::connections_from_configs(Arc::new(client), Arc::new(server));
   assert!(tls::drive(&mut client, &mut server).is_err());
   assert!(client.connection.is_handshaking());
@@ -299,7 +314,7 @@ fn early_data_requires_explicit_enablement_and_obeys_server_rejection() {
   for ours_client in [true, false] {
     for reject in [false, true] {
       let mut ours = tls::provider();
-      let mut peer = rustls_aws_lc_rs::DEFAULT_TLS13_PROVIDER;
+      let mut peer = aws_lc();
       // This case tests early-data policy. Offer the same first group so a
       // minimal P-256/P-384 build does not introduce an unrelated HRR rejection.
       let group = ours.kx_groups[0].name();

@@ -3,7 +3,7 @@ name = "rscrypto-rustls"
 version = "0.4.1"
 edition = "2024"
 rust-version = "1.100.0"
-description = "Rustls cryptographic provider with hybrid post-quantum TLS 1.3 key exchange, opt-in ML-DSA authentication, and QUIC support"
+description = "Rustls cryptographic provider with hybrid post-quantum TLS 1.3 key exchange, ML-DSA authentication, and QUIC support"
 license = "Apache-2.0"
 authors = ["loadingalias"]
 repository = "https://github.com/loadingalias/rscrypto"
@@ -33,6 +33,7 @@ default = [
   "ecdsa-p384",
   "ed25519",
   "rsa",
+  "ml-dsa",
   "os-entropy",
 ]
 sha2 = ["rscrypto/sha2"]

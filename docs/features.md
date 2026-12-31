@@ -31,8 +31,8 @@ Umbrella features are convenient, but they make the build larger:
 | `macs`             | HMAC-SHA-2, HMAC-SHA-3, KMAC, Poly1305, and SipHash |
 | `kdfs`             | HKDF and PBKDF2 |
 | `password-hashing` | Argon2, scrypt, and PHC password records |
-| `signatures`       | ECDSA, Ed25519, RSA, ML-DSA, SLH-DSA, and composite ML-DSA |
-| `key-exchange`     | X25519, P-256 ECDH, P-384 ECDH, ML-KEM, X-Wing, and HPKE |
+| `signatures`       | ML-DSA, SLH-DSA, composite ML-DSA, ECDSA, Ed25519, and RSA |
+| `key-exchange`     | ML-KEM, X-Wing, HPKE, P-384 ECDH, P-256 ECDH, and X25519 |
 | `auth`             | MACs, KDFs, password hashing, signatures, and key exchange |
 | `aead`             | All AEADs |
 | `full`             | Checksums, hashes, authentication, AEADs, and the ChaCha20 generator |
@@ -256,3 +256,28 @@ just check
 To check one feature selection by itself, use the `cargo check` command above.
 
 [docs.rs](https://docs.rs/rscrypto) shows which items each feature exposes.
+
+### List the algorithms of a product
+
+Each algorithm family has its own leaf feature. Thus the enabled features are an inventory of the algorithms in a product.
+In the workspace of the product, list each enabled feature and the package that enables it:
+
+```bash
+cargo tree -e features -i rscrypto
+```
+
+To refuse an algorithm, add its feature to the `deny.toml` of the product.
+`cargo deny check bans` then fails when a dependency enables that feature.
+This example refuses the curves that NIST [disallows for new use after 2027](cryptographic-resilience.md#algorithm-status):
+
+```toml
+[[bans.features]]
+name = "rscrypto"
+deny = ["ed25519", "x25519", "ecdsa-p256", "p256-ecdh"]
+```
+
+- A ban on `x25519` also refuses X-Wing, each HPKE suite, X25519MLKEM768 for TLS, and the `ech` feature of `rscrypto-rustls`.
+- A ban on `ed25519` or `ecdsa-p256` also refuses the composite ML-DSA with that part.
+- The ban shows what a build contains. It does not show what a connection negotiates.
+
+For a TLS product with no curve and no RSA, see the [CNSA 2.0 build](../rscrypto-rustls/README.md#features) of `rscrypto-rustls`.

@@ -40,9 +40,9 @@ pub const RSA_CREDENTIALS: [&str; 5] = [
   "rsa4096-sha512",
 ];
 pub const GROUPS: [&str; 4] = ["X25519", "secp256r1", "secp384r1", "X25519MLKEM768"];
-/// The provider's opt-in groups. They have p256 handshake rows only; the
-/// default groups above carry the full credential matrix.
-pub const OPT_IN_GROUPS: [&str; 4] = ["secp256r1MLKEM768", "secp384r1MLKEM1024", "MLKEM768", "MLKEM1024"];
+/// The other groups. They have p256 handshake rows only; the groups above
+/// carry the full credential matrix.
+pub const SINGLE_CREDENTIAL_GROUPS: [&str; 4] = ["secp256r1MLKEM768", "secp384r1MLKEM1024", "MLKEM768", "MLKEM1024"];
 pub const SUITES: [&str; 3] = ["AES128-GCM-SHA256", "AES256-GCM-SHA384", "CHACHA20-POLY1305-SHA256"];
 /// `rscrypto` installs the provider's prepared-anchor verifiers, its recommended
 /// configuration. `rscrypto-webpki` uses rustls's WebPKI verifiers, as `aws-lc-rs`
@@ -61,8 +61,7 @@ pub const BACKENDS: &[&str] = &[
 pub const COMPOSITE_CREDENTIALS: [&str; 2] = ["mldsa65-ed25519", "mldsa65-ecdsa-p256"];
 
 /// Whether `backend` implements every algorithm `profile` needs. *ring* has no
-/// ML-KEM or ML-DSA, and the pinned aws-lc-rs provider has no
-/// SecP384r1MLKEM1024, so those profiles have no row rather than a substitute.
+/// ML-KEM or ML-DSA, so those profiles have no row rather than a substitute.
 #[must_use]
 pub fn supports(backend: &str, profile: Profile<'_>) -> bool {
   if !BACKENDS.contains(&backend) {
@@ -71,11 +70,7 @@ pub fn supports(backend: &str, profile: Profile<'_>) -> bool {
   if COMPOSITE_CREDENTIALS.contains(&profile.credential) {
     return backend.starts_with("rscrypto");
   }
-  match backend {
-    "ring" => !(profile.group.contains("MLKEM") || profile.credential.starts_with("mldsa")),
-    "aws-lc-rs" => profile.group != "secp384r1MLKEM1024",
-    _ => true,
-  }
+  backend != "ring" || !(profile.group.contains("MLKEM") || profile.credential.starts_with("mldsa"))
 }
 
 /// Largest TLS record plaintext.
@@ -131,7 +126,7 @@ impl Profile<'_> {
         &if version == ProtocolVersion::TLSv1_2 {
           TLS12_GROUPS.to_vec()
         } else {
-          GROUPS.into_iter().chain(OPT_IN_GROUPS).collect()
+          GROUPS.into_iter().chain(SINGLE_CREDENTIAL_GROUPS).collect()
         },
         self.group,
       ),
@@ -648,9 +643,7 @@ impl Fixture {
       match backend {
         "rscrypto" | "rscrypto-webpki" => provider.kx_groups.to_mut().extend([
           rscrypto_rustls::kx_group::SECP256R1MLKEM768,
-          rscrypto_rustls::kx_group::SECP384R1MLKEM1024,
           rscrypto_rustls::kx_group::MLKEM768,
-          rscrypto_rustls::kx_group::MLKEM1024,
         ]),
         "aws-lc-rs" => provider.kx_groups = Cow::Borrowed(rustls_aws_lc_rs::ALL_KX_GROUPS),
         _ => {}

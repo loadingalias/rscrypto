@@ -118,10 +118,13 @@ See the [runnable examples](examples/README.md#workflows) for signatures, key ex
 | MACs | HMAC-SHA-2/SHA-3, KMAC128/256, Poly1305, SipHash-1-3/2-4 for flood-resistant hash tables | `macs` |
 | Key derivation | HKDF-SHA-2, PBKDF2-HMAC-SHA-2 | `kdfs` |
 | Password hashing | Argon2d/i/id, scrypt, bounded PHC password records | `password-hashing` |
-| Signatures and RSA | ECDSA P-256/P-384, Ed25519, [ML-DSA-44/65/87](docs/mldsa.md), [SLH-DSA](docs/slhdsa.md) (all 12 FIPS 205 sets, pure and HashSLH-DSA), composite ML-DSA-65 with Ed25519 or ECDSA P-256 (RFC 10073), RSA signing, verification, encryption, and key generation | `signatures` |
-| Key exchange and KEMs | P-256 ECDH, P-384 ECDH, X25519, ML-KEM-512/768/1024, X-Wing (ML-KEM-768 + X25519, draft-connolly-cfrg-xwing-kem-11), HPKE Base mode (RFC 9180) with the DHKEM(X25519) + AES-128-GCM and X-Wing + ChaCha20Poly1305 suites | `key-exchange` |
+| Signatures and RSA | [ML-DSA-44/65/87](docs/mldsa.md), [SLH-DSA](docs/slhdsa.md) (all 12 FIPS 205 sets, pure and HashSLH-DSA), composite ML-DSA-65 with Ed25519 or ECDSA P-256 (RFC 10073), ECDSA P-384/P-256, Ed25519, RSA signing, verification, encryption, and key generation | `signatures` |
+| Key exchange and KEMs | ML-KEM-512/768/1024, X-Wing (ML-KEM-768 + X25519, draft-connolly-cfrg-xwing-kem-11), HPKE Base mode (RFC 9180) with the X-Wing + ChaCha20Poly1305 and DHKEM(X25519) + AES-128-GCM suites, P-384 ECDH, P-256 ECDH, X25519 | `key-exchange` |
 | AEADs | AES-GCM, AES-GCM-SIV, AES-SIV-CMAC, ChaCha20-Poly1305, XChaCha20-Poly1305, AEGIS-256, Ascon-AEAD128 | `aead` |
 | Random generation | `ChaCha20Rng` | `chacha20-rng` |
+
+NIST ends its approval of P-256, P-384, Ed25519, RSA, SHA-224, and SHA3-224 between 2027 and 2032.
+The [algorithm status](docs/cryptographic-resilience.md#algorithm-status) gives each date and replacement.
 
 `ChaCha20Rng` accepts a caller-supplied seed and works without `std` or `alloc`.
 `rand_core` adds generator traits. With `os-entropy`, the operating system can supply the seed.
@@ -155,8 +158,8 @@ The [provider quick start](rscrypto-rustls/README.md#quick-start) shows how to p
 | --- | --- |
 | TLS | TLS 1.3 and opt-in TLS 1.2 ECDHE suites |
 | Client privacy | [Encrypted Client Hello](rscrypto-rustls/README.md#connect-with-encrypted-client-hello) with X25519, HKDF-SHA256, and AES-128-GCM |
-| Key exchange | X25519MLKEM768 (preferred), X25519, P-256, P-384. Optional groups include SecP256r1MLKEM768, SecP384r1MLKEM1024, MLKEM768, and MLKEM1024. |
-| Authentication | ECDSA P-256/P-384, Ed25519, RSA. Opt in to [ML-DSA-44/65/87](rscrypto-rustls/README.md#require-post-quantum-key-exchange-and-authentication) with `ml-dsa`. The composite features `mldsa65-ed25519` and `mldsa65-ecdsa-p256` use provisional code points. |
+| Key exchange | In this order: X25519MLKEM768, SecP384r1MLKEM1024, MLKEM1024, P-384, X25519, P-256. SecP256r1MLKEM768 and MLKEM768 are optional. |
+| Authentication | [ML-DSA-44/65/87](rscrypto-rustls/README.md#require-post-quantum-key-exchange-and-authentication), ECDSA P-256/P-384, Ed25519, RSA. The composite features `mldsa65-ed25519` and `mldsa65-ecdsa-p256` use provisional code points. |
 | QUIC | Packet and header protection for QUIC v1 and v2 through rustls. Any transport can use Initial keys, Retry tags, connection IDs, and reset and address tokens. |
 
 The provider supports mutual authentication and caller-supplied entropy.

@@ -510,7 +510,7 @@ Key generation uses fallible entropy callbacks into the primitives' clearing
 scratch owners. Partial-fill failure propagates without a share. Malformed
 peer shares consume and drop the active exchange. Successful agreement copies
 the primitive result into rustls's clearing `SharedSecret`; hybrid fallback
-also drops the unused prepared ML-KEM decapsulation key. The opt-in hybrids and
+also drops the unused prepared ML-KEM decapsulation key. The NIST-curve hybrids and
 pure ML-KEM groups follow the same paths; a failed server completion validates
 the peer encapsulation key before generating any secret. Ownership is listed in the
 [key-exchange inventory](secret-ownership.md#rustls-key-exchange).

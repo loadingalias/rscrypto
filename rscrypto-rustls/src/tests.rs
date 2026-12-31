@@ -11,7 +11,7 @@ core::cfg_select! {
     all(
       feature = "hkdf",
       any(feature = "aes-gcm", feature = "chacha20poly1305"),
-      any(feature = "x25519", feature = "p256-ecdh", feature = "p384-ecdh"),
+      any(feature = "x25519", feature = "p256-ecdh", feature = "p384-ecdh", feature = "ml-kem"),
       any(feature = "ecdsa-p256", feature = "ecdsa-p384", feature = "ed25519", feature = "rsa")
     )
   ) => {
@@ -53,7 +53,7 @@ impl rustls::crypto::SecureRandom for Fixed {
   all(
     feature = "hkdf",
     any(feature = "aes-gcm", feature = "chacha20poly1305"),
-    any(feature = "x25519", feature = "p256-ecdh", feature = "p384-ecdh"),
+    any(feature = "x25519", feature = "p256-ecdh", feature = "p384-ecdh", feature = "ml-kem"),
     any(
       feature = "ecdsa-p256",
       feature = "ecdsa-p384",
@@ -102,7 +102,7 @@ mod authentication;
 #[cfg(all(
   feature = "hkdf",
   any(feature = "aes-gcm", feature = "chacha20poly1305"),
-  any(feature = "x25519", feature = "p256-ecdh", feature = "p384-ecdh"),
+  any(feature = "x25519", feature = "p256-ecdh", feature = "p384-ecdh", feature = "ml-kem"),
   any(
     feature = "ecdsa-p256",
     feature = "ecdsa-p384",
@@ -118,7 +118,7 @@ pub(crate) mod tls;
 #[cfg(all(
   feature = "hkdf",
   any(feature = "aes-gcm", feature = "chacha20poly1305"),
-  any(feature = "x25519", feature = "p256-ecdh", feature = "p384-ecdh"),
+  any(feature = "x25519", feature = "p256-ecdh", feature = "p384-ecdh", feature = "ml-kem"),
   any(feature = "ecdsa-p256", feature = "ecdsa-p384", feature = "ed25519", feature = "rsa")
 ))]
 mod client;
@@ -135,7 +135,7 @@ mod replay;
 #[cfg(all(
   feature = "hkdf",
   any(feature = "aes-gcm", feature = "chacha20poly1305"),
-  any(feature = "x25519", feature = "p256-ecdh", feature = "p384-ecdh"),
+  any(feature = "x25519", feature = "p256-ecdh", feature = "p384-ecdh", feature = "ml-kem"),
   any(
     feature = "ecdsa-p256",
     feature = "ecdsa-p384",
@@ -179,7 +179,7 @@ mod tls12;
 #[cfg(all(
   feature = "hkdf",
   any(feature = "aes-gcm", feature = "chacha20poly1305"),
-  any(feature = "x25519", feature = "p256-ecdh", feature = "p384-ecdh"),
+  any(feature = "x25519", feature = "p256-ecdh", feature = "p384-ecdh", feature = "ml-kem"),
   any(
     feature = "ecdsa-p256",
     feature = "ecdsa-p384",
