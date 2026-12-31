@@ -139,7 +139,7 @@ only the corresponding retained results establish what passed.
 
 | Migration path | Interoperability and correctness | Timing and resource evidence |
 | --- | --- | --- |
-| ML-KEM-768 and hybrid TLS | [ML-KEM vectors and key exchange](test-vector-coverage.md#ml-kem-evidence) | [Native timing results](constant-time.md#ml-kem-x-wing-and-hpke-timing), [Linux whole-call stack bounds](provider-resource-evidence.md#whole-call-bounds) |
+| ML-KEM-768 and hybrid TLS | [ML-KEM vectors and key exchange](test-vector-coverage.md#ml-kem-evidence) | [Native timing results](constant-time.md#release-reviews), [Linux whole-call stack bounds](provider-resource-evidence.md#whole-call-bounds) |
 | ML-DSA server authentication | [ML-DSA vectors and encoding tests](mldsa.md#standard-and-provenance) | [Signing timing limits](constant-time.md#ml-dsa), [prepared and compact key storage](provider-resource-evidence.md#ml-dsa-signing-keys) |
 | SLH-DSA-SHA2-128s update verification | [Vectors, encoding tests, and independent implementations](slhdsa.md#evidence) | [Timing and stack scope](slhdsa.md#limits) |
 

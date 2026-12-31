@@ -244,7 +244,7 @@ see [the renewal workflow](../scripts/README.md#waiver-renewal).
 The retained Linux and Windows reviews use the workflow checkout path, pinned
 compiler, target flags, and native or GNU cross linker recorded with each artifact.
 A Mac/Zig build can change code and function hashes, and with them the identities of open slices.
-Panic locations and data placement no longer bind, so a different checkout path alone does not.
+Panic locations and data placement do not bind, so a different checkout path alone does not.
 Reclassify those exact artifacts before rebinding a waiver; the review does not grant a portable hash exemption.
 Artifact builds require the configured `rust-src` component and record its
 source root and `std/src/lib.rs` digest. Rustc can translate standard-library
@@ -307,6 +307,8 @@ The portable-only BINSEC harness calls `HmacSha256::verify` after updating the M
 Its truncated case calls `HmacSha256::verify_truncated_tag_64` with the same message.
 The PBKDF2 cases call `verify_password_primitive` with one iteration and the four-byte salt `salt`.
 These inputs exercise key derivation and comparison. The password-policy verifier rejects these parameters before comparison.
+On AArch64, the proofs model the three DIT register instructions, because the BINSEC decoder does not have them.
+They start from either DIT state.
 
 ### Memcheck
 
@@ -340,13 +342,7 @@ its pinned source. The `[[memcheck_root]]` rows of `ct.toml` cover each root of 
   A lane that misses one has no evidence, so it fails.
 
 A checked `strict_*` operation on a secret-derived value is a secret branch here, because its overflow
-test reads the value. Memcheck found such operations in the P-384 inversion, the ML-DSA field
-arithmetic, the portable ML-KEM base-case multiplication, and the Poly1305 block functions, so those use
-`wrapping_*` with the bounds stated.
-Its first runs also found variable-time compares and final subtractions on secret representatives in
-the RSA public-exponent steps of private operations and on candidate scalars in P-256 and P-384 key
-generation, and checked digit arithmetic in the Ed25519, X25519, and portable P-256 scalar recoding.
-The portable X25519 public-key map also branched on the secret-derived `Z - Y`. Those are now branch-free.
+test reads the value. Such code uses `wrapping_*` with the bound stated.
 
 Memcheck reads control flow and addresses only. It does not see the operands of variable-latency
 instructions, so the instruction scans and DudeCT stay. Valgrind's virtual CPU hides some features,
@@ -355,111 +351,19 @@ they include AVX-512, VAES, VPCLMULQDQ, SHA, GFNI, and ADX, and on AArch64 SHA-3
 and DudeCT remain the evidence for those kernels. `ct.toml` states why each other target has no
 Memcheck lane.
 
-### Linked assembly for v0.16
+### Release reviews
 
-The [v0.15 record](https://github.com/loadingalias/rscrypto/blob/v0.15.0/docs/constant-time.md) preserves the earlier reviews.
-The [review procedure](../scripts/README.md#waiver-renewal) compares each condition with its linked instructions in that release.
-The review covers the release profile with `nightly-2026-10-24`.
-It supplies no timing measurements or publication approval.
+Each release [reviews the conditions of its linked binaries](../scripts/README.md#waiver-renewal) and its Memcheck reports.
+[`ct.toml`](../ct.toml) gives the source and the reason of each accepted condition.
 
-| Target | Source of the linked files |
-| --- | --- |
-| Arm64 Linux (GNU and musl), POWER and RISC-V | [Review builds at `b0f6ad3b`](https://github.com/loadingalias/rscrypto/actions/runs/52056617740) |
-| x86-64 Linux, x86-64 Windows and IBM Z | [Review builds at `3f17e051`](https://github.com/loadingalias/rscrypto/actions/runs/52060153974) |
-| Apple Silicon | Local build of the same library at `b0f6ad3b`, disassembly `8cdbff8592099b17` |
-
-The first run failed on three targets. The second selected only those targets.
-The two revisions have identical library and harness sources.
-The Mac build recorded local changes to the review scripts, workflow and their documentation.
-The final checks build the committed sources again.
-
-The [manifest](../ct.toml) lists each retained condition, its source and the reason for its classification.
-Of 276 prior records, 163 kept their identifiers and one needed only a new encoding.
-The remaining 112 records no longer matched the linked conditions.
-The review replaced them with 147 records, bringing the total to 311.
-Each shared record names the primitives that reach that condition.
-The review checked the loop bounds and buffer lengths after inlining.
-It also checked the DIT state on Arm64 and the output pointer checks in the P-256 entry points.
-The Argon2i stack worker uses the public memory cost and lane count to calculate matrix dimensions.
-Its limit stays at three division instructions.
-
-On RISC-V the linker placed one call at a zero displacement.
-LLVM prints the register alone in that case.
-Re-encoding the earlier binary kept the call destination, instructions, edges and open inputs.
-One identifier changed. The other 63 RISC-V identifiers stayed the same in that comparison.
-
-### Native Memcheck review for v0.16
-
-The [diagnostic run](https://github.com/loadingalias/rscrypto/actions/runs/52064758115) used the library at `3f17e051`.
-The review compared the saved reports with the disassembly of each measured binary.
-[Release qualification](https://github.com/loadingalias/rscrypto/actions/runs/52101513574) ran Memcheck again at `cc8248f4` and passed.
-v0.16.0 adds only release metadata to that commit.
-
-On IBM Z, all three canaries fired and all 118 roots ran.
-The previous manifest rejected 209 reports from binary `63b50809d3d66161`.
-The manifest at `2d3af035` accounted for all 726 reports in the XML files.
-
-- The HMAC entry points branched on the final tag comparison. The open operations compare both halves of each 16-byte tag.
-  The X-Wing workers test the X25519 result after the stack scrub.
-- In AES-GCM-SIV, the public chunk length determines the block count in [`ctr32_xor`](../src/aead/aes.rs).
-  `TMLL` tests the low four bits of the length.
-  [`IPM`](https://www.ibm.com/docs/en/module_1678991624569/pdf/SA22-7832-14.pdf#page=816) writes the condition code above the low 24 bits of the counter register.
-  Adding `0x70000000` leaves those 24 bits unchanged. `RISBGZ` retains only the high bit of the low word.
-  Both AES key sizes have the same six reported offsets relative to the first length check.
-- In AEGIS-256, the vector permutations now run inside `crypt::<true>`.
-  The 163 reports concern 16-byte vectors. The [permutation](../src/aead/aegis256/s390x_vperm.rs) selects bytes in registers.
-- In X-Wing HPKE open, [`mac_fused`](../src/auth/hmac.rs) initializes the inner and outer messages.
-  The two calls to the SHA-256 kernel are 552 bytes apart.
-  Both reports name the KIMD message operand and the same instruction in that kernel.
-
-On POWER, all three canaries fired and all 118 roots ran.
-The previous manifest rejected 20 reports at 10 instructions in binary `acdc8b6bcf2871f3`.
-Four instructions test HMAC tags. Three test the full tags for ChaCha20-Poly1305, XChaCha20-Poly1305 and Ascon.
-Two test X25519 results in X-Wing. The last tests the [SLH-DSA key import result](../src/auth/slhdsa.rs) after the stack scrub.
-The AEGIS-256 decision stayed in `ct_entry_aegis256_open`.
-The manifest at `2d3af035` accounted for all 359 reports in the XML files.
-
-[Qualification at `2d3af035`](https://github.com/loadingalias/rscrypto/actions/runs/52070860566) passed Memcheck on IBM Z and POWER but failed HMAC timing.
-The verifier cleared its computed tag only on rejection.
-It now clears the tag before it releases either result. The manifest no longer permits a branch in the four HMAC entry points.
-The timing cases, sample counts and limits stay the same.
-
-That run also identified three locations for existing public decisions.
-On Arm64 musl, `X25519SecretKey::diffie_hellman` tests the all-zero status after the stack scrub.
-On RISC-V, each AES-GCM-SIV open entry point combines both halves of the tag comparison before the final branch.
-
-### Reviews for v0.16.1
-
-v0.16.1 has new kernels for BLAKE3, SHA-384 and SHA-512, and one sampler for the public ML-KEM matrix on each architecture.
-[Release qualification](https://github.com/loadingalias/rscrypto/actions/runs/52248108855) built and checked the source at `692e4beb`, and every CI target passed.
-v0.16.1 adds only release metadata to that commit.
-
-The manifest now holds 309 assembly records. The previous AVX2 kernel of SHA-512 is gone, and so are its two records.
-On Linux and Windows x86-64, the record of the SHA-512 kernel selection has a new identifier. The branch still tests only the CPU capability word.
-The scanner has a rule for `vprorq`, because the AVX-512VL kernel of SHA-512 rotates with it.
-
-On Arm64 and x86-64, Memcheck reports new locations in the ML-KEM sampler. They depend only on the public seed `rho`.
-On IBM Z, the two calls to the SHA-256 kernel in X-Wing HPKE open are now 596 bytes apart. They still read the same initialized messages.
+- The source of v0.16.1 passed the full checks on [every CI target](https://github.com/loadingalias/rscrypto/actions/runs/52248108855).
+- The source of v0.16.0 passed all 194 timing cases on an Apple M1 Pro, with no blocking finding.
+  The largest absolute t-statistic was 3.74, and the threshold is 10.
+- An [earlier version of this page](https://github.com/loadingalias/rscrypto/blob/75f411f7ad0c56fff6972da67f67cd8296290eb0/docs/constant-time.md#linked-assembly-for-v016) has the reviews of both releases.
 
 No CI host has the x86-64 SHA-512 instructions.
-So the timing cases and Memcheck do not run the [kernel that uses them](platforms.md#notes-by-primitive). Only the instruction scan covers it.
-
-### ML-KEM, X-Wing, and HPKE timing
-
-On 2026-11-30, the Linux x86-64, Linux AArch64, IBM Z, and RISC-V lanes passed at
-`0b6b17a4`. Windows x86-64 and Linux POWER passed at `5db2a5ab`.
-The later revision changes the assembly scanner and its review records.
-The operation code and timing cases are the same in both runs.
-[Linux and RISC-V results](https://github.com/loadingalias/rscrypto/actions/runs/46353114758) and
-[Windows and POWER results](https://github.com/loadingalias/rscrypto/actions/runs/46502833206).
-
-At `53e0aba2`, all 18 selected release-profile timing cases passed on an Apple M1 Pro.
-The compiler was `nightly-2026-10-24`. Each case used 20,000 samples.
-The largest absolute t-statistic was 3.34301. The threshold was 10.
-These cases cover ML-KEM, X-Wing, and HPKE setup with X-Wing.
-The Apple scan at `53e0aba2` reported 53 blocking findings and 39 stale review records.
-The 11 sites that X-Wing HPKE reached read CPU capabilities through `sysctlbyname`.
-The selected cases did not cover the full Apple timing suite.
+So the timing cases and Memcheck do not run the [kernel that uses them](platforms.md#notes-by-primitive).
+Only the instruction scan covers it.
 
 ### ML-KEM compression proof
 
@@ -496,8 +400,6 @@ Authentication failures stay opaque, also when their inputs are public.
 ### Best-effort rows
 
 `ct.toml` registers eight primitives with `claim = "best-effort"`.
-`signature.slhdsa.sha2_128s` split from `signature.slhdsa` on 2026-11-28 and became `ct-intended` on 2026-12-01.
-`mac.poly1305_authenticate` and `keyed_hash.siphash` became `ct-intended` on 2026-12-02.
 
 - **Variable time by specification.** These rows stay best effort.
   `password.argon2d_argon2id` and `password.scrypt` use password-derived memory access.
@@ -523,10 +425,6 @@ On IBM Z, both curves have a PCC path for valid scalars and points.
 The hardware query identifies the supported function. On IBM Z machine 8562, the four fixed-versus-random scalar tests passed.
 Their largest absolute t-statistic was 3.47. Each test requested 20,000 samples.
 [Native P-256 and P-384 timing results](https://github.com/loadingalias/rscrypto/actions/runs/45317719955).
-The [September 2026 P-256 ECDH snapshot](https://github.com/loadingalias/rscrypto/blob/50c708b29905bb3221e7b22b9c7cce8fcc700818/benchmark_results/OVERVIEW.md#p-256-ecdh-development-snapshot) keeps the historical Graviton3, Graviton4,
-and Intel Granite Rapids results.
-Those development bundles keep binaries and raw timing samples,
-but later source changes need new evidence for the exact candidate.
 
 ### P-384 ECDH
 
@@ -572,9 +470,7 @@ A case also fails when its median sample spans fewer timer ticks than
 At start, the runner measures the smallest step of its timer.
 On the first sample of each case, it doubles the calls of the operation in one sample
 until each of 16 timed samples spans twice `min_median_ticks` ticks, and both classes then use that count.
-A count set by one timed sample failed at CT 44865874535.
-That first sample lasted 2.2 to 3.7 times the later median,
-so three cases timed one call per sample and their medians fell below the floor.
+One cold first sample would set the count too low.
 The report records the tick, the calls per sample, and the median ticks of each case.
 
 ### Rejected inputs
@@ -728,87 +624,6 @@ A workspace of another key is refused by its public key binding before any secre
 The PSS salt and each refresh come from separate caller callbacks.
 The warm workspace has no separate timing claim.
 
-### DudeCT case migration from v0.13
-
-The v0.13 manifest classified 62 cases as diagnostic. None supplied required evidence for an operation or evidence unit.
-The table maps their input classes to the claims that retain coverage. [Original case names and input definitions](https://github.com/loadingalias/rscrypto/blob/836e6d61226c19fd98c17fea04f8d02302b9bce0/ct.toml)
-
-| Original cases or class | Count | Claim and retained evidence |
-|---|---:|---|
-| AES-128/256-GCM-SIV raw tag AES, varying block | 2 | `aead.open_authentication` retains the fixed-block key comparisons and the full open cases. |
-| P-256 ECDH agreement, same/same and fixed/fixed. P-256 field multiply, same/same and fixed/random | 4 | `kx.p256_ecdh` retains public derivation, agreement, and both window-selection proofs. |
-| P-256 ECDSA nonce reduction, blinded basepoint, scalar finish, fixed-r order multiply, blinded order multiply, nonce inverse, final multiply | 7 | `signature.ecdsa_p256_sign` retains signing, wide reduction, and blinded nonce inversion. |
-| P-384 ECDSA nonce reduction, blinded basepoint, scalar finish, fixed-r order multiply, nonce inverse, final multiply | 6 | `signature.ecdsa_p384_sign` retains signing, wide reduction, and blinded nonce inversion. |
-| RSA PKCS #1 v1.5 warm blinding workspace and full-width versus short canonical CRT exponent | 2 | `rsa.private_ops` covers fixed-width private operations. The warm workspace has no separate timing claim. |
-| RSA PKCS #8 import, export, full validation, validation stages 0–4, 30–32 and 40–42, and import stages 50–54 | 19 | `rsa.private_key_material` covers same-width component validation. The two import fixtures have different public moduli. |
-| AES-SIV seal, fixed/fixed keys, equal/distinct key halves, and fixed distinct/random keys | 3 | `aead.symmetric_transform.aes_siv_cmac256` retains the full seal and portable S2V cases. |
-| ML-DSA product, Montgomery multiplication, forward NTT, and inverse NTT. Each compared zero/zero, zero/fixed, and high/random coefficients. | 12 | `signature.mldsa.secret_kernels` retains dense inputs and target-specific zero-input cases for all four kernels. |
-| ML-DSA product with one/fixed, minus one/fixed, offset zero/fixed, and one/minus one coefficients | 4 | `signature.mldsa.secret_kernels` retains the production polynomial product comparisons. |
-| ML-DSA-44, ML-DSA-65, and ML-DSA-87 key preparation with zero/random secrets | 3 | `signature.mldsa.secret_kernels` retains valid-key preparation for all three parameter sets. |
-
-The compiler inventory includes four direct-buffer methods and three internal `DirectKernel` methods.
-The `aead.direct_buffers` entry in [`ct.toml`](../ct.toml) covers both AEGIS-256 and XChaCha20-Poly1305.
-
-DudeCT starts one native library test process for each selected timing case.
-BINSEC builds its public harness and private proof entries with `portable-only`.
-The x86-64 basepoint proof calls the AVX2 selector directly.
-
-Five additional ML-DSA cases have a diagnostic verdict only on POWER. Other targets still require them.
-The POWER qualification and its operand distributions appear under [Power and frequency channels](#power-and-frequency-channels).
-
-### HMAC verification and RSA qualification after v0.13
-
-The RISC-V binary at `604f6695` calls RSA functions that the earlier binary inlined.
-The table traces the seven earlier findings through those calls. Offsets are relative to their linked functions.
-[Earlier report](https://github.com/loadingalias/rscrypto/actions/runs/45735935304) · [Rebuilt binary](https://github.com/loadingalias/rscrypto/actions/runs/46038951597/job/140641645251)
-
-| Earlier function and offset | Function and offset at `604f6695` | Values that control the branch |
-|---|---|---|
-| PKCS #1 v1.5 decrypt entry `+0x166`, `+0x214` | `decrypt_pkcs1v15_with_blinding_factor_and_scratch` includes `+0x218` and `+0x2fe` | Output length and the bytes to the next aligned address select the prefix to clear. |
-| Same entry `+0x760` | `decode_pkcs1v15_with_implicit_rejection +0x21e` | The encoded block length minus 11 determines whether the maximum message length is zero. |
-| Same entry `+0x9f0` | `decode_pkcs1v15_implicit_rejection +0x1aa` | The loop index, shift step, and maximum message length determine whether a source byte exists. |
-| Same entry `+0xb00` | `decode_pkcs1v15_with_implicit_rejection +0x1a2` | The scratch buffer address and length select the prefix to clear. |
-| PSS signing entry `+0x24c` | SHA-256 `encode_pss_with_mask +0x1fa` | The encoder compares eight times the output length with the encoded bit width before masking the first byte. |
-| `implicit_rejection_prf +0x126` | `implicit_rejection_prf +0x128` | The remaining output length and the 32-byte HMAC block size select the next chunk length. |
-
-The three alignment branches now have ordinary conditional-branch findings.
-This review used the linked binary retained after preparation failed. The run produced no RISC-V timing measurements.
-
-At `2ec2e196`, all seven RISC-V sites retained the same enclosing function bytes, branch offsets, and controlling values shown above.
-The review also traced 235 flagged sites across six linked Linux binaries and recorded 226 distinct branch conditions in `ct.toml`.
-The binaries cover x86-64 GNU, AArch64 GNU and musl, POWER, IBM Z, and RISC-V.
-Applying the updated records to those binaries left no blocking assembly findings, stale records, or missing roots.
-Three RSA branches return the opaque operation status permitted by `rsa.private_ops`. Their records cite that disclosure contract.
-[Campaign and artifacts](https://github.com/loadingalias/rscrypto/actions/runs/46073157179)
-
-The campaign recorded 146 passing timing cases on POWER, 83 on IBM Z, and 80 on RISC-V.
-On each machine, a Rust test progress message interrupted the next result line. Each archive retained the complete sample set for that case.
-The remaining cases need measurements. Linux x86-64 and AArch64 completed four fixed-width equality proofs each before the private test executable failed to link.
-That run stopped before public HMAC verification and the x86-64 Ed25519 AVX2 basepoint selection proof. Windows stopped during tool setup.
-[RISC-V timing archive](https://github.com/loadingalias/rscrypto/actions/runs/46075155382)
-
-At `2338424a`, AArch64 GNU completed 50 of 52 proofs. These include full and truncated public HMAC-SHA256 verification.
-Both PBKDF2 proofs stopped at the Linux `getauxval` call. The solver starts at the operation and skips the dynamic loader.
-The proof harness now supplies both public Linux capability words. It models the three DIT register instructions that its AArch64 decoder lacks.
-The model admits either initial DIT state and follows the production capability check, enable, and restore.
-x86-64 Linux completed eight proofs before its AVX2 library-test build stopped. These two jobs stopped before native timing.
-[GNU proof results](https://github.com/loadingalias/rscrypto/actions/runs/46088642577)
-
-Local BINSEC 0.11.1 reported both AArch64 PBKDF2 drivers secure on `de22881e`. Each completed three paths.
-The x86-64 AVX2 Ed25519 selector completed its single path and passed. All seven paths reached the intended endpoint.
-[Proof harness and scanner changes](https://github.com/loadingalias/rscrypto/commit/de22881e4f3d786e94863e2ebdd6438d7c7d9dbb)
-
-The Windows job linked the release binary. Its scanner stopped on `vextracti32x4` and `vbroadcasti32x4` in SHA-512.
-Scanning that binary with both instruction rules exposed 58 blocking branches. The review traced 56 distinct conditions and retired 76 stale primitive-scoped records.
-Two conditions return the opaque RSA operation status. Invalid PKCS #1 v1.5 padding still produces an implicit-rejection result.
-The updated records cover all 58 branches. The Windows job stopped before timing.
-[Windows release binary](https://github.com/loadingalias/rscrypto/actions/runs/46088642577/job/140809388670)
-
-On `2338424a`, POWER passed all 169 required timing cases and IBM Z passed all 174.
-Each lane passed 16 RSA cases and reported zero blocking findings. AArch64 musl passed its assembly scan.
-The x86-64 Linux, AArch64 GNU, and Windows results above provide no native timing measurements for that commit.
-[POWER results](https://github.com/loadingalias/rscrypto/actions/runs/46088642577/job/140809388665) · [IBM Z results](https://github.com/loadingalias/rscrypto/actions/runs/46088642577/job/140809388686) · [AArch64 results](https://github.com/loadingalias/rscrypto/actions/runs/46088642577/job/140809388700)
-
 ### ML-DSA
 
 ML-DSA has a separate required boundary, `signature.mldsa.secret_kernels`.
@@ -866,18 +681,10 @@ first enters SHA-256: one WOTS+ PRF over SK.seed, then one F step. Whole operati
 to 2.2 million SHA-256 compressions, which is beyond the proof budget.
 
 Import compares the regenerated PK.root with the encoded one with `ct::fixed_eq`, and declassifies
-only the result. Before 2026-11-28 it compared the two with `!=`. The signing path splits its FORS
-trees and hypertree layers off one at a time. With `chunks_exact_mut`, the shared SHA2 category 1
-code had divided by the runtime tree and layer sizes: two `udiv` instructions in signing.
-
-On 2026-11-28 a local Apple scan of the linked binary, with the row set to `ct-intended`, walked the
-29 reachable functions of the five roots. It found no division, multiplication, or indirect jump.
-The 12 register-indexed accesses of the SLH-DSA functions use public positions: the pad offset of
-the SHA-256 block, the digit cursor of `base_2b`, the depth of the tree-hash stack, and DER offsets.
-The PK.root check compiles to `eor`, `orr`, and a branchless `csinv`. `msr DIT` brackets each call.
-
-The row became `ct-intended` on 2026-12-01. The five cases passed on the six CI timing lanes, and the
-closure scan was clean on all seven CI targets. See [v0.14 release gate 1](https://github.com/loadingalias/rscrypto/blob/v0.15.0/docs/constant-time.md#v014-release-gate-1-2026-12-01).
+only the result. The signing path splits its FORS trees and hypertree layers off one at a time,
+because `chunks_exact_mut` divides by the runtime tree and layer sizes.
+The register-indexed accesses use public positions: the pad offset of the SHA-256 block,
+the digit cursor of `base_2b`, the depth of the tree-hash stack, and DER offsets.
 
 ## Native evidence by platform
 
@@ -951,10 +758,7 @@ A unit test checks that the guard sets DIT and restores the caller's state, also
 Every guarded operation runs as a closure between two compiler barriers.
 Thus the compiler cannot move its work out of the DIT scope.
 
-A review on 2026-12-14 followed the control flow of the 249 functions that wrote DIT in the AArch64 GNU evidence binary.
-That binary also had AEAD scopes, which later code does not have.
-The review modeled the FEAT_DIT test, the saved restore flag, and nested scopes, which find DIT set and skip their restore.
-No call that a scope holds in source ran outside it.
+A review of the AArch64 GNU evidence binary found no call outside the scope that holds it in source (2026-12-14).
 The calls outside a scope copy or clear key bytes, check or hash a public key, or encode a public key.
 Loads and stores have no data-dependent timing, so copies need no scope.
 Without `std`, Linux and Android read `FEAT_DIT` from `getauxval`, and Apple targets read it from `sysctlbyname`.

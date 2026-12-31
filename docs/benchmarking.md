@@ -61,7 +61,6 @@ just ssh-collect-bench <target> <run-id> <new-local-directory>
 
 Collect before you destroy the machine.
 The destination must not exist yet.
-Historical result directories, named by date, operating system, and architecture, do not change.
 
 ### Compare with a baseline
 
@@ -1123,10 +1122,7 @@ Every case of a split target must belong to exactly one of its algorithms; disco
 RSA key generation has its own `rsa_keygen` target, separate from `rsa` verification, signing, and encryption.
 It splits by key size: CI runs `rsa-2048-keygen`, `rsa-3072-keygen` and `rsa-4096-keygen` as separate invocations
 in the `auth` family job. Its case IDs remain `rsa-{bits}-keygen/...`.
-If required evidence cannot fit, record that requirement as unmet. A smaller future
-experiment needs a prospectively stated question and gates; it does not complete
-an older, larger qualification plan. Preserve historical frozen plans and failed
-captures unchanged; their old budgets do not authorize rerunning them.
+If required evidence cannot fit, record that requirement as unmet.
 
 ### Select cases
 

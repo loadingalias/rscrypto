@@ -81,16 +81,3 @@ Vendored code is excluded from automatic dependency-requirement rewriting
 and from first-party style lints.
 `just ct-test` has explicit regression coverage for its exporter.
 Review any runner update against the retained upstream hashes.
-
-## Historical exports
-
-Historical upstream CSV labelled both classes `0`.
-It paired the class arrays with `zip`, which truncated the larger class,
-and it discarded execution order.
-Those files cannot recover the lost information.
-This does not show an error in the in-memory statistic.
-
-The new collection bookkeeping is outside each timed closure,
-but it can affect the measurement environment.
-Collect target evidence again for the new binary.
-Do not carry historical timing claims over to it.

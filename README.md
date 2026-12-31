@@ -138,7 +138,6 @@ Use `AeadDirect` to open a message and `aead::expert::AeadWithNonce` to seal it 
 ordered segments, for AES-GCM and ChaCha20-Poly1305.
 With `aes-gcm`, `aead::expert::quic_lb` encrypts QUIC-LB connection IDs (draft-ietf-quic-load-balancers-22).
 BLAKE3 supports reader, file, and batch hashing, and an expert decoder verifies sequential unkeyed Bao combined streams.
-`hashes::expert::BLAKE3_PORTABLE_SOURCE` holds the source text of the portable BLAKE3 compression function.
 The [feature guide](docs/features.md#capability-features) describes these APIs and their allocation and `std` requirements.
 
 The WebSocket accept digest exists only for protocol compatibility.

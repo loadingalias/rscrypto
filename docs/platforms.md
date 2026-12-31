@@ -4,7 +4,7 @@ Portable Rust defines every supported primitive.
 SIMD and assembly backends make it faster; they are never a second specification.
 
 32-bit x86 targets, including i586 and i686, are unsupported and fail compilation.
-Use an x86-64 target for x86 deployments. The platform API no longer exposes `Arch::X86`.
+Use an x86-64 target for x86 deployments.
 
 ## Backend selection
 
