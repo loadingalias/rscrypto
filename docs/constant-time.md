@@ -558,26 +558,14 @@ Each required DudeCT case is decided in up to two steps on the same prepared bin
    Each is a new process with a fresh random seed and `sample_factor` times the samples.
    The case passes only when each confirmation passes.
 
-`[dudect_confirmation]` in `ct.toml` sets the three values.
+`[dudect_confirmation]` in `ct.toml` sets the three values and gives the reason.
 Neither step changes a threshold.
-
-The process is the unit of replication, because one process fixes the addresses of its stack, heap, and code.
-An effect of these addresses is in all its samples.
-More samples of the same process thus cannot separate it from an effect of the code.
-From 2026-12-27 to 2026-12-31, 3 of more than 900 measurements on the RISC-V boards reached |t| ≥ 10, each in another case.
-With the same seeds, new processes passed 36 of 36 times.
-A secret branch, address, or operand is in the code, so each process shows it.
-With stable distributions and independent samples, a fixed class difference grows
-expected |t| by about the square root of the sample ratio.
-Four times the samples therefore roughly doubles the expected |t|,
-and a real difference that fails the screening fails its confirmations by a wider margin.
 
 The rule has two limits.
 An effect that only a few processes show can pass.
 A persistent bias of the host can survive each confirmation,
 so a failure does not by itself distinguish that bias from secret-dependent behavior.
-The report keeps the screening result under `screening` and each confirmation under `confirmations`.
-The job summary shows them all, so a cleared failure stays visible.
+The report and the job summary keep the screening result and each confirmation, so a cleared failure stays visible.
 
 A case also fails when its median sample spans fewer timer ticks than
 `[dudect_resolution].min_median_ticks`.
