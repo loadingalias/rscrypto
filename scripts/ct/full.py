@@ -583,24 +583,19 @@ def dudect_case_result(
   return row
 
 
-def dudect_confirmation_reason(row: dict[str, Any], review_fraction: float) -> str | None:
-  """Return why a screened required case needs a confirming measurement, if it does.
+def needs_dudect_confirmation(row: dict[str, Any], review_fraction: float) -> bool:
+  """Return whether new processes must decide a screened case.
 
-  A passing case within `review_fraction` of its threshold is measured again before
-  it passes, so a real difference that screening underestimated is measured again
-  too. A failure is final: a confirmation cannot replace it.
+  They decide each required case whose |t| reaches `review_fraction` of its threshold,
+  as a pass or as a failure. So neither a difference that screening underestimated
+  nor one unusual process decides a case alone.
   """
-  if row.get("gate") == "diagnostic":
-    return None
-  limit = row.get("threshold_abs_max_t")
-  measured = row.get("abs_max_t")
-  if row["status"] == "pass" and isinstance(limit, (int, float)) and isinstance(measured, (int, float)) and measured >= review_fraction * limit:
-    return "near-threshold"
-  return None
+  decided = row["status"] in ("pass", "fail") and row["resolution"] == "pass"
+  return decided and row["gate"] != "diagnostic" and row["abs_max_t"] >= review_fraction * row["threshold_abs_max_t"]
 
 
-def dudect_screening_record(row: dict[str, Any]) -> dict[str, Any]:
-  """Keep the screening measurement that a confirmation superseded."""
+def dudect_measurement_record(row: dict[str, Any]) -> dict[str, Any]:
+  """Keep one measurement of a case that several processes decide."""
   keys = (
     "status",
     "statistical_status",
@@ -639,25 +634,25 @@ def run_dudect_cases(root, out_dir, logs_dir, target, profile, manifest_cases, t
   if preparation.status != "pass":
     print_command_logs(result_record(preparation))
   fallback_samples = int(os.environ.get("RSCRYPTO_CT_DUDECT_SAMPLES", "20000"))
-  sample_factor, review_fraction = confirmation
+  processes, sample_factor, review_fraction = confirmation
   for case in manifest_cases if preparation.status == "pass" else []:
     samples = case_sample_count(case, fallback=fallback_samples)
     timeout_seconds = case_timeout_seconds(case, dudect_timeout)
     print(f"ct-full: dudect {case['name']}", flush=True)
     row = dudect_case_result(root, logs_dir, samples, threshold, case, timeout_seconds, prepared, source)
-    reason = dudect_confirmation_reason(row, review_fraction)
-    if reason is not None:
+    if needs_dudect_confirmation(row, review_fraction):
       print(
         f"ct-full: dudect {row['name']}: screening {row['status']} "
-        f"(abs_max_t={row.get('abs_max_t')}, threshold={row.get('threshold_abs_max_t')}, samples={samples}); "
-        f"confirming with {samples * sample_factor} samples",
+        f"(abs_max_t={row['abs_max_t']}, threshold={row['threshold_abs_max_t']}, samples={samples}); "
+        f"confirming in {processes} new processes with {samples * sample_factor} samples each",
         flush=True,
       )
-      screening = dudect_screening_record(row)
-      # A fresh seed gives the confirmation new inputs and a new class order.
-      row = dudect_case_result(root, logs_dir, samples * sample_factor, threshold, case, timeout_seconds * sample_factor, prepared, source, seed=f"0x{secrets.randbits(64):016x}")
-      row["confirmation_reason"] = reason
-      row["screening"] = screening
+      screening, confirmations = dudect_measurement_record(row), []
+      while len(confirmations) < processes and all(record["status"] == "pass" for record in confirmations):
+        # A fresh seed gives each confirmation new inputs and a new class order.
+        row = dudect_case_result(root, logs_dir, samples * sample_factor, threshold, case, timeout_seconds * sample_factor, prepared, source, seed=f"0x{secrets.randbits(64):016x}")
+        confirmations.append(dudect_measurement_record(row))
+      row |= {"screening": screening, "confirmations": confirmations}
     dudect_cases.append(row)
     result = row["command_result"]
     print(
@@ -665,7 +660,7 @@ def run_dudect_cases(root, out_dir, logs_dir, target, profile, manifest_cases, t
       f"({result['duration_seconds']:.1f}s, exit={result['returncode']}, "
       f"timeout={row['timeout_seconds']}s, abs_max_t={row.get('abs_max_t')}, "
       f"threshold={row.get('threshold_abs_max_t', threshold)}, samples={row['requested_samples']}"
-      f"{', confirmed' if reason is not None else ''})",
+      f"{', confirmed' if 'screening' in row else ''})",
       flush=True,
     )
     if row["status"] not in ("pass", "diagnostic-fail"):
@@ -885,7 +880,7 @@ def markdown_escape_cell(value: Any) -> str:
 
 
 def dudect_confirmation_lines(cases: list[dict[str, Any]]) -> list[str]:
-  """Render every confirmed case: why it was confirmed, both measurements, and the decision."""
+  """Render every confirmed case: its measurements and the decision."""
   confirmed = [case for case in cases if case.get("screening") is not None]
   if not confirmed:
     return []
@@ -893,8 +888,8 @@ def dudect_confirmation_lines(cases: list[dict[str, Any]]) -> list[str]:
     "",
     "### Confirmations",
     "",
-    "| Case | Reason | Screening \\|t\\| (samples) | Confirmation \\|t\\| (samples) | Threshold | Decision |",
-    "| --- | --- | --- | --- | --- | --- |",
+    "| Case | Screening \\|t\\| (samples) | Confirmations \\|t\\| (samples) | Threshold | Decision |",
+    "| --- | --- | --- | --- | --- |",
   ]
   for case in confirmed:
     screening = case["screening"]
@@ -903,9 +898,8 @@ def dudect_confirmation_lines(cases: list[dict[str, Any]]) -> list[str]:
       + " | ".join(
         [
           f"`{markdown_escape_cell(case['name'])}`",
-          f"`{markdown_escape_cell(case.get('confirmation_reason'))}`",
           f"{markdown_escape_cell(screening.get('abs_max_t'))} ({markdown_escape_cell(screening.get('requested_samples'))})",
-          f"{markdown_escape_cell(case.get('abs_max_t'))} ({markdown_escape_cell(case.get('requested_samples'))})",
+          f"{markdown_escape_cell(', '.join(str(record.get('abs_max_t')) for record in case['confirmations']))} ({markdown_escape_cell(case.get('requested_samples'))})",
           f"{markdown_escape_cell(case.get('threshold_abs_max_t'))}",
           f"`{markdown_escape_cell(case.get('status'))}`",
         ]

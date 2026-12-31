@@ -553,23 +553,31 @@ A manual run can skip RISC-V; see [Native evidence by platform](#native-evidence
 Each required DudeCT case is decided in up to two steps on the same prepared binary.
 
 1. A screening measurement runs with the case's sample budget and its fixed seed.
-   A failure is final.
-2. If a passing |t| reaches `review_fraction` of the threshold, a confirmation measurement runs
-   with a fresh random seed and `sample_factor` times the samples.
-   The case passes only when both measurements pass.
+   If its |t| stays below `review_fraction` of the threshold, the case passes.
+2. Otherwise `processes` confirmations run, whether the screening passed or failed.
+   Each is a new process with a fresh random seed and `sample_factor` times the samples.
+   The case passes only when each confirmation passes.
 
-`[dudect_confirmation]` in `ct.toml` sets both values.
+`[dudect_confirmation]` in `ct.toml` sets the three values.
 Neither step changes a threshold.
+
+The process is the unit of replication, because one process fixes the addresses of its stack, heap, and code.
+An effect of these addresses is in all its samples.
+More samples of the same process thus cannot separate it from an effect of the code.
+From 2026-12-27 to 2026-12-31, 3 of more than 900 measurements on the RISC-V boards reached |t| ≥ 10, each in another case.
+With the same seeds, new processes passed 36 of 36 times.
+A secret branch, address, or operand is in the code, so each process shows it.
 With stable distributions and independent samples, a fixed class difference grows
 expected |t| by about the square root of the sample ratio.
-Four times the samples therefore roughly doubles the expected |t|.
-The fresh seed gives the confirmation new inputs and a new class order.
-Each measurement launches a new process, immediately after the preceding step
-on the same host.
-Persistent host or measurement bias can survive confirmation.
-A confirmation result does not by itself distinguish that bias from
-secret-dependent behavior.
-The report keeps the screening result under `screening`.
+Four times the samples therefore roughly doubles the expected |t|,
+and a real difference that fails the screening fails its confirmations by a wider margin.
+
+The rule has two limits.
+An effect that only a few processes show can pass.
+A persistent bias of the host can survive each confirmation,
+so a failure does not by itself distinguish that bias from secret-dependent behavior.
+The report keeps the screening result under `screening` and each confirmation under `confirmations`.
+The job summary shows them all, so a cleared failure stays visible.
 
 A case also fails when its median sample spans fewer timer ticks than
 `[dudect_resolution].min_median_ticks`.

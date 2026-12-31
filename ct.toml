@@ -8,14 +8,15 @@ release_report = "ct-report.json"
 harness = "tools/ct-harness"
 artifact_script = "scripts/ct/artifacts.sh"
 
-# Sequential DudeCT decision. A screening failure is final. A required case that
-# passes with |t| at or above review_fraction of its threshold is measured again on
-# the same prepared binary with a fresh seed and sample_factor times its samples,
-# and it passes only when both measurements pass.
+# Sequential DudeCT decision. A required case that reaches review_fraction of its
+# threshold, as a pass or as a failure, is measured again on the same prepared binary.
+# Each of the confirmations is a new process with a fresh seed and sample_factor times
+# the samples. The case passes only when every confirmation passes.
 [dudect_confirmation]
+processes = 3
 sample_factor = 4
 review_fraction = 0.75
-rationale = "With stable distributions and independent samples, a fixed class difference grows expected |t| by about sqrt(sample_factor). Four times the samples keeps every threshold and escalates passing results within 25% of the threshold. A confirmation cannot replace a failure, so measurement noise cannot clear one. The fresh seed gives new inputs and a new class order. Confirmation uses a new process on the same host; persistent host or measurement bias can survive it, so it does not establish the cause of a timing difference."
+rationale = "The process is the unit of replication. One process fixes the addresses of its stack, heap, and code, so an effect of these addresses is in all its samples, and more samples of the same process cannot separate it from an effect of the code. From 2026-12-27 to 2026-12-31, 3 of more than 900 RISC-V measurements reached |t| >= 10, each in another case. With the same seeds, new processes passed 36 of 36 times. A secret branch, address, or operand is in the code, so every process shows it. With stable distributions and independent samples, a fixed class difference grows expected |t| by about sqrt(sample_factor), so a difference that fails screening fails its confirmations by a wider margin. An effect that few processes show can pass, and a persistent bias of the host can survive every confirmation."
 
 # A case fails when its median sample spans fewer than min_median_ticks timer ticks.
 # The runner times enough calls of the operation in each sample to span twice that

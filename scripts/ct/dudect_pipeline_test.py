@@ -16,8 +16,8 @@ from manifest import dudect_confirmation_policy
 
 # The source identity the fixture preparation records, as `dudect_report` does.
 SOURCE = {"commit": "fixture", "sha256": "fixture"}
-# Confirm at four times the samples; review passes within 25% of the threshold.
-CONFIRMATION = (4, 0.75)
+# Confirm in three processes at four times the samples from 75% of the threshold.
+CONFIRMATION = (3, 4, 0.75)
 
 
 def main():
@@ -53,8 +53,8 @@ csv.write_text('benchname,sequence,class,runtime_ns\\n' + ''.join(
 runs = Path('runs-' + name)
 attempt = int(runs.read_text()) + 1 if runs.exists() else 1
 runs.write_text(str(attempt))
-t = {'timing': '+20.00', 'noise': '+20.00' if attempt == 1 else '+1.00',
-     'near': '+8.00' if attempt == 1 else '+1.00', 'near-leak': '+8.00' if attempt == 1 else '+16.00'}.get(mode, '+1.00')
+t = {'timing': '+20.00', 'one-process': '+20.00' if attempt == 1 else '+1.00',
+     'near-leak': '+8.00' if attempt == 1 else '+16.00', 'some-processes': '-20.00' if attempt in (1, 4) else '+1.00'}.get(mode, '+1.00')
 print('timer tick ' + ('50' if mode == 'coarse' else '1') + ' ns')
 print(f'bench {name} ... : n == +0.01M, max t = {t}, max tau = +0.01, (5/tau)^2 = 250000')
 print(f'bench {name} timed 1 calls per sample')
@@ -154,51 +154,53 @@ manifest = {'manifest_' + name: {'primitive': 'fixture', 'gate': 'required', 'le
     console = io.StringIO()
     with redirect_stdout(console), redirect_stderr(console):
       _, _, failed = invoke("timing")
-    # A screening failure is final: no confirmation runs, so none can replace it.
+    # A leak fails its first confirmation, which ends the run.
     assert len(failed) == 1 and failed[0]["status"] == "fail"
-    assert failed[0]["requested_samples"] == 4 and failed[0].get("screening") is None
-    assert "manifest_alpha: fail" in console.getvalue() and "confirming" not in console.getvalue()
-    assert "tooling-fail" not in console.getvalue()
+    assert failed[0]["screening"]["status"] == "fail" and [record["status"] for record in failed[0]["confirmations"]] == ["fail"]
+    assert "manifest_alpha: fail" in console.getvalue() and "tooling-fail" not in console.getvalue()
     findings, diagnostics = full.build_findings([], failed, [], [])
     assert [finding["kind"] for finding in findings] == ["dudect_failure"] and not diagnostics
-    assert findings[0]["summary"].endswith("above the DudeCT threshold")
-    with redirect_stdout(io.StringIO()):
-      _, _, noisy = invoke("noise")
-    assert [row["status"] for row in noisy] == ["fail"]
+    assert findings[0]["summary"].endswith("above the DudeCT threshold in its 16-sample confirmation")
 
     # A median sample under the minimum timer ticks fails as inconclusive evidence.
     with redirect_stdout(io.StringIO()):
       _, _, coarse = invoke("coarse")
-    assert len(coarse) == 1 and coarse[0]["status"] == "fail" and coarse[0]["resolution"] == "fail"
+    assert len(coarse) == 1 and coarse[0]["status"] == "fail" and coarse[0]["resolution"] == "fail" and "screening" not in coarse[0]
     assert coarse[0]["median_ticks"] == 2.0 and coarse[0]["timer_tick_ns"] == 50
     findings, _ = full.build_findings([], coarse, [], [])
     assert [finding["kind"] for finding in findings] == ["dudect_inconclusive"]
     assert "spans 2.0 timer ticks of 50 ns, fewer than 100" in findings[0]["summary"]
 
-    # A pass within 25% of the threshold is measured again with a fresh seed, and both must pass.
+    # A difference that one process shows passes only after three new processes with fresh seeds.
     (root / "seeds").unlink()
     with redirect_stdout(io.StringIO()):
-      _, _, near = invoke("near")
-    assert [row["status"] for row in near] == ["pass", "pass"]
-    assert all(row["confirmation_reason"] == "near-threshold" for row in near)
+      _, _, once = invoke("one-process")
+    assert [row["status"] for row in once] == ["pass", "pass"]
     seeds = (root / "seeds").read_text().splitlines()
-    assert seeds[0] == "" and seeds[1].startswith("0x") and seeds[1] != seeds[3]
-    findings, diagnostics = full.build_findings([], near, [], [])
+    assert seeds[0] == seeds[4] == "" and len({*seeds[1:4], *seeds[5:]}) == 6 and all(seed.startswith("0x") for seed in seeds[1:4])
+    findings, diagnostics = full.build_findings([], once, [], [])
     assert not findings and not diagnostics
-    # The job summary shows every confirmation, including passes that left no diagnostic.
-    summary = "\n".join(full.dudect_confirmation_lines(near))
-    assert "| `manifest_alpha` | `near-threshold` | 8.0 (4) | 1.0 (16) | 10.0 | `pass` |" in summary
+    # The job summary shows every measurement that decided a case, so a cleared failure stays visible.
+    summary = "\n".join(full.dudect_confirmation_lines(once))
+    assert "| `manifest_alpha` | 20.0 (4) | 1.0, 1.0, 1.0 (16) | 10.0 | `pass` |" in summary
     assert full.dudect_confirmation_lines(rows) == []
+
+    # One failed confirmation fails the case.
+    with redirect_stdout(io.StringIO()):
+      _, _, some = invoke("some-processes")
+    assert [row["status"] for row in some] == ["fail"] and [record["status"] for record in some[0]["confirmations"]] == ["pass", "pass", "fail"]
 
     # A real difference that screening underestimated fails once it is measured with more samples.
     with redirect_stdout(io.StringIO()):
       _, _, leak = invoke("near-leak")
     assert len(leak) == 1 and leak[0]["status"] == "fail"
-    assert leak[0]["screening"]["status"] == "pass" and leak[0]["confirmation_reason"] == "near-threshold"
+    assert leak[0]["screening"]["status"] == "pass"
 
-    # Clear passes and diagnostic cases are not measured again.
-    assert full.dudect_confirmation_reason({"status": "pass", "abs_max_t": 7.4, "threshold_abs_max_t": 10.0}, 0.75) is None
-    assert full.dudect_confirmation_reason({"gate": "diagnostic", "status": "diagnostic-fail", "abs_max_t": 30.0, "threshold_abs_max_t": 10.0}, 0.75) is None
+    # Clear passes, diagnostic cases, and failed tools are not measured again.
+    near = {"status": "pass", "gate": "required", "resolution": "pass", "abs_max_t": 7.5, "threshold_abs_max_t": 10.0}
+    assert full.needs_dudect_confirmation(near, 0.75)
+    for other in ({"abs_max_t": 7.4}, {"gate": "diagnostic"}, {"status": "tooling-fail"}):
+      assert not full.needs_dudect_confirmation(near | other, 0.75)
 
 
 def test_utf8_child_process():
@@ -303,18 +305,20 @@ def test_target_timing_policy():
 
 def test_confirmation_policy():
   rationale = "fixture"
-  assert dudect_confirmation_policy({"dudect_confirmation": {"sample_factor": 4, "review_fraction": 0.75, "rationale": rationale}}) == (4, 0.75)
+  valid = {"processes": 3, "sample_factor": 4, "review_fraction": 0.75, "rationale": rationale}
+  assert dudect_confirmation_policy({"dudect_confirmation": valid}) == (3, 4, 0.75)
   for policy in (
     None,
-    {"sample_factor": 1, "review_fraction": 0.75, "rationale": rationale},
-    {"sample_factor": True, "review_fraction": 0.75, "rationale": rationale},
-    {"sample_factor": 4, "review_fraction": 0.0, "rationale": rationale},
-    {"sample_factor": 4, "review_fraction": 1.5, "rationale": rationale},
-    {"sample_factor": 4, "review_fraction": float("nan"), "rationale": rationale},
-    {"sample_factor": 4, "review_fraction": 0.75, "rationale": " "},
+    {"processes": 1},
+    {"sample_factor": 1},
+    {"sample_factor": True},
+    {"review_fraction": 0.0},
+    {"review_fraction": 1.5},
+    {"review_fraction": float("nan")},
+    {"rationale": " "},
   ):
     try:
-      dudect_confirmation_policy({} if policy is None else {"dudect_confirmation": policy})
+      dudect_confirmation_policy({} if policy is None else {"dudect_confirmation": valid | policy})
     except ValueError:
       continue
     raise AssertionError(f"invalid confirmation policy accepted: {policy}")
