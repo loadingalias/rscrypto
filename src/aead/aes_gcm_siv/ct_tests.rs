@@ -31,7 +31,7 @@ where
   AesEncKey<N>: AesKey,
 {
   let mut out = *block;
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
   if crate::platform::caps().has(crate::platform::caps::s390x::MSA) {
     // SAFETY: the host supports the MSA AES instructions used with this raw key.
     unsafe { AesEncKey::<N>::s390x_encrypt_block_raw(enc_key, &mut out) };
@@ -54,7 +54,7 @@ where
 {
   let counter_block = counter_block(tag);
   let mut buffer = *plaintext;
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
   if crate::platform::caps().has(crate::platform::caps::s390x::MSA) {
     // SAFETY: the host supports the MSA AES instructions used by the production counter loop.
     unsafe { s390x_ctr32_le_xor_raw::<N>(enc_key, &counter_block, &mut buffer) };

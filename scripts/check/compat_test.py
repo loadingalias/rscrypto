@@ -83,8 +83,7 @@ sys.exit(7 if count == int(os.environ['FAIL_AT']) else 0)
         self.assertEqual(command[1], "+" + compat.toolchain.msrv())
         self.assertEqual(command[command.index("--target") + 1], target)
         features = set(command[command.index("--features") + 1].split(","))
-        self.assertIn("portable-only", features)
-        self.assertIn("sha2", features)
+        self.assertLessEqual({"nightly", "portable-only", "sha2"}, features)
         if boundary == "core":
           self.assertNotIn("alloc", features)
         if boundary != "build" or "-none" in target:
@@ -92,22 +91,16 @@ sys.exit(7 if count == int(os.environ['FAIL_AT']) else 0)
         if boundary == "build":
           self.assertEqual(command[2], "build")
           self.assertIn("--release", command)
-      # Stable 1.100 rejected `websocket-sha1` alone on RV64 and IBM Z before the gates named features.
+      # A user of these targets on stable Rust needs no setting for any feature.
+      allowed = set(compat.boundary_features(manifest["features"], "alloc") if "-none" in target else manifest["features"]) - {"nightly", "portable-only"}
       _, commands, _ = next(row for row in plan if row[0] == f"{target}-stable")
       (command,) = commands
-      self.assertEqual(command[1], "+" + compat.toolchain.msrv())
-      features = set(command[command.index("--features") + 1].split(","))
-      self.assertIn("websocket-sha1", features)
-      # RV32 has no nightly backend. The RISC-V Zknh SHA-2 kernels use stable `asm!`.
-      self.assertFalse(features & {"portable-only", *([] if target.startswith("riscv32") else ["crc32"])})
-      if target.startswith("riscv"):
-        self.assertIn("sha2", features)
-      allowed = compat.boundary_features(manifest["features"], "alloc") if "-none" in target else manifest["features"]
+      self.assertEqual(command[1:3], ["+" + compat.toolchain.msrv(), "build"])
+      self.assertEqual(set(command[command.index("--features") + 1].split(",")), allowed)
       for feature in allowed:
         _, commands, _ = next(row for row in plan if row[0] == f"{target}-{feature}")
-        (command,) = commands
-        self.assertEqual(command[1], "+" + compat.toolchain.channel())
-        self.assertEqual(command[command.index("--features") + 1], feature)
+        selected = [(command[1], command[command.index("--features") + 1]) for command in commands]
+        self.assertEqual(selected, [("+" + compat.toolchain.msrv(), feature), ("+" + compat.toolchain.channel(), feature + ",nightly")])
     wasm = [(commands, env) for name, commands, env in plan if name.endswith(("-scalar", "-simd"))]
     self.assertEqual(len(wasm), 4)
     self.assertTrue(all(commands[1][:2] == ["wasmtime", "run"] for commands, _ in wasm))

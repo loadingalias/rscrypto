@@ -109,20 +109,20 @@ impl KernelId {
       #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
       Self::X86Avx512 => unsafe { super::x86_64::compress_avx512(dst, x, y, xor_into) },
       // SAFETY: the caller guarantees the capabilities of this kernel.
-      #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+      #[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
       Self::PowerVsx => unsafe { super::power::compress_vsx(dst, x, y, xor_into) },
       // SAFETY: the caller guarantees the capabilities of this kernel.
-      #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+      #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
       Self::S390xVector => unsafe { super::s390x::compress_vector(dst, x, y, xor_into) },
       // SAFETY: the caller guarantees the capabilities of this kernel.
-      #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+      #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
       Self::Riscv64V => unsafe { super::riscv64::compress_rvv(dst, x, y, xor_into) },
       // SAFETY: the caller guarantees the capabilities of this kernel.
       #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
       Self::WasmSimd128 => unsafe { super::wasm::compress_simd128(dst, x, y, xor_into) },
-      // These kernels are not in a portable-only build.
+      // Only a `nightly` build without `portable-only` holds the kernels of these targets.
       #[cfg(all(
-        feature = "portable-only",
+        any(not(feature = "nightly"), feature = "portable-only"),
         any(target_arch = "powerpc64", target_arch = "s390x", target_arch = "riscv64")
       ))]
       _ => kernels::compress_portable(dst, x, y, xor_into),
@@ -143,11 +143,11 @@ pub const ALL_KERNELS: &[KernelId] = &[
   KernelId::X86Avx2,
   #[cfg(target_arch = "aarch64")]
   KernelId::Aarch64Neon,
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
   KernelId::PowerVsx,
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
   KernelId::S390xVector,
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
   KernelId::Riscv64V,
   #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
   KernelId::WasmSimd128,

@@ -58,7 +58,7 @@ unsafe fn read_mlkem_polyvec<const K: usize>(ptr: *const u16) -> Option<[[u16; 2
 // The IBM Z evidence build enables z/Vector at compile time and retains the direct kernel call.
 macro_rules! mlkem_digest {
   ($generic:ident, $vector:ident, $($input:ident),+) => {{
-    #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
     if cfg!(target_feature = "vector") || crate::platform::caps().has(crate::platform::caps::s390x::VECTOR) {
       // SAFETY: The compile target or the detected CPU provides z/Vector.
       return unsafe { mlkem::$vector($($input),+) };

@@ -60,7 +60,12 @@ pub(crate) fn diag_mlkem_ntt_input_digest(poly: [u16; 256]) -> u16 {
 ///
 /// The caller must ensure the CPU supports the s390x z/Vector facility before
 /// executing this function.
-#[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
+#[cfg(all(
+  target_arch = "s390x",
+  not(miri),
+  feature = "nightly",
+  not(feature = "portable-only")
+))]
 #[inline]
 #[must_use]
 pub(crate) unsafe fn diag_mlkem_s390x_ntt_input_digest(poly: [u16; 256]) -> u16 {
@@ -80,7 +85,12 @@ pub(crate) fn diag_mlkem_inverse_ntt_montgomery_product_input_digest(poly: [u16;
 ///
 /// The caller must ensure the CPU supports the s390x z/Vector facility before
 /// executing this function.
-#[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
+#[cfg(all(
+  target_arch = "s390x",
+  not(miri),
+  feature = "nightly",
+  not(feature = "portable-only")
+))]
 #[inline]
 #[must_use]
 pub(crate) unsafe fn diag_mlkem_s390x_inverse_ntt_montgomery_product_input_digest(poly: [u16; 256]) -> u16 {
@@ -132,7 +142,12 @@ pub(crate) fn diag_mlkem_from_montgomery_product_domain_input_digest(poly: [u16;
 ///
 /// The caller must ensure the CPU supports the s390x z/Vector facility before
 /// executing this function.
-#[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
+#[cfg(all(
+  target_arch = "s390x",
+  not(miri),
+  feature = "nightly",
+  not(feature = "portable-only")
+))]
 #[inline]
 #[must_use]
 pub(crate) unsafe fn diag_mlkem_s390x_to_montgomery_product_domain_input_digest(poly: [u16; 256]) -> u16 {
@@ -146,7 +161,12 @@ pub(crate) unsafe fn diag_mlkem_s390x_to_montgomery_product_domain_input_digest(
 ///
 /// The caller must ensure the CPU supports the s390x z/Vector facility before
 /// executing this function.
-#[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
+#[cfg(all(
+  target_arch = "s390x",
+  not(miri),
+  feature = "nightly",
+  not(feature = "portable-only")
+))]
 #[inline]
 #[must_use]
 pub(crate) unsafe fn diag_mlkem_s390x_from_montgomery_product_domain_input_digest(poly: [u16; 256]) -> u16 {
@@ -160,7 +180,12 @@ pub(crate) unsafe fn diag_mlkem_s390x_from_montgomery_product_domain_input_diges
 ///
 /// The caller must ensure the CPU supports the s390x z/Vector facility before
 /// executing this function.
-#[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
+#[cfg(all(
+  target_arch = "s390x",
+  not(miri),
+  feature = "nightly",
+  not(feature = "portable-only")
+))]
 #[inline]
 #[must_use]
 pub(crate) unsafe fn diag_mlkem_s390x_multiply_ntts_add_assign_input_digest(
@@ -178,7 +203,12 @@ pub(crate) unsafe fn diag_mlkem_s390x_multiply_ntts_add_assign_input_digest(
 ///
 /// The caller must ensure the CPU supports the s390x z/Vector facility before
 /// executing this function.
-#[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
+#[cfg(all(
+  target_arch = "s390x",
+  not(miri),
+  feature = "nightly",
+  not(feature = "portable-only")
+))]
 #[inline]
 #[must_use]
 pub(crate) unsafe fn diag_mlkem_s390x_multiply_ntts_accumulate_k3_input_digest(
@@ -196,7 +226,12 @@ pub(crate) unsafe fn diag_mlkem_s390x_multiply_ntts_accumulate_k3_input_digest(
 ///
 /// The caller must ensure the CPU supports the s390x z/Vector facility before
 /// executing this function.
-#[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
+#[cfg(all(
+  target_arch = "s390x",
+  not(miri),
+  feature = "nightly",
+  not(feature = "portable-only")
+))]
 #[inline]
 #[must_use]
 pub(crate) unsafe fn diag_mlkem_s390x_multiply_ntts_accumulate_k4_input_digest(
@@ -220,7 +255,12 @@ pub(crate) fn diag_mlkem_compress_decompress_values_digest(values: [u16; 4]) -> 
 ///
 /// The caller must ensure the CPU supports the s390x z/Vector facility before
 /// executing this function.
-#[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
+#[cfg(all(
+  target_arch = "s390x",
+  not(miri),
+  feature = "nightly",
+  not(feature = "portable-only")
+))]
 #[inline]
 #[must_use]
 pub(crate) unsafe fn diag_mlkem_s390x_compress_decompress_values_digest(values: [u16; 4]) -> u16 {

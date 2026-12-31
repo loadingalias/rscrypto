@@ -234,6 +234,10 @@ parallel = ["std", "blake3", "argon2", "dep:rayon"]
 # a compile-time target_feature enables can still run. This does not remove
 # compiled SIMD/ASM code or replace CT evidence; see docs/features.md.
 portable-only = []
+# Build the vector backends of POWER, IBM Z, and RV64, which need nightly Rust.
+# Without this feature, those targets compile on the MSRV, and only their backends
+# in stable Rust accelerate them. It changes nothing on other targets.
+nightly = []
 
 [dependencies]
 rand_core = { version = "0.10.1", optional = true, default-features = false }

@@ -58,6 +58,8 @@ mldsa65-ecdsa-p256 = ["rscrypto/mldsa65-ecdsa-p256"]
 os-entropy = ["rscrypto/os-entropy"]
 chacha20-rng = ["rscrypto/chacha20-rng"]
 portable-only = ["rscrypto/portable-only"]
+# The vector backends of POWER, IBM Z, and RV64, which need nightly Rust.
+nightly = ["rscrypto/nightly"]
 
 [dependencies]
 rscrypto = { version = "0.16.1", path = "..", default-features = false, features = ["std"] }

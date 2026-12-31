@@ -72,7 +72,12 @@ pub(crate) fn diag_ntt_input_digest(mut poly: Poly) -> u16 {
 ///
 /// The caller must ensure the CPU supports the s390x z/Vector facility before
 /// executing this function.
-#[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
+#[cfg(all(
+  target_arch = "s390x",
+  not(miri),
+  feature = "nightly",
+  not(feature = "portable-only")
+))]
 pub(crate) unsafe fn diag_s390x_ntt_input_digest(mut poly: Poly) -> u16 {
   // SAFETY: Direct z/Vector diagnostic call because:
   // 1. The caller guarantees the s390x z/Vector facility is available.
@@ -100,7 +105,12 @@ pub(crate) fn diag_inverse_ntt_montgomery_product_input_digest(mut poly: Poly) -
 ///
 /// The caller must ensure the CPU supports the s390x z/Vector facility before
 /// executing this function.
-#[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
+#[cfg(all(
+  target_arch = "s390x",
+  not(miri),
+  feature = "nightly",
+  not(feature = "portable-only")
+))]
 pub(crate) unsafe fn diag_s390x_inverse_ntt_montgomery_product_input_digest(mut poly: Poly) -> u16 {
   // SAFETY: Direct z/Vector diagnostic call because:
   // 1. The caller guarantees the s390x z/Vector facility is available.
@@ -176,7 +186,12 @@ pub(crate) fn diag_from_montgomery_product_domain_input_digest(mut poly: Poly) -
 ///
 /// The caller must ensure the CPU supports the s390x z/Vector facility before
 /// executing this function.
-#[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
+#[cfg(all(
+  target_arch = "s390x",
+  not(miri),
+  feature = "nightly",
+  not(feature = "portable-only")
+))]
 pub(crate) unsafe fn diag_s390x_to_montgomery_product_domain_input_digest(mut poly: Poly) -> u16 {
   // SAFETY: Direct z/Vector diagnostic call because:
   // 1. The caller guarantees the s390x z/Vector facility is available.
@@ -197,7 +212,12 @@ pub(crate) unsafe fn diag_s390x_to_montgomery_product_domain_input_digest(mut po
 ///
 /// The caller must ensure the CPU supports the s390x z/Vector facility before
 /// executing this function.
-#[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
+#[cfg(all(
+  target_arch = "s390x",
+  not(miri),
+  feature = "nightly",
+  not(feature = "portable-only")
+))]
 pub(crate) unsafe fn diag_s390x_from_montgomery_product_domain_input_digest(mut poly: Poly) -> u16 {
   // SAFETY: Direct z/Vector diagnostic call because:
   // 1. The caller guarantees the s390x z/Vector facility is available.
@@ -219,7 +239,12 @@ pub(crate) unsafe fn diag_s390x_from_montgomery_product_domain_input_digest(mut 
 ///
 /// The caller must ensure the CPU supports the s390x z/Vector facility before
 /// executing this function.
-#[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
+#[cfg(all(
+  target_arch = "s390x",
+  not(miri),
+  feature = "nightly",
+  not(feature = "portable-only")
+))]
 pub(crate) unsafe fn diag_s390x_multiply_ntts_add_assign_input_digest(a: Poly, b: Poly, mut acc: Poly) -> u16 {
   // SAFETY: Direct z/Vector diagnostic call because:
   // 1. The caller guarantees the s390x z/Vector facility is available.
@@ -241,7 +266,12 @@ pub(crate) unsafe fn diag_s390x_multiply_ntts_add_assign_input_digest(a: Poly, b
 ///
 /// The caller must ensure the CPU supports the s390x z/Vector facility before
 /// executing this function.
-#[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
+#[cfg(all(
+  target_arch = "s390x",
+  not(miri),
+  feature = "nightly",
+  not(feature = "portable-only")
+))]
 pub(crate) unsafe fn diag_s390x_multiply_ntts_accumulate_k3_input_digest(
   mut a: PolyVec<3>,
   mut b: PolyVec<3>,
@@ -269,7 +299,12 @@ pub(crate) unsafe fn diag_s390x_multiply_ntts_accumulate_k3_input_digest(
 ///
 /// The caller must ensure the CPU supports the s390x z/Vector facility before
 /// executing this function.
-#[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
+#[cfg(all(
+  target_arch = "s390x",
+  not(miri),
+  feature = "nightly",
+  not(feature = "portable-only")
+))]
 pub(crate) unsafe fn diag_s390x_multiply_ntts_accumulate_k4_input_digest(
   mut a: PolyVec<4>,
   mut b: PolyVec<4>,
@@ -327,7 +362,12 @@ pub(crate) fn diag_compress_decompress_values_digest(values: [u16; 4]) -> u16 {
 ///
 /// The caller must ensure the CPU supports the s390x z/Vector facility before
 /// executing this function.
-#[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
+#[cfg(all(
+  target_arch = "s390x",
+  not(miri),
+  feature = "nightly",
+  not(feature = "portable-only")
+))]
 pub(crate) unsafe fn diag_s390x_compress_decompress_values_digest(values: [u16; 4]) -> u16 {
   // SAFETY: Direct z/Vector diagnostic calls because:
   // 1. The caller guarantees the s390x z/Vector facility is available.

@@ -13,20 +13,30 @@ use crate::backend::poly1305::State;
 #[cfg(any(
   all(target_arch = "x86_64", target_feature = "sse2"),
   target_arch = "aarch64",
-  all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"),
-  all(target_arch = "riscv64", not(feature = "portable-only")),
-  all(target_arch = "s390x", not(feature = "portable-only")),
+  all(
+    target_arch = "powerpc64",
+    feature = "nightly",
+    not(feature = "portable-only"),
+    target_endian = "little"
+  ),
+  all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")),
+  all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")),
   all(target_arch = "wasm32", target_feature = "simd128")
 ))]
 use crate::backend::poly1305::{FULL_BLOCK_HIBIT, LIMB_MASK, load_u32_le};
-#[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
 const RISCV64_PAR4_MIN: u64 = 4096;
 
 #[cfg(any(
   target_arch = "aarch64",
-  all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"),
-  all(target_arch = "riscv64", not(feature = "portable-only")),
-  all(target_arch = "s390x", not(feature = "portable-only")),
+  all(
+    target_arch = "powerpc64",
+    feature = "nightly",
+    not(feature = "portable-only"),
+    target_endian = "little"
+  ),
+  all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")),
+  all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")),
   all(target_arch = "wasm32", target_feature = "simd128")
 ))]
 #[inline(always)]
@@ -36,9 +46,14 @@ fn low_u32(value: u64) -> u32 {
 }
 
 #[cfg(any(
-  all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"),
-  all(target_arch = "riscv64", not(feature = "portable-only")),
-  all(target_arch = "s390x", not(feature = "portable-only")),
+  all(
+    target_arch = "powerpc64",
+    feature = "nightly",
+    not(feature = "portable-only"),
+    target_endian = "little"
+  ),
+  all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")),
+  all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")),
   all(target_arch = "wasm32", target_feature = "simd128")
 ))]
 #[inline(always)]
@@ -52,6 +67,7 @@ fn add_limb_product(accumulator: u64, left: u32, right: u32) -> u64 {
     target_arch = "riscv64",
     target_arch = "s390x"
   ),
+  feature = "nightly",
   not(feature = "portable-only")
 ))]
 #[inline]
@@ -139,11 +155,16 @@ enum BlockKernel {
   X86Avx2,
   #[cfg(target_arch = "aarch64")]
   Aarch64Neon,
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
+  #[cfg(all(
+    target_arch = "powerpc64",
+    feature = "nightly",
+    not(feature = "portable-only"),
+    target_endian = "little"
+  ))]
   PowerVector,
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
   S390xVector,
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
   Riscv64Vector,
 }
 
@@ -159,11 +180,16 @@ impl BlockKernel {
       crate::aead::targets::AeadBackend::X86Avx2 => Self::X86Avx2,
       #[cfg(target_arch = "aarch64")]
       crate::aead::targets::AeadBackend::Aarch64Neon => Self::Aarch64Neon,
-      #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
+      #[cfg(all(
+        target_arch = "powerpc64",
+        feature = "nightly",
+        not(feature = "portable-only"),
+        target_endian = "little"
+      ))]
       crate::aead::targets::AeadBackend::PowerVector => Self::PowerVector,
-      #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+      #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
       crate::aead::targets::AeadBackend::S390xVector => Self::S390xVector,
-      #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+      #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
       crate::aead::targets::AeadBackend::Riscv64Vector => Self::Riscv64Vector,
       _ => Self::Portable,
     }
@@ -183,11 +209,16 @@ impl BlockKernel {
       Self::X86Avx2 => state.update_padded_segment(segment, x86_avx2::compute_block),
       #[cfg(target_arch = "aarch64")]
       Self::Aarch64Neon => state.update_padded_segment(segment, aarch64_neon::compute_block),
-      #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
+      #[cfg(all(
+        target_arch = "powerpc64",
+        feature = "nightly",
+        not(feature = "portable-only"),
+        target_endian = "little"
+      ))]
       Self::PowerVector => state.update_padded_segment(segment, power_vsx::compute_block),
-      #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+      #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
       Self::S390xVector => state.update_padded_segment(segment, s390x_vector::compute_block),
-      #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+      #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
       Self::Riscv64Vector => state.update_padded_segment(segment, riscv64_vector::compute_block),
     }
   }
@@ -303,7 +334,7 @@ pub(crate) fn with_aead_mac<W: WithAeadMac>(
       return run(|| aarch64_neon::AeadPar4::new(key), aad, lengths, work);
     }
   }
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
   {
     use crate::platform::caps::riscv;
     if lengths.total_at_least(RISCV64_PAR4_MIN) && current_caps().has(riscv::V) {
@@ -421,7 +452,7 @@ impl AeadKernel for aarch64_neon::AeadPar4 {
   }
 }
 
-#[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
 impl AeadKernel for riscv64_vector::Aead {
   #[inline]
   fn update(&mut self, range: &[u8]) {
@@ -930,7 +961,12 @@ pub(crate) fn authenticate_aead(primitive: AeadPrimitive, aad: &[u8], ciphertext
     feature = "chacha20poly1305",
     any(
       all(target_arch = "x86_64", target_feature = "sse2"),
-      all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little")
+      all(
+        target_arch = "powerpc64",
+        feature = "nightly",
+        not(feature = "portable-only"),
+        target_endian = "little"
+      )
     )
   )
 ))]
@@ -958,7 +994,12 @@ fn authenticate_aead_portable_blocks(
     feature = "chacha20poly1305",
     any(
       all(target_arch = "x86_64", target_feature = "sse2"),
-      all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little")
+      all(
+        target_arch = "powerpc64",
+        feature = "nightly",
+        not(feature = "portable-only"),
+        target_endian = "little"
+      )
     )
   )
 ))]
@@ -969,6 +1010,7 @@ pub(crate) fn authenticate_aead_empty_text_portable(aad: &[u8], key: &[u8; 32]) 
 #[cfg(all(
   feature = "chacha20poly1305",
   target_arch = "powerpc64",
+  feature = "nightly",
   not(feature = "portable-only"),
   target_endian = "little"
 ))]
@@ -986,7 +1028,7 @@ pub(crate) fn authenticate_aead_short_text_portable(aad: &[u8], ciphertext: &[u8
 /// powers and the shared `State` do.
 #[cfg(any(
   target_arch = "aarch64",
-  all(target_arch = "riscv64", not(feature = "portable-only"))
+  all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only"))
 ))]
 struct Powers {
   r1: [u32; 5],
@@ -997,7 +1039,7 @@ struct Powers {
 
 #[cfg(any(
   target_arch = "aarch64",
-  all(target_arch = "riscv64", not(feature = "portable-only"))
+  all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only"))
 ))]
 impl Powers {
   #[inline(always)]
@@ -1011,7 +1053,7 @@ impl Powers {
 
 #[cfg(any(
   target_arch = "aarch64",
-  all(target_arch = "riscv64", not(feature = "portable-only"))
+  all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only"))
 ))]
 impl Drop for Powers {
   fn drop(&mut self) {
@@ -1028,7 +1070,7 @@ impl Drop for Powers {
 /// their operand types; the narrowing keeps the low word, which holds the whole column.
 #[cfg(any(
   target_arch = "aarch64",
-  all(target_arch = "riscv64", not(feature = "portable-only"))
+  all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only"))
 ))]
 #[inline(always)]
 fn mul_unreduced(a: [u32; 5], b: [u32; 5]) -> [u64; 5] {
@@ -1054,7 +1096,7 @@ fn mul_unreduced(a: [u32; 5], b: [u32; 5]) -> [u64; 5] {
 /// Carry five columns below 2^62 into limbs below 2^26, except limb 1 at most 2^26 plus a carry.
 #[cfg(any(
   target_arch = "aarch64",
-  all(target_arch = "riscv64", not(feature = "portable-only"))
+  all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only"))
 ))]
 #[inline(always)]
 fn reduce_unreduced(d: [u64; 5]) -> [u32; 5] {
@@ -1081,13 +1123,18 @@ mod avx512_ifma;
 /// Shortest text that takes the eight-lane AVX-512 IFMA authenticator.
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 const AVX512_IFMA_MIN_TEXT: usize = 256;
-#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
+#[cfg(all(
+  target_arch = "powerpc64",
+  feature = "nightly",
+  not(feature = "portable-only"),
+  target_endian = "little"
+))]
 #[path = "poly1305/powerpc64_vsx.rs"]
 mod power_vsx;
-#[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
 #[path = "poly1305/riscv64_vector.rs"]
 mod riscv64_vector;
-#[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
 #[path = "poly1305/s390x_vector.rs"]
 mod s390x_vector;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -1106,17 +1153,27 @@ mod tests {
   #[cfg(any(
     all(target_arch = "x86_64", target_feature = "sse2"),
     target_arch = "aarch64",
-    all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"),
-    all(target_arch = "riscv64", not(feature = "portable-only")),
-    all(target_arch = "s390x", not(feature = "portable-only"))
+    all(
+      target_arch = "powerpc64",
+      feature = "nightly",
+      not(feature = "portable-only"),
+      target_endian = "little"
+    ),
+    all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")),
+    all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only"))
   ))]
   use super::{AeadKernel, BlockKernel, Blocks, State};
   #[cfg(any(
     all(target_arch = "x86_64", target_feature = "sse2"),
     target_arch = "aarch64",
-    all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"),
-    all(target_arch = "riscv64", not(feature = "portable-only")),
-    all(target_arch = "s390x", not(feature = "portable-only"))
+    all(
+      target_arch = "powerpc64",
+      feature = "nightly",
+      not(feature = "portable-only"),
+      target_endian = "little"
+    ),
+    all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")),
+    all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only"))
   ))]
   use crate::aead::AeadByteLengths;
   use crate::aead::targets::AeadPrimitive;
@@ -1133,11 +1190,16 @@ mod tests {
   }
   #[cfg(target_arch = "aarch64")]
   use crate::platform::caps::aarch64;
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
+  #[cfg(all(
+    target_arch = "powerpc64",
+    feature = "nightly",
+    not(feature = "portable-only"),
+    target_endian = "little"
+  ))]
   use crate::platform::caps::power;
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
   use crate::platform::caps::riscv;
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
   use crate::platform::caps::s390x;
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
   use crate::platform::caps::x86;
@@ -1192,9 +1254,14 @@ mod tests {
   #[cfg(any(
     all(target_arch = "x86_64", target_feature = "sse2"),
     target_arch = "aarch64",
-    all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"),
-    all(target_arch = "riscv64", not(feature = "portable-only")),
-    all(target_arch = "s390x", not(feature = "portable-only"))
+    all(
+      target_arch = "powerpc64",
+      feature = "nightly",
+      not(feature = "portable-only"),
+      target_endian = "little"
+    ),
+    all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")),
+    all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only"))
   ))]
   fn authenticate_aead_portable(aad: &[u8], ciphertext: &[u8], key: &[u8; 32]) -> [u8; 16] {
     let lengths = AeadByteLengths::from_usize(aad.len(), ciphertext.len());
@@ -1235,7 +1302,7 @@ mod tests {
   }
 
   /// The RVV four-way tag of one message; the caller checks V.
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
   fn par4_rvv(aad: &[u8], ciphertext: &[u8], key: &[u8; 32]) -> [u8; 16] {
     let mut mac = super::riscv64_vector::Aead::new(key);
     mac.update_padded(aad);
@@ -1246,9 +1313,14 @@ mod tests {
   #[cfg(any(
     all(target_arch = "x86_64", target_feature = "sse2"),
     target_arch = "aarch64",
-    all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"),
-    all(target_arch = "riscv64", not(feature = "portable-only")),
-    all(target_arch = "s390x", not(feature = "portable-only"))
+    all(
+      target_arch = "powerpc64",
+      feature = "nightly",
+      not(feature = "portable-only"),
+      target_endian = "little"
+    ),
+    all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")),
+    all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only"))
   ))]
   fn exercise_backend(kernel: BlockKernel) {
     let key = [0x5au8; 32];
@@ -1339,7 +1411,7 @@ mod tests {
   }
 
   #[test]
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
   fn rvv_backend_matches_portable_when_available() {
     if !crate::platform::caps().has(riscv::V) {
       return;
@@ -1349,7 +1421,12 @@ mod tests {
   }
 
   #[test]
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
+  #[cfg(all(
+    target_arch = "powerpc64",
+    feature = "nightly",
+    not(feature = "portable-only"),
+    target_endian = "little"
+  ))]
   fn power_vsx_backend_matches_portable_when_available() {
     if !crate::platform::caps().has(power::POWER8_VECTOR) {
       return;
@@ -1359,7 +1436,7 @@ mod tests {
   }
 
   #[test]
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
   fn s390x_vector_backend_matches_portable_when_available() {
     if !crate::platform::caps().has(s390x::VECTOR) {
       return;
@@ -1407,7 +1484,7 @@ mod tests {
   }
 
   #[test]
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
   fn rvv_par4_matches_portable() {
     if !crate::platform::caps().has(riscv::V) {
       return;
@@ -1456,7 +1533,7 @@ mod tests {
   }
 
   #[test]
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
   fn rvv_par4_handles_high_carry_reduction() {
     if !crate::platform::caps().has(riscv::V) {
       return;

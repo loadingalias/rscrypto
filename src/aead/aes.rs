@@ -58,16 +58,26 @@ pub(super) use ni::{
   ctr32_le_xor as x86_ctr32_le_xor_aesni, encrypt_state as x86_encrypt_state, expand_key as x86_expand_key,
   gcmsiv_derive_keys as x86_gcmsiv_derive_keys, gcmsiv_derive_keys_aesni as x86_gcmsiv_derive_keys_aesni,
 };
-#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
 #[path = "aes/powerpc64_ppc.rs"]
 mod ppc;
-#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), feature = "aes-gcm"))]
+#[cfg(all(
+  target_arch = "powerpc64",
+  feature = "nightly",
+  not(feature = "portable-only"),
+  feature = "aes-gcm"
+))]
 pub(super) use ppc::PpcRoundKeys as PpcSchedule;
-#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
+#[cfg(all(
+  target_arch = "powerpc64",
+  feature = "nightly",
+  not(feature = "portable-only"),
+  feature = "aes-gcm-siv"
+))]
 pub(super) use ppc::{
   encrypt_4blocks_core as ppc_encrypt_4blocks, encrypt_block_core as ppc_encrypt_block, expand_key as ppc_expand_key,
 };
-#[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
 #[path = "aes/riscv64_aes.rs"]
 mod rv_aes;
 #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
@@ -512,10 +522,8 @@ cfg_select! {
     any(
       all(target_arch = "x86_64", target_feature = "sse2"),
       target_arch = "aarch64",
-      all(
-        any(target_arch = "powerpc64", target_arch = "riscv64", target_arch = "s390x"),
-        not(feature = "portable-only")
-      )
+      all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")),
+      all(any(target_arch = "riscv64", target_arch = "s390x"), not(feature = "portable-only"))
     )
   ) => {
     type FixsliceSlot<T> = alloc::boxed::Box<T>;
@@ -561,11 +569,11 @@ enum KeyInner<const N: usize> {
   Aarch64Aes(ce::CeRoundKeys<N>),
   #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
   S390xMsa(km::KmKey<N>),
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
   Power8Crypto(ppc::PpcRoundKeys<N>),
   #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
   ScalarCrypto(rv_scalar_aes::RvScalarRoundKeys<N>),
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
   VectorCrypto(rv_aes::RvRoundKeys<N>),
   /// The table-free fixslice schedule: the backend of each target without AES hardware.
   Fixslice(FixsliceSlot<fixslice64::RoundKeys<N>>),
@@ -628,7 +636,12 @@ impl<const N: usize> AesEncKey<N> {
   }
 }
 
-#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), feature = "aes-gcm"))]
+#[cfg(all(
+  target_arch = "powerpc64",
+  feature = "nightly",
+  not(feature = "portable-only"),
+  feature = "aes-gcm"
+))]
 impl<const N: usize> AesEncKey<N> {
   /// The POWER8 schedule, or `None` for the software schedule.
   #[inline]
@@ -688,7 +701,7 @@ impl<const N: usize> AesEncKey<N> {
           };
         }
       }
-      all(target_arch = "powerpc64", not(feature = "portable-only")) => {
+      all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")) => {
         if crate::platform::caps().has(crate::platform::caps::power::POWER8_CRYPTO) {
           return Self {
             inner: KeyInner::Power8Crypto(ppc::PpcRoundKeys::ZERO),
@@ -697,6 +710,7 @@ impl<const N: usize> AesEncKey<N> {
       }
       all(target_arch = "riscv64", not(feature = "portable-only")) => {
         let caps = crate::platform::caps();
+        #[cfg(feature = "nightly")]
         if caps.has(crate::platform::caps::riscv::ZVKNED) {
           return Self {
             inner: KeyInner::VectorCrypto(rv_aes::RvRoundKeys::ZERO),
@@ -759,7 +773,7 @@ where
       }
       #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
       KeyInner::S390xMsa(owner) => *owner = km::KmKey::new(key),
-      #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+      #[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
       KeyInner::Power8Crypto(keys) => {
         // SAFETY: this variant is only constructed after runtime detection confirms POWER8 crypto.
         *keys = unsafe { ppc::expand_key(key) };
@@ -769,7 +783,7 @@ where
         // SAFETY: this variant is only constructed after runtime detection confirms Zkne.
         *keys = unsafe { rv_scalar_aes::expand_key(key) };
       }
-      #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+      #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
       KeyInner::VectorCrypto(keys) => {
         // SAFETY: this variant is only constructed after runtime detection confirms Zvkned.
         *keys = unsafe { rv_aes::expand_key(key) };
@@ -779,7 +793,12 @@ where
   }
 }
 
-#[cfg(all(target_arch = "s390x", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
+#[cfg(all(
+  target_arch = "s390x",
+  feature = "nightly",
+  not(feature = "portable-only"),
+  feature = "aes-gcm-siv"
+))]
 impl<const N: usize> AesEncKey<N>
 where
   Self: AesKey,
@@ -985,6 +1004,7 @@ unsafe fn aarch64_encrypt_blocks<const N: usize>(keys: &ce::CeRoundKeys<N>, bloc
 /// Caller must ensure POWER8 crypto is available.
 #[cfg(all(
   target_arch = "powerpc64",
+  feature = "nightly",
   not(feature = "portable-only"),
   any(
     test,
@@ -1031,7 +1051,12 @@ unsafe fn ppc_encrypt_blocks_inline<const N: usize>(keys: &ppc::PpcRoundKeys<N>,
 ///
 /// # Safety
 /// The CPU must support POWER8 crypto.
-#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), feature = "aes-gcm"))]
+#[cfg(all(
+  target_arch = "powerpc64",
+  feature = "nightly",
+  not(feature = "portable-only"),
+  feature = "aes-gcm"
+))]
 #[target_feature(enable = "altivec,vsx,power8-vector,power8-crypto")]
 #[inline(never)]
 pub(super) unsafe fn ppc_gcm_pass<const N: usize, const OPEN: bool>(
@@ -1163,7 +1188,7 @@ impl<const N: usize> AesEncKey<N> {
         // SAFETY: S390xMsa variant is only constructed after runtime detection confirms MSA/CPACF.
         unsafe { km::encrypt_block(km_key, block) }
       }
-      #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+      #[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
       KeyInner::Power8Crypto(ppc_rk) => {
         // SAFETY: Power8Crypto variant is only constructed after runtime detection confirms POWER8 crypto.
         unsafe { ppc::encrypt_block(ppc_rk, block) }
@@ -1173,7 +1198,7 @@ impl<const N: usize> AesEncKey<N> {
         // SAFETY: ScalarCrypto is only constructed after runtime detection confirms Zkne.
         unsafe { rv_scalar_aes::encrypt_block(rv_rk, block) }
       }
-      #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+      #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
       KeyInner::VectorCrypto(rv_rk) => {
         // SAFETY: VectorCrypto is only constructed after runtime detection confirms Zvkned.
         unsafe { rv_aes::encrypt_block(rv_rk, block) }
@@ -1344,7 +1369,7 @@ impl<const N: usize> AesEncKey<N> {
           unsafe { aarch64_encrypt_blocks(ce_rk, blocks) };
         }
       }
-      #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+      #[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
       KeyInner::Power8Crypto(ppc_rk) => {
         if !blocks.is_empty() {
           // SAFETY: POWER8 AES batch encryption because:
@@ -1366,7 +1391,7 @@ impl<const N: usize> AesEncKey<N> {
           unsafe { s390x_encrypt_blocks_inline(km_key, flat, count) };
         }
       }
-      #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+      #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
       KeyInner::VectorCrypto(rk) => {
         let mut offset = 0usize;
         while offset.strict_add(4) <= blocks.len() {
@@ -1969,7 +1994,12 @@ mod tests {
     assert_eq!(blocks, expected);
   }
 
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
+  #[cfg(all(
+    target_arch = "s390x",
+    feature = "nightly",
+    not(feature = "portable-only"),
+    feature = "aes-gcm-siv"
+  ))]
   #[test]
   fn s390x_km_parameter_blocks_and_batches_match_fixslice64() {
     if !crate::platform::caps().has(crate::platform::caps::s390x::MSA) {

@@ -26,7 +26,12 @@ const SEGMENTS_STACK_SCRUB_WORDS: usize = cfg_select! {
 /// The same for one portable ChaCha20 block and a short Poly1305 message.
 #[cfg(any(
   all(target_arch = "x86_64", target_feature = "sse2"),
-  all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little")
+  all(
+    target_arch = "powerpc64",
+    feature = "nightly",
+    not(feature = "portable-only"),
+    target_endian = "little"
+  )
 ))]
 const SHORT_STACK_SCRUB_WORDS: usize = cfg_select! {
   target_arch = "powerpc64" => 112,
@@ -34,10 +39,20 @@ const SHORT_STACK_SCRUB_WORDS: usize = cfg_select! {
 };
 #[cfg(any(
   all(target_arch = "x86_64", target_feature = "sse2"),
-  all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little")
+  all(
+    target_arch = "powerpc64",
+    feature = "nightly",
+    not(feature = "portable-only"),
+    target_endian = "little"
+  )
 ))]
 const SMALL_AAD_FAST_MAX: usize = 63;
-#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
+#[cfg(all(
+  target_arch = "powerpc64",
+  feature = "nightly",
+  not(feature = "portable-only"),
+  target_endian = "little"
+))]
 const POWER_SHORT_FAST_MAX: usize = chacha20::BLOCK_SIZE;
 #[cfg(target_arch = "aarch64")]
 const AARCH64_INTERLEAVED_MIN: usize = 1024;
@@ -167,7 +182,12 @@ impl ChaCha20Poly1305 {
 
   #[cfg(any(
     all(target_arch = "x86_64", target_feature = "sse2"),
-    all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little")
+    all(
+      target_arch = "powerpc64",
+      feature = "nightly",
+      not(feature = "portable-only"),
+      target_endian = "little"
+    )
   ))]
   fn empty_text_tag(&self, nonce: &Nonce96, aad: &[u8]) -> Option<[u8; TAG_SIZE]> {
     (aad.len() <= SMALL_AAD_FAST_MAX).then(|| {
@@ -180,7 +200,12 @@ impl ChaCha20Poly1305 {
     })
   }
 
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
+  #[cfg(all(
+    target_arch = "powerpc64",
+    feature = "nightly",
+    not(feature = "portable-only"),
+    target_endian = "little"
+  ))]
   fn encrypt_short_text_power_fast(
     &self,
     nonce: &Nonce96,
@@ -200,7 +225,12 @@ impl ChaCha20Poly1305 {
     }))
   }
 
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
+  #[cfg(all(
+    target_arch = "powerpc64",
+    feature = "nightly",
+    not(feature = "portable-only"),
+    target_endian = "little"
+  ))]
   fn decrypt_short_text_power_fast(
     &self,
     nonce: &Nonce96,
@@ -794,7 +824,12 @@ impl ChaCha20Poly1305 {
     if Self::x86_64_open_asm_selected(len) {
       return true;
     }
-    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
+    #[cfg(all(
+      target_arch = "powerpc64",
+      feature = "nightly",
+      not(feature = "portable-only"),
+      target_endian = "little"
+    ))]
     if len <= POWER_SHORT_FAST_MAX {
       return true;
     }
@@ -890,7 +925,12 @@ impl Aead for ChaCha20Poly1305 {
 
     #[cfg(any(
       all(target_arch = "x86_64", target_feature = "sse2"),
-      all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little")
+      all(
+        target_arch = "powerpc64",
+        feature = "nightly",
+        not(feature = "portable-only"),
+        target_endian = "little"
+      )
     ))]
     if buffer.is_empty()
       && let Some(tag) = self.empty_text_tag(nonce, aad)
@@ -898,7 +938,12 @@ impl Aead for ChaCha20Poly1305 {
       return Ok(ChaCha20Poly1305Tag::from_bytes(tag));
     }
 
-    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
+    #[cfg(all(
+      target_arch = "powerpc64",
+      feature = "nightly",
+      not(feature = "portable-only"),
+      target_endian = "little"
+    ))]
     if let Some(tag) = self.encrypt_short_text_power_fast(nonce, aad, buffer) {
       return Ok(tag);
     }
@@ -961,7 +1006,12 @@ impl Aead for ChaCha20Poly1305 {
 
     #[cfg(any(
       all(target_arch = "x86_64", target_feature = "sse2"),
-      all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little")
+      all(
+        target_arch = "powerpc64",
+        feature = "nightly",
+        not(feature = "portable-only"),
+        target_endian = "little"
+      )
     ))]
     if buffer.is_empty()
       && let Some(expected) = &mut self.empty_text_tag(nonce, aad)
@@ -969,7 +1019,12 @@ impl Aead for ChaCha20Poly1305 {
       return super::verify(expected, tag.as_bytes(), buffer);
     }
 
-    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
+    #[cfg(all(
+      target_arch = "powerpc64",
+      feature = "nightly",
+      not(feature = "portable-only"),
+      target_endian = "little"
+    ))]
     if let Some(result) = self.decrypt_short_text_power_fast(nonce, aad, buffer, tag) {
       return result;
     }
@@ -1024,7 +1079,12 @@ impl Aead for ChaCha20Poly1305 {
 mod tests {
   #[cfg(any(
     all(target_arch = "x86_64", target_feature = "sse2"),
-    all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little")
+    all(
+      target_arch = "powerpc64",
+      feature = "nightly",
+      not(feature = "portable-only"),
+      target_endian = "little"
+    )
   ))]
   use alloc::vec::Vec;
 
@@ -1121,7 +1181,12 @@ mod tests {
 
   #[cfg(any(
     all(target_arch = "x86_64", target_feature = "sse2"),
-    all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little")
+    all(
+      target_arch = "powerpc64",
+      feature = "nightly",
+      not(feature = "portable-only"),
+      target_endian = "little"
+    )
   ))]
   #[test]
   fn empty_text_tag_matches_owned_path() {
@@ -1144,7 +1209,12 @@ mod tests {
     }
   }
 
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
+  #[cfg(all(
+    target_arch = "powerpc64",
+    feature = "nightly",
+    not(feature = "portable-only"),
+    target_endian = "little"
+  ))]
   #[test]
   fn power_short_fast_encrypt_matches_owned_path() {
     let key = ChaCha20Poly1305Key::from_bytes([0x42; KEY_SIZE]);
@@ -1193,7 +1263,12 @@ mod tests {
     }
   }
 
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
+  #[cfg(all(
+    target_arch = "powerpc64",
+    feature = "nightly",
+    not(feature = "portable-only"),
+    target_endian = "little"
+  ))]
   #[test]
   fn power_short_fast_decrypt_matches_owned_path() {
     let key = ChaCha20Poly1305Key::from_bytes([0x42; KEY_SIZE]);

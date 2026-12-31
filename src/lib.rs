@@ -121,6 +121,7 @@ assert!(
 //! - `chacha20-rng`: the seeded ChaCha20 random generator, `ChaCha20Rng`.
 //! - `os-entropy`: `entropy::fill` and the helpers that read operating-system entropy.
 //! - `full`: all public primitive families.
+//! - `nightly`: the vector backends of POWER, IBM Z, and RV64, which need nightly Rust.
 //!
 //! See the [feature guide](https://github.com/loadingalias/rscrypto/blob/main/docs/features.md)
 //! to select individual primitives.
@@ -145,93 +146,26 @@ assert!(
 //! makes runtime capability detection report no SIMD/ASM capabilities, so
 //! dispatchers that consult runtime caps fall through to portable backends,
 //! and it turns off assembly that the crate selects at compile time from the
-//! target alone. It excludes nightly-only POWER, IBM Z, and RISC-V backends
-//! from compilation. Hash backends that a compile-time `target_feature` enables
-//! can still run. It is a deployment control, not a substitute for release constant-time
-//! evidence. See the security guidance for nonce lifecycle, PHC verification
-//! limits, and platform fallback notes.
+//! target alone. It also removes the backends that `nightly` adds. Hash backends
+//! that a compile-time `target_feature` enables can still run. It is a deployment
+//! control, not a substitute for release constant-time evidence. See the security
+//! guidance for nonce lifecycle, PHC verification limits, and platform fallback notes.
 
-// NIGHTLY: the POWER, IBM Z, and RV64 backends of the features listed below use these unstable
-// features. A build for these targets enables them only when it selects one of those features and
-// not `portable-only`. Every other build compiles on the MSRV.
+// NIGHTLY: the vector backends of POWER, IBM Z, and RV64 use these unstable features. Only the
+// `nightly` feature selects these backends, and `portable-only` removes them. Every other build
+// compiles on the MSRV.
 #![cfg_attr(
-  all(
-    target_arch = "powerpc64",
-    not(feature = "portable-only"),
-    any(
-      feature = "adler32",
-      feature = "aegis256",
-      feature = "aes-gcm",
-      feature = "aes-gcm-siv",
-      feature = "aes-siv",
-      feature = "argon2",
-      feature = "blake3",
-      feature = "chacha20-rng",
-      feature = "chacha20poly1305",
-      feature = "crc16",
-      feature = "crc24",
-      feature = "crc32",
-      feature = "crc64",
-      feature = "ml-dsa",
-      feature = "ml-kem",
-      feature = "poly1305",
-      feature = "xchacha20poly1305",
-      feature = "xxh3"
-    )
-  ),
+  all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")),
   feature(portable_simd, powerpc_target_feature),
   allow(unused_features, reason = "a build with few backends leaves some unused")
 )]
 #![cfg_attr(
-  all(
-    target_arch = "s390x",
-    not(feature = "portable-only"),
-    any(
-      feature = "adler32",
-      feature = "aegis256",
-      feature = "aes-gcm",
-      feature = "aes-gcm-siv",
-      feature = "argon2",
-      feature = "blake3",
-      feature = "chacha20-rng",
-      feature = "chacha20poly1305",
-      feature = "crc16",
-      feature = "crc24",
-      feature = "crc32",
-      feature = "crc64",
-      feature = "ml-dsa",
-      feature = "ml-kem",
-      feature = "poly1305",
-      feature = "xchacha20poly1305",
-      feature = "xxh3"
-    )
-  ),
+  all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")),
   feature(portable_simd, stdarch_s390x),
   allow(unused_features, reason = "a build with few backends leaves some unused")
 )]
 #![cfg_attr(
-  all(
-    target_arch = "riscv64",
-    not(feature = "portable-only"),
-    any(
-      feature = "adler32",
-      feature = "aegis256",
-      feature = "aes-gcm",
-      feature = "aes-gcm-siv",
-      feature = "aes-siv",
-      feature = "blake2b",
-      feature = "blake2s",
-      feature = "blake3",
-      feature = "chacha20-rng",
-      feature = "chacha20poly1305",
-      feature = "crc16",
-      feature = "crc24",
-      feature = "crc32",
-      feature = "crc64",
-      feature = "poly1305",
-      feature = "xchacha20poly1305"
-    )
-  ),
+  all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")),
   feature(portable_simd, riscv_target_feature),
   allow(unused_features, reason = "a build with few backends leaves some unused")
 )]

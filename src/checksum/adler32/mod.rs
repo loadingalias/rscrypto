@@ -15,16 +15,16 @@
 pub(in crate::checksum) mod aarch64;
 #[cfg(any(
   all(target_arch = "x86_64", target_feature = "sse2"),
-  all(target_arch = "powerpc64", not(feature = "portable-only")),
-  all(target_arch = "s390x", not(feature = "portable-only"))
+  all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")),
+  all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only"))
 ))]
 mod blocks;
 pub(in crate::checksum) mod portable;
-#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
 pub(in crate::checksum) mod power;
-#[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
 pub(in crate::checksum) mod riscv64;
-#[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
 pub(in crate::checksum) mod s390x;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128", not(feature = "portable-only")))]
 pub(in crate::checksum) mod wasm32;
@@ -70,25 +70,25 @@ fn adler32_neon_dotprod(adler: u32, data: &[u8]) -> u32 {
   unsafe { aarch64::update_dotprod(adler, data) }
 }
 
-#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
 const VMSUM: Kernel = Kernel {
   update: power::update_safe,
   name: power::KERNEL_NAME,
 };
 
-#[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
 const VSUM: Kernel = Kernel {
   update: s390x::update_safe,
   name: s390x::KERNEL_NAME,
 };
 
-#[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
 const RVV: Kernel = Kernel {
   update: adler32_rvv,
   name: riscv64::KERNEL_NAME,
 };
 
-#[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
 fn adler32_rvv(adler: u32, data: &[u8]) -> u32 {
   // SAFETY: The selector checks the V extension.
   unsafe { riscv64::update(adler, data) }
@@ -124,15 +124,15 @@ fn select() -> Kernel {
   if caps.has(crate::platform::caps::aarch64::NEON) {
     return NEON;
   }
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
   if caps.has(crate::platform::caps::power::ALTIVEC) {
     return VMSUM;
   }
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
   if caps.has(crate::platform::caps::s390x::VECTOR) {
     return VSUM;
   }
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
   if caps.has(crate::platform::caps::riscv::V) {
     return RVV;
   }
@@ -415,11 +415,11 @@ fn automatic_selection_runs_the_kernel_that_the_capabilities_call_for() {
     (crate::platform::caps::aarch64::DOTPROD, "aarch64/neon-dotprod"),
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     (crate::platform::caps::aarch64::NEON, "aarch64/neon"),
-    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
     (crate::platform::caps::power::ALTIVEC, "power/vmsum"),
-    #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
     (crate::platform::caps::s390x::VECTOR, "s390x/vsum"),
-    #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
     (crate::platform::caps::riscv::V, "riscv64/v"),
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128", not(feature = "portable-only")))]
     (crate::platform::caps::wasm::SIMD128, "wasm32/simd128"),
@@ -453,7 +453,7 @@ fn automatic_selection_runs_the_kernel_that_the_capabilities_call_for() {
   not(miri),
   any(
     all(target_arch = "aarch64", target_feature = "neon"),
-    all(target_arch = "riscv64", not(feature = "portable-only"))
+    all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only"))
   )
 ))]
 mod tests {

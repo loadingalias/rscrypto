@@ -239,7 +239,7 @@ fn shifts() -> Vec<(&'static str, Shift<'static>)> {
     }
     shifts
   };
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
   let shifts = {
     let mut shifts = shifts;
     if crate::platform::caps().has(crate::platform::caps::power::VPMSUM_READY) {
@@ -259,7 +259,7 @@ fn shifts() -> Vec<(&'static str, Shift<'static>)> {
     }
     shifts
   };
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
   let shifts = {
     let mut shifts = shifts;
     if crate::platform::caps().has(crate::platform::caps::s390x::VECTOR) {
@@ -299,6 +299,7 @@ fn shifts() -> Vec<(&'static str, Shift<'static>)> {
         }),
       ));
     }
+    #[cfg(feature = "nightly")]
     if caps.has(riscv::V.union(riscv::ZVBC)) {
       shifts.push((
         "zvbc",
@@ -480,7 +481,7 @@ fn x86_64_engines_match_reference() {
   }
 }
 
-#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
 #[test]
 fn power_engine_matches_reference() {
   if crate::platform::caps().has(crate::platform::caps::power::VPMSUM_READY) {
@@ -497,7 +498,7 @@ fn power_engine_matches_reference() {
   }
 }
 
-#[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
 #[test]
 fn s390x_engine_matches_reference() {
   if crate::platform::caps().has(crate::platform::caps::s390x::VECTOR) {
@@ -531,6 +532,7 @@ fn riscv64_engines_match_reference() {
       }
     });
   }
+  #[cfg(feature = "nightly")]
   if caps.has(riscv::V.union(riscv::ZVBC)) {
     engine_matches("zvbc", &|reflected, state, data, keys| {
       // SAFETY: V and Zvbc support is checked above, and every length is at least 16.

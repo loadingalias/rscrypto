@@ -919,6 +919,9 @@ Windows Arm64 builds are not scanned or timed, and the x86-64 Windows lane does 
 The scanner reads native instruction sets only, so `wasm32-unknown-unknown` and `wasm32-wasip1` are not scanned,
 and their timing needs a WASM runtime policy.
 The harness needs `std`, `full`, `parallel`, and `os-entropy`, so the four bare-metal targets are not built.
+It also enables [`nightly`](platforms.md#toolchain), so the POWER, IBM Z, and RISC-V evidence covers their vector backends.
+A build for these targets without `nightly` runs other code for the features that `nightly` accelerates.
+That code has no CT evidence there.
 Memcheck runs on the six Linux evidence targets only.
 
 The [Constant-Time workflow](../.github/workflows/ct.yml) runs on manual dispatch and in release qualification.
@@ -1012,7 +1015,7 @@ and accumulation.
   On POWER it is a diagnostic for the scalar multiply effect.
   It reached |t| = 4.26 on the host where the zero scalar Montgomery case failed.
 - The POWER evidence build selects the vector backend.
-  No timing case measures the blinded scalar NTT of a `portable-only` POWER build.
+  No timing case measures the blinded scalar NTT, which POWER builds with `portable-only` or without `nightly` run.
 
 ML-KEM decapsulation follows FIPS 203.
 It decompresses the ciphertext polynomial before its NTT,

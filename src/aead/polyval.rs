@@ -525,7 +525,7 @@ mod pmull {
 
 // s390x VGFM backend (Galois field multiply)
 
-#[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
 mod s390x_vgfm {
   use core::{arch::asm, simd::i64x2};
 
@@ -757,7 +757,7 @@ mod s390x_vgfm {
 
 // powerpc64 VPMSUMD backend (polynomial multiply-sum doubleword)
 
-#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
 mod ppc_vpmsum {
   use core::{arch::asm, simd::i64x2};
 
@@ -886,7 +886,7 @@ mod ppc_vpmsum {
 
 // riscv64 Zvbc backend (vector carryless multiply)
 
-#[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
 mod rv_clmul {
   use core::arch::asm;
 
@@ -1327,6 +1327,7 @@ pub(super) use self::pmull::{
 /// Caller must ensure POWER8 crypto is available.
 #[cfg(all(
   target_arch = "powerpc64",
+  feature = "nightly",
   not(feature = "portable-only"),
   any(feature = "aes-gcm", feature = "aes-gcm-siv")
 ))]
@@ -1346,6 +1347,7 @@ pub(super) unsafe fn ppc_clmul128_reduce_inline(a: u128, b: u128) -> u128 {
 /// Caller must ensure POWER8 crypto is available.
 #[cfg(all(
   target_arch = "powerpc64",
+  feature = "nightly",
   not(feature = "portable-only"),
   any(feature = "aes-gcm", feature = "aes-gcm-siv")
 ))]
@@ -1362,7 +1364,12 @@ pub(super) unsafe fn ppc_aggregate_4blocks_inline(acc: u128, h_powers_rev: &[u12
 ///
 /// # Safety
 /// Caller must ensure z/Vector is available.
-#[cfg(all(target_arch = "s390x", not(feature = "portable-only"), feature = "aes-gcm-siv"))]
+#[cfg(all(
+  target_arch = "s390x",
+  feature = "nightly",
+  not(feature = "portable-only"),
+  feature = "aes-gcm-siv"
+))]
 #[target_feature(enable = "vector")]
 #[inline]
 pub(super) unsafe fn s390x_clmul128_reduce_inline(a: u128, b: u128) -> u128 {
@@ -1379,6 +1386,7 @@ pub(super) unsafe fn s390x_clmul128_reduce_inline(a: u128, b: u128) -> u128 {
 /// Caller must ensure z/Vector is available.
 #[cfg(all(
   target_arch = "s390x",
+  feature = "nightly",
   not(feature = "portable-only"),
   any(feature = "aes-gcm", feature = "aes-gcm-siv")
 ))]
@@ -1424,11 +1432,11 @@ enum ClmulKernel {
   Vpclmulqdq,
   #[cfg(target_arch = "aarch64")]
   Pmull,
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
   Vgfm,
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
   Vpmsum,
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
   Zvbc,
   /// Zbc or Zbkc.
   #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
@@ -1452,11 +1460,11 @@ impl Clmul {
     if _caps.has(crate::platform::caps::aarch64::PMULL) {
       return Self(ClmulKernel::Pmull);
     }
-    #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
     if _caps.has(crate::platform::caps::s390x::VECTOR) {
       return Self(ClmulKernel::Vgfm);
     }
-    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
     if _caps.has(crate::platform::caps::power::POWER8_CRYPTO) {
       return Self(ClmulKernel::Vpmsum);
     }
@@ -1464,6 +1472,7 @@ impl Clmul {
     {
       use crate::platform::caps::riscv;
 
+      #[cfg(feature = "nightly")]
       if _caps.has(riscv::ZVBC) {
         return Self(ClmulKernel::Zvbc);
       }
@@ -1482,7 +1491,12 @@ impl Clmul {
   }
 
   /// Whether the z/Vector facility serves [`Self::reduce`].
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only"), feature = "aes-gcm"))]
+  #[cfg(all(
+    target_arch = "s390x",
+    feature = "nightly",
+    not(feature = "portable-only"),
+    feature = "aes-gcm"
+  ))]
   #[inline]
   pub(super) fn is_vgfm(self) -> bool {
     self.0 == ClmulKernel::Vgfm
@@ -1510,13 +1524,13 @@ impl Clmul {
       #[cfg(target_arch = "aarch64")]
       ClmulKernel::Pmull => unsafe { pmull::clmul128_reduce(a, b) },
       // SAFETY: the kernel is selected only with the z/Vector facility.
-      #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+      #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
       ClmulKernel::Vgfm => unsafe { s390x_vgfm::clmul128_reduce(a, b) },
       // SAFETY: the kernel is selected only with POWER8 crypto.
-      #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+      #[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
       ClmulKernel::Vpmsum => unsafe { ppc_vpmsum::clmul128_reduce(a, b) },
       // SAFETY: the kernel is selected only with Zvbc.
-      #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+      #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
       ClmulKernel::Zvbc => unsafe { rv_clmul::clmul128_reduce(a, b) },
       // SAFETY: the kernel is selected only with Zbc or Zbkc.
       #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]

@@ -25,7 +25,7 @@ cfg_select! {
     /// The GHASH powers of the one-pass kernel.
     type PassPowers = [u128; 4];
   }
-  all(target_arch = "powerpc64", not(feature = "portable-only")) => {
+  all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")) => {
     use super::aes::{PpcSchedule as PassSchedule, ppc_gcm_pass as gcm_pass};
 
     /// The GHASH powers of the one-pass kernel.
@@ -150,7 +150,7 @@ where
 
   /// The POWER8 schedule and the GHASH powers of the one-pass kernel, or `None` when another backend
   /// serves the key.
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
   #[inline]
   fn pass_keys(&self) -> Option<PassKeys<'_, N>> {
     matches!(self.backend, AeadBackend::Power8Crypto).then_some(())?;
@@ -250,7 +250,7 @@ where
 
     #[cfg(any(
       target_arch = "aarch64",
-      all(target_arch = "powerpc64", not(feature = "portable-only")),
+      all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")),
       all(target_arch = "x86_64", target_feature = "sse2")
     ))]
     if let Some(keys) = self.pass_keys() {
@@ -305,7 +305,7 @@ where
 
     #[cfg(any(
       target_arch = "aarch64",
-      all(target_arch = "powerpc64", not(feature = "portable-only")),
+      all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")),
       all(target_arch = "x86_64", target_feature = "sse2")
     ))]
     if let Some(keys) = self.pass_keys() {
@@ -403,7 +403,7 @@ where
 
     #[cfg(any(
       target_arch = "aarch64",
-      all(target_arch = "powerpc64", not(feature = "portable-only")),
+      all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")),
       all(target_arch = "x86_64", target_feature = "sse2")
     ))]
     if let Some(keys) = self.pass_keys() {
@@ -602,7 +602,7 @@ impl MessageState {
 /// What the one-pass kernel needs of one key, on a CPU with AES-NI, PCLMULQDQ, and SSSE3, or with
 /// POWER8 crypto.
 #[cfg(any(
-  all(target_arch = "powerpc64", not(feature = "portable-only")),
+  all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")),
   all(target_arch = "x86_64", target_feature = "sse2")
 ))]
 struct PassKeys<'a, const N: usize> {
@@ -614,7 +614,7 @@ struct PassKeys<'a, const N: usize> {
 }
 
 #[cfg(any(
-  all(target_arch = "powerpc64", not(feature = "portable-only")),
+  all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")),
   all(target_arch = "x86_64", target_feature = "sse2")
 ))]
 impl<const N: usize> PassKeys<'_, N> {

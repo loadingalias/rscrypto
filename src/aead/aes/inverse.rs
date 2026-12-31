@@ -12,11 +12,13 @@ use super::fixslice64;
 use super::km;
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 use super::ni;
-#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
 use super::ppc;
-use super::{BLOCK_SIZE, BlockStackScrub, FixsliceSlot, KEY_SIZE_128, fixslice_slot};
+#[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
+use super::rv_aes;
 #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
-use super::{rv_aes, rv_scalar_aes};
+use super::rv_scalar_aes;
+use super::{BLOCK_SIZE, BlockStackScrub, FixsliceSlot, KEY_SIZE_128, fixslice_slot};
 
 /// AES-128 decryption round keys in the form that the selected backend consumes. Each schedule clears
 /// itself on drop.
@@ -30,10 +32,8 @@ pub(crate) struct Aes128DecKey {
     any(
       all(target_arch = "x86_64", target_feature = "sse2"),
       target_arch = "aarch64",
-      all(
-        any(target_arch = "powerpc64", target_arch = "riscv64", target_arch = "s390x"),
-        not(feature = "portable-only")
-      )
+      all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")),
+      all(any(target_arch = "riscv64", target_arch = "s390x"), not(feature = "portable-only"))
     )
   ),
   expect(
@@ -52,13 +52,13 @@ enum Dec128Inner {
   #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
   S390xMsa(km::KmKey<11>),
   /// The encryption schedule, used in reverse order by `vncipher`.
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
   Power8Crypto(ppc::PpcRoundKeys<11>),
   /// The equivalent inverse cipher schedule for `aes64dsm`.
   #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
   ScalarCrypto(rv_scalar_aes::RvScalarRoundKeys<11>),
   /// The encryption schedule, used in reverse order by `vaesdm`.
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
   VectorCrypto(rv_aes::RvRoundKeys<11>),
   /// The plain bitsliced schedule, stored as the encryption fallback is.
   Fixslice(FixsliceSlot<fixslice64::Fixslice128InvRoundKeys>),
@@ -90,7 +90,7 @@ impl Aes128DecKey {
           };
         }
       }
-      all(target_arch = "powerpc64", not(feature = "portable-only")) => {
+      all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")) => {
         if crate::platform::caps().has(crate::platform::caps::power::POWER8_CRYPTO) {
           return Self {
             inner: Dec128Inner::Power8Crypto(ppc::PpcRoundKeys::ZERO),
@@ -99,6 +99,7 @@ impl Aes128DecKey {
       }
       all(target_arch = "riscv64", not(feature = "portable-only")) => {
         let caps = crate::platform::caps();
+        #[cfg(feature = "nightly")]
         if caps.has(crate::platform::caps::riscv::ZVKNED) {
           return Self {
             inner: Dec128Inner::VectorCrypto(rv_aes::RvRoundKeys::ZERO),
@@ -147,7 +148,7 @@ impl Aes128DecKey {
       }
       #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
       Dec128Inner::S390xMsa(owner) => *owner = km::KmKey::new(key),
-      #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+      #[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
       Dec128Inner::Power8Crypto(keys) => {
         // SAFETY: this variant is only constructed after runtime detection confirms POWER8 crypto.
         *keys = unsafe { ppc::expand_key(key) };
@@ -157,7 +158,7 @@ impl Aes128DecKey {
         // SAFETY: this variant is only constructed after runtime detection confirms Zknd.
         *keys = unsafe { rv_scalar_aes::expand_decrypt_key_128(key) };
       }
-      #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+      #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
       Dec128Inner::VectorCrypto(keys) => {
         // SAFETY: this variant is only constructed after runtime detection confirms Zvkned.
         *keys = unsafe { rv_aes::expand_key(key) };
@@ -197,7 +198,7 @@ pub(crate) fn aes128_decrypt_block(dk: &Aes128DecKey, block: &mut [u8; BLOCK_SIZ
       // SAFETY: this variant is only constructed after runtime detection confirms MSA/CPACF.
       unsafe { km::decrypt_block_128(key, block) }
     }
-    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
     Dec128Inner::Power8Crypto(rk) => {
       // SAFETY: this variant is only constructed after runtime detection confirms POWER8 crypto.
       unsafe { ppc::decrypt_block_128(rk, block) }
@@ -207,7 +208,7 @@ pub(crate) fn aes128_decrypt_block(dk: &Aes128DecKey, block: &mut [u8; BLOCK_SIZ
       // SAFETY: this variant is only constructed after runtime detection confirms Zknd.
       unsafe { rv_scalar_aes::decrypt_block_128(rk, block) }
     }
-    #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
     Dec128Inner::VectorCrypto(rk) => {
       // SAFETY: this variant is only constructed after runtime detection confirms Zvkned.
       unsafe { rv_aes::decrypt_block_128(rk, block) }
@@ -294,14 +295,14 @@ mod tests {
       // SAFETY: the test calls this only when `available` reports MSA.
       decrypt: |key, block| unsafe { km::decrypt_block_128(&km::KmKey::new(key), block) },
     });
-    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
     backends.push(Backend {
       name: "vncipher",
       available: || crate::platform::caps().has(crate::platform::caps::power::POWER8_CRYPTO),
       // SAFETY: the test calls this only when `available` reports POWER8 crypto.
       decrypt: |key, block| unsafe { ppc::decrypt_block_128(&ppc::expand_key(key), block) },
     });
-    #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
     backends.push(Backend {
       name: "zvkned",
       available: || crate::platform::caps().has(crate::platform::caps::riscv::ZVKNED),

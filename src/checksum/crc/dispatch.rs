@@ -26,16 +26,16 @@ pub(in crate::checksum) enum Tier {
   #[cfg(target_arch = "aarch64")]
   PmullEor3,
   /// POWER VPMSUMD folding.
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
   Vpmsum,
   /// IBM Z VGFM folding.
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
   Vgfm,
   /// RISC-V Zbc scalar carryless-multiply folding.
   #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
   Zbc,
   /// RISC-V Zvbc vector carryless-multiply folding.
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
   Zvbc,
 }
 
@@ -51,11 +51,11 @@ pub(super) const TIERS: &[Tier] = &[
   Tier::Pmull,
   #[cfg(any(all(target_arch = "x86_64", target_feature = "sse2"), target_arch = "aarch64"))]
   Tier::Hwcrc,
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
   Tier::Vpmsum,
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
   Tier::Vgfm,
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
   Tier::Zvbc,
   #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
   Tier::Zbc,
@@ -78,13 +78,13 @@ pub(in crate::checksum) fn available(tier: Tier, hw: Hw) -> bool {
     Tier::PmullEor3 => crate::platform::caps().has(crate::platform::caps::aarch64::PMULL_EOR3_READY),
     #[cfg(target_arch = "aarch64")]
     Tier::Hwcrc => hw != Hw::None && crate::platform::caps().has(crate::platform::caps::aarch64::CRC_READY),
-    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
     Tier::Vpmsum => crate::platform::caps().has(crate::platform::caps::power::VPMSUM_READY),
-    #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
     Tier::Vgfm => crate::platform::caps().has(crate::platform::caps::s390x::VECTOR),
     #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
     Tier::Zbc => crate::platform::caps().has(crate::platform::caps::riscv::ZBC),
-    #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
     Tier::Zvbc => {
       crate::platform::caps().has(crate::platform::caps::riscv::V.union(crate::platform::caps::riscv::ZVBC))
     }
@@ -113,13 +113,13 @@ pub(in crate::checksum) fn kernel<A: Algo>(tier: Tier) -> Kernel<A::W> {
     Tier::Pclmul | Tier::Vpclmul | Tier::Hwcrc => super::x86_64::kernel::<A>(tier),
     #[cfg(target_arch = "aarch64")]
     Tier::Pmull | Tier::PmullEor3 | Tier::Hwcrc => super::aarch64::kernel::<A>(tier),
-    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
     Tier::Vpmsum => super::power::vpmsum_kernel::<A>,
-    #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
     Tier::Vgfm => super::s390x::vgfm_kernel::<A>,
     #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
     Tier::Zbc => super::riscv64::zbc_kernel::<A>,
-    #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
     Tier::Zvbc => super::riscv64::zvbc_kernel::<A>,
     Tier::Portable => portable_kernel::<A>,
   }
@@ -135,13 +135,13 @@ pub(in crate::checksum) fn shift<A: Algo>(tier: Tier) -> Shift {
     Tier::Pclmul | Tier::Vpclmul => super::x86_64::shift_kernel::<A>,
     #[cfg(target_arch = "aarch64")]
     Tier::Pmull | Tier::PmullEor3 => super::aarch64::shift_kernel::<A>,
-    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
     Tier::Vpmsum => super::power::shift_kernel::<A>,
-    #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
     Tier::Vgfm => super::s390x::shift_kernel::<A>,
     #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
     Tier::Zbc => super::riscv64::shift_zbc_kernel::<A>,
-    #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
     Tier::Zvbc => super::riscv64::shift_zvbc_kernel::<A>,
     _ => shift_portable::<A>,
   }
@@ -171,13 +171,13 @@ pub(in crate::checksum) const fn tier_name(tier: Tier) -> &'static str {
     Tier::Pmull => "aarch64/pmull",
     #[cfg(target_arch = "aarch64")]
     Tier::PmullEor3 => "aarch64/pmull-eor3",
-    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
     Tier::Vpmsum => "power/vpmsum",
-    #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
     Tier::Vgfm => "s390x/vgfm",
     #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
     Tier::Zbc => "riscv64/zbc",
-    #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
     Tier::Zvbc => "riscv64/zvbc",
   }
 }

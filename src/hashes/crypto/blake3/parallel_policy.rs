@@ -65,6 +65,7 @@ impl ParallelPolicies {
     target_arch = "aarch64",
     all(
       any(target_arch = "s390x", target_arch = "powerpc64"),
+      feature = "nightly",
       not(feature = "portable-only")
     )
   ))]
@@ -134,6 +135,7 @@ impl ParallelPolicies {
       }
       all(
         any(target_arch = "s390x", target_arch = "powerpc64"),
+        feature = "nightly",
         not(feature = "portable-only")
       ) => {
         // z13 and POWER7.

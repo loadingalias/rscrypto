@@ -65,8 +65,10 @@ impl Clmul for Zbc {
 }
 
 /// Zvbc `VCLMUL` and `VCLMULH` on one element, for CPUs without Zbc.
+#[cfg(feature = "nightly")]
 struct ZvbcScalar;
 
+#[cfg(feature = "nightly")]
 impl Clmul for ZvbcScalar {
   #[inline]
   #[target_feature(enable = "v,zvbc")]
@@ -99,6 +101,7 @@ impl Clmul for ZvbcScalar {
 const LANES: usize = 4;
 
 /// Lanes in the Zvbc main loop: eight lanes, 128 bytes per iteration.
+#[cfg(feature = "nightly")]
 const VECTOR_LANES: usize = 8;
 
 /// A block as a lane in the engine's bit order: little-endian halves when reflected, the
@@ -236,6 +239,7 @@ pub(in crate::checksum) unsafe fn zbc<const REFLECT: bool>(state: u64, data: &[u
 /// # Safety
 ///
 /// The CPU must support V and Zvbc.
+#[cfg(feature = "nightly")]
 #[inline]
 #[target_feature(enable = "v,zvbc")]
 unsafe fn fold_groups(
@@ -299,6 +303,7 @@ unsafe fn fold_groups(
 /// # Safety
 ///
 /// The CPU must support V and Zvbc, and `data` must hold at least 16 bytes.
+#[cfg(feature = "nightly")]
 #[target_feature(enable = "v,zvbc")]
 pub(in crate::checksum) unsafe fn zvbc<const REFLECT: bool>(state: u64, data: &[u8], keys: &Keys) -> u64 {
   // SAFETY: this function enables V and Zvbc, and the caller guarantees the length.
@@ -348,6 +353,7 @@ pub(in crate::checksum) unsafe fn shift_zbc<const REFLECT: bool>(
 /// # Safety
 ///
 /// The CPU must support V and Zvbc.
+#[cfg(feature = "nightly")]
 #[target_feature(enable = "v,zvbc")]
 pub(in crate::checksum) unsafe fn shift_zvbc<const REFLECT: bool>(
   value: u64,
@@ -368,6 +374,7 @@ pub(in crate::checksum) fn zbc_kernel<A: Algo>(register: A::W, data: &[u8]) -> A
 }
 
 /// Zvbc tier. The selector runs it only on a CPU with V and Zvbc.
+#[cfg(feature = "nightly")]
 pub(in crate::checksum) fn zvbc_kernel<A: Algo>(register: A::W, data: &[u8]) -> A::W {
   // SAFETY: the selector checks V and Zvbc.
   unsafe { fold_with::<A>(register, data, zvbc::<true>, zvbc::<false>) }
@@ -387,6 +394,7 @@ pub(in crate::checksum) fn shift_zbc_kernel<A: Algo>(value: u64, len: usize) -> 
 }
 
 /// `combine` multiplier of the Zvbc tier.
+#[cfg(feature = "nightly")]
 pub(in crate::checksum) fn shift_zvbc_kernel<A: Algo>(value: u64, len: usize) -> u64 {
   let crc = A::CRC;
   // SAFETY: the selector checks V and Zvbc.

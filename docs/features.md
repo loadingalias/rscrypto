@@ -97,6 +97,7 @@ Enable it by name.
 | `rand_core`     | Implements `rand_core` 0.10's `TryRng`, `TryCryptoRng`, and `SeedableRng` for `ChaCha20Rng`. Enables `chacha20-rng`, adds only the `rand_core` dependency, and works without `alloc`. `SeedableRng::seed_from_u64` panics, because a 64-bit value is not a 256-bit seed. |
 | `serde`         | Serializes public types. |
 | `serde-secrets` | Also serializes secret keys and shared secrets. Use it only at an explicit key-storage boundary. |
+| `nightly`       | Adds the vector backends of POWER, IBM Z, and RV64, which [need nightly Rust](platforms.md#toolchain). Changes nothing on other targets. Enable it in an application, not in a library. |
 | `portable-only` | Uses portable Rust instead of accelerated backends, with the exceptions below. |
 
 Enable the corresponding checksum, hash, or AEAD feature to read its selected backend.
@@ -232,8 +233,7 @@ and [`test-vector-coverage.md`](test-vector-coverage.md) for independent vectors
 `portable-only` makes runtime detection report no accelerated capabilities.
 It also turns off assembly that the crate selects at compile time from the target alone,
 such as the RSA, elliptic-curve, ML-KEM, and ML-DSA backends.
-It excludes nightly-only POWER, IBM Z, and RISC-V backends from compilation,
-so these targets can build on the declared MSRV.
+It also removes the backends that `nightly` adds.
 It does not promise to remove every accelerated backend from the binary.
 Some hash backends that a compile-time `target_feature` setting enables still run,
 for example SHA-256 on Apple Silicon.

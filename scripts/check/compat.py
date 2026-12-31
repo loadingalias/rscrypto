@@ -3,7 +3,6 @@
 import argparse
 import json
 import os
-import re
 import signal
 import subprocess
 import sys
@@ -21,7 +20,7 @@ EMBED_CHANNEL = "1.85"
 # The single-feature test lane skips the umbrellas of docs/features.md and the features that add
 # no primitive. Every other feature runs its own tests alone.
 UMBRELLAS = {"aead", "auth", "checksums", "crypto-hashes", "default", "ecdsa", "fast-hashes", "full", "hashes", "kdfs", "key-exchange", "macs", "password-hashing", "signatures"}
-NOT_PRIMITIVES = {"alloc", "os-entropy", "portable-only", "rand_core", "serde", "serde-secrets", "std"}
+NOT_PRIMITIVES = {"alloc", "nightly", "os-entropy", "portable-only", "rand_core", "serde", "serde-secrets", "std"}
 
 
 def read(path):
@@ -33,7 +32,7 @@ def targets():
 
 
 def portable_targets():
-  """Targets whose accelerated backends require nightly Rust."""
+  """Targets of POWER, IBM Z, and RISC-V. The `nightly` feature adds vector backends to the 64-bit ones."""
   return [t for t in json.loads((ROOT / ".config/target-matrix.json").read_text())["targets"] if t.startswith(("powerpc64", "s390x", "riscv"))]
 
 
@@ -45,8 +44,9 @@ def install():
     subprocess.run(["rustup", "toolchain", "install", channel, "--profile", "minimal", "--target", ",".join(sorted(selected))], check=True)
 
 
-def features_without(graph, forbidden):
-  """Features whose closure contains none of `forbidden`."""
+def boundary_features(graph, boundary):
+  """Maximal feature set that respects the core-only or alloc boundary."""
+  forbidden = {"std", "os-entropy"} | ({"alloc"} if boundary == "core" else set())
 
   def closure(feature):
     result, pending = set(), [feature]
@@ -58,25 +58,6 @@ def features_without(graph, forbidden):
     return result
 
   return [feature for feature in graph if not closure(feature) & forbidden]
-
-
-def boundary_features(graph, boundary):
-  """Maximal feature set that respects the core-only or alloc boundary."""
-  return features_without(graph, {"std", "os-entropy"} | ({"alloc"} if boundary == "core" else set()))
-
-
-def nightly_features(target):
-  """Features whose backends for `target` enable the unstable compiler features in `src/lib.rs`."""
-  match = re.match(r"powerpc64|s390x|riscv64|riscv32", target)
-  if not match:
-    raise ValueError(f"unsupported nightly target: {target}")
-  arch = match[0]
-  names = set()
-  for gate in (ROOT / "src/lib.rs").read_text().split("#![cfg_attr(")[1:]:
-    gate = gate.split("\n)]")[0]
-    if f'target_arch = "{arch}"' in gate:
-      names.update(re.findall(r'feature = "([^"]+)"', gate))
-  return names - {"portable-only"}
 
 
 def cases():
@@ -111,21 +92,20 @@ def cases():
   for feature in sorted(set(graph) - UMBRELLAS - NOT_PRIMITIVES):
     yield f"{canonical}-test-{feature}", [check(canonical, host, ["std", feature], "test")], {}
 
-  # Portable builds must not compile the nightly-only backend modules, even
-  # when every primitive is enabled. Check both allocation boundaries, then
-  # generate code with all features supported by the target.
+  # `portable-only` must keep the backends of `nightly` out of a build. Check both
+  # allocation boundaries, then generate code with all features supported by the target.
   for target in portable_targets():
     for boundary in ("core", "alloc"):
       selected = boundary_features(graph, boundary)
       yield f"{target}-portable-{boundary}", [check(msrv, target, selected)], {}
     selected = boundary_features(graph, "alloc") if "-none" in target else sorted(graph)
     yield f"{target}-portable-build", [check(msrv, target, selected, "build")], {}
-    # The features without a nightly backend for the target compile on the MSRV without `portable-only`.
-    forbidden = nightly_features(target) | {"portable-only"} | ({"std", "os-entropy"} if "-none" in target else set())
-    yield f"{target}-stable", [check(msrv, target, features_without(graph, forbidden))], {}
-    # Each feature alone builds its nightly backends for the target, as the host loop checks above.
-    for feature in sorted(selected):
-      yield f"{target}-{feature}", [check(canonical, target, [feature])], {}
+    # Without `nightly`, the features compile on the MSRV, together and alone. This is the default
+    # build of the target. Each feature alone also compiles with its vector backends.
+    stable = sorted(set(selected) - {"nightly", "portable-only"})
+    yield f"{target}-stable", [check(msrv, target, stable, "build")], {}
+    for feature in stable:
+      yield f"{target}-{feature}", [check(msrv, target, [feature]), check(canonical, target, [feature, "nightly"])], {}
 
   for target in targets():
     features = ["full", "rand_core", "serde", "serde-secrets", "websocket-sha1"]

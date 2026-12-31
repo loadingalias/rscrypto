@@ -19,13 +19,12 @@ A promise changes only through this document. A release that misses a promise na
    the optional `rand_core`, `rayon`, and `serde`.
    *Check:* [`dependencies.sh`](../../scripts/check/dependencies.sh) and `provider.py no-c`.
 
-3. **Stable Rust, except named nightly backends.** Stable Rust is the goal. Each build compiles on the stable
-   toolchain that `rust-version` names, with one exception. On POWER, IBM Z, and RV64, the accelerated backends of
-   the features that [the platform guide](../platforms.md#toolchain) lists need the pinned nightly. On stable
-   Rust, these features build for these targets only with `portable-only`, which removes their acceleration.
-   Thus these three targets need nightly Rust for the speed that rscrypto claims on them.
-   *Check:* the MSRV lanes of `compat.py` build each feature on stable Rust, with `portable-only` where this
-   promise needs it. The POWER, IBM Z, and RISC-V CI lanes test the accelerated backends on the pinned nightly.
+3. **Stable Rust, except the `nightly` feature.** Stable Rust is the goal. Each other feature compiles on the stable
+   toolchain that `rust-version` names, on each target and with no setting. The `nightly` feature adds the
+   [vector backends of POWER, IBM Z, and RV64](../platforms.md#toolchain), which need the pinned nightly.
+   Thus these three targets need `nightly` for the speed that rscrypto claims on them.
+   *Check:* the MSRV lanes of `compat.py` build each feature on stable Rust. The POWER, IBM Z, and RISC-V CI
+   lanes test the backends of `nightly` on the pinned compiler.
 
 4. **Correct against independent evidence.** Each primitive gives the published results: NIST and RFC vectors,
    and the Wycheproof and CCTV cases where they exist. It also agrees with at least one independent

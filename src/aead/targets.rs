@@ -123,7 +123,8 @@ impl AeadBackend {
 /// Select the backend class allowed by the detected architecture, capabilities,
 /// and current dispatch policy.
 ///
-/// SIMD classes without accepted target-native evidence resolve to `portable`.
+/// SIMD classes without accepted target-native evidence resolve to `portable`. So do the vector
+/// classes of POWER, IBM Z, and RV64 in a build without `nightly`, which does not hold them.
 #[must_use]
 pub(super) fn select_backend(primitive: AeadPrimitive, arch: Arch, caps: Caps) -> AeadBackend {
   match primitive {
@@ -196,14 +197,14 @@ fn select_gcm_backend(arch: Arch, caps: Caps) -> AeadBackend {
       }
     }
     Arch::Power => {
-      if caps.has(power::POWER8_CRYPTO) {
+      if cfg!(feature = "nightly") && caps.has(power::POWER8_CRYPTO) {
         AeadBackend::Power8Crypto
       } else {
         AeadBackend::Portable
       }
     }
     Arch::Riscv64 => {
-      if caps.has(riscv::ZVKNED) && caps.has(riscv::ZVBC) {
+      if cfg!(feature = "nightly") && caps.has(riscv::ZVKNED) && caps.has(riscv::ZVBC) {
         AeadBackend::Riscv64VectorCrypto
       } else if caps.has(riscv::ZKNE) && (caps.has(riscv::ZBC) || caps.has(riscv::ZBKC)) {
         AeadBackend::Riscv64ScalarCrypto
@@ -244,21 +245,21 @@ fn select_aegis_backend(arch: Arch, caps: Caps) -> AeadBackend {
     Arch::S390x => {
       // AEGIS needs single AES rounds — CPACF KM/KMA only do full blocks.
       // Hamburg vperm keeps the rounds register-only on z13+ (vector facility).
-      if caps.has(s390x::VECTOR) {
+      if cfg!(feature = "nightly") && caps.has(s390x::VECTOR) {
         AeadBackend::S390xVperm
       } else {
         AeadBackend::Portable
       }
     }
     Arch::Power => {
-      if caps.has(power::POWER8_CRYPTO) {
+      if cfg!(feature = "nightly") && caps.has(power::POWER8_CRYPTO) {
         AeadBackend::Power8Crypto
       } else {
         AeadBackend::Portable
       }
     }
     Arch::Riscv64 => {
-      if caps.has(riscv::ZVKNED) {
+      if cfg!(feature = "nightly") && caps.has(riscv::ZVKNED) {
         AeadBackend::Riscv64VectorCrypto
       } else if caps.has(riscv::ZKNE) {
         AeadBackend::Riscv64ScalarCrypto
@@ -280,6 +281,11 @@ mod tests {
     Arch, Caps,
     caps::{aarch64, power, riscv, s390x, wasm, x86},
   };
+
+  /// `vector` in a build that holds the vector backends of POWER, IBM Z, and RV64, else `stable`.
+  const fn nightly_or(vector: AeadBackend, stable: AeadBackend) -> AeadBackend {
+    if cfg!(feature = "nightly") { vector } else { stable }
+  }
 
   #[test]
   fn gcm_prefers_x86_vaes_then_aesni() {
@@ -395,7 +401,7 @@ mod tests {
     );
     assert_eq!(
       select_backend(AeadPrimitive::Aegis256, Arch::Riscv64, riscv::ZVKNED),
-      AeadBackend::Riscv64VectorCrypto
+      nightly_or(AeadBackend::Riscv64VectorCrypto, AeadBackend::Portable)
     );
     assert_eq!(
       select_backend(AeadPrimitive::Aegis256, Arch::Riscv64, riscv::ZKNE),
@@ -403,7 +409,7 @@ mod tests {
     );
     assert_eq!(
       select_backend(AeadPrimitive::Aegis256, Arch::S390x, s390x::VECTOR),
-      AeadBackend::S390xVperm
+      nightly_or(AeadBackend::S390xVperm, AeadBackend::Portable)
     );
     assert_eq!(
       select_backend(AeadPrimitive::Aegis256, Arch::S390x, Caps::NONE),
@@ -424,7 +430,7 @@ mod tests {
     #[cfg(feature = "xchacha20poly1305")]
     assert_eq!(
       select_backend(AeadPrimitive::XChaCha20Poly1305, Arch::S390x, s390x::VECTOR),
-      AeadBackend::S390xVector
+      nightly_or(AeadBackend::S390xVector, AeadBackend::Portable)
     );
     #[cfg(feature = "xchacha20poly1305")]
     assert_eq!(
@@ -433,15 +439,15 @@ mod tests {
     );
     assert_eq!(
       select_backend(AeadPrimitive::Aes256GcmSiv, Arch::Power, power::POWER8_CRYPTO),
-      AeadBackend::Power8Crypto
+      nightly_or(AeadBackend::Power8Crypto, AeadBackend::Portable)
     );
     assert_eq!(
       select_backend(AeadPrimitive::Aes256Gcm, Arch::Power, power::POWER8_CRYPTO),
-      AeadBackend::Power8Crypto
+      nightly_or(AeadBackend::Power8Crypto, AeadBackend::Portable)
     );
     assert_eq!(
       select_backend(AeadPrimitive::Aes128Gcm, Arch::Power, power::POWER8_CRYPTO),
-      AeadBackend::Power8Crypto
+      nightly_or(AeadBackend::Power8Crypto, AeadBackend::Portable)
     );
     assert_eq!(
       select_backend(AeadPrimitive::Aes128GcmSiv, Arch::S390x, s390x::MSA),
@@ -449,16 +455,16 @@ mod tests {
     );
     assert_eq!(
       select_backend(AeadPrimitive::Aes128GcmSiv, Arch::Power, power::POWER8_CRYPTO),
-      AeadBackend::Power8Crypto
+      nightly_or(AeadBackend::Power8Crypto, AeadBackend::Portable)
     );
     #[cfg(feature = "chacha20poly1305")]
     assert_eq!(
       select_backend(AeadPrimitive::ChaCha20Poly1305, Arch::Power, power::POWER8_VECTOR),
-      AeadBackend::PowerVector
+      nightly_or(AeadBackend::PowerVector, AeadBackend::Portable)
     );
     assert_eq!(
       select_backend(AeadPrimitive::Aegis256, Arch::Power, power::POWER8_CRYPTO),
-      AeadBackend::Power8Crypto
+      nightly_or(AeadBackend::Power8Crypto, AeadBackend::Portable)
     );
   }
 
@@ -467,12 +473,21 @@ mod tests {
     // Tier 1: full vector crypto
     assert_eq!(
       select_backend(AeadPrimitive::Aes256Gcm, Arch::Riscv64, riscv::ZVKNED | riscv::ZVBC),
-      AeadBackend::Riscv64VectorCrypto
+      nightly_or(AeadBackend::Riscv64VectorCrypto, AeadBackend::Portable)
     );
     assert_eq!(
       select_backend(AeadPrimitive::Aes128Gcm, Arch::Riscv64, riscv::ZVKNED | riscv::ZVBC),
-      AeadBackend::Riscv64VectorCrypto
+      nightly_or(AeadBackend::Riscv64VectorCrypto, AeadBackend::Portable)
     );
+
+    // A CPU with both tiers takes the scalar one in a build without the vector one.
+    let both = riscv::ZVKNED | riscv::ZVBC | riscv::ZKNE | riscv::ZBC;
+    for primitive in [AeadPrimitive::Aes256Gcm, AeadPrimitive::Aegis256] {
+      assert_eq!(
+        select_backend(primitive, Arch::Riscv64, both),
+        nightly_or(AeadBackend::Riscv64VectorCrypto, AeadBackend::Riscv64ScalarCrypto)
+      );
+    }
 
     // Tier 2: scalar AES + scalar CLMUL
     assert_eq!(
@@ -519,7 +534,7 @@ mod tests {
     );
     assert_eq!(
       select_backend(AeadPrimitive::Aes128GcmSiv, Arch::Riscv64, riscv::ZVKNED | riscv::ZVBC),
-      AeadBackend::Riscv64VectorCrypto
+      nightly_or(AeadBackend::Riscv64VectorCrypto, AeadBackend::Portable)
     );
     assert_eq!(
       select_backend(AeadPrimitive::Aes128GcmSiv, Arch::Riscv64, riscv::ZKNE | riscv::ZBC),
@@ -533,7 +548,7 @@ mod tests {
     // AEGIS: Zvkned → Zkne → portable
     assert_eq!(
       select_backend(AeadPrimitive::Aegis256, Arch::Riscv64, riscv::ZVKNED),
-      AeadBackend::Riscv64VectorCrypto
+      nightly_or(AeadBackend::Riscv64VectorCrypto, AeadBackend::Portable)
     );
     assert_eq!(
       select_backend(AeadPrimitive::Aegis256, Arch::Riscv64, riscv::ZKNE),
@@ -552,7 +567,7 @@ mod tests {
     #[cfg(feature = "xchacha20poly1305")]
     assert_eq!(
       select_backend(AeadPrimitive::XChaCha20Poly1305, Arch::Riscv64, riscv::V),
-      AeadBackend::Riscv64Vector
+      nightly_or(AeadBackend::Riscv64Vector, AeadBackend::Portable)
     );
   }
 

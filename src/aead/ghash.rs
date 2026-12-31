@@ -100,7 +100,7 @@ pub(super) fn ghash(
 fn ghash_update_padded(clmul: Clmul, mut acc: u128, h_powers_rev: &[u128; 4], data: &[u8]) -> u128 {
   let (blocks, remainder) = data.as_chunks::<16>();
   // On IBM Z, each four blocks share one reduction.
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
   let blocks = if clmul.is_vgfm() {
     let (chunks, rest) = blocks.as_chunks::<4>();
     for chunk in chunks {
@@ -147,7 +147,7 @@ pub(super) fn ghash_update_padded_wide_x86(mut acc: u128, h_powers_rev: &[u128; 
 ///
 /// # Safety
 /// Caller must ensure POWER8 crypto is available.
-#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
 #[target_feature(enable = "altivec,vsx,power8-vector,power8-crypto")]
 pub(super) unsafe fn ghash_update_padded_wide_ppc(mut acc: u128, h_powers_rev: &[u128; 4], data: &[u8]) -> u128 {
   let (full_blocks, remainder) = data.as_chunks::<16>();
@@ -242,7 +242,7 @@ mod tests {
             let actual = unsafe { ghash_update_padded_wide_x86(initial, &reversed, data) };
             assert_eq!(actual, expected, "x86 len={len} offset={offset}");
           }
-          #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+          #[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
           if _caps.has(crate::platform::caps::power::POWER8_CRYPTO) {
             // SAFETY: POWER8 crypto was checked above; slices and key powers are initialized.
             let actual = unsafe { ghash_update_padded_wide_ppc(initial, &reversed, data) };

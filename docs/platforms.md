@@ -23,7 +23,7 @@ It also turns off assembly that the crate selects at compile time from the targe
 such as the RSA, elliptic-curve, ML-KEM, and ML-DSA backends.
 Some hash backends that a compile-time `target_feature` setting enables still run,
 for example SHA-256 on Apple Silicon.
-It excludes the nightly-only POWER, IBM Z, and RISC-V backends from compilation.
+It also removes the backends that [`nightly`](#toolchain) adds.
 It does not promise to remove every accelerated backend from the binary.
 
 Builds with `std` or 64-bit atomics cache the first detection result.
@@ -192,25 +192,24 @@ Rust 1.100 became stable on 2026-11-12.
 The repository tests with the nightly pinned in [`rust-toolchain.toml`](../rust-toolchain.toml).
 It checks the MSRV with the released Rust 1.100.0 toolchain.
 
-Every target in the catalog supports `portable-only` on the declared MSRV.
-The compatibility lane checks core-only and allocation-enabled builds and generates release code
-for POWER, IBM Z, RV64, and RV32 with this feature on the MSRV compiler.
-On these targets, the accelerated backends of the features below use unstable compiler features and need nightly Rust.
-A build that selects none of these features compiles on the MSRV without `portable-only`.
-The compatibility lane checks every other feature for each target on the MSRV compiler.
-[`src/lib.rs`](../src/lib.rs) owns the feature lists.
+Every feature except `nightly` compiles on the declared MSRV for every target in the catalog, with no setting.
+The `nightly` feature adds the vector backends of POWER, IBM Z, and RV64.
+They use unstable compiler features, so a build for these targets with `nightly` needs nightly Rust.
+On other targets, `nightly` changes nothing.
 
-| Target | Features with a nightly backend | Unstable features |
-| --- | --- | --- |
-| `powerpc64le-unknown-linux-gnu` | `adler32`, `aegis256`, `aes-gcm`, `aes-gcm-siv`, `aes-siv`, `argon2`, `blake3`, `chacha20-rng`, `chacha20poly1305`, `crc16`, `crc24`, `crc32`, `crc64`, `ml-dsa`, `ml-kem`, `poly1305`, `xchacha20poly1305`, `xxh3` | `portable_simd`, `powerpc_target_feature` |
-| `s390x-unknown-linux-gnu` | `adler32`, `aegis256`, `aes-gcm`, `aes-gcm-siv`, `argon2`, `blake3`, `chacha20-rng`, `chacha20poly1305`, `crc16`, `crc24`, `crc32`, `crc64`, `ml-dsa`, `ml-kem`, `poly1305`, `xchacha20poly1305`, `xxh3` | `portable_simd`, `stdarch_s390x` |
-| `riscv64gc-unknown-linux-gnu` | `adler32`, `aegis256`, `aes-gcm`, `aes-gcm-siv`, `aes-siv`, `blake2b`, `blake2s`, `blake3`, `chacha20-rng`, `chacha20poly1305`, `crc16`, `crc24`, `crc32`, `crc64`, `poly1305`, `xchacha20poly1305` | `portable_simd`, `riscv_target_feature` |
+| Target | Backends without `nightly` | Features that `nightly` accelerates | Unstable features |
+| --- | --- | --- | --- |
+| `powerpc64le-unknown-linux-gnu` | RSA multiplication | `adler32`, `aegis256`, `aes-gcm`, `aes-gcm-siv`, `aes-siv`, `argon2`, `blake3`, `chacha20-rng`, `chacha20poly1305`, `crc16`, `crc24`, `crc32`, `crc64`, `ml-dsa`, `ml-kem`, `poly1305`, `xchacha20poly1305`, `xxh3` | `portable_simd`, `powerpc_target_feature` |
+| `s390x-unknown-linux-gnu` | CPACF: AES, SHA-2, SHA-3, P-256, and P-384 | `adler32`, `aegis256`, `aes-gcm`, `aes-gcm-siv`, `argon2`, `blake3`, `chacha20-rng`, `chacha20poly1305`, `crc16`, `crc24`, `crc32`, `crc64`, `ml-dsa`, `ml-kem`, `poly1305`, `xchacha20poly1305`, `xxh3` | `portable_simd`, `stdarch_s390x` |
+| `riscv64gc-unknown-linux-gnu` | Scalar instructions: AES, SHA-2, carry-less multiplication, and ML-DSA multiplication | `adler32`, `aegis256`, `aes-gcm`, `aes-gcm-siv`, `aes-siv`, `blake2b`, `blake2s`, `blake3`, `chacha20-rng`, `chacha20poly1305`, `crc16`, `crc24`, `crc32`, `crc64`, `poly1305`, `xchacha20poly1305` | `portable_simd`, `riscv_target_feature` |
 
-A feature that enables one of these features needs nightly Rust too, for example `argon2` on RV64 through `blake2b`.
+Without `nightly`, all other code on these targets is portable Rust, which is slower.
+Enable `nightly` in an application, not in a library.
+Cargo unifies features, so a library that enables it takes stable Rust from each of its users on these targets.
 
 Unstable features can change between nightlies.
-For accelerated builds on these targets, the tested contract is the pinned nightly.
-A newer nightly can fail to build them until `rscrypto` adapts.
+For a build with `nightly`, the tested contract is the pinned nightly.
+A newer nightly can fail to build it until `rscrypto` adapts.
 
 Allocator-aware APIs, such as the ML-KEM and ML-DSA `*_in` constructors,
 use only the allocator API that is stable in Rust 1.100.
@@ -228,10 +227,10 @@ The [CI workflow](../.github/workflows/ci.yml) and the [repository recipes](../s
 | Check              | Scope |
 | ------------------ | ----- |
 | `just check`       | Repairs formatting and lints, checks this Mac, compares the public API with `ct.toml`, and runs the CI tooling checks: script tests, CT tooling tests, and dependency policy. CI checks every other catalog target. |
-| Native CI          | Native and portable suites on Linux x86-64, AArch64, POWER, IBM Z, and RISC-V, and on Windows x86-64. Doctests run on Linux x86-64, Linux AArch64, and Windows x86-64. POWER, IBM Z, and RISC-V build on x86-64 and run the transferred artifacts on native hardware, without doctests or the SLH-DSA small-set differentials. RISC-V is skipped on fork pull requests and when no donated runner starts it within 30 minutes; releases wait for it. |
+| Native CI          | Native and portable suites on Linux x86-64, AArch64, POWER, IBM Z, and RISC-V, and on Windows x86-64. The native suites enable `nightly`. Doctests run on Linux x86-64, Linux AArch64, and Windows x86-64. POWER, IBM Z, and RISC-V build on x86-64 and run the transferred artifacts on native hardware, without doctests or the SLH-DSA small-set differentials. RISC-V is skipped on fork pull requests and when no donated runner starts it within 30 minutes; releases wait for it. |
 | `just check-macos` | Full local Apple Silicon qualification: native and portable release suites, doctests, internal evidence regressions, and physical RSA assembly checks. `just qualify-macos` queues it in the background before a push or release. |
 | `just test-musl`   | Native and portable suites, plus doctests, on a matching x86-64 or AArch64 Linux host. |
-| CI compatibility   | Feature, MSRV, bare-metal, and MSRV `portable-only` compilation on POWER, IBM Z, RV64, and RV32. Scalar and SIMD vector execution for `wasm32-unknown-unknown` and `wasm32-wasip1` in Wasmtime. |
+| CI compatibility   | Feature, MSRV, and bare-metal compilation. For POWER, IBM Z, RV64, and RV32, it compiles each feature on the MSRV, and with `nightly` on the pinned compiler. It also compiles `portable-only` there on the MSRV. Scalar and SIMD vector execution for `wasm32-unknown-unknown` and `wasm32-wasip1` in Wasmtime. |
 | Mobile builds      | CI builds both libraries for `aarch64-apple-ios` and `aarch64-linux-android`. It compiles native and portable code without linking or running an application. |
 
 A configured check is not a passing result for the current revision.
@@ -280,6 +279,8 @@ Use `rscrypto::platform` and the `introspect` example to inspect one build:
 ```bash
 cargo run --example introspect --features 'crc32,sha2,chacha20poly1305'
 ```
+
+On POWER, IBM Z, and RV64, add `nightly` to the features to inspect the vector backends.
 
 The example prints the CRC-32C and SHA-256 kernels for 64, 4,096, and 1,048,576 bytes. It also prints the ChaCha20-Poly1305 backend.
 For a checksum, `checksum::introspect::kernel_for::<T>(len)` reads the production selection for that length. [Example source](../examples/introspect.rs)

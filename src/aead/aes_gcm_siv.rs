@@ -7,8 +7,8 @@ use core::fmt;
 
 #[cfg(any(
   target_arch = "aarch64",
-  all(target_arch = "powerpc64", not(feature = "portable-only")),
-  all(target_arch = "s390x", not(feature = "portable-only")),
+  all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")),
+  all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")),
   all(target_arch = "x86_64", target_feature = "sse2")
 ))]
 use super::targets::{AeadBackend, AeadPrimitive, select_backend};
@@ -30,8 +30,8 @@ struct GcmSiv<const N: usize> {
   master_ek: AesEncKey<N>,
   #[cfg(any(
     target_arch = "aarch64",
-    all(target_arch = "powerpc64", not(feature = "portable-only")),
-    all(target_arch = "s390x", not(feature = "portable-only")),
+    all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")),
+    all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")),
     all(target_arch = "x86_64", target_feature = "sse2")
   ))]
   backend: AeadBackend,
@@ -47,16 +47,16 @@ where
     key: &<AesEncKey<N> as AesKey>::Bytes,
     #[cfg(any(
       target_arch = "aarch64",
-      all(target_arch = "powerpc64", not(feature = "portable-only")),
-      all(target_arch = "s390x", not(feature = "portable-only")),
+      all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")),
+      all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")),
       all(target_arch = "x86_64", target_feature = "sse2")
     ))]
     primitive: AeadPrimitive,
   ) -> Self {
     #[cfg(any(
       target_arch = "aarch64",
-      all(target_arch = "powerpc64", not(feature = "portable-only")),
-      all(target_arch = "s390x", not(feature = "portable-only")),
+      all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")),
+      all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")),
       all(target_arch = "x86_64", target_feature = "sse2")
     ))]
     let backend = select_backend(primitive, crate::platform::Arch::current(), crate::platform::caps());
@@ -65,8 +65,8 @@ where
       master_ek: AesEncKey::<N>::expand(key),
       #[cfg(any(
         target_arch = "aarch64",
-        all(target_arch = "powerpc64", not(feature = "portable-only")),
-        all(target_arch = "s390x", not(feature = "portable-only")),
+        all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")),
+        all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")),
         all(target_arch = "x86_64", target_feature = "sse2")
       ))]
       backend,
@@ -109,7 +109,7 @@ where
     }
 
     // Fused path: POWER8 crypto.
-    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
     if self.backend == AeadBackend::Power8Crypto {
       let _scrub = BlockStackScrub;
       // SAFETY: POWER8 crypto availability verified during backend resolution.
@@ -117,7 +117,7 @@ where
     }
 
     // Fused path: s390x z/Vector + MSA.
-    #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
     if self.backend == AeadBackend::S390xMsa {
       let _scrub = BlockStackScrub;
       // SAFETY: z/Vector + MSA availability verified during backend resolution.
@@ -169,7 +169,7 @@ where
     }
 
     // Fused path: POWER8 crypto.
-    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
     if self.backend == AeadBackend::Power8Crypto {
       let _scrub = BlockStackScrub;
       // SAFETY: POWER8 crypto availability verified during backend resolution.
@@ -178,7 +178,7 @@ where
     }
 
     // Fused path: s390x z/Vector + MSA.
-    #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
     if self.backend == AeadBackend::S390xMsa {
       let _scrub = BlockStackScrub;
       // SAFETY: z/Vector + MSA availability verified during backend resolution.
@@ -218,8 +218,8 @@ fn tag_input_from_digest(acc: u128, nonce: &Nonce96) -> [u8; TAG_SIZE] {
 /// final partial block.
 #[cfg(any(
   target_arch = "aarch64",
-  all(target_arch = "powerpc64", not(feature = "portable-only")),
-  all(target_arch = "s390x", not(feature = "portable-only"))
+  all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")),
+  all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only"))
 ))]
 #[inline(always)]
 fn absorb_padded(mut acc: u128, h: u128, data: &[u8], reduce: &impl Fn(u128, u128) -> u128) -> u128 {
@@ -236,8 +236,8 @@ fn absorb_padded(mut acc: u128, h: u128, data: &[u8], reduce: &impl Fn(u128, u12
 /// Absorb the length block and return the AES input of the tag.
 #[cfg(any(
   target_arch = "aarch64",
-  all(target_arch = "powerpc64", not(feature = "portable-only")),
-  all(target_arch = "s390x", not(feature = "portable-only"))
+  all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")),
+  all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only"))
 ))]
 #[inline(always)]
 fn finish_tag_input(
@@ -258,8 +258,8 @@ fn finish_tag_input(
 /// their own target-feature scope.
 #[cfg(any(
   target_arch = "aarch64",
-  all(target_arch = "powerpc64", not(feature = "portable-only")),
-  all(target_arch = "s390x", not(feature = "portable-only"))
+  all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")),
+  all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only"))
 ))]
 #[inline(always)]
 fn tag_input_wide(
@@ -298,7 +298,7 @@ fn tag_input_wide(
 /// counter is the little-endian word in bytes 0..4 of `counter_block` and wraps modulo 2^32.
 #[cfg(any(
   target_arch = "aarch64",
-  all(target_arch = "powerpc64", not(feature = "portable-only"))
+  all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only"))
 ))]
 #[inline(always)]
 fn ctr32_le_xor_blocks(
@@ -590,7 +590,7 @@ unsafe fn crypt_aarch64<const N: usize, const OPEN: bool>(
 /// # Safety
 ///
 /// The executing CPU must support AltiVec, VSX, POWER8 vector, and POWER8 crypto.
-#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
 #[target_feature(enable = "altivec,vsx,power8-vector,power8-crypto")]
 #[inline(never)]
 unsafe fn crypt_ppc<const N: usize, const OPEN: bool>(
@@ -655,7 +655,7 @@ where
 /// # Safety
 ///
 /// The executing CPU must support MSA AES instructions.
-#[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
 unsafe fn s390x_ctr32_le_xor_raw<const N: usize>(
   enc_key: &<AesEncKey<N> as AesKey>::Bytes,
   counter_block: &[u8; 16],
@@ -682,7 +682,7 @@ unsafe fn s390x_ctr32_le_xor_raw<const N: usize>(
 /// # Safety
 ///
 /// The executing CPU must support the vector facility and MSA AES instructions.
-#[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
 #[target_feature(enable = "vector")]
 #[inline(never)]
 unsafe fn crypt_s390x<const N: usize, const OPEN: bool>(
@@ -849,7 +849,7 @@ macro_rules! define_aes_gcm_siv {
 
       fn new(key: &Self::Key) -> Self {
         let inner = cfg_select! {
-          any(target_arch = "aarch64", all(target_arch = "powerpc64", not(feature = "portable-only")), all(target_arch = "s390x", not(feature = "portable-only")), all(target_arch = "x86_64", target_feature = "sse2")) => {
+          any(target_arch = "aarch64", all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")), all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")), all(target_arch = "x86_64", target_feature = "sse2")) => {
             GcmSiv::new(key.as_bytes(), AeadPrimitive::$name)
           }
           _ => {

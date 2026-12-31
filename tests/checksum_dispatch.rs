@@ -68,21 +68,21 @@ fn checksums_follow_the_process_capabilities() {
       "aarch64/pmull-eor3",
       "aarch64/neon-dotprod",
     ),
-    #[cfg(target_arch = "powerpc64")]
+    #[cfg(all(target_arch = "powerpc64", feature = "nightly"))]
     (rscrypto::platform::caps::power::ALTIVEC, CRC, "power/vmsum"),
-    #[cfg(target_arch = "powerpc64")]
+    #[cfg(all(target_arch = "powerpc64", feature = "nightly"))]
     (
       rscrypto::platform::caps::power::VPMSUM_READY,
       "power/vpmsum",
       "power/vmsum",
     ),
-    #[cfg(target_arch = "s390x")]
+    #[cfg(all(target_arch = "s390x", feature = "nightly"))]
     (rscrypto::platform::caps::s390x::VECTOR, "s390x/vgfm", "s390x/vsum"),
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(all(target_arch = "riscv64", feature = "nightly"))]
     (rscrypto::platform::caps::riscv::V, CRC, "riscv64/v"),
     #[cfg(target_arch = "riscv64")]
     (rscrypto::platform::caps::riscv::ZBC, "riscv64/zbc", ADLER),
-    #[cfg(target_arch = "riscv64")]
+    #[cfg(all(target_arch = "riscv64", feature = "nightly"))]
     (
       rscrypto::platform::caps::riscv::V.union(rscrypto::platform::caps::riscv::ZVBC),
       "riscv64/zvbc",

@@ -1,6 +1,6 @@
 //! Parts that BLAKE2b and BLAKE2s share: the kernel choice, the stack scrub, and the public types.
 
-#[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
 use crate::platform::caps::riscv;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 use crate::platform::caps::wasm;
@@ -18,7 +18,7 @@ pub(super) enum Kernel {
   X86Avx512vl,
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
   X86Avx2,
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
   Riscv64V,
   #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
   WasmSimd128,
@@ -32,7 +32,7 @@ impl Kernel {
     Self::X86Avx512vl,
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     Self::X86Avx2,
-    #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
     Self::Riscv64V,
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     Self::WasmSimd128,
@@ -68,7 +68,7 @@ impl Kernel {
       Self::X86Avx512vl => x86::AVX512F.union(x86::AVX512VL),
       #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
       Self::X86Avx2 => x86::AVX2,
-      #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+      #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
       Self::Riscv64V => riscv::V,
       #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
       Self::WasmSimd128 => wasm::SIMD128,
@@ -82,7 +82,7 @@ impl Kernel {
       Self::X86Avx512vl => "x86/avx512vl",
       #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
       Self::X86Avx2 => "x86/avx2",
-      #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+      #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
       Self::Riscv64V => "riscv64/v",
       #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
       Self::WasmSimd128 => "wasm/simd128",

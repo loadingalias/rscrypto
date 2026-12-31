@@ -23,6 +23,7 @@ pub(crate) mod dispatch;
   target_arch = "aarch64",
   all(
     any(target_arch = "s390x", target_arch = "powerpc64", target_arch = "riscv64"),
+    feature = "nightly",
     not(feature = "portable-only")
   ),
   all(target_arch = "wasm32", target_feature = "simd128", not(feature = "portable-only"))
@@ -46,6 +47,7 @@ mod tail;
 pub(crate) mod tree;
 #[cfg(all(
   any(target_arch = "s390x", target_arch = "powerpc64", target_arch = "riscv64"),
+  feature = "nightly",
   not(feature = "portable-only")
 ))]
 mod vector;

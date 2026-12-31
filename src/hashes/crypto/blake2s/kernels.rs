@@ -14,7 +14,7 @@ pub(super) fn compress(kernel: Kernel, h: &mut [u32; 8], block: &[u8; 64], t: u6
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     // SAFETY: `Kernel::active` returns this kernel only on a CPU with AVX2.
     Kernel::X86Avx2 => unsafe { super::x86_64::compress_avx2(h, block, t, last) },
-    #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
     // SAFETY: `Kernel::active` returns this kernel only on a CPU with the V extension.
     Kernel::Riscv64V => unsafe { super::riscv64::compress_rvv(h, block, t, last) },
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -262,7 +262,7 @@ pub(crate) fn split_counter(counter: u64) -> (u32, u32) {
 /// Initialize the 16-word working vector.
 #[cfg(any(
   all(target_arch = "wasm32", target_feature = "simd128"),
-  all(target_arch = "riscv64", not(feature = "portable-only"))
+  all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only"))
 ))]
 #[inline(always)]
 pub(crate) fn init_v(h: &[u32; 8], t: u64, last: bool) -> [u32; 16] {

@@ -17,7 +17,7 @@ Neither shipped crate compiles C or C++.
 
 ## Install
 
-Use Rust 1.100 or later. Some accelerated backends on POWER, IBM Z, and RISC-V [require nightly Rust](docs/platforms.md#toolchain).
+Use Rust 1.100 or later. On POWER, IBM Z, and RISC-V, the `nightly` feature adds the vector backends, which [need nightly Rust](docs/platforms.md#toolchain).
 
 Use version 0.16.1 or later. On some Intel CPUs, earlier versions give [wrong SHA-384 and SHA-512 values](docs/api-compatibility.md#sha-384-and-sha-512-values-before-v0161).
 

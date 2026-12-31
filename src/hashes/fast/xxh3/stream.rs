@@ -564,10 +564,13 @@ mod tests {
     let kernels = cfg_select! {
       target_arch = "x86_64" => &[Xxh3KernelId::Avx2, Xxh3KernelId::Avx512][..],
       target_arch = "aarch64" => &[Xxh3KernelId::Neon][..],
-      all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little") => {
-        &[Xxh3KernelId::Vsx][..]
-      }
-      all(target_arch = "s390x", not(feature = "portable-only")) => &[Xxh3KernelId::Vector][..],
+      all(
+        target_arch = "powerpc64",
+        feature = "nightly",
+        not(feature = "portable-only"),
+        target_endian = "little"
+      ) => &[Xxh3KernelId::Vsx][..],
+      all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")) => &[Xxh3KernelId::Vector][..],
       _ => &[][..],
     };
 
@@ -640,8 +643,13 @@ mod tests {
     #[cfg(any(
       target_arch = "x86_64",
       target_arch = "aarch64",
-      all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"),
-      all(target_arch = "s390x", not(feature = "portable-only"))
+      all(
+        target_arch = "powerpc64",
+        feature = "nightly",
+        not(feature = "portable-only"),
+        target_endian = "little"
+      ),
+      all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only"))
     ))]
     use super::super::kernels::Xxh3KernelId;
     use super::super::kernels::{hash64_long_fn, hash128_long_fn, required_caps};
@@ -649,10 +657,13 @@ mod tests {
     let kernels = cfg_select! {
       target_arch = "x86_64" => &[Xxh3KernelId::Avx2, Xxh3KernelId::Avx512][..],
       target_arch = "aarch64" => &[Xxh3KernelId::Neon][..],
-      all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little") => {
-        &[Xxh3KernelId::Vsx][..]
-      }
-      all(target_arch = "s390x", not(feature = "portable-only")) => &[Xxh3KernelId::Vector][..],
+      all(
+        target_arch = "powerpc64",
+        feature = "nightly",
+        not(feature = "portable-only"),
+        target_endian = "little"
+      ) => &[Xxh3KernelId::Vsx][..],
+      all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")) => &[Xxh3KernelId::Vector][..],
       _ => &[][..],
     };
 

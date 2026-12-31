@@ -33,7 +33,7 @@ STACK_BINARIES = ("rscrypto-stack-edges", "rscrypto-stack-worker")
 # Native and portable builds, each as shipped and in the debug profile.
 STACK_CONFIGURATIONS = tuple((portable, debug) for debug in (False, True) for portable in (False, True))
 # `examples/introspect.rs` prints the capabilities that runtime detection reports and the kernels that it selects.
-INTROSPECT = ["--example", "introspect", "--features", "crc32,sha2,chacha20poly1305"]
+INTROSPECT = ["--example", "introspect", "--features", "crc32,sha2,chacha20poly1305,nightly"]
 
 
 def features(mode):

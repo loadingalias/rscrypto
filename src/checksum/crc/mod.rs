@@ -23,8 +23,8 @@
 //! bits. Tables use this word domain.
 
 /// Expands the `if` items on targets with a carryless-multiply folding engine, and the `else`
-/// items elsewhere. This is the one statement of that condition: AArch64, x86-64 with SSE2, and
-/// POWER, IBM Z, and RISC-V without `portable-only`.
+/// items elsewhere. This is the one statement of that condition: AArch64, x86-64 with SSE2, RV64
+/// without `portable-only`, and POWER and IBM Z with `nightly` and without `portable-only`.
 macro_rules! engine {
   (if { $($yes:item)* } $(else { $($no:item)* })?) => {
     cfg_select! {
@@ -32,9 +32,11 @@ macro_rules! engine {
         target_arch = "aarch64",
         all(target_arch = "x86_64", target_feature = "sse2"),
         all(
-          any(target_arch = "powerpc64", target_arch = "riscv64", target_arch = "s390x"),
+          any(target_arch = "powerpc64", target_arch = "s390x"),
+          feature = "nightly",
           not(feature = "portable-only")
-        )
+        ),
+        all(target_arch = "riscv64", not(feature = "portable-only"))
       ) => {
         $($yes)*
       }
@@ -51,14 +53,15 @@ pub(in crate::checksum) mod portable;
 
 #[cfg(target_arch = "aarch64")]
 pub(in crate::checksum) mod aarch64;
-#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
 pub(in crate::checksum) mod power;
 #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
 pub(in crate::checksum) mod riscv64;
-#[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
 pub(in crate::checksum) mod s390x;
 #[cfg(all(
   any(target_arch = "powerpc64", target_arch = "s390x"),
+  feature = "nightly",
   not(feature = "portable-only")
 ))]
 pub(in crate::checksum) mod vector;

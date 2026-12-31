@@ -113,7 +113,7 @@ def library_frames(target: str, portable: bool) -> dict[str, int]:
   environment = dict(os.environ)
   environment.pop("RUSTFLAGS", None)
   environment["CARGO_ENCODED_RUSTFLAGS"] = "-Zemit-stack-sizes"
-  features = "full,os-entropy" + (",portable-only" if portable else "")
+  features = "full,nightly,os-entropy" + (",portable-only" if portable else "")
   command = [
     "cargo",
     "build",

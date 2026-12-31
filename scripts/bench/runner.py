@@ -139,6 +139,9 @@ def target(catalog, name: str, openssl: bool = True) -> dict:
   features = set(entry["features"])
   if not openssl:
     features.discard("openssl-peer")
+  if "manifest" not in entry:
+    # The vector backends of POWER, IBM Z, and RV64. The companion tools select them in their manifests.
+    features.add("nightly")
   return {
     "binary": entry["binary"],
     "features": sorted(features),

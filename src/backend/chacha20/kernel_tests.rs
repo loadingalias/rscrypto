@@ -1,11 +1,16 @@
 use super::xor_keystream_portable;
 #[cfg(target_arch = "aarch64")]
 use crate::platform::caps::aarch64;
-#[cfg(all(target_arch = "powerpc64", target_endian = "little", not(feature = "portable-only")))]
+#[cfg(all(
+  target_arch = "powerpc64",
+  target_endian = "little",
+  feature = "nightly",
+  not(feature = "portable-only")
+))]
 use crate::platform::caps::power;
-#[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
 use crate::platform::caps::riscv;
-#[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
 use crate::platform::caps::s390x;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 use crate::platform::caps::wasm;
@@ -47,19 +52,24 @@ const BACKENDS: &[Backend] = &[
     required: x86::AVX512_READY,
     xor_keystream: super::x86_avx512::xor_keystream,
   },
-  #[cfg(all(target_arch = "powerpc64", target_endian = "little", not(feature = "portable-only")))]
+  #[cfg(all(
+    target_arch = "powerpc64",
+    target_endian = "little",
+    feature = "nightly",
+    not(feature = "portable-only")
+  ))]
   Backend {
     id: "powerpc64/vector",
     required: power::POWER8_VECTOR,
     xor_keystream: super::power_vsx::xor_keystream,
   },
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
   Backend {
     id: "s390x/vector",
     required: s390x::VECTOR,
     xor_keystream: super::s390x_vector::xor_keystream,
   },
-  #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
   Backend {
     id: "riscv64/vector",
     required: riscv::V,

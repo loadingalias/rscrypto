@@ -23,7 +23,7 @@ vendored-openssl = ["openssl-peer", "openssl/vendored"]
 
 [dependencies]
 rscrypto = { path = "../..", default-features = false, features = ["std", "sha2", "sha3", "aes-gcm"], optional = true }
-rscrypto-rustls = { path = "../../rscrypto-rustls" }
+rscrypto-rustls = { path = "../../rscrypto-rustls", features = ["nightly"] }
 rustls = { workspace = true, features = ["webpki"] }
 rustls-aws-lc-rs = { workspace = true }
 rustls-ring = { workspace = true }

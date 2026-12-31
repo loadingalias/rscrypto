@@ -116,7 +116,8 @@ Every comparison follows these rules:
 1. Each library joins a group with its best public API for that task, and with its best supported build.
    A library that has no API for the task stays out of the group,
    and the source comment at the group says so.
-1. `rscrypto` runs in its default build.
+1. `rscrypto` runs in its default build. The runner also enables `nightly`, which POWER, IBM Z, and RV64 need for
+   their [vector backends](platforms.md#toolchain). It changes nothing on other targets.
    In each group and input, exactly one row is named `rscrypto`: its best public API for the task.
    Rows named `rscrypto-<variant>` show other `rscrypto` APIs. They never enter a ratio.
 1. Differences that come from a library's design, such as what it caches or how it selects instructions, are results.

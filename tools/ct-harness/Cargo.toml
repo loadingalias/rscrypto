@@ -17,4 +17,5 @@ rscrypto = { path = "../..", default-features = false, features = [
   "full",
   "parallel",
   "os-entropy",
+  "nightly",
 ] }

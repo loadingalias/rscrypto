@@ -69,17 +69,17 @@ pub(crate) const VPERM_SR: [u8; 16] = [
 pub(crate) const AES_AFFINE: u8 = 0x63;
 
 /// AES MixColumns reduction constant: `xtime(b) = (b<<1) ^ ((b>>7) * 0x1B)`.
-#[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
 pub(crate) const XTIME_REDUCE: u8 = 0x1B;
 
 /// Nibble mask: extract low 4 bits of each byte.
-#[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
 pub(crate) const NIBBLE_MASK: u8 = 0x0F;
 
 /// MixColumns column-rotate-by-1 permutation: rotates each 4-byte column by 1.
 /// `[b1,b2,b3,b0, b5,b6,b7,b4, b9,b10,b11,b8, b13,b14,b15,b12]`
 #[rustfmt::skip]
-#[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
 pub(crate) const MC_ROT1: [u8; 16] = [
   0x01, 0x02, 0x03, 0x00, 0x05, 0x06, 0x07, 0x04,
   0x09, 0x0A, 0x0B, 0x08, 0x0D, 0x0E, 0x0F, 0x0C,
@@ -88,7 +88,7 @@ pub(crate) const MC_ROT1: [u8; 16] = [
 /// MixColumns column-rotate-by-2 permutation: rotates each 4-byte column by 2.
 /// `[b2,b3,b0,b1, b6,b7,b4,b5, b10,b11,b8,b9, b14,b15,b12,b13]`
 #[rustfmt::skip]
-#[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
 pub(crate) const MC_ROT2: [u8; 16] = [
   0x02, 0x03, 0x00, 0x01, 0x06, 0x07, 0x04, 0x05,
   0x0A, 0x0B, 0x08, 0x09, 0x0E, 0x0F, 0x0C, 0x0D,

@@ -8,6 +8,7 @@ mod aarch64;
 #[cfg(all(
   any(target_arch = "s390x", all(target_arch = "powerpc64", target_endian = "little")),
   not(miri),
+  feature = "nightly",
   not(feature = "portable-only")
 ))]
 mod vector4;
@@ -125,7 +126,11 @@ fn low_u16(value: u32) -> u16 {
   u16::from_le_bytes([b0, b1])
 }
 
-#[cfg(any(test, not(target_arch = "s390x"), all(not(feature = "portable-only"), not(miri))))]
+#[cfg(any(
+  test,
+  not(target_arch = "s390x"),
+  all(feature = "nightly", not(feature = "portable-only"), not(miri))
+))]
 #[inline(always)]
 fn low_u32(value: u64) -> u32 {
   let [b0, b1, b2, b3, _, _, _, _] = value.to_le_bytes();
@@ -2935,6 +2940,7 @@ fn ntt(poly: &mut Poly) {
 #[cfg(all(
   any(target_arch = "s390x", all(target_arch = "powerpc64", target_endian = "little")),
   not(miri),
+  feature = "nightly",
   not(feature = "portable-only")
 ))]
 fn ntt(poly: &mut Poly) {
@@ -2958,8 +2964,10 @@ fn ntt(poly: &mut Poly) {
   feature = "portable-only",
   not(any(
     target_arch = "aarch64",
-    target_arch = "s390x",
-    all(target_arch = "powerpc64", target_endian = "little"),
+    all(
+      any(target_arch = "s390x", all(target_arch = "powerpc64", target_endian = "little")),
+      feature = "nightly"
+    ),
     all(target_arch = "x86_64", target_feature = "sse2")
   ))
 ))]
@@ -3056,6 +3064,7 @@ fn inverse_ntt_scaled(poly: &mut Poly, final_scale_mont: i16) {
 #[cfg(all(
   any(target_arch = "s390x", all(target_arch = "powerpc64", target_endian = "little")),
   not(miri),
+  feature = "nightly",
   not(feature = "portable-only")
 ))]
 fn inverse_ntt_scaled(poly: &mut Poly, final_scale_mont: i16) {
@@ -3081,8 +3090,10 @@ fn inverse_ntt_scaled(poly: &mut Poly, final_scale_mont: i16) {
   feature = "portable-only",
   not(any(
     target_arch = "aarch64",
-    target_arch = "s390x",
-    all(target_arch = "powerpc64", target_endian = "little"),
+    all(
+      any(target_arch = "s390x", all(target_arch = "powerpc64", target_endian = "little")),
+      feature = "nightly"
+    ),
     all(target_arch = "x86_64", target_feature = "sse2")
   ))
 ))]
@@ -3218,8 +3229,10 @@ fn multiply_ntts_add_assign_chunk(
   miri,
   feature = "portable-only",
   not(any(
-    target_arch = "s390x",
-    all(target_arch = "powerpc64", target_endian = "little"),
+    all(
+      any(target_arch = "s390x", all(target_arch = "powerpc64", target_endian = "little")),
+      feature = "nightly"
+    ),
     all(target_arch = "x86_64", target_feature = "sse2")
   ))
 ))]
@@ -3236,6 +3249,7 @@ fn multiply_ntts_add_assign_chunk(
 #[cfg(all(
   any(target_arch = "s390x", all(target_arch = "powerpc64", target_endian = "little")),
   not(miri),
+  feature = "nightly",
   not(feature = "portable-only")
 ))]
 #[inline(always)]
@@ -3362,8 +3376,10 @@ fn multiply_ntts_add_assign(acc: &mut Poly, a: &Poly, b: &Poly) {
   feature = "portable-only",
   not(any(
     target_arch = "aarch64",
-    target_arch = "s390x",
-    all(target_arch = "powerpc64", target_endian = "little"),
+    all(
+      any(target_arch = "s390x", all(target_arch = "powerpc64", target_endian = "little")),
+      feature = "nightly"
+    ),
     all(target_arch = "x86_64", target_feature = "sse2")
   ))
 ))]
@@ -3374,6 +3390,7 @@ fn multiply_ntts_add_assign(acc: &mut Poly, a: &Poly, b: &Poly) {
 #[cfg(all(
   any(target_arch = "s390x", all(target_arch = "powerpc64", target_endian = "little")),
   not(miri),
+  feature = "nightly",
   not(feature = "portable-only")
 ))]
 fn multiply_ntts_add_assign(acc: &mut Poly, a: &Poly, b: &Poly) {
@@ -3478,6 +3495,7 @@ fn multiply_ntts_accumulate<const K: usize>(acc: &mut Poly, a: &PolyVec<K>, b: &
   #[cfg(all(
     any(target_arch = "s390x", all(target_arch = "powerpc64", target_endian = "little")),
     not(miri),
+    feature = "nightly",
     not(feature = "portable-only")
   ))]
   {
@@ -5143,6 +5161,7 @@ fn poly_to_montgomery_product_domain(poly: &mut Poly) {
   #[cfg(all(
     any(target_arch = "s390x", all(target_arch = "powerpc64", target_endian = "little")),
     not(miri),
+    feature = "nightly",
     not(feature = "portable-only")
   ))]
   if vector4::available() {
@@ -5182,6 +5201,7 @@ fn poly_from_montgomery_product_domain(poly: &mut Poly) {
       #[cfg(all(
         any(target_arch = "s390x", all(target_arch = "powerpc64", target_endian = "little")),
         not(miri),
+        feature = "nightly",
         not(feature = "portable-only")
       ))]
       if vector4::available() {
@@ -5248,7 +5268,12 @@ fn compress_values_4<const D: usize>(values: [u16; 4]) -> [u16; 4] {
     }
   }
 
-  #[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
+  #[cfg(all(
+    target_arch = "s390x",
+    not(miri),
+    feature = "nightly",
+    not(feature = "portable-only")
+  ))]
   {
     if vector4::available() {
       // SAFETY: runtime capability detection confirmed z/Vector before entering the target-feature
@@ -5333,7 +5358,12 @@ fn decompress_value<const D: usize>(value: u16) -> u16 {
 
 #[inline(always)]
 fn decompress_values_4<const D: usize>(values: [u16; 4]) -> [u16; 4] {
-  #[cfg(all(target_arch = "s390x", not(miri), not(feature = "portable-only")))]
+  #[cfg(all(
+    target_arch = "s390x",
+    not(miri),
+    feature = "nightly",
+    not(feature = "portable-only")
+  ))]
   {
     if vector4::available() {
       // SAFETY: runtime capability detection confirmed z/Vector before entering the target-feature

@@ -29,6 +29,7 @@ pub(super) mod x86_64;
   any(target_arch = "s390x", all(target_arch = "powerpc64", target_endian = "little")),
   target_os = "linux",
   not(miri),
+  feature = "nightly",
   not(feature = "portable-only")
 ))]
 mod vector4;
@@ -101,6 +102,7 @@ impl Poly {
       any(target_arch = "s390x", all(target_arch = "powerpc64", target_endian = "little")),
       target_os = "linux",
       not(miri),
+      feature = "nightly",
       not(feature = "portable-only")
     ))]
     if vector4::available() {
@@ -198,6 +200,7 @@ impl Poly {
       any(target_arch = "s390x", all(target_arch = "powerpc64", target_endian = "little")),
       target_os = "linux",
       not(miri),
+      feature = "nightly",
       not(feature = "portable-only")
     ))]
     if vector4::available() {
@@ -295,6 +298,7 @@ impl Poly {
       any(target_arch = "s390x", all(target_arch = "powerpc64", target_endian = "little")),
       target_os = "linux",
       not(miri),
+      feature = "nightly",
       not(feature = "portable-only")
     ))]
     if vector4::available() {
@@ -331,6 +335,7 @@ impl Poly {
       any(target_arch = "s390x", all(target_arch = "powerpc64", target_endian = "little")),
       target_os = "linux",
       not(miri),
+      feature = "nightly",
       not(feature = "portable-only")
     ))]
     if vector4::available() {
@@ -957,6 +962,7 @@ mod tests {
       any(target_arch = "s390x", all(target_arch = "powerpc64", target_endian = "little")),
       target_os = "linux",
       not(miri),
+      feature = "nightly",
       not(feature = "portable-only")
     ),
     all(
@@ -1024,6 +1030,7 @@ mod tests {
       any(target_arch = "s390x", all(target_arch = "powerpc64", target_endian = "little")),
       target_os = "linux",
       not(miri),
+      feature = "nightly",
       not(feature = "portable-only")
     ),
     all(
@@ -1119,6 +1126,7 @@ mod tests {
       any(target_arch = "s390x", all(target_arch = "powerpc64", target_endian = "little")),
       target_os = "linux",
       not(miri),
+      feature = "nightly",
       not(feature = "portable-only")
     ),
     all(

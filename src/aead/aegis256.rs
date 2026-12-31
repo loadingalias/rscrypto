@@ -8,17 +8,27 @@ use core::fmt;
 #[cfg(any(
   all(target_arch = "x86_64", target_feature = "sse2"),
   target_arch = "aarch64",
-  all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"),
+  all(
+    target_arch = "powerpc64",
+    feature = "nightly",
+    not(feature = "portable-only"),
+    target_endian = "little"
+  ),
   all(target_arch = "riscv64", not(feature = "portable-only")),
-  all(target_arch = "s390x", not(feature = "portable-only"))
+  all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only"))
 ))]
 use super::targets::AeadBackend;
 #[cfg(any(
   all(target_arch = "x86_64", target_feature = "sse2"),
   target_arch = "aarch64",
-  all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"),
+  all(
+    target_arch = "powerpc64",
+    feature = "nightly",
+    not(feature = "portable-only"),
+    target_endian = "little"
+  ),
   all(target_arch = "riscv64", not(feature = "portable-only")),
-  all(target_arch = "s390x", not(feature = "portable-only"))
+  all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only"))
 ))]
 use super::targets::{AeadPrimitive, select_backend};
 use super::{AeadBufferError, Nonce256, OpenError, SealError};
@@ -172,24 +182,34 @@ mod ce;
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 #[path = "aegis256/x86_64_ni.rs"]
 mod ni;
-#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
+#[cfg(all(
+  target_arch = "powerpc64",
+  feature = "nightly",
+  not(feature = "portable-only"),
+  target_endian = "little"
+))]
 #[path = "aegis256/powerpc64_ppc.rs"]
 mod ppc;
 #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
 #[path = "aegis256/riscv64_zkne.rs"]
 mod rv_zkne;
-#[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
 #[path = "aegis256/riscv64_zvkned.rs"]
 mod rv_zvkned;
-#[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
 #[path = "aegis256/s390x_vperm.rs"]
 mod s390x_vperm;
 #[cfg(any(
   all(target_arch = "x86_64", target_feature = "sse2"),
   target_arch = "aarch64",
-  all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"),
+  all(
+    target_arch = "powerpc64",
+    feature = "nightly",
+    not(feature = "portable-only"),
+    target_endian = "little"
+  ),
   all(target_arch = "riscv64", not(feature = "portable-only")),
-  all(target_arch = "s390x", not(feature = "portable-only"))
+  all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only"))
 ))]
 #[inline]
 fn resolve_backend() -> AeadBackend {
@@ -269,9 +289,14 @@ pub struct Aegis256 {
   #[cfg(any(
     all(target_arch = "x86_64", target_feature = "sse2"),
     target_arch = "aarch64",
-    all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"),
+    all(
+      target_arch = "powerpc64",
+      feature = "nightly",
+      not(feature = "portable-only"),
+      target_endian = "little"
+    ),
     all(target_arch = "riscv64", not(feature = "portable-only")),
-    all(target_arch = "s390x", not(feature = "portable-only"))
+    all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only"))
   ))]
   backend: AeadBackend,
 }
@@ -421,20 +446,27 @@ impl Aegis256 {
       return unsafe { ce::crypt::<OPEN>(key, nonce, aad, payload) };
     }
     scrubbed::<STACK_SCRUB_WORDS, _>(true, || {
-      #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
+      #[cfg(all(
+        target_arch = "powerpc64",
+        feature = "nightly",
+        not(feature = "portable-only"),
+        target_endian = "little"
+      ))]
       if self.backend == AeadBackend::Power8Crypto {
         // SAFETY: backend resolution established POWER8 vector crypto.
         return unsafe { ppc::crypt::<OPEN>(key, nonce, aad, payload) };
       }
-      #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+      #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
       if self.backend == AeadBackend::Riscv64VectorCrypto {
         // SAFETY: backend resolution established vector AES.
         return unsafe { rv_zvkned::crypt::<OPEN>(key, nonce, aad, payload) };
-      } else if self.backend == AeadBackend::Riscv64ScalarCrypto {
+      }
+      #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+      if self.backend == AeadBackend::Riscv64ScalarCrypto {
         // SAFETY: backend resolution established scalar AES.
         return unsafe { rv_zkne::crypt::<OPEN>(key, nonce, aad, payload) };
       }
-      #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+      #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
       if self.backend == AeadBackend::S390xVperm {
         // SAFETY: backend resolution established the vector facility.
         return unsafe { s390x_vperm::crypt::<OPEN>(key, nonce, aad, payload) };
@@ -482,9 +514,14 @@ impl Aead for Aegis256 {
       #[cfg(any(
         all(target_arch = "x86_64", target_feature = "sse2"),
         target_arch = "aarch64",
-        all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"),
+        all(
+          target_arch = "powerpc64",
+          feature = "nightly",
+          not(feature = "portable-only"),
+          target_endian = "little"
+        ),
         all(target_arch = "riscv64", not(feature = "portable-only")),
-        all(target_arch = "s390x", not(feature = "portable-only"))
+        all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only"))
       ))]
       backend: resolve_backend(),
     }

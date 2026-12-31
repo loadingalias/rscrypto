@@ -130,10 +130,8 @@ fn boxed_header_key(algorithm: Algorithm, key: &[u8]) -> Box<HeaderKey> {
     not(any(
       all(target_arch = "x86_64", target_feature = "sse2"),
       target_arch = "aarch64",
-      all(
-        any(target_arch = "powerpc64", target_arch = "riscv64", target_arch = "s390x"),
-        not(feature = "portable-only")
-      )
+      all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")),
+      all(any(target_arch = "riscv64", target_arch = "s390x"), not(feature = "portable-only"))
     ))
   ),
   expect(

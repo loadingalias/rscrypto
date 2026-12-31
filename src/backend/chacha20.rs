@@ -6,7 +6,7 @@
 //! reports the kernel that actually runs.
 
 use core::mem;
-#[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
 use core::simd::u32x4;
 
 use crate::platform::{
@@ -173,7 +173,8 @@ pub(crate) enum Kernel {
 }
 
 impl Kernel {
-  /// Select the fastest kernel class whose required capabilities `caps` proves on `arch`.
+  /// Select the fastest kernel class whose required capabilities `caps` proves on `arch`. Only a
+  /// `nightly` build holds the classes of IBM Z, POWER, and RV64.
   #[must_use]
   pub(crate) fn select(arch: Arch, caps: Caps) -> Self {
     match arch {
@@ -181,9 +182,9 @@ impl Kernel {
       Arch::X86_64 if caps.has(x86::AVX2) => Self::X86Avx2,
       Arch::Aarch64 if caps.has(aarch64::NEON) => Self::Aarch64Neon,
       Arch::Wasm32 | Arch::Wasm64 if caps.has(wasm::SIMD128) => Self::WasmSimd128,
-      Arch::S390x if caps.has(s390x::VECTOR) => Self::S390xVector,
-      Arch::Power if caps.has(power::POWER8_VECTOR) => Self::PowerVector,
-      Arch::Riscv64 if caps.has(riscv::V) => Self::Riscv64Vector,
+      Arch::S390x if cfg!(feature = "nightly") && caps.has(s390x::VECTOR) => Self::S390xVector,
+      Arch::Power if cfg!(feature = "nightly") && caps.has(power::POWER8_VECTOR) => Self::PowerVector,
+      Arch::Riscv64 if cfg!(feature = "nightly") && caps.has(riscv::V) => Self::Riscv64Vector,
       _ => Self::Portable,
     }
   }
@@ -224,13 +225,18 @@ impl Kernel {
       #[cfg(target_arch = "aarch64")]
       // SAFETY: the caller establishes NEON and the counter range.
       Self::Aarch64Neon => unsafe { aarch64_neon::xor_keystream(key, initial_counter, nonce, buffer) },
-      #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
+      #[cfg(all(
+        target_arch = "powerpc64",
+        feature = "nightly",
+        not(feature = "portable-only"),
+        target_endian = "little"
+      ))]
       // SAFETY: the caller establishes POWER8 vector support and the counter range.
       Self::PowerVector => unsafe { power_vsx::xor_keystream(key, initial_counter, nonce, buffer) },
-      #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+      #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
       // SAFETY: the caller establishes the z/Vector facility and the counter range.
       Self::S390xVector => unsafe { s390x_vector::xor_keystream(key, initial_counter, nonce, buffer) },
-      #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+      #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
       // SAFETY: the caller establishes the V extension and the counter range.
       Self::Riscv64Vector => unsafe { riscv64_vector::xor_keystream(key, initial_counter, nonce, buffer) },
       _ => xor_keystream_portable(key, initial_counter, nonce, buffer),
@@ -366,6 +372,7 @@ fn xor_keystream_portable(key: &[u8; KEY_SIZE], initial_counter: u32, nonce: &[u
 #[cfg(all(
   feature = "chacha20poly1305",
   target_arch = "powerpc64",
+  feature = "nightly",
   not(feature = "portable-only"),
   target_endian = "little"
 ))]
@@ -384,7 +391,7 @@ pub(crate) fn xor_keystream_first_block_portable(
   ct::zeroize(&mut stream);
 }
 
-#[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
 #[inline(always)]
 fn simd_u32x4_rotl<const BITS: u32>(value: u32x4) -> u32x4 {
   const { assert!(BITS > 0 && BITS < 32) }
@@ -393,13 +400,13 @@ fn simd_u32x4_rotl<const BITS: u32>(value: u32x4) -> u32x4 {
   core::ops::BitOr::bitor(left, right)
 }
 
-#[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
 #[inline(always)]
 fn simd_u32x4_wrapping_add(left: u32x4, right: u32x4) -> u32x4 {
   core::ops::Add::add(left, right)
 }
 
-#[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
 #[inline(always)]
 fn simd_u32x4_quarter_round(a: &mut u32x4, b: &mut u32x4, c: &mut u32x4, d: &mut u32x4) {
   *a = simd_u32x4_wrapping_add(*a, *b);
@@ -419,7 +426,7 @@ fn simd_u32x4_quarter_round(a: &mut u32x4, b: &mut u32x4, c: &mut u32x4, d: &mut
   *b = simd_u32x4_rotl::<7>(*b);
 }
 
-#[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
 /// Generate and XOR a ChaCha20 stream in four-block RISC-V vector batches.
 ///
 /// # Safety
@@ -578,13 +585,18 @@ pub(crate) fn hchacha20(key: &[u8; KEY_SIZE], nonce: &[u8; HCHACHA_NONCE_SIZE], 
 #[cfg(target_arch = "aarch64")]
 #[path = "chacha20/aarch64_neon.rs"]
 mod aarch64_neon;
-#[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
+#[cfg(all(
+  target_arch = "powerpc64",
+  feature = "nightly",
+  not(feature = "portable-only"),
+  target_endian = "little"
+))]
 #[path = "chacha20/powerpc64_vsx.rs"]
 mod power_vsx;
-#[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
 #[path = "chacha20/riscv64_vector.rs"]
 mod riscv64_vector;
-#[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+#[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
 #[path = "chacha20/s390x_vector.rs"]
 mod s390x_vector;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -637,8 +649,13 @@ mod tests {
   #[cfg(any(
     all(target_arch = "x86_64", target_feature = "sse2"),
     target_arch = "aarch64",
-    all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"),
-    all(target_arch = "s390x", not(feature = "portable-only"))
+    all(
+      target_arch = "powerpc64",
+      feature = "nightly",
+      not(feature = "portable-only"),
+      target_endian = "little"
+    ),
+    all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only"))
   ))]
   use alloc::vec;
 
@@ -649,16 +666,26 @@ mod tests {
   #[cfg(any(
     all(target_arch = "x86_64", target_feature = "sse2"),
     target_arch = "aarch64",
-    all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"),
-    all(target_arch = "s390x", not(feature = "portable-only"))
+    all(
+      target_arch = "powerpc64",
+      feature = "nightly",
+      not(feature = "portable-only"),
+      target_endian = "little"
+    ),
+    all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only"))
   ))]
   use super::xor_keystream_portable;
   use super::{KEY_SIZE, NONCE_SIZE, block};
   #[cfg(target_arch = "aarch64")]
   use crate::platform::caps::aarch64;
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
+  #[cfg(all(
+    target_arch = "powerpc64",
+    feature = "nightly",
+    not(feature = "portable-only"),
+    target_endian = "little"
+  ))]
   use crate::platform::caps::power;
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
   use crate::platform::caps::s390x;
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
   use crate::platform::caps::x86;
@@ -960,7 +987,12 @@ mod tests {
   }
 
   #[test]
-  #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only"), target_endian = "little"))]
+  #[cfg(all(
+    target_arch = "powerpc64",
+    feature = "nightly",
+    not(feature = "portable-only"),
+    target_endian = "little"
+  ))]
   fn power_vsx_backend_matches_portable() {
     if !crate::platform::caps().has(power::POWER8_VECTOR) {
       return;
@@ -987,7 +1019,7 @@ mod tests {
   }
 
   #[test]
-  #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+  #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
   fn s390x_backend_matches_portable() {
     if !crate::platform::caps().has(s390x::VECTOR) {
       return;

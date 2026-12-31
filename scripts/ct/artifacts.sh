@@ -297,7 +297,7 @@ fi
   --out-dir "$OUT_DIR" \
   --build-target-dir "$BUILD_TARGET_DIR" \
   --backend llvm \
-  --features std,full,parallel,os-entropy \
+  --features std,full,parallel,os-entropy,nightly \
   --llvm-objdump "$LLVM_OBJDUMP" \
   --llvm-nm "$LLVM_NM" \
   --llvm-size "$LLVM_SIZE" \

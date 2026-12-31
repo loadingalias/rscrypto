@@ -122,7 +122,10 @@ mod aes_gcm_siv;
 mod aes_siv_cmac256;
 #[cfg(all(
   feature = "aegis256",
-  any(test, all(target_arch = "s390x", not(feature = "portable-only")))
+  any(
+    test,
+    all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only"))
+  )
 ))]
 mod aes_vperm;
 #[cfg(all(
@@ -831,7 +834,7 @@ impl AeadByteLengths {
       test,
       all(target_arch = "x86_64", target_feature = "sse2"),
       target_arch = "aarch64",
-      all(target_arch = "riscv64", not(feature = "portable-only"))
+      all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only"))
     )
   ))]
   pub(crate) const fn total_at_least(self, minimum: u64) -> bool {

@@ -141,7 +141,7 @@ unsafe fn km_ecb_blocks(function: u64, parm: *const u8, blocks: &mut [u8]) {
 /// Caller must ensure the MSA (CPACF) facility is available, that `function`
 /// is [`AES_128`] or [`AES_256`], and that `parm` points to an initialized raw
 /// key of that size. `blocks` must contain exactly `count * 16` bytes.
-#[cfg(feature = "aes-gcm-siv")]
+#[cfg(all(feature = "aes-gcm-siv", feature = "nightly"))]
 pub(super) unsafe fn encrypt_blocks_raw(function: u64, parm: *const u8, blocks: &mut [u8], count: usize) {
   debug_assert_eq!(blocks.len(), count.strict_mul(16));
   // SAFETY: The caller guarantees MSA, the function code, and its raw-key parameter block.

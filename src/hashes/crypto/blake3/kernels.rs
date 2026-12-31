@@ -41,6 +41,7 @@ pub(crate) enum Kernel {
   /// Portable SIMD with the vector feature of IBM Z, POWER, or RISC-V.
   #[cfg(all(
     any(target_arch = "s390x", target_arch = "powerpc64", target_arch = "riscv64"),
+    feature = "nightly",
     not(feature = "portable-only")
   ))]
   Vector,
@@ -65,6 +66,7 @@ impl Kernel {
     Self::Aarch64Neon,
     #[cfg(all(
       any(target_arch = "s390x", target_arch = "powerpc64", target_arch = "riscv64"),
+      feature = "nightly",
       not(feature = "portable-only")
     ))]
     Self::Vector,
@@ -92,6 +94,7 @@ impl Kernel {
       Self::Aarch64Sve2 => "aarch64/sve2",
       #[cfg(all(
         any(target_arch = "s390x", target_arch = "powerpc64", target_arch = "riscv64"),
+        feature = "nightly",
         not(feature = "portable-only")
       ))]
       Self::Vector => cfg_select! {
@@ -119,6 +122,7 @@ impl Kernel {
         target_arch = "aarch64",
         all(
           any(target_arch = "s390x", target_arch = "powerpc64", target_arch = "riscv64"),
+          feature = "nightly",
           not(feature = "portable-only")
         ),
         all(target_arch = "wasm32", target_feature = "simd128", not(feature = "portable-only"))
@@ -132,11 +136,11 @@ impl Kernel {
   pub(crate) const fn required_caps(self) -> Caps {
     #[cfg(target_arch = "aarch64")]
     use crate::platform::caps::aarch64;
-    #[cfg(all(target_arch = "powerpc64", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")))]
     use crate::platform::caps::power;
-    #[cfg(all(target_arch = "riscv64", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "riscv64", feature = "nightly", not(feature = "portable-only")))]
     use crate::platform::caps::riscv;
-    #[cfg(all(target_arch = "s390x", not(feature = "portable-only")))]
+    #[cfg(all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only")))]
     use crate::platform::caps::s390x;
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128", not(feature = "portable-only")))]
     use crate::platform::caps::wasm;
@@ -163,6 +167,7 @@ impl Kernel {
       Self::Aarch64Sve2 => aarch64::NEON.union(aarch64::SVE2),
       #[cfg(all(
         any(target_arch = "s390x", target_arch = "powerpc64", target_arch = "riscv64"),
+        feature = "nightly",
         not(feature = "portable-only")
       ))]
       Self::Vector => cfg_select! {
@@ -655,6 +660,7 @@ fn root_output_groups(
     _ => unsafe { super::aarch64::root_output_blocks(cv, block, counter, block_len, flags, out) },
     #[cfg(all(
       any(target_arch = "s390x", target_arch = "powerpc64", target_arch = "riscv64"),
+      feature = "nightly",
       not(feature = "portable-only")
     ))]
     // SAFETY: dispatch selects this kernel only when the vector feature is available.
@@ -726,6 +732,7 @@ pub(crate) unsafe fn hash_many<const LEN: usize>(
       Kernel::Aarch64Sve2 => super::aarch64::hash_many_sve2(inputs, key, counter, flags, out),
       #[cfg(all(
         any(target_arch = "s390x", target_arch = "powerpc64", target_arch = "riscv64"),
+        feature = "nightly",
         not(feature = "portable-only")
       ))]
       Kernel::Vector => super::vector::hash_many(inputs, key, counter, flags, out),

@@ -185,6 +185,7 @@ The [platform guide](https://github.com/loadingalias/rscrypto/blob/main/docs/pla
 | --- | --- |
 | `mldsa65-ed25519`, `mldsa65-ecdsa-p256` | Composite ML-DSA authentication, experimental |
 | `chacha20-rng` | The `replay` module: one seeded random stream for each connection |
+| `nightly` | rscrypto's vector backends on POWER, IBM Z, and RV64, which [need nightly Rust](https://github.com/loadingalias/rscrypto/blob/main/docs/platforms.md#toolchain) |
 | `portable-only` | rscrypto's portable code only, for validation |
 
 For a CNSA 2.0 product, select only the algorithms of `cnsa2_provider()`. This build has no elliptic curve and no RSA.

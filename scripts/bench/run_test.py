@@ -459,7 +459,7 @@ sys.exit(64)
       self.assertEqual(command[-2:], ["--filter", "symbol with spaces"])
       self.assertIn("--no-default-features", command)
       self.assertEqual(command[command.index("--profile") + 1], "bench")
-      self.assertEqual(command[command.index("--features") + 1], "blake3,parallel,std")
+      self.assertEqual(command[command.index("--features") + 1], "blake3,nightly,parallel,std")
 
   def test_completion_requires_all_measurement_evidence(self):
     for env in (

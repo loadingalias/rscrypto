@@ -6,7 +6,7 @@ publish = false
 license = "Apache-2.0"
 
 [dependencies]
-rscrypto = { path = "../..", default-features = false, features = ["aes-gcm", "std"] }
+rscrypto = { path = "../..", default-features = false, features = ["aes-gcm", "nightly", "std"] }
 
 [[bin]]
 name = "rscrypto-portable-aes"

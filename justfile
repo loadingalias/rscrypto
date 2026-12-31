@@ -313,14 +313,14 @@ bench *args:
 # Check sealed ciphertext roots. Pass --measure to time complete operations.
 [group('benchmarks')]
 bench-storage-record *args:
-    @scripts/lib/python.sh scripts/bench/bounded.py scripts/lib/toolchain.sh --exec cargo bench --locked -p rscrypto --no-default-features --features std,aegis256,xchacha20poly1305,blake3 --bench storage_record -- "$@"
+    @scripts/lib/python.sh scripts/bench/bounded.py scripts/lib/toolchain.sh --exec cargo bench --locked -p rscrypto --no-default-features --features std,aegis256,xchacha20poly1305,blake3,nightly --bench storage_record -- "$@"
 
 # Stable instruction/cache-cost benchmarks. Requires gungraun-runner and Valgrind.
 [group('benchmarks')]
 bench-structural *args:
     @command -v gungraun-runner >/dev/null || { echo "error: gungraun-runner is required" >&2; exit 1; }
     @command -v valgrind >/dev/null || { echo "error: Valgrind is required" >&2; exit 1; }
-    @{{ bounded }} scripts/lib/toolchain.sh --exec cargo bench --locked --profile bench --features 'checksums,sha2,blake3' --bench structural "$@"
+    @{{ bounded }} scripts/lib/toolchain.sh --exec cargo bench --locked --profile bench --features 'checksums,sha2,blake3,nightly' --bench structural "$@"
 
 # Record one exact case, or discover cases with --list.
 [group('benchmarks')]
