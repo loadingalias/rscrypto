@@ -10,9 +10,12 @@ type State = [u64; 25];
 type Kernel = (&'static str, usize, fn(&mut [State; 4]));
 
 fn kernels() -> Vec<Kernel> {
-  let mut kernels: Vec<Kernel> = Vec::new();
-  kernels.push(("portable", 1, |[a, ..]| keccakf_portable(a)));
-  kernels.push(("lazy-rotation", 1, |[a, ..]| lazy_rotation::keccakf(a)));
+  let portable: [Kernel; 2] = [
+    ("portable", 1, |[a, ..]| keccakf_portable(a)),
+    ("lazy-rotation", 1, |[a, ..]| lazy_rotation::keccakf(a)),
+  ];
+  let mut kernels = Vec::new();
+  kernels.extend(portable);
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(miri)))]
   {
     use crate::platform::caps::x86::{AVX512F, AVX512VL, BMI1, BMI2, SSE41};
