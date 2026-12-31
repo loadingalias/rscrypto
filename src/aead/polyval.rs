@@ -1540,7 +1540,7 @@ impl Clmul {
 }
 
 /// Number of reversed GHASH powers in the table of an x86-64 or AArch64 AES-GCM key. Linux and
-/// Windows x86-64 run the 128-block kernels; the other targets use windows of at most 16 blocks.
+/// Windows x86-64 run the 64-block kernels; the other targets use windows of at most 16 blocks.
 #[cfg(all(
   feature = "aes-gcm",
   any(
@@ -1552,7 +1552,7 @@ pub(super) const GCM_POWERS: usize = if cfg!(all(
   target_arch = "x86_64",
   any(target_os = "linux", target_os = "windows")
 )) {
-  128
+  64
 } else {
   16
 };
@@ -2660,49 +2660,45 @@ pub(super) mod tests {
       u128::from_le_bytes(RFC_H),
       0x1287_3d5b_fedc_ba09_7654_3210_f0e1_d2c3,
     ] {
-      let expected = portable_powers_rev::<128>(h);
+      let expected = portable_powers_rev::<64>(h);
       let mut slot = core::mem::MaybeUninit::uninit();
       let table = &*GcmPowers::init(&mut slot, Clmul::select(), h);
       let short = table.window::<4>();
-      assert_eq!(short[..], expected[124..], "H = {h:#x}");
+      assert_eq!(short[..], expected[60..], "H = {h:#x}");
       #[cfg(target_arch = "x86_64")]
       if extends {
-        assert_eq!(table.window::<16>()[..], expected[112..], "H = {h:#x}");
+        assert_eq!(table.window::<16>()[..], expected[48..], "H = {h:#x}");
       }
       #[cfg(target_arch = "aarch64")]
       {
-        assert_eq!(table.window::<8>()[..], expected[120..], "H = {h:#x}");
+        assert_eq!(table.window::<8>()[..], expected[56..], "H = {h:#x}");
         assert_eq!(
           table.batch_window::<16>().map(|window| &window[..]),
-          extends.then_some(&expected[112..])
+          extends.then_some(&expected[48..])
         );
       }
       #[cfg(all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows")))]
       {
         let first = table.batch_window::<32>();
-        assert_eq!(first.map(|window| &window[..]), extends.then_some(&expected[96..]));
+        assert_eq!(first.map(|window| &window[..]), extends.then_some(&expected[32..]));
         assert_eq!(
           table.batch_window::<64>().map(|window| &window[..]),
-          extends.then_some(&expected[64..])
-        );
-        assert_eq!(
-          table.batch_window::<128>().map(|window| &window[..]),
           extends.then_some(&expected[..])
         );
         assert_eq!(
           table.batch_window::<32>().map(|window| &window[..]),
-          extends.then_some(&expected[96..])
+          extends.then_some(&expected[32..])
         );
-        assert_eq!(first.map(|window| &window[..]), extends.then_some(&expected[96..]));
+        assert_eq!(first.map(|window| &window[..]), extends.then_some(&expected[32..]));
         let mut slot = core::mem::MaybeUninit::uninit();
         assert_eq!(
           GcmPowers::init(&mut slot, Clmul::select(), h)
-            .batch_window::<128>()
+            .batch_window::<64>()
             .map(|window| &window[..]),
           extends.then_some(&expected[..])
         );
       }
-      assert_eq!(short[..], expected[124..]);
+      assert_eq!(short[..], expected[60..]);
     }
   }
 
@@ -2728,7 +2724,7 @@ pub(super) mod tests {
       return;
     }
     let h = u128::from_le_bytes(RFC_H);
-    let expected = portable_powers_rev::<128>(h);
+    let expected = portable_powers_rev::<64>(h);
     for _ in 0..if cfg!(miri) { 4 } else { 512 } {
       let mut slot = core::mem::MaybeUninit::uninit();
       let table = &*GcmPowers::init(&mut slot, Clmul::select(), h);
@@ -2742,9 +2738,8 @@ pub(super) mod tests {
             }
             let window = cfg_select! {
               target_arch = "x86_64" => match thread {
-                0 => table.batch_window::<32>().map(|window| &window[..]),
-                1 => table.batch_window::<64>().map(|window| &window[..]),
-                _ => table.batch_window::<128>().map(|window| &window[..]),
+                0 | 1 => table.batch_window::<32>().map(|window| &window[..]),
+                _ => table.batch_window::<64>().map(|window| &window[..]),
               },
               _ => {{
                 let _ = thread;
@@ -2752,7 +2747,7 @@ pub(super) mod tests {
               }}
             };
             if let Some(window) = window {
-              assert_eq!(window, &expected[128usize.strict_sub(window.len())..]);
+              assert_eq!(window, &expected[64usize.strict_sub(window.len())..]);
             }
           });
         }
@@ -2760,7 +2755,7 @@ pub(super) mod tests {
       });
       assert_eq!(
         table.batch_window::<{ GCM_POWERS }>().map(|window| &window[..]),
-        Some(&expected[128usize.strict_sub(GCM_POWERS)..])
+        Some(&expected[64usize.strict_sub(GCM_POWERS)..])
       );
     }
   }

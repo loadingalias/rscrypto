@@ -269,10 +269,6 @@
   GHASH_REDUCE_{me}
 .endm
 
-.macro GHASH16_{me}
-  GHASH16_REG_{me} zmm0, zmm1, zmm2, zmm3
-.endm
-
 .macro GHASH32_PREP_{me} d0, d1, d2, d3, d4, d5, d6, d7
   vpshufb \d0, \d0, zmm31
   vpshufb \d1, \d1, zmm31
@@ -299,19 +295,6 @@
   vpshufb \d5, \d5, zmm31
   vpshufb \d6, \d6, zmm31
   vpshufb \d7, \d7, zmm31
-.endm
-
-.macro GHASH32_REG_{me} d0, d1, d2, d3, d4, d5, d6, d7
-  GHASH32_PREP_{me} \d0, \d1, \d2, \d3, \d4, \d5, \d6, \d7
-  GHASH_FOLD_{me} \d0, zmm12
-  GHASH_FOLD_{me} \d1, zmm13
-  GHASH_FOLD_{me} \d2, zmm14
-  GHASH_FOLD_{me} \d3, zmm15
-  GHASH_FOLD_{me} \d4, zmm16
-  GHASH_FOLD_{me} \d5, zmm17
-  GHASH_FOLD_{me} \d6, zmm18
-  GHASH_FOLD_{me} \d7, zmm19
-  GHASH_REDUCE_{me}
 .endm
 
 .macro GHASH32_REG_MID_{me} d0, d1, d2, d3, d4, d5, d6, d7
@@ -394,41 +377,6 @@
   vmovdqu64 ZMMWORD PTR [rsp + 960], zmm20
 .endm
 
-.macro GHASH32_PRECOMPUTE_MID_MEM_{me} h_base, mid_base
-  vmovdqu64 zmm20, ZMMWORD PTR [r8 + \h_base]
-  vpshufd zmm21, zmm20, 0x4e
-  vpxord zmm21, zmm21, zmm20
-  vmovdqu64 ZMMWORD PTR [rsp + \mid_base], zmm21
-  vmovdqu64 zmm20, ZMMWORD PTR [r8 + \h_base + 64]
-  vpshufd zmm21, zmm20, 0x4e
-  vpxord zmm21, zmm21, zmm20
-  vmovdqu64 ZMMWORD PTR [rsp + \mid_base + 64], zmm21
-  vmovdqu64 zmm20, ZMMWORD PTR [r8 + \h_base + 128]
-  vpshufd zmm21, zmm20, 0x4e
-  vpxord zmm21, zmm21, zmm20
-  vmovdqu64 ZMMWORD PTR [rsp + \mid_base + 128], zmm21
-  vmovdqu64 zmm20, ZMMWORD PTR [r8 + \h_base + 192]
-  vpshufd zmm21, zmm20, 0x4e
-  vpxord zmm21, zmm21, zmm20
-  vmovdqu64 ZMMWORD PTR [rsp + \mid_base + 192], zmm21
-  vmovdqu64 zmm20, ZMMWORD PTR [r8 + \h_base + 256]
-  vpshufd zmm21, zmm20, 0x4e
-  vpxord zmm21, zmm21, zmm20
-  vmovdqu64 ZMMWORD PTR [rsp + \mid_base + 256], zmm21
-  vmovdqu64 zmm20, ZMMWORD PTR [r8 + \h_base + 320]
-  vpshufd zmm21, zmm20, 0x4e
-  vpxord zmm21, zmm21, zmm20
-  vmovdqu64 ZMMWORD PTR [rsp + \mid_base + 320], zmm21
-  vmovdqu64 zmm20, ZMMWORD PTR [r8 + \h_base + 384]
-  vpshufd zmm21, zmm20, 0x4e
-  vpxord zmm21, zmm21, zmm20
-  vmovdqu64 ZMMWORD PTR [rsp + \mid_base + 384], zmm21
-  vmovdqu64 zmm20, ZMMWORD PTR [r8 + \h_base + 448]
-  vpshufd zmm21, zmm20, 0x4e
-  vpxord zmm21, zmm21, zmm20
-  vmovdqu64 ZMMWORD PTR [rsp + \mid_base + 448], zmm21
-.endm
-
 .macro GCM_LOAD_H64_FIRST_{me}
   vmovdqu64 zmm12, ZMMWORD PTR [r8]
   vmovdqu64 zmm13, ZMMWORD PTR [r8 + 64]
@@ -451,46 +399,6 @@
   vmovdqu64 zmm19, ZMMWORD PTR [r8 + 960]
 .endm
 
-.macro GCM_LOAD_H128_LAST_{me}
-  vmovdqu64 zmm12, ZMMWORD PTR [r8 + 1536]
-  vmovdqu64 zmm13, ZMMWORD PTR [r8 + 1600]
-  vmovdqu64 zmm14, ZMMWORD PTR [r8 + 1664]
-  vmovdqu64 zmm15, ZMMWORD PTR [r8 + 1728]
-  vmovdqu64 zmm16, ZMMWORD PTR [r8 + 1792]
-  vmovdqu64 zmm17, ZMMWORD PTR [r8 + 1856]
-  vmovdqu64 zmm18, ZMMWORD PTR [r8 + 1920]
-  vmovdqu64 zmm19, ZMMWORD PTR [r8 + 1984]
-.endm
-
-
-.macro AES_ENCRYPT_16_WITH_GHASH_{me} aes256, d0, d1, d2, d3
-  AES_START_{me}
-  GHASH_PREP_{me} \d0, \d1, \d2, \d3
-  AES_ROUND_{me} 16
-  GHASH_FOLD_{me} \d0, zmm12
-  AES_ROUND_{me} 32
-  GHASH_FOLD_{me} \d1, zmm13
-  AES_ROUND_{me} 48
-  GHASH_FOLD_{me} \d2, zmm14
-  AES_ROUND_{me} 64
-  GHASH_FOLD_{me} \d3, zmm15
-  AES_ROUND_{me} 80
-  AES_ROUND_{me} 96
-  AES_ROUND_{me} 112
-  AES_ROUND_{me} 128
-  AES_ROUND_{me} 144
-  .if \aes256
-    AES_ROUND_{me} 160
-    AES_ROUND_{me} 176
-    AES_ROUND_{me} 192
-    AES_ROUND_{me} 208
-    GHASH_REDUCE_{me}
-    AES_LAST_{me} 224
-  .else
-    GHASH_REDUCE_{me}
-    AES_LAST_{me} 160
-  .endif
-.endm
 
 .macro AES_ENCRYPT_16_WITH_GHASH32_LOW_{me} aes256, d0, d1, d2, d3, d4, d5, d6, d7
   AES_START_{me}
@@ -651,138 +559,16 @@
   .endif
 .endm
 
-.macro AES_ENCRYPT_16_WITH_GHASH32_MEM_LOW_INIT_{me} aes256, h_base, mid_base, d0, d1, d2, d3, d4, d5, d6, d7
-  AES_START_{me}
-  GHASH32_PREP_{me} \d0, \d1, \d2, \d3, \d4, \d5, \d6, \d7
-  GHASH_FOLD_MID_MEM_{me} \d0, \h_base, \mid_base
-  AES_ROUND_{me} 16
-  GHASH_FOLD_MID_MEM_{me} \d1, \h_base + 64, \mid_base + 64
-  AES_ROUND_{me} 32
-  GHASH_FOLD_MID_MEM_{me} \d2, \h_base + 128, \mid_base + 128
-  AES_ROUND_{me} 48
-  GHASH_FOLD_MID_MEM_{me} \d3, \h_base + 192, \mid_base + 192
-  vmovdqu64 \d0, ZMMWORD PTR [r12]
-  vmovdqu64 \d1, ZMMWORD PTR [r12 + 64]
-  vmovdqu64 \d2, ZMMWORD PTR [r12 + 128]
-  vmovdqu64 \d3, ZMMWORD PTR [r12 + 192]
-  AES_ROUND_{me} 64
-  AES_ROUND_{me} 80
-  AES_ROUND_{me} 96
-  AES_ROUND_{me} 112
-  AES_ROUND_{me} 128
-  AES_ROUND_{me} 144
-  .if \aes256
-    AES_ROUND_{me} 160
-    AES_ROUND_{me} 176
-    AES_ROUND_{me} 192
-    AES_ROUND_{me} 208
-    AES_LAST_{me} 224
-  .else
-    AES_LAST_{me} 160
-  .endif
-.endm
-
-.macro AES_ENCRYPT_16_WITH_GHASH32_MEM_LOW_CONT_{me} aes256, h_base, mid_base, d0, d1, d2, d3, d4, d5, d6, d7
-  AES_START_{me}
-  GHASH32_PREP_CONT_{me} \d0, \d1, \d2, \d3, \d4, \d5, \d6, \d7
-  GHASH_FOLD_MID_MEM_{me} \d0, \h_base, \mid_base
-  AES_ROUND_{me} 16
-  GHASH_FOLD_MID_MEM_{me} \d1, \h_base + 64, \mid_base + 64
-  AES_ROUND_{me} 32
-  GHASH_FOLD_MID_MEM_{me} \d2, \h_base + 128, \mid_base + 128
-  AES_ROUND_{me} 48
-  GHASH_FOLD_MID_MEM_{me} \d3, \h_base + 192, \mid_base + 192
-  vmovdqu64 \d0, ZMMWORD PTR [r12]
-  vmovdqu64 \d1, ZMMWORD PTR [r12 + 64]
-  vmovdqu64 \d2, ZMMWORD PTR [r12 + 128]
-  vmovdqu64 \d3, ZMMWORD PTR [r12 + 192]
-  AES_ROUND_{me} 64
-  AES_ROUND_{me} 80
-  AES_ROUND_{me} 96
-  AES_ROUND_{me} 112
-  AES_ROUND_{me} 128
-  AES_ROUND_{me} 144
-  .if \aes256
-    AES_ROUND_{me} 160
-    AES_ROUND_{me} 176
-    AES_ROUND_{me} 192
-    AES_ROUND_{me} 208
-    AES_LAST_{me} 224
-  .else
-    AES_LAST_{me} 160
-  .endif
-.endm
-
-.macro AES_ENCRYPT_16_WITH_GHASH32_MEM_HIGH_{me} aes256, h_base, mid_base, d4, d5, d6, d7
-  AES_START_{me}
-  GHASH_FOLD_MID_MEM_{me} \d4, \h_base + 256, \mid_base + 256
-  AES_ROUND_{me} 16
-  GHASH_FOLD_MID_MEM_{me} \d5, \h_base + 320, \mid_base + 320
-  AES_ROUND_{me} 32
-  GHASH_FOLD_MID_MEM_{me} \d6, \h_base + 384, \mid_base + 384
-  AES_ROUND_{me} 48
-  GHASH_FOLD_MID_MEM_{me} \d7, \h_base + 448, \mid_base + 448
-  vmovdqu64 \d4, ZMMWORD PTR [r12]
-  vmovdqu64 \d5, ZMMWORD PTR [r12 + 64]
-  vmovdqu64 \d6, ZMMWORD PTR [r12 + 128]
-  vmovdqu64 \d7, ZMMWORD PTR [r12 + 192]
-  AES_ROUND_{me} 64
-  AES_ROUND_{me} 80
-  AES_ROUND_{me} 96
-  AES_ROUND_{me} 112
-  AES_ROUND_{me} 128
-  AES_ROUND_{me} 144
-  .if \aes256
-    AES_ROUND_{me} 160
-    AES_ROUND_{me} 176
-    AES_ROUND_{me} 192
-    AES_ROUND_{me} 208
-    AES_LAST_{me} 224
-  .else
-    AES_LAST_{me} 160
-  .endif
-.endm
-
 
 .macro GCM_CLEAR_SCRATCH_{me} bytes
   // The aligned workspace holds key-derived GHASH powers. Explicit assembly
   // stores cannot be removed by LLVM; preserve the saved rsp just above it.
   vpxord zmm0, zmm0, zmm0
-  .irp offset, 0, 64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960, 1024, 1088, 1152, 1216, 1280, 1344, 1408, 1472, 1536, 1600, 1664, 1728, 1792, 1856, 1920, 1984
+  .irp offset, 0, 64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768, 832, 896, 960
     .if \offset < \bytes
       vmovdqa64 ZMMWORD PTR [rsp + \offset], zmm0
     .endif
   .endr
-.endm
-
-.macro AES_GCM_STORE_Z_{me} open, d0, d1, d2, d3
-  .if \open
-    vmovdqu64 \d0, ZMMWORD PTR [r12]
-    vmovdqu64 \d1, ZMMWORD PTR [r12 + 64]
-    vmovdqu64 \d2, ZMMWORD PTR [r12 + 128]
-    vmovdqu64 \d3, ZMMWORD PTR [r12 + 192]
-    vpxord zmm0, zmm0, \d0
-    vpxord zmm1, zmm1, \d1
-    vpxord zmm2, zmm2, \d2
-    vpxord zmm3, zmm3, \d3
-    vmovdqu64 ZMMWORD PTR [rdx], zmm0
-    vmovdqu64 ZMMWORD PTR [rdx + 64], zmm1
-    vmovdqu64 ZMMWORD PTR [rdx + 128], zmm2
-    vmovdqu64 ZMMWORD PTR [rdx + 192], zmm3
-  .else
-    vmovdqu64 \d0, ZMMWORD PTR [r12]
-    vmovdqu64 \d1, ZMMWORD PTR [r12 + 64]
-    vmovdqu64 \d2, ZMMWORD PTR [r12 + 128]
-    vmovdqu64 \d3, ZMMWORD PTR [r12 + 192]
-    vpxord \d0, \d0, zmm0
-    vpxord \d1, \d1, zmm1
-    vpxord \d2, \d2, zmm2
-    vpxord \d3, \d3, zmm3
-    vmovdqu64 ZMMWORD PTR [rdx], \d0
-    vmovdqu64 ZMMWORD PTR [rdx + 64], \d1
-    vmovdqu64 ZMMWORD PTR [rdx + 128], \d2
-    vmovdqu64 ZMMWORD PTR [rdx + 192], \d3
-  .endif
 .endm
 
 .macro AES_GCM_STORE_Z_LOADED_{me} open, d0, d1, d2, d3
@@ -1151,251 +937,6 @@
   mov rsp, QWORD PTR [rsp + 1024]
 
 .L\name\()_done:
-  vmovdqu64 XMMWORD PTR [r9], xmm30
-  mov DWORD PTR [r9 + 16], r10d
-  mov QWORD PTR [r9 + 24], r11
-  vzeroupper
-  pop r12
-  mov QWORD PTR [rsp - 8], 0
-  ret
-  GCM_CONSTANTS_{me}
-.endm
-
-.macro AES_GCM_128X_FUNC_{me} name, aes256, open
-  push r12
-  mov r12, QWORD PTR [r9 + 32]
-  xor r11d, r11d
-  mov r10d, DWORD PTR [r9 + 16]
-
-  cmp rcx, 4096
-  jb .L\name\()_ret_unprocessed
-  mov rax, rcx
-  and rax, 2047
-  jnz .L\name\()_ret_unprocessed
-  jmp .L\name\()_have_min
-
-.L\name\()_ret_unprocessed:
-  mov DWORD PTR [r9 + 16], r10d
-  vzeroupper
-  pop r12
-  mov QWORD PTR [rsp - 8], 0
-  ret
-
-.L\name\()_have_min:
-  vmovdqu64 zmm31, ZMMWORD PTR [rip + .Lrscrypto_x86_gcm_bswap_{me}]
-  vmovdqu64 zmm26, ZMMWORD PTR [rip + .Lrscrypto_x86_dword_bswap_{me}]
-  vmovq xmm30, QWORD PTR [r9]
-  vpinsrq xmm30, xmm30, QWORD PTR [r9 + 8], 1
-  mov eax, 0x8888
-  kmovw k1, eax
-
-  mov rax, rsp
-  sub rsp, 2112
-  and rsp, -64
-  mov QWORD PTR [rsp + 2048], rax
-
-  GCM_LOAD_H128_LAST_{me}
-  GHASH32_PRECOMPUTE_MID_{me}
-  GHASH32_PRECOMPUTE_MID_MEM_{me} 0, 512
-  GHASH32_PRECOMPUTE_MID_MEM_{me} 512, 1024
-  GHASH32_PRECOMPUTE_MID_MEM_{me} 1024, 1536
-
-  GCM_COUNTERS_16_{me}
-
-  vmovdqu64 zmm4, ZMMWORD PTR [r12]
-  vmovdqu64 zmm5, ZMMWORD PTR [r12 + 64]
-  vmovdqu64 zmm6, ZMMWORD PTR [r12 + 128]
-  vmovdqu64 zmm7, ZMMWORD PTR [r12 + 192]
-  AES_ENCRYPT_16_{me} \aes256
-  AES_GCM_STORE_Z_LOADED_{me} \open, zmm4, zmm5, zmm6, zmm7
-
-  add rdx, 256
-  add r12, 256
-  sub rcx, 256
-  add r10d, 16
-  add r11, 256
-
-  GCM_COUNTERS_16_{me}
-
-  vmovdqu64 zmm8, ZMMWORD PTR [r12]
-  vmovdqu64 zmm9, ZMMWORD PTR [r12 + 64]
-  vmovdqu64 zmm10, ZMMWORD PTR [r12 + 128]
-  vmovdqu64 zmm11, ZMMWORD PTR [r12 + 192]
-  AES_ENCRYPT_16_{me} \aes256
-  AES_GCM_STORE_Z_LOADED_{me} \open, zmm8, zmm9, zmm10, zmm11
-
-  add rdx, 256
-  add r12, 256
-  sub rcx, 256
-  add r10d, 16
-  add r11, 256
-
-  cmp rcx, 2048
-  jb .L\name\()_final_128
-
-  .p2align 5
-.L\name\()_loop_128:
-  GCM_COUNTERS_16_{me}
-
-  AES_ENCRYPT_16_WITH_GHASH32_MEM_LOW_INIT_{me} \aes256, 0, 512, zmm4, zmm5, zmm6, zmm7, zmm8, zmm9, zmm10, zmm11
-  AES_GCM_STORE_Z_LOADED_{me} \open, zmm4, zmm5, zmm6, zmm7
-
-  add rdx, 256
-  add r12, 256
-  sub rcx, 256
-  add r10d, 16
-  add r11, 256
-
-  GCM_COUNTERS_16_{me}
-
-  AES_ENCRYPT_16_WITH_GHASH32_MEM_HIGH_{me} \aes256, 0, 512, zmm8, zmm9, zmm10, zmm11
-  AES_GCM_STORE_Z_LOADED_{me} \open, zmm8, zmm9, zmm10, zmm11
-
-  add rdx, 256
-  add r12, 256
-  sub rcx, 256
-  add r10d, 16
-  add r11, 256
-
-  GCM_COUNTERS_16_{me}
-
-  AES_ENCRYPT_16_WITH_GHASH32_MEM_LOW_CONT_{me} \aes256, 512, 1024, zmm4, zmm5, zmm6, zmm7, zmm8, zmm9, zmm10, zmm11
-  AES_GCM_STORE_Z_LOADED_{me} \open, zmm4, zmm5, zmm6, zmm7
-
-  add rdx, 256
-  add r12, 256
-  sub rcx, 256
-  add r10d, 16
-  add r11, 256
-
-  GCM_COUNTERS_16_{me}
-
-  AES_ENCRYPT_16_WITH_GHASH32_MEM_HIGH_{me} \aes256, 512, 1024, zmm8, zmm9, zmm10, zmm11
-  AES_GCM_STORE_Z_LOADED_{me} \open, zmm8, zmm9, zmm10, zmm11
-
-  add rdx, 256
-  add r12, 256
-  sub rcx, 256
-  add r10d, 16
-  add r11, 256
-
-  GCM_COUNTERS_16_{me}
-
-  AES_ENCRYPT_16_WITH_GHASH32_MEM_LOW_CONT_{me} \aes256, 1024, 1536, zmm4, zmm5, zmm6, zmm7, zmm8, zmm9, zmm10, zmm11
-  AES_GCM_STORE_Z_LOADED_{me} \open, zmm4, zmm5, zmm6, zmm7
-
-  add rdx, 256
-  add r12, 256
-  sub rcx, 256
-  add r10d, 16
-  add r11, 256
-
-  GCM_COUNTERS_16_{me}
-
-  AES_ENCRYPT_16_WITH_GHASH32_MEM_HIGH_{me} \aes256, 1024, 1536, zmm8, zmm9, zmm10, zmm11
-  AES_GCM_STORE_Z_LOADED_{me} \open, zmm8, zmm9, zmm10, zmm11
-
-  add rdx, 256
-  add r12, 256
-  sub rcx, 256
-  add r10d, 16
-  add r11, 256
-
-  GCM_COUNTERS_16_{me}
-
-  AES_ENCRYPT_16_WITH_GHASH32_LOW_CONT_{me} \aes256, zmm4, zmm5, zmm6, zmm7, zmm8, zmm9, zmm10, zmm11
-  AES_GCM_STORE_Z_LOADED_{me} \open, zmm4, zmm5, zmm6, zmm7
-
-  add rdx, 256
-  add r12, 256
-  sub rcx, 256
-  add r10d, 16
-  add r11, 256
-
-  GCM_COUNTERS_16_{me}
-
-  AES_ENCRYPT_16_WITH_GHASH32_HIGH_{me} \aes256, zmm8, zmm9, zmm10, zmm11
-  AES_GCM_STORE_Z_LOADED_{me} \open, zmm8, zmm9, zmm10, zmm11
-
-  add rdx, 256
-  add r12, 256
-  sub rcx, 256
-  add r10d, 16
-  add r11, 256
-  cmp rcx, 2048
-  jae .L\name\()_loop_128
-
-.L\name\()_final_128:
-  GCM_COUNTERS_16_{me}
-
-  AES_ENCRYPT_16_WITH_GHASH32_MEM_LOW_INIT_{me} \aes256, 0, 512, zmm4, zmm5, zmm6, zmm7, zmm8, zmm9, zmm10, zmm11
-  AES_GCM_STORE_Z_LOADED_{me} \open, zmm4, zmm5, zmm6, zmm7
-
-  add rdx, 256
-  add r12, 256
-  sub rcx, 256
-  add r10d, 16
-  add r11, 256
-
-  GCM_COUNTERS_16_{me}
-
-  AES_ENCRYPT_16_WITH_GHASH32_MEM_HIGH_{me} \aes256, 0, 512, zmm8, zmm9, zmm10, zmm11
-  AES_GCM_STORE_Z_LOADED_{me} \open, zmm8, zmm9, zmm10, zmm11
-
-  add rdx, 256
-  add r12, 256
-  sub rcx, 256
-  add r10d, 16
-  add r11, 256
-
-  GCM_COUNTERS_16_{me}
-
-  AES_ENCRYPT_16_WITH_GHASH32_MEM_LOW_CONT_{me} \aes256, 512, 1024, zmm4, zmm5, zmm6, zmm7, zmm8, zmm9, zmm10, zmm11
-  AES_GCM_STORE_Z_LOADED_{me} \open, zmm4, zmm5, zmm6, zmm7
-
-  add rdx, 256
-  add r12, 256
-  sub rcx, 256
-  add r10d, 16
-  add r11, 256
-
-  GCM_COUNTERS_16_{me}
-
-  AES_ENCRYPT_16_WITH_GHASH32_MEM_HIGH_{me} \aes256, 512, 1024, zmm8, zmm9, zmm10, zmm11
-  AES_GCM_STORE_Z_LOADED_{me} \open, zmm8, zmm9, zmm10, zmm11
-
-  add rdx, 256
-  add r12, 256
-  sub rcx, 256
-  add r10d, 16
-  add r11, 256
-
-  GCM_COUNTERS_16_{me}
-
-  AES_ENCRYPT_16_WITH_GHASH32_MEM_LOW_CONT_{me} \aes256, 1024, 1536, zmm4, zmm5, zmm6, zmm7, zmm8, zmm9, zmm10, zmm11
-  AES_GCM_STORE_Z_LOADED_{me} \open, zmm4, zmm5, zmm6, zmm7
-
-  add rdx, 256
-  add r12, 256
-  sub rcx, 256
-  add r10d, 16
-  add r11, 256
-
-  GCM_COUNTERS_16_{me}
-
-  AES_ENCRYPT_16_WITH_GHASH32_MEM_HIGH_{me} \aes256, 1024, 1536, zmm8, zmm9, zmm10, zmm11
-  AES_GCM_STORE_Z_LOADED_{me} \open, zmm8, zmm9, zmm10, zmm11
-
-  add rdx, 256
-  add r12, 256
-  sub rcx, 256
-  add r10d, 16
-  add r11, 256
-
-  GHASH32_REG_MID_CONT_{me} zmm4, zmm5, zmm6, zmm7, zmm8, zmm9, zmm10, zmm11
-
-  GCM_CLEAR_SCRATCH_{me} 2048
-  mov rsp, QWORD PTR [rsp + 2048]
   vmovdqu64 XMMWORD PTR [r9], xmm30
   mov DWORD PTR [r9 + 16], r10d
   mov QWORD PTR [r9 + 24], r11

@@ -88,13 +88,13 @@ never exposes the pair. See [cleanup boundaries](secret-lifecycle.md#rsa-signing
 ### AES-GCM power table
 
 Each x86-64 and AArch64 macOS/Linux AES-128-GCM and AES-256-GCM context retains one private table
-of reversed GHASH powers. The x86-64 table is 64-byte-aligned, with room for 128 powers on Linux
+of reversed GHASH powers. The x86-64 table is 64-byte-aligned, with room for 64 powers on Linux
 and Windows and for 16 on other x86-64 targets. The AArch64 table has room for 16 powers and for
 the 24-word pair-packed table of its assembly kernels.
 
 Construction writes the powers of short messages into the context: on x86-64, 16 powers with
 AVX-512 and VPCLMULQDQ and four otherwise; on AArch64, eight. The first message that reaches a
-wider batch kernel writes the powers of its window into the same table: 32, 64, or 128 powers on
+wider batch kernel writes the powers of its window into the same table: 32 or 64 powers on
 x86-64 Linux and Windows, and 16 powers with the pair-packed table on AArch64. One thread at a
 time extends the table, and a message that arrives during an extension uses the powers that are
 complete. A count in the context records the initialized powers.

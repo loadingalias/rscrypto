@@ -30,7 +30,7 @@ pub(super) struct AesGcmX86State {
   // The kernels load these as two words. One 16-byte load would wait for both stores to drain.
   acc_lo: u64,
   acc_hi: u64,
-  pub(super) ctr: u32,
+  ctr: u32,
   _pad: u32,
   pub(super) processed: usize,
   // Equal to the output for an in-place call, and otherwise disjoint from it.
@@ -139,16 +139,6 @@ gcm_kernel!(
   "AES_GCM_64X_FUNC_{me} {me}, 0, 1"
 );
 gcm_kernel!(
-  rscrypto_aes128_gcm_seal_128x_vaes512_x86_64_sysv,
-  h_powers_rev_128,
-  "AES_GCM_128X_FUNC_{me} {me}, 0, 0"
-);
-gcm_kernel!(
-  rscrypto_aes128_gcm_open_128x_vaes512_x86_64_sysv,
-  h_powers_rev_128,
-  "AES_GCM_128X_FUNC_{me} {me}, 0, 1"
-);
-gcm_kernel!(
   rscrypto_aes256_gcm_seal_16x_vaes512_x86_64_sysv,
   h_powers_rev_32,
   "AES_GCM_16X_FUNC_{me} {me}, 1, 0"
@@ -167,16 +157,6 @@ gcm_kernel!(
   rscrypto_aes256_gcm_open_64x_vaes512_x86_64_sysv,
   h_powers_rev_64,
   "AES_GCM_64X_FUNC_{me} {me}, 1, 1"
-);
-gcm_kernel!(
-  rscrypto_aes256_gcm_seal_128x_vaes512_x86_64_sysv,
-  h_powers_rev_128,
-  "AES_GCM_128X_FUNC_{me} {me}, 1, 0"
-);
-gcm_kernel!(
-  rscrypto_aes256_gcm_open_128x_vaes512_x86_64_sysv,
-  h_powers_rev_128,
-  "AES_GCM_128X_FUNC_{me} {me}, 1, 1"
 );
 gcmsiv_kernel!(
   rscrypto_aes128_gcmsiv_ctr_16x_vaes512_x86_64_sysv,

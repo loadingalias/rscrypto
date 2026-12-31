@@ -126,7 +126,6 @@ type X86GcmKernel =
 trait X86GcmKernels {
   const X16: X86GcmKernel;
   const X64: X86GcmKernel;
-  const X128: X86GcmKernel;
 }
 
 /// Pick the AES-128 or the AES-256 item, as the round-key count `N` selects.
@@ -165,10 +164,6 @@ impl<const N: usize> X86GcmKernels for X86Seal<N> {
     x86_64_asm::rscrypto_aes128_gcm_seal_64x_vaes512_x86_64_sysv,
     x86_64_asm::rscrypto_aes256_gcm_seal_64x_vaes512_x86_64_sysv,
   );
-  const X128: X86GcmKernel = by_key_size::<N, X86GcmKernel>(
-    x86_64_asm::rscrypto_aes128_gcm_seal_128x_vaes512_x86_64_sysv,
-    x86_64_asm::rscrypto_aes256_gcm_seal_128x_vaes512_x86_64_sysv,
-  );
 }
 
 /// The VAES-512 open kernels of the key size with `N` round keys.
@@ -195,16 +190,12 @@ impl<const N: usize> X86GcmKernels for X86Open<N> {
     x86_64_asm::rscrypto_aes128_gcm_open_64x_vaes512_x86_64_sysv,
     x86_64_asm::rscrypto_aes256_gcm_open_64x_vaes512_x86_64_sysv,
   );
-  const X128: X86GcmKernel = by_key_size::<N, X86GcmKernel>(
-    x86_64_asm::rscrypto_aes128_gcm_open_128x_vaes512_x86_64_sysv,
-    x86_64_asm::rscrypto_aes256_gcm_open_128x_vaes512_x86_64_sysv,
-  );
 }
 
 /// Process every whole 256-byte batch of `len` bytes from `input` into `output`
-/// with the widest applicable kernels of `K`: 128-block batches over the 2048-byte
-/// prefix of at least 4096 bytes, then 64- or 16-block batches. Returns the
-/// bytes processed and folds their ciphertext into `acc`.
+/// with the widest applicable kernel of `K`: 64-block batches from 1024 bytes,
+/// else 16-block batches. Returns the bytes processed and folds their
+/// ciphertext into `acc`.
 ///
 /// # Safety
 /// The caller must establish AES, SSE2, AVX-512F/VL/BW/DQ, VAES, VPCLMULQDQ, and
@@ -226,55 +217,37 @@ impl<const N: usize> X86GcmKernels for X86Open<N> {
 unsafe fn x86_gcm_bulk_asm<K: X86GcmKernels>(
   round_keys: *const u8,
   j0: core::arch::x86_64::__m128i,
-  mut counter: u32,
+  counter: u32,
   input: *const u8,
   output: *mut u8,
   len: usize,
   acc: &mut u128,
   tables: X86GcmTables<'_>,
 ) -> usize {
-  let mut done = 0usize;
-  loop {
-    let rest = len.strict_sub(done);
-    if rest < 256 {
-      break;
+  let mut state = x86_64_asm::AesGcmX86State::new(*acc, counter, input);
+  let nonce = core::ptr::from_ref(&j0).cast();
+  let scratch = core::ptr::from_mut(&mut state);
+  // Each width calls its kernel in its own branch; one call through a
+  // selected kernel would be an indirect call. A window that another
+  // thread is still computing selects the narrower kernel, and no
+  // window leaves the range to the caller.
+  // SAFETY: the caller's contract covers the kernel features and the key,
+  // counter, and range pointers. Each kernel receives its matching H-power
+  // table, processes only whole batches, reports them, and restores its
+  // aligned scratch stack.
+  unsafe {
+    if len >= 1024
+      && let Some(powers) = tables.powers.batch_window::<64>()
+    {
+      (K::X64)(round_keys, nonce, output, len, powers.as_ptr(), scratch);
+    } else if len >= 256
+      && let Some(powers) = tables.powers.batch_window::<32>()
+    {
+      (K::X16)(round_keys, nonce, output, len, powers.as_ptr(), scratch);
     }
-    let wide = rest.strict_sub(rest.strict_rem(2048));
-    let batch_len = if wide >= 4096 { wide } else { rest };
-    // SAFETY: the caller's contract covers the kernel features and the key,
-    // counter, and range pointers. Bytes `done..done + batch_len` lie inside
-    // both ranges. Each kernel receives its matching H-power table, processes
-    // only whole batches, reports them, and restores its aligned scratch stack.
-    let processed = unsafe {
-      let mut state = x86_64_asm::AesGcmX86State::new(*acc, counter, input.add(done));
-      let nonce = core::ptr::from_ref(&j0).cast();
-      let out = output.add(done);
-      let scratch = core::ptr::from_mut(&mut state);
-      // Each width calls its kernel in its own branch; one call through a
-      // selected kernel would be an indirect call. A window that another
-      // thread is still computing selects the next narrower kernel, and no
-      // window leaves the range to the caller.
-      if wide >= 4096
-        && let Some(powers) = tables.powers.batch_window::<128>()
-      {
-        (K::X128)(round_keys, nonce, out, batch_len, powers.as_ptr(), scratch);
-      } else if rest >= 1024
-        && let Some(powers) = tables.powers.batch_window::<64>()
-      {
-        (K::X64)(round_keys, nonce, out, batch_len, powers.as_ptr(), scratch);
-      } else if let Some(powers) = tables.powers.batch_window::<32>() {
-        (K::X16)(round_keys, nonce, out, batch_len, powers.as_ptr(), scratch);
-      }
-      *acc = state.acc();
-      counter = state.ctr;
-      state.processed
-    };
-    if processed == 0 || processed > batch_len {
-      break;
-    }
-    done = done.strict_add(processed);
   }
-  done
+  *acc = state.acc();
+  state.processed
 }
 
 impl<const N: usize> AesEncKey<N> {
@@ -1839,9 +1812,9 @@ mod tests {
 
   /// The VAES message functions against the portable CTR keystream, GHASH, and
   /// tag. The lengths reach every chain: the short kernel alone, 16- and
-  /// 64-block batches, the 128-block prefix, and each finishing tail. Each seal
-  /// runs in place, into separate output, and as a payload span plus a one-byte
-  /// tail; each open runs with the correct tag and with a corrupted one.
+  /// 64-block batches, and each finishing tail. Each seal runs in place, into
+  /// separate output, and as a payload span plus a one-byte tail; each open
+  /// runs with the correct tag and with a corrupted one.
   #[cfg(all(all(target_arch = "x86_64", target_feature = "sse2"), feature = "aes-gcm"))]
   macro_rules! x86_gcm_message_test {
     ($name:ident, $key:expr, $schedule:ident) => {

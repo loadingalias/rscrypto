@@ -474,7 +474,7 @@ plaintext is first copied into its output range and encrypted there, and the ker
 as trailing ciphertext. Its `SealData` key copy follows the same tag overwrite and remaining-half
 clear.
 Each x86-64 AES-GCM context's private power table is one array with no internal
-padding: 2048 bytes on Linux and Windows and 256 bytes on other x86-64 targets. The AArch64
+padding: 1024 bytes on Linux and Windows and 256 bytes on other x86-64 targets. The AArch64
 macOS/Linux table is 256 bytes with a 384-byte pair-packed table. Construction and
 the first message of each wider batch window initialize the powers in place, from the end.
 Context drop clears each initialized power once; the other bytes never hold a power.
@@ -484,7 +484,7 @@ through other callers, live registers, and unrelated object padding retain their
 separate qualification limits.
 
 The native AES-GCM ABI state clears its named GHASH accumulator on drop. The x86-64 assembly
-clears its explicit 512-, 1024-, or 2048-byte GHASH power workspace before releasing it, and
+clears its explicit 512- or 1024-byte GHASH power workspace before releasing it, and
 the native kernels clear saved-register slots after restoring the caller's registers. These clears do
 not cover every live register or compiler-created spill; generated-code qualification remains source
 and target bound.
