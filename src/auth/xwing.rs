@@ -723,13 +723,11 @@ impl XWingPreparedDecapsulationKey {
   }
 
   /// All-zero owner that [`Self::expand`] fills in place.
+  ///
+  /// The compiler can keep a second copy of 11 KB on the stack when each field comes from its own constructor.
   pub(crate) fn unexpanded() -> Self {
-    Self {
-      key: XWingDecapsulationKey([0; XWingDecapsulationKey::LENGTH]),
-      ml_kem: MlKem768PreparedDecapsulationKey::unprepared(),
-      x25519: X25519SecretKey::from_bytes([0; X25519SecretKey::LENGTH]),
-      x25519_public: X25519PublicKey::from_bytes([0; X25519PublicKey::LENGTH]),
-    }
+    // SAFETY: all-zero bytes form a valid value of a `Zeroed` type.
+    unsafe { core::mem::zeroed() }
   }
 
   /// `expandDecapsulationKey` of the draft, written in place.

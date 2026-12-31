@@ -21,6 +21,7 @@ Those entry points call the supporting modules.
 | `asm/p256.py check`                    | `check/check.sh` |
 | `asm/p384.py check`                    | `check/check.sh` |
 | `asm/rsa_pair.py check`                | `check/check.sh` |
+| `asm/keccak.py check`                  | `check/check.sh` |
 | `asm/provenance.py check`              | `check/check.sh` |
 | `check/rule1.py`                       | `check/check.sh` |
 
@@ -119,6 +120,17 @@ in Python integers, for every supported prime width and two other block counts.
 `asm/rsa_pair_test.py` (part of `just test-scripts`) checks that template edits and single-instruction mutations
 are detected.
 `private_exponentiation_matches_big_integer_power` in `src/auth/rsa/exponentiation/tests.rs` is the native differential evidence.
+
+## Generated Keccak assembly
+
+`asm/keccak_aarch64.py` generates the AArch64 Keccak-f[1600] kernels `src/hashes/crypto/keccak/aarch64_x*.S` for one,
+two, and three states. Its docstring explains their structure.
+`asm/keccak_aarch64_orders.json` holds the instruction orders that a search found by measurement on Neoverse V2.
+`asm/keccak.py` has the same `check`, `write`, and `simulate [--cases N]` modes as `asm/p384.py`.
+Its simulator compares each kernel with the permutation of FIPS 202. It also checks that a kernel restores the
+registers of its caller and leaves no lane on the stack.
+`asm/keccak_test.py` (part of `just test-scripts`) checks that single-instruction mutations are detected.
+The tests in `src/hashes/crypto/keccak/kernel_test.rs` are the native differential evidence.
 
 ## Derived assembly provenance
 

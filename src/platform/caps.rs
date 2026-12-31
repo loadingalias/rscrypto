@@ -532,6 +532,11 @@ pub mod aarch64 {
   /// Memory Copy and Memory Set instructions.
   pub const MOPS: Caps = Caps::bit(86);
 
+  // ─── Event Wait ───
+  /// WFET and WFIT, the wait instructions with a timeout (Armv8.7).
+  #[cfg(target_arch = "aarch64")]
+  pub(crate) const WFXT: Caps = Caps::bit(111);
+
   // ─── Scalable Matrix Extension ───
   /// Scalable Matrix Extension.
   pub const SME: Caps = Caps::bit(87);
@@ -937,6 +942,7 @@ const AARCH64_FEATURES: &[FeatureEntry] = &[
   (108, "sme-i16i32"),
   (109, "sme-bi32i32"),
   (110, "ebf16"),
+  (111, "wfxt"),
 ];
 
 /// RISC-V feature names.

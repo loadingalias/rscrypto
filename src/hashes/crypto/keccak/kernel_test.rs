@@ -228,126 +228,49 @@ mod tests {
     assert_rate::<168>();
   }
 
-  /// Verify the SHA3 single-state assembly kernel matches the portable rounds
-  /// on states that differ in every lane, across repeated permutations.
+  /// Each AArch64 kernel for two or three states matches the portable rounds. A CPU selects only one kernel for each
+  /// number of states, so this test runs all of them.
   #[test]
-  #[cfg(all(target_arch = "aarch64", not(miri)))]
-  fn keccakf1600_sha3_single_matches_portable() {
-    let caps = crate::platform::caps();
-    if !caps.has(crate::platform::caps::aarch64::SHA3) {
-      return; // SHA3 CE not available on this hardware
+  #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
+  fn aarch64_batch_kernels_match_portable() {
+    use super::super::aarch64;
+
+    type Kernel = fn(&mut [[u64; 25]; 3]);
+
+    if !crate::platform::caps().has(crate::platform::caps::aarch64::SHA3) {
+      return; // The CPU has no SHA3 instructions.
     }
-
-    for seed in 0u64..16 {
-      let mut actual = [0u64; 25];
-      for (lane, word) in actual.iter_mut().enumerate() {
-        let lane = u64::try_from(lane).expect("lane index fits in u64");
-        *word = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ lane.wrapping_mul(0xd1b5_4a32_d192_ed03);
-      }
-      let mut expected = actual;
-      for round in 0..3 {
-        super::super::keccakf_portable(&mut expected);
-        super::super::aarch64::keccakf_aarch64_sha3_single(&mut actual);
-        assert_eq!(
-          actual, expected,
-          "SHA3 single-state mismatch for seed={seed}, permutation={round}"
-        );
-      }
-    }
-  }
-
-  /// Verify 2-state interleaved kernel matches two independent single-state runs.
-  #[test]
-  #[cfg(all(target_arch = "aarch64", not(miri)))]
-  fn keccakf1600_x2_matches_single_state() {
-    let caps = crate::platform::caps();
-    if !caps.has(crate::platform::caps::aarch64::SHA3) {
-      return; // SHA3 CE not available on this hardware
-    }
-
-    // Use two distinct initial states.
-    let mut state_a = state_from_bytes(b"state_a_test_data_for_keccak");
-    let mut state_b = state_from_bytes(b"state_b_different_test_input");
-
-    // Single-state reference: permute each independently.
-    let mut ref_a = state_a;
-    let mut ref_b = state_b;
-    super::super::aarch64::keccakf_aarch64_sha3_single(&mut ref_a);
-    super::super::aarch64::keccakf_aarch64_sha3_single(&mut ref_b);
-
-    // 2-state interleaved: permute both simultaneously.
-    super::super::aarch64::keccakf_aarch64_sha3_x2(&mut state_a, &mut state_b);
-
-    assert_eq!(state_a, ref_a, "x2 state_a mismatch vs single-state");
-    assert_eq!(state_b, ref_b, "x2 state_b mismatch vs single-state");
-  }
-
-  /// Verify the production aarch64 x3 dispatch matches three independent portable runs.
-  #[test]
-  #[cfg(all(feature = "ml-kem", target_arch = "aarch64", not(miri)))]
-  fn keccakf1600_aarch64_platform_x3_matches_portable() {
-    use super::super::Permuter;
-
-    fn fill_pattern(out: &mut [u8; 200], seed: u8, seed_mul: u8, lane_mul: u8) {
-      for (i, byte) in out.iter_mut().enumerate() {
-        let lane = u8::try_from(i).expect("state index fits in u8");
-        *byte = seed.wrapping_mul(seed_mul).wrapping_add(lane.wrapping_mul(lane_mul));
+    let kernels: &[(&str, usize, Kernel)] = &[
+      // SAFETY: The CPU has the SHA3 instructions.
+      ("x2_wide", 2, |[a, b, _]| unsafe { aarch64::x2_wide(a, b) }),
+      #[cfg(target_os = "linux")]
+      // SAFETY: The CPU has the SHA3 instructions.
+      ("x2_narrow", 2, |[a, b, _]| unsafe { aarch64::x2_narrow(a, b) }),
+      #[cfg(all(target_os = "linux", any(feature = "ml-kem", feature = "ml-dsa")))]
+      // SAFETY: The CPU has the SHA3 instructions.
+      ("x3_wide", 3, |[a, b, c]| unsafe { aarch64::x3_wide(a, b, c) }),
+      #[cfg(all(target_os = "linux", any(feature = "ml-kem", feature = "ml-dsa")))]
+      // SAFETY: The CPU has the SHA3 instructions.
+      ("x3_narrow", 3, |[a, b, c]| unsafe { aarch64::x3_narrow(a, b, c) }),
+    ];
+    let mut word = 0x9e37_79b9_7f4a_7c15_u64;
+    for case in 0..64 {
+      let input: [[u64; 25]; 3] = core::array::from_fn(|_| {
+        core::array::from_fn(|_| {
+          word ^= word << 13;
+          word ^= word >> 7;
+          word ^= word << 17;
+          word
+        })
+      });
+      for &(name, count, kernel) in kernels {
+        let mut expected = input;
+        expected[..count].iter_mut().for_each(super::super::keccakf_portable);
+        let mut actual = input;
+        kernel(&mut actual);
+        assert_eq!(actual, expected, "{name}, case {case}");
       }
     }
-
-    let permuter = super::super::PlatformPermuter::default();
-    for seed in 0u8..8 {
-      let mut input_a = [0u8; 200];
-      let mut input_b = [0u8; 200];
-      let mut input_c = [0u8; 200];
-      fill_pattern(&mut input_a, seed, 1, 17);
-      fill_pattern(&mut input_b, seed, 3, 29);
-      fill_pattern(&mut input_c, seed, 5, 43);
-
-      let mut state_a = state_from_bytes(&input_a);
-      let mut state_b = state_from_bytes(&input_b);
-      let mut state_c = state_from_bytes(&input_c);
-
-      let mut expected_a = state_a;
-      let mut expected_b = state_b;
-      let mut expected_c = state_c;
-      super::super::keccakf_portable(&mut expected_a);
-      super::super::keccakf_portable(&mut expected_b);
-      super::super::keccakf_portable(&mut expected_c);
-
-      permuter.permute_x3(&mut state_a, &mut state_b, &mut state_c, 0);
-
-      assert_eq!(state_a, expected_a, "platform x3 state_a mismatch for seed={seed}");
-      assert_eq!(state_b, expected_b, "platform x3 state_b mismatch for seed={seed}");
-      assert_eq!(state_c, expected_c, "platform x3 state_c mismatch for seed={seed}");
-    }
-  }
-
-  /// Verify Linux-targeted hybrid x3 kernel matches three independent portable runs.
-  #[test]
-  #[cfg(all(target_arch = "aarch64", target_os = "linux", feature = "ml-kem", not(miri)))]
-  fn keccakf1600_sha3_x3_hybrid_matches_portable() {
-    let caps = crate::platform::caps();
-    if !caps.has(crate::platform::caps::aarch64::SHA3) {
-      return; // SHA3 CE not available on this hardware
-    }
-
-    let mut state_a = state_from_bytes(b"sha3_hybrid_state_a");
-    let mut state_b = state_from_bytes(b"sha3_hybrid_state_b_different");
-    let mut state_c = state_from_bytes(b"sha3_hybrid_state_c_third");
-
-    let mut expected_a = state_a;
-    let mut expected_b = state_b;
-    let mut expected_c = state_c;
-    super::super::keccakf_portable(&mut expected_a);
-    super::super::keccakf_portable(&mut expected_b);
-    super::super::keccakf_portable(&mut expected_c);
-
-    super::super::aarch64::keccakf_aarch64_sha3_x3_hybrid(&mut state_a, &mut state_b, &mut state_c);
-
-    assert_eq!(state_a, expected_a, "hybrid x3 state_a mismatch");
-    assert_eq!(state_b, expected_b, "hybrid x3 state_b mismatch");
-    assert_eq!(state_c, expected_c, "hybrid x3 state_c mismatch");
   }
 
   /// Verify SVE2-SHA3 4-state kernel matches four independent portable runs.

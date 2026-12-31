@@ -155,6 +155,8 @@ pub(super) const fn caps_static() -> Caps {
       "lse2" => aarch64::LSE2,
       // Memory operations
       "mops" => aarch64::MOPS,
+      // Event wait
+      "wfxt" => aarch64::WFXT,
       // Scalable Matrix Extension
       "sme" => aarch64::SME,
       "sme2" => aarch64::SME2,

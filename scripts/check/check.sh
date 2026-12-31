@@ -128,6 +128,7 @@ run_checks verify
 "$python" scripts/asm/p256.py check
 "$python" scripts/asm/p384.py check
 "$python" scripts/asm/rsa_pair.py check
+"$python" scripts/asm/keccak.py check
 "$python" scripts/asm/provenance.py check
 "$python" scripts/check/rule1.py
 scripts/check/lint-independent-workspaces.sh

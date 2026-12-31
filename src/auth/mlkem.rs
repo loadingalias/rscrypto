@@ -537,7 +537,7 @@ macro_rules! define_mlkem_prepared_keys {
       }
 
       /// All-zero owner that a constructor fills in place.
-      pub(crate) const fn unprepared() -> Self {
+      const fn unprepared() -> Self {
         Self {
           key: $decapsulation_key([0; $dk_bytes]),
           arithmetic: operations::PreparedDecapsulationArithmetic::zeroed(),

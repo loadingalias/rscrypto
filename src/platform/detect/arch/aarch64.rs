@@ -61,6 +61,7 @@ fn hwcap_batch_aarch64() -> Caps {
   const HWCAP2_SME_B16F32: u64 = 1 << 28;
   const HWCAP2_SME_F32F32: u64 = 1 << 29;
   const HWCAP2_SME_FA64: u64 = 1 << 30;
+  const HWCAP2_WFXT: u64 = 1 << 31;
   const HWCAP2_EBF16: u64 = 1 << 32;
   const HWCAP2_SVE_EBF16: u64 = 1 << 33;
   const HWCAP2_SVE2P1: u64 = 1 << 36;
@@ -182,6 +183,9 @@ fn hwcap_batch_aarch64() -> Caps {
   }
   if hwcap2 & HWCAP2_SME_FA64 != 0 {
     caps |= aarch64::SME_FA64;
+  }
+  if hwcap2 & HWCAP2_WFXT != 0 {
+    caps |= aarch64::WFXT;
   }
   if hwcap2 & HWCAP2_EBF16 != 0 {
     caps |= aarch64::EBF16;

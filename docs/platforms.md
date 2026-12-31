@@ -86,6 +86,19 @@ A restored virtual-machine snapshot or another copied memory image is not detect
     CPU. The run covers the SHA-384 and SHA-512 tests, the Ed25519 vectors, and TLS handshakes. It proves function, not
     timing or speed. Before v0.16.1, the kernel gave
     [wrong digests](api-compatibility.md#sha-384-and-sha-512-values-before-v0161).
+- **SHA-3, SHAKE, cSHAKE, KMAC, and HMAC with SHA-3** share the Keccak permutation with ML-KEM, ML-DSA, and SLH-DSA.
+  Each kernel permutes one, two, three, or four independent states.
+  - AArch64 Linux runs one state in assembly with general-purpose registers. Apple AArch64 uses the SHA3 instructions,
+    and other AArch64 targets run Rust code for one state.
+  - AArch64 permutes two states together with the SHA3 instructions. On Linux, a third state runs beside them in
+    general-purpose registers. Neoverse V1, V2, and N2 have only one execution pipe for these instructions, so they
+    run other kernels than Neoverse V3 and N3. The capability bits of Linux do not name the core. Dispatch takes SVE
+    without `FEAT_WFxT` as the sign of these three.
+  - x86-64 with AVX-512VL permutes two or four states together. Intel CPUs also use AVX-512 for one state. AMD CPUs
+    run one state faster with BMI1 and BMI2.
+  - IBM Z absorbs complete blocks with CPACF KIMD, from z14.
+  - Other CPUs and Miri use Rust code. `portable-only` does too, except on Apple Silicon: its targets enable the SHA3
+    instructions at compile time, so these kernels still run.
 - **Adler-32** has a portable Rust kernel on every target: zlib's scalar loop, which reduces both
   sums once per 5,552 bytes.
   - Inputs shorter than 16 bytes run the portable kernel inline on every target, without a kernel

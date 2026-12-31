@@ -186,7 +186,7 @@ if name == 'cargo' and args[0] == 'audit' and os.environ.get('CHECK_AUDIT_FAIL')
     for name in ("lint-independent-workspaces.sh",):
       (root / "scripts/check" / name).symlink_to(stub)
     (root / "scripts/asm").mkdir(parents=True)
-    for name in ("asm/p256.py", "asm/p384.py", "asm/rsa_pair.py", "asm/provenance.py", "check/rule1.py"):
+    for name in ("asm/p256.py", "asm/p384.py", "asm/rsa_pair.py", "asm/keccak.py", "asm/provenance.py", "check/rule1.py"):
       (root / "scripts" / name).write_text(
         f"import json, os, sys\nwith open(os.environ['CHECK_LOG'], 'a') as output:\n    output.write(json.dumps(['{name.split('/')[1]}', *sys.argv[1:]]) + '\\n')\n"
       )
@@ -292,7 +292,7 @@ if name == 'cargo' and args[0] == 'audit' and os.environ.get('CHECK_AUDIT_FAIL')
       assert not any("plan" in c for c in commands)
       # Dependency policy runs only through scripts/check/dependencies.sh.
       assert not any(c[:2] in (["cargo", "deny"], ["cargo", "audit"]) for c in commands)
-      for extra in (["lint-independent-workspaces.sh"], ["p256.py", "check"], ["p384.py", "check"], ["rsa_pair.py", "check"], ["provenance.py", "check"], ["rule1.py"]):
+      for extra in (["lint-independent-workspaces.sh"], ["p256.py", "check"], ["p384.py", "check"], ["rsa_pair.py", "check"], ["keccak.py", "check"], ["provenance.py", "check"], ["rule1.py"]):
         assert (extra in commands) == (mode != "targets"), (mode, extra)
     # The cross build validates each cross-built target as its own host, without repairs.
     for target in sorted(built):
@@ -302,7 +302,7 @@ if name == 'cargo' and args[0] == 'audit' and os.environ.get('CHECK_AUDIT_FAIL')
       assert len(rows) == 2 and sum("--release" in c for c in rows) == 1
       assert all("--all-targets" in c and c[c.index("--target") + 1] == target for c in rows)
       assert all(c[1] == "+" + channel for c in rows)
-      for extra in (["lint-independent-workspaces.sh"], ["p256.py", "check"], ["p384.py", "check"], ["rsa_pair.py", "check"], ["provenance.py", "check"], ["rule1.py"]):
+      for extra in (["lint-independent-workspaces.sh"], ["p256.py", "check"], ["p384.py", "check"], ["rsa_pair.py", "check"], ["keccak.py", "check"], ["provenance.py", "check"], ["rule1.py"]):
         assert extra in commands, (target, extra)
       assert not any("--fix" in c for c in commands)
     tooling = tomllib.loads((source / ".config/tooling.toml").read_text())

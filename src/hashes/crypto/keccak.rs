@@ -4,12 +4,20 @@
 //! SHAKE, and SP800-185 derived constructions.
 
 #[cfg(all(target_arch = "aarch64", not(miri)))]
-pub(crate) mod aarch64;
+mod aarch64;
 #[cfg(test)]
 pub(crate) mod kernel_test;
 #[cfg(test)]
 pub(crate) mod kernels;
-#[cfg(any(test, all(target_arch = "aarch64", not(miri))))]
+#[cfg(any(
+  test,
+  all(
+    target_arch = "aarch64",
+    not(target_vendor = "apple"),
+    any(not(target_os = "linux"), feature = "portable-only"),
+    not(miri)
+  )
+))]
 mod lazy_rotation;
 #[cfg(all(target_arch = "s390x", not(miri)))]
 pub(crate) mod s390x;
@@ -61,6 +69,8 @@ const RC: [u64; KECCAKF_ROUNDS] = [
 // version introduces.
 
 cfg_select! {
+  // These targets run the assembly or `lazy_rotation`.
+  all(target_arch = "aarch64", not(any(test, miri, target_vendor = "apple"))) => {}
   target_arch = "aarch64" => {
     // aarch64 named-variable round loop (shared by keccakf_portable and
     // keccakf_absorb_portable). All 25 state variables are passed explicitly
@@ -440,7 +450,7 @@ fn read_unaligned_block_lane<const RATE: usize>(block: &[u8; RATE], lane: usize)
 ///
 /// Since `RATE` is a const generic, `RATE / 8` is compile-time known and LLVM
 /// eliminates all `if lane < lanes` branches — the result is straight-line code.
-#[cfg(all(target_arch = "aarch64", not(miri)))]
+#[cfg(all(target_arch = "aarch64", target_vendor = "apple", not(miri)))]
 #[inline]
 fn keccakf_absorb_portable<const RATE: usize>(state: &mut [u64; 25], block: &[u8; RATE]) {
   debug_assert_eq!(RATE % 8, 0);
@@ -517,30 +527,6 @@ fn keccakf_absorb_portable<const RATE: usize>(state: &mut [u64; 25], block: &[u8
   state[24] = a24;
 }
 
-/// Scalar single-state permutation on AArch64: lazy lane rotations, except on
-/// Apple, where the portable rounds remain until Apple timing is measured.
-#[cfg(all(target_arch = "aarch64", not(miri)))]
-#[inline(always)]
-fn keccakf_aarch64_scalar(state: &mut [u64; 25]) {
-  if cfg!(target_vendor = "apple") {
-    keccakf_portable(state);
-  } else {
-    lazy_rotation::keccakf(state);
-  }
-}
-
-/// Absorbs one rate block and permutes with [`keccakf_aarch64_scalar`].
-#[cfg(all(target_arch = "aarch64", not(miri)))]
-#[inline(always)]
-fn keccakf_absorb_aarch64_scalar<const RATE: usize>(state: &mut [u64; 25], block: &[u8; RATE]) {
-  if cfg!(target_vendor = "apple") {
-    keccakf_absorb_portable::<RATE>(state, block);
-  } else {
-    xor_block_into::<RATE>(state, block);
-    lazy_rotation::keccakf(state);
-  }
-}
-
 // Permuter trait + platform-specific implementations
 //
 // Each platform has a concrete `Permuter` that calls the best kernel directly, so that LLVM can
@@ -551,8 +537,8 @@ fn keccakf_absorb_aarch64_scalar<const RATE: usize>(state: &mut [u64; 25], block
 //   compiled with BMI1/BMI2 when available, otherwise `keccakf_portable`. AVX-512VL two- and
 //   four-state paths map one independent state to each vector lane.
 // - generic: `InlinePermuter` → `keccakf_portable`.
-// - aarch64: `Aarch64Permuter` uses the selected scalar single-state path and SHA3 CE for the
-//   2-state interleaved path (`digest_pair`).
+// - aarch64: `Aarch64Permuter` → assembly for one, two, and three states. The form for two and three
+//   states depends on the number of vector pipes that run the SHA3 instructions.
 // - s390x: `S390xPermuter` → portable permutation + KIMD batch-absorb.
 
 pub(crate) trait Permuter: Copy {
@@ -761,186 +747,132 @@ impl Permuter for X86Permuter {
   }
 }
 
-/// aarch64 permuter: Apple uses SHA3 CE for single-state; non-Apple aarch64
-/// keeps the portable scalar path for single-state and SHA3 CE for 2-state
-/// interleaved (`permute_x2`) when available.
+/// AArch64 permuter.
 ///
-/// The single-state SHA3 CE kernel duplicates each `u64` across both vector
-/// lanes. The 2-state kernel instead maps one independent state to each lane,
-/// so parallel operations use the full vector width.
-#[cfg(all(target_arch = "aarch64", target_feature = "sha3", not(miri)))]
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Aarch64Permuter;
-
-#[cfg(all(target_arch = "aarch64", not(target_feature = "sha3"), not(miri)))]
+/// One state runs in the general registers, except on Apple, where the SHA3 instructions are faster. Two states share
+/// the vector registers. On Linux, a third state runs beside them in the general registers.
+#[cfg(all(target_arch = "aarch64", not(miri)))]
 #[derive(Clone, Copy)]
 pub(crate) struct Aarch64Permuter {
+  #[cfg(not(target_feature = "sha3"))]
   has_sha3: bool,
+  /// The CPU runs the SHA3 instructions on only one of its vector pipes: Neoverse V1, V2, and N2.
+  ///
+  /// The capability bits of Linux do not name the core. These three have SVE without the WFET instruction. Neoverse V3
+  /// and N3 have both, and they run the SHA3 instructions on each vector pipe.
+  #[cfg(target_os = "linux")]
+  one_sha3_pipe: bool,
   #[cfg(all(target_os = "linux", feature = "ml-kem"))]
   has_sve2_sha3: bool,
 }
 
-#[cfg(all(target_arch = "aarch64", not(target_feature = "sha3"), not(miri)))]
+#[cfg(all(target_arch = "aarch64", not(miri)))]
 impl Default for Aarch64Permuter {
   #[inline]
   fn default() -> Self {
-    use crate::platform::caps::aarch64 as aarch64_caps;
+    #[cfg(any(target_os = "linux", not(target_feature = "sha3")))]
     let caps = crate::platform::caps();
     Self {
-      has_sha3: caps.has(aarch64_caps::SHA3),
+      #[cfg(not(target_feature = "sha3"))]
+      has_sha3: caps.has(crate::platform::caps::aarch64::SHA3),
+      #[cfg(target_os = "linux")]
+      one_sha3_pipe: caps.has(crate::platform::caps::aarch64::SVE) && !caps.has(crate::platform::caps::aarch64::WFXT),
       #[cfg(all(target_os = "linux", feature = "ml-kem"))]
-      has_sve2_sha3: caps.has(aarch64_caps::SVE2_SHA3),
+      has_sve2_sha3: caps.has(crate::platform::caps::aarch64::SVE2_SHA3),
     }
   }
 }
 
-#[cfg(all(target_arch = "aarch64", target_feature = "sha3", not(miri)))]
-impl Permuter for Aarch64Permuter {
+#[cfg(all(target_arch = "aarch64", not(miri)))]
+impl Aarch64Permuter {
+  /// Whether the kernels with SHA3 instructions can run.
   #[inline(always)]
-  fn permute(self, state: &mut [u64; 25], _len_hint: usize) {
-    if cfg!(target_vendor = "apple") {
-      aarch64::keccakf_aarch64_sha3_single(state);
-    } else {
-      keccakf_aarch64_scalar(state);
-    }
-  }
-
-  fn kernel_name(self) -> &'static str {
-    if cfg!(target_vendor = "apple") {
-      "aarch64-sha3"
-    } else {
-      "lazy-rotation"
-    }
-  }
-
-  #[inline(always)]
-  fn absorb_block<const RATE: usize>(self, state: &mut [u64; 25], block: &[u8; RATE]) {
-    if cfg!(target_vendor = "apple") {
-      xor_block_into::<RATE>(state, block);
-      aarch64::keccakf_aarch64_sha3_single(state);
-    } else {
-      keccakf_absorb_aarch64_scalar::<RATE>(state, block);
-    }
-  }
-
-  #[inline(always)]
-  fn permute_x2(self, state_a: &mut [u64; 25], state_b: &mut [u64; 25], _len_hint: usize) {
-    aarch64::keccakf_aarch64_sha3_x2(state_a, state_b);
-  }
-
-  #[cfg(any(feature = "ml-kem", feature = "ml-dsa"))]
-  #[inline(always)]
-  fn permute_x3(self, state_a: &mut [u64; 25], state_b: &mut [u64; 25], state_c: &mut [u64; 25], _len_hint: usize) {
+  const fn has_sha3(self) -> bool {
     cfg_select! {
-      all(
-        target_os = "linux",
-        not(target_vendor = "apple"),
-        any(feature = "ml-kem", feature = "ml-dsa")
-      ) => {
-        aarch64::keccakf_aarch64_sha3_x3_hybrid(state_a, state_b, state_c);
-      }
-      _ => {
-        self.permute_x2(state_a, state_b, _len_hint);
-        self.permute(state_c, _len_hint);
-      }
-    }
-  }
-
-  #[cfg(any(feature = "ml-kem", feature = "ml-dsa"))]
-  #[inline(always)]
-  fn permute_x4(
-    self,
-    state_a: &mut [u64; 25],
-    state_b: &mut [u64; 25],
-    state_c: &mut [u64; 25],
-    state_d: &mut [u64; 25],
-    _len_hint: usize,
-  ) {
-    #[cfg(all(target_os = "linux", feature = "ml-kem"))]
-    {
-      use crate::platform::caps::aarch64 as aarch64_caps;
-      if crate::platform::caps().has(aarch64_caps::SVE2_SHA3)
-        && aarch64::keccakf_aarch64_sve2_sha3_x4(state_a, state_b, state_c, state_d)
-      {
-        return;
-      }
-    }
-
-    cfg_select! {
-      all(
-        target_os = "linux",
-        not(target_vendor = "apple"),
-        any(feature = "ml-kem", feature = "ml-dsa")
-      ) => {
-        aarch64::keccakf_aarch64_sha3_x3_hybrid(state_a, state_b, state_c);
-        keccakf_aarch64_scalar(state_d);
-      }
-      _ => {
-        self.permute_x2(state_a, state_b, _len_hint);
-        self.permute_x2(state_c, state_d, _len_hint);
-      }
+      // The kernels load two lanes at a time, in little-endian order.
+      target_endian = "big" => false,
+      target_feature = "sha3" => true,
+      _ => self.has_sha3,
     }
   }
 }
 
-#[cfg(all(target_arch = "aarch64", not(target_feature = "sha3"), not(miri)))]
+#[cfg(all(target_arch = "aarch64", not(miri)))]
 impl Permuter for Aarch64Permuter {
   #[inline(always)]
   fn permute(self, state: &mut [u64; 25], _len_hint: usize) {
-    if cfg!(target_vendor = "apple") && self.has_sha3 {
-      aarch64::keccakf_aarch64_sha3_single(state);
-    } else {
-      keccakf_aarch64_scalar(state);
+    cfg_select! {
+      target_vendor = "apple" => {
+        if self.has_sha3() {
+          // SAFETY: The CPU has the SHA3 instructions.
+          unsafe { aarch64::x1_wide(state) };
+        } else {
+          keccakf_portable(state);
+        }
+      }
+      all(target_os = "linux", not(feature = "portable-only")) => aarch64::x1(state),
+      _ => lazy_rotation::keccakf(state),
     }
   }
 
   fn kernel_name(self) -> &'static str {
-    if cfg!(target_vendor = "apple") && self.has_sha3 {
-      "aarch64-sha3"
-    } else {
-      "lazy-rotation"
+    cfg_select! {
+      target_vendor = "apple" => {
+        if self.has_sha3() {
+          "aarch64-sha3"
+        } else {
+          "portable"
+        }
+      }
+      all(target_os = "linux", not(feature = "portable-only")) => "aarch64-scalar",
+      _ => "lazy-rotation",
     }
   }
 
+  #[cfg(target_vendor = "apple")]
   #[inline(always)]
   fn absorb_block<const RATE: usize>(self, state: &mut [u64; 25], block: &[u8; RATE]) {
-    if cfg!(target_vendor = "apple") && self.has_sha3 {
+    if self.has_sha3() {
       xor_block_into::<RATE>(state, block);
-      aarch64::keccakf_aarch64_sha3_single(state);
+      self.permute(state, RATE);
     } else {
-      keccakf_absorb_aarch64_scalar::<RATE>(state, block);
+      keccakf_absorb_portable::<RATE>(state, block);
     }
   }
 
   #[inline(always)]
   fn permute_x2(self, state_a: &mut [u64; 25], state_b: &mut [u64; 25], len_hint: usize) {
-    if self.has_sha3 {
-      // The 2-state kernel maps state_a to lane 0 and state_b to lane 1.
-      aarch64::keccakf_aarch64_sha3_x2(state_a, state_b);
-    } else {
+    if !self.has_sha3() {
       self.permute(state_a, len_hint);
       self.permute(state_b, len_hint);
-    }
-  }
-
-  #[cfg(any(feature = "ml-kem", feature = "ml-dsa"))]
-  #[inline(always)]
-  fn permute_x3(self, state_a: &mut [u64; 25], state_b: &mut [u64; 25], state_c: &mut [u64; 25], len_hint: usize) {
-    #[cfg(all(
-      target_os = "linux",
-      not(target_vendor = "apple"),
-      any(feature = "ml-kem", feature = "ml-dsa")
-    ))]
-    if self.has_sha3 {
-      aarch64::keccakf_aarch64_sha3_x3_hybrid(state_a, state_b, state_c);
       return;
     }
-
-    self.permute_x2(state_a, state_b, len_hint);
-    self.permute(state_c, len_hint);
+    #[cfg(target_os = "linux")]
+    if self.one_sha3_pipe {
+      // SAFETY: The CPU has the SHA3 instructions.
+      unsafe { aarch64::x2_narrow(state_a, state_b) };
+      return;
+    }
+    // SAFETY: The CPU has the SHA3 instructions.
+    unsafe { aarch64::x2_wide(state_a, state_b) };
   }
 
-  #[cfg(any(feature = "ml-kem", feature = "ml-dsa"))]
+  #[cfg(all(target_os = "linux", any(feature = "ml-kem", feature = "ml-dsa")))]
+  #[inline(always)]
+  fn permute_x3(self, state_a: &mut [u64; 25], state_b: &mut [u64; 25], state_c: &mut [u64; 25], len_hint: usize) {
+    if !self.has_sha3() {
+      self.permute_x2(state_a, state_b, len_hint);
+      self.permute(state_c, len_hint);
+    } else if self.one_sha3_pipe {
+      // SAFETY: The CPU has the SHA3 instructions.
+      unsafe { aarch64::x3_narrow(state_a, state_b, state_c) };
+    } else {
+      // SAFETY: The CPU has the SHA3 instructions.
+      unsafe { aarch64::x3_wide(state_a, state_b, state_c) };
+    }
+  }
+
+  #[cfg(all(target_os = "linux", any(feature = "ml-kem", feature = "ml-dsa")))]
   #[inline(always)]
   fn permute_x4(
     self,
@@ -950,24 +882,12 @@ impl Permuter for Aarch64Permuter {
     state_d: &mut [u64; 25],
     len_hint: usize,
   ) {
-    #[cfg(all(target_os = "linux", feature = "ml-kem"))]
+    #[cfg(feature = "ml-kem")]
     if self.has_sve2_sha3 && aarch64::keccakf_aarch64_sve2_sha3_x4(state_a, state_b, state_c, state_d) {
       return;
     }
-
-    #[cfg(all(
-      target_os = "linux",
-      not(target_vendor = "apple"),
-      any(feature = "ml-kem", feature = "ml-dsa")
-    ))]
-    if self.has_sha3 {
-      aarch64::keccakf_aarch64_sha3_x3_hybrid(state_a, state_b, state_c);
-      keccakf_aarch64_scalar(state_d);
-      return;
-    }
-
-    self.permute_x2(state_a, state_b, len_hint);
-    self.permute_x2(state_c, state_d, len_hint);
+    self.permute_x3(state_a, state_b, state_c, len_hint);
+    self.permute(state_d, len_hint);
   }
 }
 
