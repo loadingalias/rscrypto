@@ -276,8 +276,7 @@ DECLARED_LIBC = {
   "ProcessPrng",
   "IsProcessorFeaturePresent",
   "bzero",
-  "getentropy",
-  "__error",
+  "CCRandomGenerateBytes",
   "pthread_atfork",
   "sysctlbyname",
 }
@@ -287,7 +286,7 @@ SCRUB = re.compile(r"^rscrypto::backend::stack::scrub_dead_stack(?:_avx512)?::<(
 # A libc routine gets no secret from a scrubbed worker, but its first frames save the registers of the worker.
 SAVED_REGISTERS = 512
 # These routines save no register.
-STACKLESS_LIBC = EXTERNAL_LEAVES | {"getauxval", "__errno_location", "__error"}
+STACKLESS_LIBC = EXTERNAL_LEAVES | {"getauxval", "__errno_location"}
 # A worker without a scrub may store only its return address and frame pointer (AArch64).
 FRAME_RECORD = 16
 

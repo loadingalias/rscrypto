@@ -9,7 +9,7 @@
 //! | Target | Source |
 //! | --- | --- |
 //! | Linux and Android | The C library's `getrandom` with no flags: glibc 2.25, musl 1.1.20, or Android API 28, on Linux 3.17 or later. It waits until the kernel's pool is initialized. From glibc 2.41, it generates in user space through the vDSO when the kernel provides it. |
-//! | Apple platforms | `getentropy`, at most 256 bytes for each call. |
+//! | Apple platforms | `CCRandomGenerateBytes`, which the App Store accepts. It generates in user space from a seed of the kernel. |
 //! | Windows 10 and later | `ProcessPrng` from `bcryptprimitives.dll`. |
 //! | WASI preview 1 | `random_get`. |
 //!
@@ -35,8 +35,8 @@ pub struct EntropyError {
 impl EntropyError {
   /// The operating system's error code, if it gave one.
   ///
-  /// This is `errno` on Linux, Android, and Apple platforms, and the WASI error
-  /// number on WASI. Windows gives no code.
+  /// This is `errno` on Linux and Android, the CommonCrypto status on Apple
+  /// platforms, and the WASI error number on WASI. Windows gives no code.
   #[must_use]
   pub const fn raw_os_error(self) -> Option<i32> {
     match self.code {
@@ -137,24 +137,18 @@ mod os {
     num::NonZeroI32,
   };
 
-  /// `getentropy` refuses a longer read.
-  const MAX_READ: usize = 256;
-
   unsafe extern "C" {
-    fn getentropy(buffer: *mut c_void, length: usize) -> c_int;
-    #[link_name = "__error"]
-    fn errno() -> *mut c_int;
+    #[link_name = "CCRandomGenerateBytes"]
+    fn generate_bytes(output: *mut c_void, length: usize) -> c_int;
   }
 
   pub(super) fn read(output: &mut [u8]) -> Result<usize, Option<NonZeroI32>> {
-    let length = output.len().min(MAX_READ);
-    // SAFETY: the first `length` bytes of `output` are valid for writes, and
-    // `length` is within the limit of `getentropy`, which fills them all or fails.
-    if unsafe { getentropy(output.as_mut_ptr().cast::<c_void>(), length) } == 0 {
-      return Ok(length);
+    // SAFETY: `output` is valid for writes of `output.len()` bytes, which
+    // `CCRandomGenerateBytes` fills, or it returns a nonzero status.
+    match unsafe { generate_bytes(output.as_mut_ptr().cast::<c_void>(), output.len()) } {
+      0 => Ok(output.len()),
+      code => Err(NonZeroI32::new(code)),
     }
-    // SAFETY: libSystem returns the calling thread's `errno`, which is valid for reads.
-    Err(NonZeroI32::new(unsafe { *errno() }))
   }
 }
 
@@ -265,7 +259,7 @@ mod tests {
 
   #[test]
   fn the_system_source_fills_each_length() {
-    // Lengths around the 256-byte limit of `getentropy`, and an empty read.
+    // Lengths around 256 bytes, above which a signal can end a read of Linux early, and an empty read.
     for length in [0, 1, 32, 255, 256, 257, 1024, 4097] {
       let mut first = alloc::vec![0u8; length];
       let mut second = alloc::vec![0u8; length];

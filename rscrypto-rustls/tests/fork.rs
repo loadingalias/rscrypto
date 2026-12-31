@@ -184,11 +184,13 @@ fn an_os_ticketer_rotates_in_a_fork_child() {
   // before the fork. The child takes it for writing to rotate and for reading to seal and open.
   //
   // Entropy: the rotation draws 32 bytes from the operating system through `rscrypto::entropy::fill`.
-  // On Apple, it calls `getentropy(2)`, which takes no lock. On Linux, it calls the C library's
-  // `getrandom`. musl's `getrandom` is a plain system call. In glibc 2.39, `getrandom` is a plain
-  // system call. In glibc 2.41 and later, this thread reuses its vDSO state with one atomic load
-  // (`sysdeps/unix/sysv/linux/getrandom.c:186-202` in glibc 2.42), and the fork child resets the
-  // state allocator's lock (`sysdeps/nptl/fork.h:50`, `getrandom.c:330-335`).
+  // On Apple, it calls `CCRandomGenerateBytes`. libSystem holds the locks of its generator during the
+  // fork and gives the child another state (`cc_atfork_prepare` and `cc_atfork_child`, `init.c:497,
+  // 538` in Libsystem-1356). On Linux, it calls the C library's `getrandom`. musl's `getrandom` is a
+  // plain system call. In glibc 2.39, `getrandom` is a plain system call. In glibc 2.41 and later, this
+  // thread reuses its vDSO state with one atomic load (`sysdeps/unix/sysv/linux/getrandom.c:186-202`
+  // in glibc 2.42), and the fork child resets the state allocator's lock (`sysdeps/nptl/fork.h:50`,
+  // `getrandom.c:330-335`).
   //
   // Allocation: the new key and each returned ticket allocate, so this child skips the
   // allocation count. The C libraries make malloc safe in a fork child: glibc 2.39 takes every
