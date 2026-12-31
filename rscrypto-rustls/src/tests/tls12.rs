@@ -152,7 +152,7 @@ fn matrix(credential: Credential) {
                   (expected == HandshakeKind::Full).then_some(group),
                   "{context}"
                 );
-                let identity = match connection.peer_identity().expect("mutual authentication").identity() {
+                let identity = match &connection.peer_identity().expect("mutual authentication").identity {
                   rustls::crypto::Identity::X509(identity) => Some(identity),
                   _ => None,
                 }

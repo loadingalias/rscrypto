@@ -211,8 +211,7 @@ See [ticket ownership and cleanup](https://github.com/loadingalias/rscrypto/blob
 
 ## Limits
 
-- The crate pins rustls to the development release `=0.24.0-dev.3`. A later release moves the pin to
-  rustls 0.24.0.
+- The crate pins rustls to a development release. A later release moves the pin to rustls 0.24.0.
 - Composite ML-DSA is experimental. Its code points are private-use values: 0xFE41 for
   ML-DSA-65 with Ed25519, and 0xFE40 for ML-DSA-65 with ECDSA P-256. They change when IANA assigns
   code points. Bouncy Castle 1.87 and this provider validate each other's RFC 10073 certificate chains for both pairs.

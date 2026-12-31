@@ -204,7 +204,7 @@ fn negotiation_uses_hybrid_fallback_and_hello_retry_request() {
       HandshakeKind::FullWithHelloRetryRequest,
     ),
     (
-      vec![X25519, X25519MLKEM768],
+      vec![SECP256R1MLKEM768, X25519MLKEM768],
       vec![X25519MLKEM768],
       NamedGroup::X25519MLKEM768,
       HandshakeKind::FullWithHelloRetryRequest,

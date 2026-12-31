@@ -200,7 +200,7 @@ mod verifiers {
         self
       }
 
-      /// Reject a chain when a list that gives a status is past its next update.
+      /// Reject a chain when a list that gives a status is before its issue time or past its next update.
       pub fn enforce_revocation_expiration(mut self) -> Self {
         self.common.revocation.enforce_expiration = true;
         self
@@ -311,16 +311,18 @@ mod verifiers {
         return self.stock.verify_identity(identity);
       };
       let cert = EndEntityCert::try_from(&certificates.end_entity).map_err(rejection)?;
-      anchors
+      let expiry = anchors
         .verify(
           &cert,
           &certificates.intermediates,
           &ExtendedKeyUsage::SERVER_AUTH,
           identity.now,
         )
-        .and_then(|()| cert.verify_is_valid_for_subject_name(identity.server_name))
         .map_err(rejection)?;
-      Ok(VerifiedIdentity::assertion(identity.identity.clone()))
+      cert
+        .verify_is_valid_for_subject_name(identity.server_name)
+        .map_err(rejection)?;
+      Ok(VerifiedIdentity::assertion(identity.identity.clone(), Some(expiry)))
     }
 
     fn verify_tls12_signature(&self, input: &SignatureVerificationInput<'_>) -> Result<HandshakeSignatureValid, Error> {
@@ -449,7 +451,7 @@ mod verifiers {
         return self.stock.verify_identity(identity);
       };
       let cert = EndEntityCert::try_from(&certificates.end_entity).map_err(rejection)?;
-      anchors
+      let expiry = anchors
         .verify(
           &cert,
           &certificates.intermediates,
@@ -457,7 +459,7 @@ mod verifiers {
           identity.now,
         )
         .map_err(rejection)?;
-      Ok(VerifiedIdentity::assertion(identity.identity.clone()))
+      Ok(VerifiedIdentity::assertion(identity.identity.clone(), Some(expiry)))
     }
 
     fn verify_tls12_signature(&self, input: &SignatureVerificationInput<'_>) -> Result<HandshakeSignatureValid, Error> {
@@ -484,8 +486,8 @@ mod verifiers {
       self.stock.supported_verify_schemes()
     }
 
-    fn supported_certificate_types(&self) -> &'static [CertificateType] {
-      self.stock.supported_certificate_types()
+    fn choose_certificate_type(&self, offered: &[CertificateType]) -> Option<CertificateType> {
+      self.stock.choose_certificate_type(offered)
     }
   }
 
@@ -570,13 +572,14 @@ mod verifiers {
 
   impl PreparedAnchors {
     /// Build a path from `cert` to a root through the prepared keys, and check the revocation lists along it.
+    /// Returns the earliest expiry of the certificates in the path.
     fn verify(
       &self,
       cert: &EndEntityCert<'_>,
       intermediates: &[CertificateDer<'_>],
       usage: &ExtendedKeyUsage,
       now: UnixTime,
-    ) -> Result<(), webpki::Error> {
+    ) -> Result<UnixTime, webpki::Error> {
       let algorithms = prepared_algorithms(&self.keys);
       let algorithms = references(&algorithms);
       let crls = self.revocation.crls.iter().collect::<Vec<_>>();
@@ -588,9 +591,9 @@ mod verifiers {
           .with_expiration_policy(self.revocation.expiration)
           .build()
       });
-      PathBuilder::new(intermediates, revocation, usage, &algorithms, &self.roots.roots)
+      PathBuilder::new(&[intermediates], revocation, usage, &algorithms, &self.roots.roots)
         .build(cert, now)
-        .map(|_| ())
+        .map(|path| path.not_after())
     }
   }
 
@@ -636,6 +639,9 @@ mod verifiers {
       Webpki::UnknownRevocationStatus => CertificateError::UnknownRevocationStatus.into(),
       Webpki::CrlExpired { time, next_update } => {
         CertificateError::ExpiredRevocationListContext { time, next_update }.into()
+      }
+      Webpki::CrlNotValidYet { time, this_update } => {
+        CertificateError::NotValidYetRevocationListContext { time, this_update }.into()
       }
       Webpki::IssuerNotCrlSigner => CertRevocationListError::IssuerInvalidForCrl.into(),
       Webpki::InvalidCrlSignatureForPublicKey => CertRevocationListError::BadSignature.into(),

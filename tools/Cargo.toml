@@ -18,8 +18,8 @@ members = [
 
 # rscrypto-rustls pins these exact versions; the tools use the same pins.
 [workspace.dependencies]
-rustls = { version = "=0.24.0-dev.3", default-features = false }
-rustls-aws-lc-rs = "=0.24.0-dev.3"
+rustls = { version = "=0.24.0-dev.4", default-features = false }
+rustls-aws-lc-rs = "=0.24.0-dev.4"
 rustls-ring = "=0.24.0-dev.3"
 
 # The CT harnesses and the provider benchmarks build as rscrypto ships: the root release profile.

@@ -148,8 +148,7 @@ The [API compatibility notes](docs/api-compatibility.md) cover the migrations fr
 ## TLS and QUIC provider
 
 Use [`rscrypto-rustls` 0.4.1](rscrypto-rustls/README.md#install) with `rscrypto` 0.16.1 and `std`.
-For a direct rustls dependency, use the [provider's version](rscrypto-rustls/Cargo.toml) `=0.24.0-dev.3`.
-This keeps the configuration types compatible.
+For a direct rustls dependency, use the provider's version, so that the configuration types match.
 The [provider quick start](rscrypto-rustls/README.md#quick-start) shows how to prefer or require hybrid key exchange.
 
 | Capability | Coverage |

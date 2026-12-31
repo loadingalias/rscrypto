@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 
 use rustls::crypto::Identity;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use rustls::quic::{Quic, QuicEvent, Version};
+use rustls::quic::{Quic, QuicEvent, Space, Version};
 use rustls::{Connection, ServerConfig, ServerSide, VecInput};
 
 /// Parse arbitrary TLS handshake fragments through rustls's QUIC server with this provider.
@@ -41,7 +41,7 @@ pub(super) fn run(data: &[u8]) {
       if input.read(&mut remaining).is_err() {
         return;
       }
-      if server.read_hs(&mut input).is_err() {
+      if server.read_hs(&mut input, Space::Initial).is_err() {
         return;
       }
     }

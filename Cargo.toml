@@ -384,12 +384,12 @@ libcrux-ml-kem = { version = "0.0.11", default-features = false, features = [
 libcrux-ml-dsa = { version = "0.0.11", default-features = false, features = ["std", "mldsa44", "mldsa65", "mldsa87"] }
 
 [target.'cfg(all(any(unix, windows), not(target_arch = "wasm32"), not(any(target_arch = "s390x", target_arch = "powerpc64"))))'.dev-dependencies]
-aws-lc-rs = "1.19.0"
-aws-lc-sys = "0.47.0"
+aws-lc-rs = "1.20.0"
+aws-lc-sys = "0.48.0"
 
 [target.powerpc64le-unknown-linux-gnu.dev-dependencies]
-aws-lc-rs = "1.19.0"
-aws-lc-sys = { version = "0.47.0", features = ["bindgen"] }
+aws-lc-rs = "1.20.0"
+aws-lc-sys = { version = "0.48.0", features = ["bindgen"] }
 
 [lib]
 bench = false

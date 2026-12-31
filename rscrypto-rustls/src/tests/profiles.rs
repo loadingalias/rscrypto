@@ -133,7 +133,7 @@ fn profile_matrix(credential: Credential) {
                   connection.negotiated_key_exchange_group().expect("group").name(),
                   group.name()
                 );
-                let identity = match connection.peer_identity().expect("mutual authentication").identity() {
+                let identity = match &connection.peer_identity().expect("mutual authentication").identity {
                   rustls::crypto::Identity::X509(identity) => Some(identity),
                   _ => None,
                 }

@@ -1,8 +1,8 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index fe040660..69f0d1e9 100644
+index 0d348b5..c649967 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -144,3 +144,6 @@ unused_qualifications = "warn"
+@@ -139,3 +139,6 @@ unused_qualifications = "warn"
  # against the latest _published_ copy.
  [patch.crates-io]
  rustls = { path = "rustls" }
@@ -10,10 +10,10 @@ index fe040660..69f0d1e9 100644
 +[patch."https://github.com/rustls/rustls"]
 +rustls = { path = "rustls" }
 diff --git a/bogo/Cargo.toml b/bogo/Cargo.toml
-index ed6312a2..f1bc60ab 100644
+index b7c3a10..ea2ba20 100644
 --- a/bogo/Cargo.toml
 +++ b/bogo/Cargo.toml
-@@ -13,8 +13,11 @@ rustls-ring = { path = "../rustls-ring" }
+@@ -12,8 +12,11 @@ rustls-aws-lc-rs = { path = "../rustls-aws-lc-rs" }
  tracing-subscriber = { workspace = true }
  webpki = { workspace = true }
  
@@ -26,19 +26,21 @@ index ed6312a2..f1bc60ab 100644
  
  [lints]
 diff --git a/bogo/src/client.rs b/bogo/src/client.rs
-index d2abe228..056f27b1 100644
+index 4e27136..ebf886b 100644
 --- a/bogo/src/client.rs
 +++ b/bogo/src/client.rs
-@@ -23,15 +23,14 @@ use rustls::{ClientConfig, DistinguishedName, Error};
+@@ -20,8 +20,8 @@ use rustls::{ClientConfig, Error};
  use super::compress::{CompressionAlgs, ExpandingAlgorithm, RandomAlgorithm, ShrinkingAlgorithm};
  use super::opts::Options;
  use super::{
--    ALL_HPKE_SUITES, Credential, GREASE_25519_PUBKEY, GREASE_HPKE_SUITE, KeyLogMemo,
--    load_root_certs, lookup_scheme, quit,
-+    Credential, GREASE_25519_PUBKEY, KeyLogMemo, load_root_certs, lookup_scheme, quit,
+-    ALL_HPKE_SUITES, CredentialChoice, GREASE_25519_PUBKEY, GREASE_HPKE_SUITE, KeyLogMemo,
+-    LoadedCredential, certificate_types, check_raw_public_key, load_root_certs, quit,
++    CredentialChoice, GREASE_25519_PUBKEY, KeyLogMemo, LoadedCredential, certificate_types,
++    check_raw_public_key, load_root_certs, quit,
  };
  
- pub(crate) fn config(opts: &Options, key_log: &Arc<KeyLogMemo>) -> Arc<ClientConfig> {
+ pub(crate) fn config(
+@@ -32,7 +32,7 @@ pub(crate) fn config(
      let provider = Arc::new(opts.provider());
      let cfg = ClientConfig::builder(provider.clone());
  
@@ -47,7 +49,7 @@ index d2abe228..056f27b1 100644
          let ech_cfg = ClientConfig::builder(
              CryptoProvider {
                  tls12_cipher_suites: Default::default(),
-@@ -41,7 +40,7 @@ pub(crate) fn config(opts: &Options, key_log: &Arc<KeyLogMemo>) -> Arc<ClientCon
+@@ -42,7 +42,7 @@ pub(crate) fn config(
          );
  
          if let Some(ech_config_list) = &opts.ech_config_list {
@@ -56,7 +58,7 @@ index d2abe228..056f27b1 100644
                  Ok(ech_config) => EchMode::from(ech_config),
                  Err(Error::InvalidEncryptedClientHello(
                      EncryptedClientHelloError::NoCompatibleConfig,
-@@ -55,7 +54,7 @@ pub(crate) fn config(opts: &Options, key_log: &Arc<KeyLogMemo>) -> Arc<ClientCon
+@@ -56,7 +56,7 @@ pub(crate) fn config(
              quit(":UNUSABLE_ECH_CONFIG_LIST:");
          } else if opts.enable_ech_grease {
              let ech_mode = EchMode::Grease(EchGreaseConfig::new(
@@ -65,7 +67,7 @@ index d2abe228..056f27b1 100644
                  HpkePublicKey(GREASE_25519_PUBKEY.to_vec()),
              ));
  
-@@ -67,15 +66,17 @@ pub(crate) fn config(opts: &Options, key_log: &Arc<KeyLogMemo>) -> Arc<ClientCon
+@@ -68,9 +68,10 @@ pub(crate) fn config(
          cfg
      };
  
@@ -79,33 +81,36 @@ index d2abe228..056f27b1 100644
              &opts.trusted_cert_file,
              opts.ocsp,
              opts.enable_ocsp_stapling,
-             opts.expected_server_names(),
+@@ -78,7 +79,8 @@ pub(crate) fn config(
+             opts.verify_fail && opts.verify_peer,
+             opts.accepted_peer_cert_types(),
              &provider,
 -        )));
 +        )))
 +    };
  
-     let mut cfg = match opts.credentials.configured() {
-         true => {
+     let mut cfg = match opts.credentials.configured()
+         || !opts
 diff --git a/bogo/src/main.rs b/bogo/src/main.rs
-index b397d920..236e35fc 100644
+index f18e172..738428d 100644
 --- a/bogo/src/main.rs
 +++ b/bogo/src/main.rs
-@@ -635,6 +635,8 @@ enum SelectedProvider {
+@@ -868,6 +868,8 @@ enum SelectedProvider {
+     AwsLcRs,
      #[cfg_attr(not(feature = "fips"), allow(dead_code))]
      AwsLcRsFips,
-     Ring,
 +    #[cfg(feature = "rscrypto")]
 +    Rscrypto,
  }
  
  impl SelectedProvider {
-@@ -655,13 +657,23 @@ impl SelectedProvider {
+@@ -886,12 +888,23 @@ impl SelectedProvider {
+                     ..rustls_aws_lc_rs::DEFAULT_PROVIDER
+                 }
              }
- 
-             Self::Ring => rustls_ring::DEFAULT_PROVIDER,
 +            #[cfg(feature = "rscrypto")]
 +            Self::Rscrypto => CryptoProvider {
++                kx_groups: Cow::Borrowed(RSCRYPTO_KX_GROUPS),
 +                tls12_cipher_suites: Cow::Borrowed(rscrypto_rustls::cipher_suite::ALL_TLS12_CIPHER_SUITES),
 +                ..rscrypto_rustls::default_provider()
 +            },
@@ -116,9 +121,7 @@ index b397d920..236e35fc 100644
 +    fn ech_suites(&self) -> Option<(&'static [&'static dyn Hpke], &'static dyn Hpke)> {
          match *self {
 -            Self::AwsLcRs | Self::AwsLcRsFips => true,
--            Self::Ring => false,
 +            Self::AwsLcRs | Self::AwsLcRsFips => Some((ALL_HPKE_SUITES, GREASE_HPKE_SUITE)),
-+            Self::Ring => None,
 +            #[cfg(feature = "rscrypto")]
 +            Self::Rscrypto => Some((
 +                rscrypto_rustls::hpke::ALL_SUPPORTED_SUITES,
@@ -127,7 +130,26 @@ index b397d920..236e35fc 100644
          }
      }
  }
-@@ -745,7 +757,7 @@ fn load_root_certs(filename: &str) -> Arc<RootCertStore> {
+@@ -907,6 +920,18 @@ static KX_GROUPS: &[&dyn SupportedKxGroup] = &[
+     kx_group::MLKEM1024,
+ ];
+ 
++#[cfg(feature = "rscrypto")]
++static RSCRYPTO_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
++    rscrypto_rustls::kx_group::X25519MLKEM768,
++    rscrypto_rustls::kx_group::SECP256R1MLKEM768,
++    rscrypto_rustls::kx_group::SECP384R1MLKEM1024,
++    rscrypto_rustls::kx_group::X25519,
++    rscrypto_rustls::kx_group::SECP384R1,
++    rscrypto_rustls::kx_group::SECP256R1,
++    rscrypto_rustls::kx_group::MLKEM768,
++    rscrypto_rustls::kx_group::MLKEM1024,
++];
++
+ // aws-lc-rs signature algorithms, with ML-DSA disabled
+ pub(crate) static SUPPORTED_SIG_ALGS: WebPkiSupportedAlgorithms =
+     match WebPkiSupportedAlgorithms::new(
+@@ -986,7 +1011,7 @@ fn load_root_certs(filename: &str) -> Arc<RootCertStore> {
      //
      // use an unrelated cert we have lying around.
      let filename = match filename {
@@ -137,35 +159,35 @@ index b397d920..236e35fc 100644
      };
  
 diff --git a/bogo/src/opts.rs b/bogo/src/opts.rs
-index 75311986..3e375f48 100644
+index 22d924d..e9c7d41 100644
 --- a/bogo/src/opts.rs
 +++ b/bogo/src/opts.rs
-@@ -86,6 +86,7 @@ pub(crate) struct Options {
+@@ -90,6 +90,7 @@ pub(crate) struct Options {
      pub(crate) support_tls13: bool,
      pub(crate) tickets: bool,
      pub(crate) trusted_cert_file: String,
 +    pub(crate) use_webpki_verifier: bool,
      pub(crate) use_sni: bool,
+     pub(crate) verify_fail: bool,
      pub(crate) verify_peer: bool,
-     pub(crate) verify_prefs: Option<SignatureScheme>,
-@@ -102,6 +103,8 @@ impl Options {
+@@ -106,6 +107,8 @@ impl Options {
+             None | Some("aws-lc-rs") => SelectedProvider::AwsLcRs,
              #[cfg(feature = "fips")]
              Some("aws-lc-rs-fips") => SelectedProvider::AwsLcRsFips,
-             Some("ring") => SelectedProvider::Ring,
 +            #[cfg(feature = "rscrypto")]
 +            Some("rscrypto") => SelectedProvider::Rscrypto,
              Some(other) => panic!("unrecognized value for BOGO_SHIM_PROVIDER: {other:?}"),
          };
  
-@@ -176,6 +179,7 @@ impl Options {
+@@ -184,6 +187,7 @@ impl Options {
              support_tls13: true,
              tickets: true,
              trusted_cert_file: "".to_string(),
 +            use_webpki_verifier: false,
              use_sni: false,
+             verify_fail: false,
              verify_peer: false,
-             verify_prefs: None,
-@@ -202,7 +206,9 @@ impl Options {
+@@ -211,7 +215,9 @@ impl Options {
      }
  
      fn tls12_supported(&self) -> bool {
@@ -176,16 +198,19 @@ index 75311986..3e375f48 100644
      }
  
      pub(crate) fn expected_server_names(&self) -> Vec<ServerName<'static>> {
-@@ -237,7 +243,7 @@ impl Options {
+@@ -253,14 +259,30 @@ impl Options {
      pub(crate) fn provider(&self) -> CryptoProvider {
          let mut provider = self.provider.clone();
  
--        if !matches!(self.selected_provider, SelectedProvider::Ring)
+-        if let Some(
+-            SignatureScheme::ML_DSA_44 | SignatureScheme::ML_DSA_65 | SignatureScheme::ML_DSA_87,
+-        ) = self.verify_prefs
 +        if matches!(self.selected_provider, SelectedProvider::AwsLcRs | SelectedProvider::AwsLcRsFips)
-             && let Some(
-                 SignatureScheme::ML_DSA_44
-                 | SignatureScheme::ML_DSA_65
-@@ -248,6 +254,21 @@ impl Options {
++            && let Some(
++                SignatureScheme::ML_DSA_44 | SignatureScheme::ML_DSA_65 | SignatureScheme::ML_DSA_87,
++            ) = self.verify_prefs
+         {
+             // ML-DSA is disabled by default, enable for preferred verification scheme
              provider.signature_verification_algorithms = rustls_aws_lc_rs::SUPPORTED_SIG_ALGS;
          }
  
@@ -205,11 +230,11 @@ index 75311986..3e375f48 100644
 +        }
 +
          if let Some(groups) = &self.groups {
-             provider
-                 .kx_groups
-@@ -473,6 +494,7 @@ impl Options {
-             "-verify-peer" => {
-                 self.verify_peer = true;
+             let kx_groups = provider.kx_groups.to_mut();
+             kx_groups.retain(|kxg| groups.contains(&kxg.name()));
+@@ -514,6 +536,7 @@ impl Options {
+             "-verify-fail" => {
+                 self.verify_fail = true;
              }
 +            "-use-webpki-verifier" => self.use_webpki_verifier = true,
              "-shim-writes-first" => {

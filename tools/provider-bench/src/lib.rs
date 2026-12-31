@@ -453,7 +453,7 @@ impl<S: SideData> Endpoint<S> {
           Some(&rustls::enums::ApplicationProtocol::from(credentials::ALPN.to_vec())),
           "{side} ALPN"
         );
-        match connection.peer_identity().map(|identity| identity.identity()) {
+        match connection.peer_identity().map(|peer| &peer.identity) {
           Some(Identity::X509(chain)) => {
             assert!(authenticated, "{side} must have no peer identity");
             assert_eq!(chain.end_entity.as_ref(), credential.leaf, "{side} peer leaf");
@@ -683,11 +683,14 @@ impl Fixture {
         );
         assert_eq!(provider.tls12_cipher_suites.len(), 1);
       } else {
-        provider
-          .tls13_cipher_suites
-          .to_mut()
-          .retain(|entry| entry.common.suite == suite);
-        assert_eq!(provider.tls13_cipher_suites.len(), 1);
+        // QUIC protects its Initial packets with AES-128-GCM (RFC 9001 section 5.2). Its
+        // fixtures use `ServerAuth`, so that workload keeps this suite as the second choice.
+        let suites = provider.tls13_cipher_suites.to_mut();
+        suites.retain(|entry| {
+          entry.common.suite == suite
+            || (workload == Workload::ServerAuth && entry.common.suite == CipherSuite::TLS13_AES_128_GCM_SHA256)
+        });
+        suites.sort_by_key(|entry| entry.common.suite != suite);
       }
       let scheme = credentials::scheme(profile.credential);
       let mapping = provider.signature_verification_algorithms.mapping();

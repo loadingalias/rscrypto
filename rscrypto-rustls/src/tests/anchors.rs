@@ -10,7 +10,7 @@ use core::time::Duration;
 
 use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{ServerIdentity, ServerVerifier};
-use rustls::crypto::{CertificateIdentity, Identity};
+use rustls::crypto::{CertificateIdentity, Identity, VerifiedIdentity};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::server::WebPkiClientVerifier;
 use rustls::server::danger::ClientVerifier;
@@ -116,13 +116,13 @@ impl rustls::time_provider::TimeProvider for At {
   }
 }
 
-/// Run one mutual handshake whose server verifies the client with `verifier`.
+/// Run one mutual handshake whose server verifies the client with `verifier`, and return the identity that it accepts.
 fn client_authentication(
   kind: Credential,
   verifier: Arc<dyn ClientVerifier>,
   client_leaf: &[u8],
   server_time: UnixTime,
-) -> Result<(), rustls::Error> {
+) -> Result<Option<VerifiedIdentity<'static>>, rustls::Error> {
   let (_, _, key) = credentials(kind);
   client_chain_authentication(kind, verifier, Some((&[client_leaf][..], key)), server_time)
 }
@@ -134,7 +134,7 @@ fn client_chain_authentication(
   verifier: Arc<dyn ClientVerifier>,
   client: Option<(&[&[u8]], &[u8])>,
   server_time: UnixTime,
-) -> Result<(), rustls::Error> {
+) -> Result<Option<VerifiedIdentity<'static>>, rustls::Error> {
   let (_, leaf, key) = credentials(kind);
   let private = |key: &[u8]| rustls::pki_types::PrivateKeyDer::try_from(key.to_vec()).expect("key fixture");
   let chain = |certificates: &[&[u8]]| {
@@ -156,7 +156,8 @@ fn client_chain_authentication(
     .with_single_cert(chain(&[leaf]), private(key))
     .expect("server configuration");
   let (mut client, mut server) = connections_from_configs(Arc::new(client), Arc::new(server));
-  drive(&mut client, &mut server)
+  drive(&mut client, &mut server)?;
+  Ok(server.connection.peer_identity().cloned())
 }
 
 #[test]
@@ -409,9 +410,10 @@ fn prepared_verifiers_match_webpki_revocation_results_and_errors() {
   let at = |seconds| UnixTime::since_unix_epoch(Duration::from_secs(seconds));
   let (leaf, revoked) = (crl_fixture!("leaf"), crl_fixture!("revoked-leaf"));
   let (root, revoking_root) = (crl_fixture!("root.crl"), crl_fixture!("root-revokes-intermediate.crl"));
-  let (intermediate, expired) = (
+  let (intermediate, expired, future) = (
     crl_fixture!("intermediate.crl"),
     crl_fixture!("intermediate-expired.crl"),
+    crl_fixture!("intermediate-future.crl"),
   );
   let mut forged = intermediate.to_vec();
   // The list's last byte belongs to its signature value.
@@ -491,6 +493,20 @@ fn prepared_verifiers_match_webpki_revocation_results_and_errors() {
         CertificateError::ExpiredRevocationListContext {
           time: VALID,
           next_update: at(1_780_272_000),
+        }
+        .into(),
+      ),
+    ),
+    (
+      "future list, enforced",
+      leaf,
+      vec![root, future],
+      enforced,
+      VALID,
+      Err(
+        CertificateError::NotValidYetRevocationListContext {
+          time: VALID,
+          this_update: at(1_893_456_000),
         }
         .into(),
       ),

@@ -44,7 +44,7 @@ allow = ["Unicode-3.0"]
 # Required certificate validation dependencies of the custom rustls provider.
 [[licenses.exceptions]]
 name = "rustls-webpki"
-version = "=0.104.0-alpha.8"
+version = "=0.104.0-alpha.9"
 allow = ["ISC"]
 
 [[licenses.exceptions]]

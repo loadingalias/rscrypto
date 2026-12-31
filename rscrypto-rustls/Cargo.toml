@@ -60,14 +60,14 @@ portable-only = ["rscrypto/portable-only"]
 
 [dependencies]
 rscrypto = { version = "0.16.1", path = "..", default-features = false, features = ["std"] }
-rustls = { version = "=0.24.0-dev.3", default-features = false, features = ["webpki"] }
-rustls-webpki = { version = "=0.104.0-alpha.8", default-features = false, features = ["alloc", "std"] }
+rustls = { version = "=0.24.0-dev.4", default-features = false, features = ["webpki"] }
+rustls-webpki = { version = "=0.104.0-alpha.9", default-features = false, features = ["alloc", "std"] }
 rustls-pki-types = { version = "=1.16.0", default-features = false, features = ["std"] }
 zeroize = { version = "1.9.1", default-features = false }
 
 [dev-dependencies]
 aes = "0.9.4"
-rustls-aws-lc-rs = "=0.24.0-dev.3"
+rustls-aws-lc-rs = "=0.24.0-dev.4"
 rustls-ring = "=0.24.0-dev.3"
 
 [[example]]

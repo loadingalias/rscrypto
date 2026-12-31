@@ -219,7 +219,7 @@ def main():
   executables = {"openssl": str(openssl_peer.binary()) if "openssl" in peers else "openssl", "go": "go"}
   for peer in peers:
     version = subprocess.check_output([executables[peer], "version"], text=True).strip()
-    expected = "OpenSSL 4.0.3 " if peer == "openssl" else "go version go1.27.4 "
+    expected = "OpenSSL 4.0.3 " if peer == "openssl" else "go version go1.27."
     if not version.startswith(expected):
       raise RuntimeError(f"{peer}: expected {expected}, found {version}")
     versions[peer] = version
@@ -309,9 +309,10 @@ def main():
         run_case(output, name, [*server, "-naccept", "2"], [ours], suite=suite, group=group, peer=peer, ours_client=True, address=address)
         if (kind, suite, group) == ("p256", SUITES[0], "X25519MLKEM768"):
           key, config = ech_keys(executables["openssl"], converted, "cover.example")
-          # The first key share forces a HelloRetryRequest. ECH must seal the second
-          # ClientHello with the next nonce in the same HPKE context.
-          client = [binary, "client", "{address}", str(FIXTURES), kind, suite, "secp384r1+" + group, "2", "reverse", config]
+          # The client sends a share for its first hybrid group only, which forces a
+          # HelloRetryRequest. ECH must seal the second ClientHello with the next nonce
+          # in the same HPKE context.
+          client = [binary, "client", "{address}", str(FIXTURES), kind, suite, "secp256r1MLKEM768+" + group, "2", "reverse", config]
           run_case(
             output, name + "-ech", [*server, "-naccept", "2", "-ech_key", key], [client], suite=suite, group=group, peer=peer, ours_client=True, address=address, expect_hrr=True
           )

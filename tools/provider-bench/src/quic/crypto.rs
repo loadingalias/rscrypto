@@ -69,7 +69,7 @@ impl CryptoFixture {
     assert_eq!(pair.client.quic_transport_parameters(), Some(SERVER_PARAMS));
     assert_eq!(pair.server.quic_transport_parameters(), Some(CLIENT_PARAMS));
     assert_eq!(pair.changes, [2, 2], "Handshake then 1-RTT keys on both peers");
-    let Some(Identity::X509(chain)) = pair.client.peer_identity().map(|p| p.identity()) else {
+    let Some(Identity::X509(chain)) = pair.client.peer_identity().map(|peer| &peer.identity) else {
       panic!("authenticated server certificate required")
     };
     assert_eq!(
@@ -172,10 +172,15 @@ fn transfer<S: SideData, D: SideData>(
       QuicEvent::Message(bytes) => {
         assert!(bytes.len() < 131_072, "bounded TLS flight");
         // Never concatenate data across an encryption-level change.
+        let space = match *changes {
+          0 => quic::Space::Initial,
+          1 => quic::Space::Handshake,
+          _ => quic::Space::ApplicationData,
+        };
         let mut remaining = bytes.as_slice();
         while !remaining.is_empty() {
           input.read(&mut remaining).expect("bounded TLS input");
-          destination.read_hs(input).expect("QUIC handshake message");
+          destination.read_hs(input, space).expect("QUIC handshake message");
         }
       }
       QuicEvent::KeyChange(change) => {

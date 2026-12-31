@@ -10,7 +10,7 @@ cargo-fuzz = true
 
 [dependencies]
 rscrypto-rustls = { path = "../rscrypto-rustls", features = ["chacha20-rng", "ml-dsa", "mldsa65-ecdsa-p256", "mldsa65-ed25519"] }
-rustls = { version = "=0.24.0-dev.3", default-features = false, features = ["std", "webpki"] }
+rustls = { version = "=0.24.0-dev.4", default-features = false, features = ["std", "webpki"] }
 libfuzzer-sys = "0.4.13"
 rscrypto_fuzz = { package = "rscrypto-fuzz-support", path = "support", features = [
   "aead",

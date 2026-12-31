@@ -126,7 +126,7 @@ def generate(openssl, output, profile):
 
 
 def revocation_lists(run, refuse, work):
-  """A P-256 root, an intermediate, two leaves with one key, and four lists that the two CAs sign."""
+  """A P-256 root, an intermediate, two leaves with one key, and five lists that the two CAs sign."""
   ca_options = {"root": ("critical,CA:TRUE,pathlen:1", "critical,keyCertSign,cRLSign"), "intermediate": ("critical,CA:TRUE,pathlen:0", "critical,keyCertSign,cRLSign")}
   for role in ("root", "intermediate", "leaf"):
     run("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", f"crl-{role}-key.pem")
@@ -183,8 +183,8 @@ def revocation_lists(run, refuse, work):
     )
     return ["-config", f"{role}.cnf", "-cert", f"crl-{role}.pem", "-keyfile", f"crl-{role}-key.pem"]
 
-  def issue(role, name, next_update="20360101000000Z"):
-    run("ca", *authority_args[role], "-gencrl", "-crl_lastupdate", "20260101000000Z", "-crl_nextupdate", next_update, "-out", f"crl-{name}.crl.pem")
+  def issue(role, name, last_update="20260101000000Z", next_update="20360101000000Z"):
+    run("ca", *authority_args[role], "-gencrl", "-crl_lastupdate", last_update, "-crl_nextupdate", next_update, "-out", f"crl-{name}.crl.pem")
     run("crl", "-in", f"crl-{name}.crl.pem", "-outform", "DER", "-out", f"crl-{name}.crl.der")
 
   def revoke(role):
@@ -198,6 +198,7 @@ def revocation_lists(run, refuse, work):
   revoke("intermediate")
   issue("intermediate", "intermediate")
   issue("intermediate", "intermediate-expired", next_update="20260601000000Z")
+  issue("intermediate", "intermediate-future", last_update="20300101000000Z")
 
   # Check each list at the tests' time, 2026-10-22 UTC.
   def verify(leaf, *lists):
@@ -219,6 +220,7 @@ def revocation_lists(run, refuse, work):
   refuse("certificate revoked", *verify("leaf", "root-revokes-intermediate", "intermediate"))
   refuse("unable to get certificate CRL", *verify("leaf", "intermediate"))
   refuse("CRL has expired", *verify("leaf", "root", "intermediate-expired"))
+  refuse("CRL is not yet valid", *verify("leaf", "root", "intermediate-future"))
 
 
 def main():

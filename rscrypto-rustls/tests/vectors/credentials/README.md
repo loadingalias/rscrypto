@@ -33,13 +33,13 @@ independent composite evidence is the draft's own certificates
 ([provenance](../composite_mldsa/draft19/README.md)), which that test verifies and uses for client
 authentication.
 
-The `crl-*` fixtures were added on 2026-11-30 with the same OpenSSL version and validity interval.
+The `crl-*` fixtures were generated on 2026-12-30 with the same OpenSSL version and validity interval.
 A P-256 root signs an intermediate, and the intermediate signs two `localhost` leaves with one key.
 The root's two lists revoke nothing and the intermediate.
-The intermediate's two lists revoke the second leaf; one list's next update is 2026-06-01.
-Each list was last updated on 2026-01-01, and each revocation dates from 2026-01-01.
+The intermediate's three lists revoke the second leaf; one ends on 2026-06-01, and one starts on 2030-01-01.
+Each other list starts on 2026-01-01, and each revocation dates from 2026-01-01.
 The generator requires OpenSSL to accept the first leaf and to refuse the revoked leaf, the revoked intermediate,
-a missing root list, and the expired list at the tests' time.
+a missing root list, the expired list, and the future list at the tests' time.
 Only the leaf private key is retained.
 
 The private keys are intentionally public and must never protect real traffic.

@@ -67,8 +67,8 @@ Every `check/provider.py` mode, so `just check` as well, also requires `tools/Ca
 and `fuzz/Cargo.toml` to pin each `rustls` or `rustls-*` crate that they name with the same version and source
 keys as `rscrypto-rustls/Cargo.toml`; features may differ. A tool inherits the pins of `tools/Cargo.toml` with
 `workspace = true`, and no manifest may name a rustls crate that the provider does not pin. The tools and fuzz
-workspaces have their own lockfiles, so a pin change, such as the swap from rustls `0.24.0-dev.3` to `0.24.0`,
-makes the same edit in the provider, `tools/Cargo.toml`, and `fuzz/Cargo.toml`, then refreshes those two lockfiles.
+workspaces have their own lockfiles, so a pin change makes the same edit in the provider, `tools/Cargo.toml`, and
+`fuzz/Cargo.toml`, then refreshes those two lockfiles.
 
 Dependency policy checks duplicate versions without dev edges, matching the
 existing exclusion of dev-only duplicates. This keeps oracle-only features on
@@ -182,14 +182,14 @@ It does not download upstream archives.
   records the command, seed, hashes, and unsupported 2049-bit import.
 - `just test-provider-interop` builds the bounded loopback endpoint and runs the
   full suite/group/credential matrix in both roles against OpenSSL 4.0.3 and
-  Go 1.27.4. Each row requires a full and resumed mutually authenticated
+  Go 1.27. Each row requires a full and resumed mutually authenticated
   connection. Go also supplies an independent exporter check. This POSIX process
   harness retains commands, source, versions, stdout/stderr, and results beneath
   `benchmark_results/`; `--quick` selects one diagnostic profile and is not full
   qualification. `--protocol tls12` runs only the opt-in TLS 1.2 suites, with the
   classical credentials and groups and the extended master secret required;
   `--protocol tls13` runs only the TLS 1.3 matrix. `--group NAME` (repeatable) restricts the TLS 1.3 groups,
-  including the provider's opt-in SecP256r1MLKEM768, SecP384r1MLKEM1024, MLKEM768, and MLKEM1024; Go 1.27.4 has
+  including the provider's opt-in SecP256r1MLKEM768, SecP384r1MLKEM1024, MLKEM768, and MLKEM1024; Go 1.27 has
   no MLKEM768, so those rows run against OpenSSL only. The ephemeral session files and exporter values protect only
   public test fixtures. The runner enforces timeouts and reaps peer processes.
   `just test-provider-interop --peer openssl --protocol tls13 --quick` also runs the documented ECH client.
@@ -202,7 +202,7 @@ It does not download upstream archives.
   VCS record, fails before the checkouts.
   Scope exclusions come from protocol/version requirements and the explicit profile,
   not observed failures.
-  The shim opts into all six TLS 1.2 suites.
+  The shim opts into all six TLS 1.2 suites and all eight key exchange groups.
   EMS rejection cases run with the provider's mandatory-EMS policy;
   cases that need an initial successful legacy-master-secret handshake are outside that policy.
   Failures remain nonzero.
