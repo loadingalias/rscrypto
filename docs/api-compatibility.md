@@ -1,13 +1,22 @@
 # API compatibility choices
 
-This guide covers the values that v0.16.1 corrects, the migrations from v0.13 and v0.15, and existing caller contracts.
+## Upgrade to 0.16.2
+
+In 0.16.0 and 0.16.1, some calls could leave parts of a key or keyed state on the stack.
+Version 0.16.2 extends the [stack cleanup](secret-lifecycle.md#dead-stack-scrub) for the [affected calls and targets](../CHANGELOG.md#0162---2027-01-01).
+
+- On POWER, IBM Z, and RV64, enable [`nightly`](platforms.md#toolchain) in the application to keep the vector backends.
+  Stable Rust uses the other available backends.
+- For TLS and QUIC, update [`rscrypto-rustls` to 0.5.0](../rscrypto-rustls/README.md#install).
+  Set any direct rustls dependency to `=0.24.0-dev.4`.
 
 ## SHA-384 and SHA-512 values before v0.16.1
 
 Releases 0.1.0 to 0.16.0 give wrong SHA-384, SHA-512, and SHA-512/256 digests on x86-64 CPUs with the SHA-512 instructions.
 Examples are Intel Arrow Lake-S, Lunar Lake, Panther Lake, and Clearwater Forest.
 Other CPUs gave correct digests, and SHA-224 and SHA-256 were correct on every CPU.
-To test a CPU, call `hashes::introspect::kernel_for::<Sha512>(128)` in v0.16.1. It returns `x86-sha512` on an affected CPU.
+Enable `sha2` and call `hashes::introspect::kernel_for::<Sha512>(128)` after the upgrade.
+The result `x86-sha512` identifies the affected backend.
 
 Each operation that uses one of these hashes was wrong there too:
 

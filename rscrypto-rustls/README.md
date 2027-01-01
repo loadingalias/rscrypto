@@ -36,6 +36,10 @@ The provider requires rscrypto 0.16.2 or a compatible patch release.
 Use the same rustls version as the provider so that the configuration types match.
 The crate needs `std` and Rust 1.100.0 or later.
 
+If you upgrade from 0.4, check the [default features](#features) and [group order](#what-it-supports).
+Version 0.5 enables ML-DSA by default and sends a P-384 share in the first ClientHello alongside X25519MLKEM768.
+An X25519-only server needs one more round trip on the first connection.
+
 ## Quick start
 
 With `default_provider()`, a client prefers `X25519MLKEM768`. This group combines X25519 with ML-KEM-768.
@@ -169,6 +173,10 @@ The first four use OS entropy and need the `os-entropy` feature. `cnsa2_provider
 profile. You still install ML-DSA-87 trust anchors and certificates that follow the CNSA certificate
 profile, check revocation, and leave early data disabled. A peer with `default_provider()` can connect
 to it if each certificate uses ML-DSA-87. No constructor installs a global provider.
+
+For QUIC, call `check_quic()` on the rustls client or server configuration before you start a connection.
+Rustls requires `TLS_AES_128_GCM_SHA256` for Initial packets.
+The AES-256-only `cnsa2_provider()` cannot start a QUIC handshake.
 
 ## Features
 

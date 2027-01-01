@@ -45,7 +45,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! rscrypto = { version = "0.16.1", default-features = false, features = ["sha2", "sha3", "xxh3"] }
+//! rscrypto = { version = "0.16.2", default-features = false, features = ["sha2", "sha3", "xxh3"] }
 //! ```
 //!
 //! The compatibility-only `websocket-sha1` feature is deliberately absent

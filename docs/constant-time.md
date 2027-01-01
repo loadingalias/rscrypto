@@ -356,10 +356,10 @@ Memcheck lane.
 Each release [reviews the conditions of its linked binaries](../scripts/README.md#waiver-renewal) and its Memcheck reports.
 [`ct.toml`](../ct.toml) gives the source and the reason of each accepted condition.
 
-- The source of v0.16.1 passed the full checks on [every CI target](https://github.com/loadingalias/rscrypto/actions/runs/52248108855).
+- The source of v0.16.2 passed [release qualification](https://github.com/loadingalias/rscrypto/actions/runs/53154280890).
 - The source of v0.16.0 passed all 194 timing cases on an Apple M1 Pro, with no blocking finding.
   The largest absolute t-statistic was 3.74, and the threshold is 10.
-- An [earlier version of this page](https://github.com/loadingalias/rscrypto/blob/75f411f7ad0c56fff6972da67f67cd8296290eb0/docs/constant-time.md#linked-assembly-for-v016) has the reviews of both releases.
+- An [earlier version of this page](https://github.com/loadingalias/rscrypto/blob/75f411f7ad0c56fff6972da67f67cd8296290eb0/docs/constant-time.md#linked-assembly-for-v016) has the reviews of v0.16.0 and v0.16.1.
 
 No CI host has the x86-64 SHA-512 instructions.
 So the timing cases and Memcheck do not run the [kernel that uses them](platforms.md#notes-by-primitive).

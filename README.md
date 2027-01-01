@@ -19,7 +19,8 @@ Neither shipped crate compiles C or C++.
 
 Use Rust 1.100 or later. On POWER, IBM Z, and RISC-V, the `nightly` feature adds the vector backends, which [need nightly Rust](docs/platforms.md#toolchain).
 
-Use version 0.16.1 or later. On some Intel CPUs, earlier versions give [wrong SHA-384 and SHA-512 values](docs/api-compatibility.md#sha-384-and-sha-512-values-before-v0161).
+Use [0.16.2 or later](docs/api-compatibility.md#upgrade-to-0162) for the stack cleanup fixes.
+On some Intel CPUs, versions before 0.16.1 give [wrong SHA-384 and SHA-512 values](docs/api-compatibility.md#sha-384-and-sha-512-values-before-v0161).
 
 The default feature, `std`, enables `alloc` but no cryptographic primitives, hashes, or checksums.
 
@@ -150,7 +151,7 @@ The [API compatibility notes](docs/api-compatibility.md) cover the migrations fr
 ## TLS and QUIC provider
 
 Use [`rscrypto-rustls` 0.5.0](rscrypto-rustls/README.md#install) with `rscrypto` 0.16.2 and `std`.
-For a direct rustls dependency, use the provider's version, so that the configuration types match.
+If you also depend on rustls, set `rustls = "=0.24.0-dev.4"` so the configuration types match.
 The [provider quick start](rscrypto-rustls/README.md#quick-start) shows how to prefer or require hybrid key exchange.
 
 | Capability | Coverage |

@@ -53,7 +53,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! rscrypto = { version = "0.16.1", default-features = false, features = ["crc32"] }
+//! rscrypto = { version = "0.16.2", default-features = false, features = ["crc32"] }
 //! ```
 //!
 //! # API Conventions

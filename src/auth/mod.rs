@@ -48,7 +48,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! rscrypto = { version = "0.16.1", default-features = false, features = ["auth"] }
+//! rscrypto = { version = "0.16.2", default-features = false, features = ["auth"] }
 //! ```
 //!
 //! # API Conventions

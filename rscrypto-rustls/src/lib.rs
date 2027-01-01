@@ -164,6 +164,7 @@ pub fn post_quantum_required_provider() -> rustls::crypto::CryptoProvider {
 /// including for resumption, and ML-DSA-87 signatures, in CertificateVerify and in certificate
 /// paths. It loads only ML-DSA-87 signing keys, and its session tickets use AES-256-GCM. A peer
 /// without these algorithms fails the handshake, and any other key fails to load.
+/// Rustls rejects this provider for QUIC because Initial packets require AES-128-GCM.
 ///
 /// The caller completes the profile: install ML-DSA-87 trust anchors and certificates that follow
 /// the CNSA certificate profile, check revocation status, and leave early data disabled, as rustls
