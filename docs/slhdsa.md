@@ -71,6 +71,11 @@ These checks cover every set unless the row names one.
   `signature.slhdsa` stays best effort: raw import, pre-hash signing, and the other 11 parameter
   sets have no timing case.
   [Constant-time evidence](constant-time.md#slh-dsa)
+- **Faults.** Signing has no check for hardware faults. One bit flip during signing can give a valid signature
+  that helps an attacker to forge others. Verification does not find such a signature
+  ([RFC 9814, Section 5](https://www.rfc-editor.org/rfc/rfc9814.html#section-5)). A signer that needs this check
+  signs two times with `sign_deterministic`, and releases the signature only if both are equal. This doubles the
+  signing time, so it is not the default.
 - **Stack and residue.** No native residue run covers Windows, or a small set other than SHA2-128s. The
   whole-call stack bounds cover SHA2-128s only.
 - **Targets.** POWER, IBM Z, and RISC-V run no small-set differentials or fuzzing. Windows AArch64
