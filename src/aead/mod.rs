@@ -99,12 +99,6 @@ mod aegis256;
   feature = "aes-siv",
   all(feature = "aegis256", test),
 ))]
-// AES-SIV-CMAC-256 uses only the AES-128 half of the shared AES authority. Keep the unused
-// AES-256 sibling compiled but lint-silent for this isolated leaf instead of duplicating backends.
-#[cfg_attr(
-  all(feature = "aes-siv", not(any(feature = "aes-gcm", feature = "aes-gcm-siv"))),
-  expect(dead_code, reason = "isolated AES-SIV leaf reuses the shared AES-128 authority")
-)]
 mod aes;
 #[cfg(any(
   feature = "aes-gcm",

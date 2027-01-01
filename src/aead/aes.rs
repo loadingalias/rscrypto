@@ -1279,8 +1279,10 @@ pub(crate) fn aes128_serial<W: Aes128Serial>(ek: &Aes128EncKey, work: W) -> W::O
 const BLOCK_STACK_SCRUB_WORDS: usize = 384;
 
 /// Overwrites the dead frames of the caller's workers when the caller's scope ends.
+#[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv", feature = "aes-siv"))]
 pub(super) struct BlockStackScrub;
 
+#[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv", feature = "aes-siv"))]
 impl Drop for BlockStackScrub {
   // Inline, so that the scrub starts where the worker did.
   #[inline(always)]
