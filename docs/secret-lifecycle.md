@@ -691,10 +691,10 @@ Each constructor runs by value and in place.
 `--native-secrets` and `--native-slhdsa` run native code on a private painted stack.
 
 - **Each family under [Dead-stack scrub](#dead-stack-scrub), and the [rustls adapters](#rustls-adapters)**, on Linux
-  x86-64, and on Linux and macOS AArch64 (2026-12-31): 2,672 calls left no 4-byte word that depends on a secret, on
-  the stack or in a freed heap block, also after a rejected input. The runs cover both dispatch configurations and
-  both profiles of the frame review. They also cover each CPU without some of its capabilities, so that the kernels
-  for older CPUs run. The x86-64 CPUs were an Intel Xeon 6 and an AMD Zen 5.
+  and Windows x86-64, and on Linux and macOS AArch64 (2026-12-31): 2,672 calls left no 4-byte word that depends on a
+  secret, on the stack or in a freed heap block, also after a rejected input. The runs cover both dispatch
+  configurations and both profiles of the frame review. They also cover each CPU without some of its capabilities, so
+  that the kernels for older CPUs run. The x86-64 CPUs were an Intel Xeon 6 and, on Linux, an AMD Zen 5.
 - **SLH-DSA-SHA2-128s**, on macOS AArch64, and on Linux x86-64 and AArch64 (2026-12-26): signing, key generation,
   both imports, and each failure path leave no SK.seed, SK.prf, or `addrnd`, and no unrevealed WOTS+ chain value or
   FORS leaf secret.
@@ -706,7 +706,8 @@ Each constructor runs by value and in place.
 - The scans read the dead stack and the freed allocations. They do not read registers, or an allocation in use.
 - A function can return with a secret in a register, and a later function can save that register on the stack. Another
   compiler version can save other registers there.
-- No native run covers Windows, POWER, IBM Z, RISC-V, or the x86-64 kernels that use the SHA-512 instructions.
+- No native run covers Windows on AArch64, POWER, IBM Z, RISC-V, or the x86-64 kernels that use the SHA-512
+  instructions.
 - The board runs search only for the listed secrets. The native survey also finds a value that a call computes
   from them.
 
