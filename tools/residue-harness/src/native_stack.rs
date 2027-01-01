@@ -335,9 +335,10 @@ pub(crate) fn measure<F: FnMut()>(mut function: F) -> Vec<u8> {
   // The stack grows down and is at least 16-byte aligned. Inaccessible guards
   // bound both ends; the lower painted sentinel also detects near-exhaustion.
   // `function` is live on the original stack throughout this synchronous call.
-  // Both ABIs are non-unwinding and this package uses panic=abort. No references
-  // into `stack` are live while the callback executes. The wrapper restores all
-  // callee-saved registers and the original SP before returning to Rust.
+  // A panic cannot leave the callback, because an `extern "C"` function aborts
+  // instead. No references into `stack` are live while the callback executes. The
+  // wrapper restores all callee-saved registers and the original SP before
+  // returning to Rust.
   unsafe {
     call_on_stack(invoke::<F>, top, (&raw mut function).cast());
   }

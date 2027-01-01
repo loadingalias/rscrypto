@@ -417,6 +417,7 @@ impl<const N: usize> ZeroizingBytes<N> {
   feature = "x25519"
 ))]
 impl<const N: usize> Drop for ZeroizingBytes<N> {
+  #[inline(always)]
   fn drop(&mut self) {
     ct::zeroize(&mut self.0);
   }

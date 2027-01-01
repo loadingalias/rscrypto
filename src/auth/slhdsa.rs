@@ -53,7 +53,7 @@ use self::params::Params;
 use crate::backend::{
   der::MalformedDer,
   pkix::{self, KeyError},
-  stack::{build, private_operation},
+  stack::{private_operation, result_words, scrubbed},
 };
 use crate::hashes::crypto::{Sha256, Sha512, Shake128, Shake256};
 use crate::secret::ZeroizingBytes;
@@ -520,7 +520,9 @@ macro_rules! profile {
       ) -> Result<($public, $secret), SlhDsaError> {
         let mut secret = $secret::zeroed();
         secret.generate_into(fill_random)?;
-        Ok(build(|| (secret.public.clone(), secret.duplicate())))
+        scrubbed::<{ result_words::<($public, $secret)>() }, _>(true, || {
+          Ok((secret.public.clone(), secret.duplicate()))
+        })
       }
 
       /// Like [`Self::generate_keypair`], with the secret key in memory from `alloc`.

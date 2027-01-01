@@ -894,6 +894,8 @@ name = "rscrypto-frame-review"
 version = "0.0.0"
 dependencies = [
  "rscrypto",
+ "rscrypto-rustls",
+ "rustls",
 ]
 
 [[package]]

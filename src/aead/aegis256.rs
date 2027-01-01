@@ -47,7 +47,7 @@ const BLOCK_SIZE: usize = 16;
 /// Eight-byte words that a kernel with secrets in memory can use below its caller.
 const STACK_SCRUB_WORDS: usize = cfg_select! {
   target_pointer_width = "32" => 184,
-  _ => 144,
+  _ => 152,
 };
 
 /// Fibonacci-derived constant C0.
@@ -510,7 +510,7 @@ impl Aead for Aegis256 {
 
   fn new(key: &Self::Key) -> Self {
     Self {
-      key: key.duplicate_secret(),
+      // First, because a copy of the key would stay on the stack during this call.
       #[cfg(any(
         all(target_arch = "x86_64", target_feature = "sse2"),
         target_arch = "aarch64",
@@ -524,6 +524,7 @@ impl Aead for Aegis256 {
         all(target_arch = "s390x", feature = "nightly", not(feature = "portable-only"))
       ))]
       backend: resolve_backend(),
+      key: key.duplicate_secret(),
     }
   }
 

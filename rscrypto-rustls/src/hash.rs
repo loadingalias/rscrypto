@@ -5,6 +5,9 @@ use alloc::boxed::Box;
 use rscrypto::{Digest, Sha256, Sha384};
 use rustls::crypto::hash;
 
+#[cfg(any(feature = "hmac", feature = "hkdf"))]
+use crate::scrub::scrubbed;
+
 /// SHA-256 for TLS transcripts.
 pub static SHA256: &dyn hash::Hash = &Algorithm::Sha256;
 /// SHA-384 for TLS transcripts.
@@ -66,8 +69,25 @@ impl<D: Digest + Send + Sync + 'static> hash::Context for Context<D> {
   }
 }
 
+/// Eight-byte words of dead stack that the construction of a keyed state can use.
+#[cfg(any(feature = "hmac", feature = "hkdf"))]
+const STATE_SCRUB_WORDS: usize = 360;
+/// The same for the copy of one block into a value of rustls.
+#[cfg(any(feature = "hmac", feature = "hkdf"))]
+const BLOCK_SCRUB_WORDS: usize = 72;
+
 #[cfg(any(feature = "hmac", feature = "hkdf"))]
 struct SecretBlock<const N: usize>([u8; N]);
+
+#[cfg(any(feature = "hmac", feature = "hkdf"))]
+impl<const N: usize> SecretBlock<N> {
+  /// The value that `new` copies from the block that `write` fills. This block then clears itself.
+  fn copy<T>(write: impl FnOnce(&mut [u8; N]), new: impl FnOnce(&[u8]) -> T) -> T {
+    let mut block = Self([0; N]);
+    write(&mut block.0);
+    scrubbed::<BLOCK_SCRUB_WORDS, _>(|| new(&block.0))
+  }
+}
 
 #[cfg(any(feature = "hmac", feature = "hkdf"))]
 impl<const N: usize> Drop for SecretBlock<N> {
@@ -81,7 +101,7 @@ mod hmac_adapter {
   use rscrypto::{HmacSha256, HmacSha384, Mac as _};
   use rustls::crypto::hmac;
 
-  use super::{Algorithm, Box, SecretBlock, hash};
+  use super::{Algorithm, Box, STATE_SCRUB_WORDS, SecretBlock, hash, scrubbed};
 
   impl hmac::Hmac for Algorithm {
     fn with_key(&self, key: &[u8]) -> Box<dyn hmac::Key> {
@@ -100,25 +120,14 @@ mod hmac_adapter {
   }
 
   impl Key {
-    /// Runs the key schedule, and moves the MAC to the heap. The move leaves a copy on the stack, which this clears.
+    /// Runs the key schedule, and moves the MAC to the heap.
     pub(super) fn boxed(algorithm: Algorithm, key: &[u8]) -> Box<Self> {
-      #[inline(never)]
-      fn worker(algorithm: Algorithm, key: &[u8]) -> Box<Key> {
+      scrubbed::<STATE_SCRUB_WORDS, _>(|| {
         Box::new(match algorithm {
-          Algorithm::Sha256 => Key::Sha256(HmacSha256::new(key)),
-          Algorithm::Sha384 => Key::Sha384(HmacSha384::new(key)),
+          Algorithm::Sha256 => Self::Sha256(HmacSha256::new(key)),
+          Algorithm::Sha384 => Self::Sha384(HmacSha384::new(key)),
         })
-      }
-
-      /// The block takes the place of the worker's frame, which holds at most two copies.
-      #[inline(never)]
-      fn scrub_worker() {
-        drop(SecretBlock([0; 4 * size_of::<Key>()]));
-      }
-
-      let key = worker(algorithm, key);
-      scrub_worker();
-      key
+      })
     }
   }
 
@@ -140,8 +149,8 @@ mod hmac_adapter {
         }
       };
       match self {
-        Self::Sha256(mac) => tag(|output| mac.compute_into(data, output)),
-        Self::Sha384(mac) => tag(|output| mac.compute_into(data, output)),
+        Self::Sha256(mac) => SecretBlock::copy(|tag| mac.compute_into(data, tag), hmac::Tag::new),
+        Self::Sha384(mac) => SecretBlock::copy(|tag| mac.compute_into(data, tag), hmac::Tag::new),
       }
     }
 
@@ -151,13 +160,6 @@ mod hmac_adapter {
         Self::Sha384(_) => HmacSha384::TAG_SIZE,
       }
     }
-  }
-
-  /// The tag that `write` gives. Its fixed block clears after rustls copies it.
-  pub(super) fn tag<const N: usize>(write: impl FnOnce(&mut [u8; N])) -> hmac::Tag {
-    let mut output = SecretBlock([0; N]);
-    write(&mut output.0);
-    hmac::Tag::new(&output.0)
   }
 }
 
@@ -260,10 +262,10 @@ mod tls12_prf {
 
 #[cfg(feature = "hkdf")]
 mod hkdf_adapter {
-  use rscrypto::{HkdfSha256, HkdfSha384, HmacSha256, HmacSha384, Mac as _, SecretBytes};
+  use rscrypto::{HkdfSha256, HkdfSha384, HmacSha256, HmacSha384, Mac as _};
   use rustls::crypto::{hmac, tls13};
 
-  use super::{Algorithm, Box, hash, hmac_adapter};
+  use super::{Algorithm, Box, STATE_SCRUB_WORDS, SecretBlock, hash, scrubbed};
 
   impl tls13::Hkdf for Algorithm {
     fn extract_from_zero_ikm(&self, salt: Option<&[u8]>) -> Box<dyn tls13::HkdfExpander> {
@@ -272,27 +274,37 @@ mod hkdf_adapter {
 
     fn extract_from_secret(&self, salt: Option<&[u8]>, secret: &[u8]) -> Box<dyn tls13::HkdfExpander> {
       let salt = salt.unwrap_or(&[]);
-      Box::new(match self {
-        Self::Sha256 => Expander::Sha256(HkdfSha256::extract(salt, secret)),
-        Self::Sha384 => Expander::Sha384(HkdfSha384::extract(salt, secret)),
+      scrubbed::<STATE_SCRUB_WORDS, _>(|| {
+        Box::new(match self {
+          Self::Sha256 => Expander::Sha256(HkdfSha256::extract(salt, secret)),
+          Self::Sha384 => Expander::Sha384(HkdfSha384::extract(salt, secret)),
+        })
       })
     }
 
     fn expander_for_okm(&self, okm: &tls13::OkmBlock) -> Box<dyn tls13::HkdfExpander> {
-      Box::new(match self {
-        Self::Sha256 => Expander::Sha256(HkdfSha256::from_prk(
-          okm.as_ref().try_into().expect("SHA-256 PRK has 32 bytes"),
-        )),
-        Self::Sha384 => Expander::Sha384(HkdfSha384::from_prk(
-          okm.as_ref().try_into().expect("SHA-384 PRK has 48 bytes"),
-        )),
+      scrubbed::<STATE_SCRUB_WORDS, _>(|| {
+        Box::new(match self {
+          Self::Sha256 => Expander::Sha256(HkdfSha256::from_prk(
+            okm.as_ref().try_into().expect("SHA-256 PRK has 32 bytes"),
+          )),
+          Self::Sha384 => Expander::Sha384(HkdfSha384::from_prk(
+            okm.as_ref().try_into().expect("SHA-384 PRK has 48 bytes"),
+          )),
+        })
       })
     }
 
     fn hmac_sign(&self, key: &tls13::OkmBlock, message: &[u8]) -> hmac::Tag {
       match self {
-        Self::Sha256 => hmac_adapter::tag(|tag| HmacSha256::new(key.as_ref()).compute_into(&[message], tag)),
-        Self::Sha384 => hmac_adapter::tag(|tag| HmacSha384::new(key.as_ref()).compute_into(&[message], tag)),
+        Self::Sha256 => SecretBlock::copy(
+          |tag| HmacSha256::new(key.as_ref()).compute_into(&[message], tag),
+          hmac::Tag::new,
+        ),
+        Self::Sha384 => SecretBlock::copy(
+          |tag| HmacSha384::new(key.as_ref()).compute_into(&[message], tag),
+          hmac::Tag::new,
+        ),
       }
     }
   }
@@ -312,18 +324,17 @@ mod hkdf_adapter {
     }
 
     fn expand_block(&self, info: &[&[u8]]) -> tls13::OkmBlock {
-      // The scratch owner clears the copy after rustls takes its clearing OkmBlock.
+      fn block<const N: usize, E: core::fmt::Debug>(
+        expand: impl FnOnce(&mut [u8; N]) -> Result<(), E>,
+      ) -> tls13::OkmBlock {
+        SecretBlock::copy(
+          |output| expand(output).expect("one block fits the HKDF bound"),
+          tls13::OkmBlock::new,
+        )
+      }
       match self {
-        Self::Sha256(state) => tls13::OkmBlock::new(
-          SecretBytes::<32>::try_fill_with(|output| state.expand_vectored(info, output))
-            .expect("one SHA-256 block fits the HKDF bound")
-            .as_ref(),
-        ),
-        Self::Sha384(state) => tls13::OkmBlock::new(
-          SecretBytes::<48>::try_fill_with(|output| state.expand_vectored(info, output))
-            .expect("one SHA-384 block fits the HKDF bound")
-            .as_ref(),
-        ),
+        Self::Sha256(state) => block::<32, _>(|output| state.expand_vectored(info, output)),
+        Self::Sha384(state) => block::<48, _>(|output| state.expand_vectored(info, output)),
       }
     }
 

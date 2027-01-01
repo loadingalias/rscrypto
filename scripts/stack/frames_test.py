@@ -27,7 +27,6 @@ from frames import (
   parse_indirect_symbols,
   parse_stack_sizes,
   parse_symbols,
-  resolve_jump_tables,
   review,
   review_preparation,
   scrub_words,
@@ -48,11 +47,13 @@ def boundary(directory: Path, words: int = 256) -> Boundary:
   return Boundary(name="fixture", workers=re.compile(rf"^{re.escape(WORKER)}$"), source=source, constant="STACK_SCRUB_WORDS", scrub="rscrypto::fixture::scrub_dead_stack")
 
 
-def program(target: str, functions: Sequence[tuple[int, str, int | None, list[str]]], dynamic: str = "", imports: dict[int, str] | None = None):
+def program(
+  target: str, functions: Sequence[tuple[int, str, int | None, list[str]]], dynamic: str = "", imports: dict[int, str] | None = None, image: Image | None = None
+):
   """Build a program from (address, name, frame, instruction lines) tuples.
 
   Names double as mangled and demangled symbols, which the review accepts. An ELF program names its imports in the
-  `dynamic` relocations.
+  `dynamic` relocations. The `image` holds its jump tables.
   """
   symbols = {address: (name, name) for address, name, _, _ in functions if not name.endswith("@plt")}
   sizes = {name: frame for _, name, frame, _ in functions if frame is not None}
@@ -61,7 +62,7 @@ def program(target: str, functions: Sequence[tuple[int, str, int | None, list[st
     lines.append(f"{address:016x} <{name}>:")
     lines.extend(body)
     lines.append("")
-  return parse_disassembly(target, "\n".join(lines), symbols, sizes, parse_dynamic_symbols(dynamic) if imports is None else imports)
+  return parse_disassembly(target, "\n".join(lines), symbols, sizes, parse_dynamic_symbols(dynamic) if imports is None else imports, image)
 
 
 def worker_report(report: Report) -> dict:
@@ -94,7 +95,8 @@ def test_s390x_detection_is_reported_not_dropped(directory: Path) -> None:
 def test_detection_free_worker_passes(directory: Path) -> None:
   functions = [
     (0x1000, CALLER, 160, ["    1000:      \tbrasl\t%r14, 0x2000", "    1006:      \tbrasl\t%r14, 0x3000"]),
-    (0x2000, WORKER, 816, ["    2000:      \tbrasl\t%r14, 0x4000", "    2006:      \tjg\t0x2000"]),
+    # The compiler's trap is a jump into its own second half.
+    (0x2000, WORKER, 816, ["    2000:      \tbrasl\t%r14, 0x4000", "    2006:      \tjne\t0x2008", "    200c:      \tjg\t0x2000"]),
     (0x3000, SCRUB, 2208, ["    3000:      \tbr\t%r14"]),
     (0x4000, "rscrypto::keccak::keccakf_portable", 400, ["    4000:      \tbr\t%r14"]),
   ]
@@ -215,7 +217,7 @@ def test_x86_got_imports_call_slots_and_red_zone(directory: Path) -> None:
 
 
 def test_x86_register_held_imports(directory: Path) -> None:
-  dynamic = "0000000000009000 R_X86_64_GLOB_DAT        memcpy"
+  dynamic = "0000000000009000 R_X86_64_GLOB_DAT        memcpy\n0000000000009008 R_X86_64_GLOB_DAT        memset"
   caller = (0x1000, CALLER, 24, ["    1000:      \tcallq\t0x2000 <worker>", "    1005:      \tcallq\t0x3000 <scrub>"])
   scrub = (0x3000, SCRUB, 1920, ["    3000:      \tretq"])
   leaf = (0x4000, "rscrypto::keccak::keccakf_portable", 64, ["    4000:      \tretq"])
@@ -248,11 +250,12 @@ def test_x86_register_held_imports(directory: Path) -> None:
   for body in (
     (load.format("%rbx"), "2007: callq *%rbx", "2009: movq %rbx, %rax", "200c: leaq 0x7c0(%rsp), %rbx", "2014: movl $0x300, %edx", "2019: xorl %esi, %esi", "201b: callq *%rax"),
     (load.format("%r8"), "2007: leaq 0x10(%rsp), %rdi", "200c: callq *%r8"),
+    (load.format("%rax"), "2007: cmovbq %rcx, %rsi", "200b: setb %r11b", "200f: callq *%rax"),
   ):
     held = worker(*body)
     assert not held["unbounded"] and held["assumptions"] == ["memcpy: external leaf, frame 0 + red zone"], held
   # An implicit writer, a call, or a partial write between the copy and the call ends the proof.
-  for between in ("200c: mulq %rcx", "200c: cqto", "200c: callq 0x4000 <leaf>", "200c: movl %ecx, %eax", "200c: movb $0x1, %ah"):
+  for between in ("200c: mulq %rcx", "200c: cqto", "200c: callq 0x4000 <leaf>", "200c: movl %ecx, %eax", "200c: movb $0x1, %ah", "200c: cmovbq %rcx, %rax", "200c: setb %al"):
     lost = worker(load.format("%rbx"), "2007: callq *%rbx", "2009: movq %rbx, %rax", between, "2011: callq *%rax")
     assert [item["reason"] for item in lost["unbounded"]] == ["indirect"], (between, lost)
   # LLVM places an unrelated block after the call of a panic, which does not return. A function that returns falls through.
@@ -262,6 +265,29 @@ def test_x86_register_held_imports(directory: Path) -> None:
   # A 128-bit product writes only `%rax` and `%rdx`.
   multiplied = worker(load.format("%rcx"), "2007: mulq %rbp", "200a: callq *%rcx")
   assert not multiplied["unbounded"], multiplied
+  # Two paths can load two imports. The call then reaches one of them.
+  joined = worker("2000: jne 0x2009", "2002: movq 0x6ffe(%rip), %r12 # 0x9000", "2007: jmp 0x2010", "2009: movq 0x6fff(%rip), %r12 # 0x9008", "2010: callq *%r12")
+  assert not joined["unbounded"] and [name.partition(":")[0] for name in joined["assumptions"]] == ["memcpy", "memset"], joined
+
+
+def test_cleanup_that_only_the_unwinder_enters_does_not_count(directory: Path) -> None:
+  def worker(*body: str) -> dict:
+    functions = [
+      (0x1000, CALLER, 32, ["1000: bl 0x2000", "1004: bl 0x3000"]),
+      (0x2000, WORKER, 128, [*body, "2010: bl 0x5000 <drop>", "2014: bl 0x6000 <_Unwind_Resume@plt>"]),
+      (0x3000, SCRUB, 2064, ["3000: ret"]),
+      (0x4000, "core::panicking::panic_bounds_check", 32, ["4000: brk #0x1"]),
+      (0x5000, "rscrypto::fixture::drop", 64, ["5000: ret"]),
+      (0x6000, "_Unwind_Resume@plt", None, ["6000: br x17"]),
+    ]
+    return worker_report(review(program("aarch64-unknown-linux-gnu", functions), [boundary(directory)]))
+
+  dropped = worker("2000: cbz x0, 0x2008", "2004: ret", "2008: bl 0x4000 <panic>")
+  assert dropped["depth"] == 128 and not dropped["problems"], dropped
+  # A reached block, and each block of a function with an unknown jump, counts.
+  for body in (["2000: cbz x0, 0x2010", "2004: ret"], ["2000: cbz x0, 0x2008", "2004: ret", "2008: br x8"]):
+    kept = worker(*body)
+    assert kept["depth"] == 128 + 64 and "external" in {item["reason"] for item in kept["unbounded"]}, kept
 
 
 def test_aarch64_leaf_assembly_frames(directory: Path) -> None:
@@ -299,13 +325,31 @@ def test_s390x_runtime_leaf_without_a_record(directory: Path) -> None:
     ]
     return worker_report(review(program("s390x-unknown-linux-gnu", functions), [boundary(directory)]))
 
-  leaf = shift("    4006:      \tsrlg\t%r1, %r0, 0(%r4)", "    400c:      \tstg\t%r1, 8(%r2)")
-  assert leaf["depth"] == 816 and not leaf["problems"], leaf
-  assert leaf["assumptions"] == ["__lshrti3: leaf without a stack frame"], leaf
+  # The load restores the stack pointer from the area where the function saved it.
+  for frame, body in ((0, ["4006: srlg %r1, %r0, 0(%r4)", "400c: stg %r1, 8(%r2)"]), (160, ["4006: aghi %r15, -160", "400c: lmg %r14, %r15, 272(%r15)"])):
+    leaf = shift(*body)
+    assert leaf["depth"] == 816 + frame and not leaf["problems"], leaf
+    assert leaf["assumptions"] == [f"__lshrti3: leaf assembly frame {frame} B"], leaf
   # Each of these can move the stack pointer; the last two do not name it.
-  for instruction in ("aghi\t%r15, -160", "lmg\t%r13, %r1, 0(%r2)", "mlgr\t%r14, %r3"):
-    unknown = shift(f"    4006:      \t{instruction}")
+  for instruction in ("lgr %r15, %r1", "lmg %r13, %r1, 0(%r2)", "mlgr %r14, %r3"):
+    unknown = shift(f"4006: {instruction}")
     assert [item["reason"] for item in unknown["unbounded"]] == ["no frame record"], unknown
+
+
+def test_power_and_riscv_frames_without_a_record() -> None:
+  # The precompiled standard library has no records.
+  def call(target: str, body: list[str]) -> int | None:
+    enter = {"powerpc64le-unknown-linux-gnu": "1000: bl 0x2000", "riscv64gc-unknown-linux-gnu": "1000: jal 0x2000"}[target]
+    return whole_call(target, [(0x1000, "prepare", 32, [enter, body[-1].replace("2008", "1004")]), (0x2000, "core::fixture::leaf", None, body)])["owned_bound_bytes"]
+
+  power, riscv = ["2000: stdu 1, -112(1)", "2004: addi 1, 1, 112", "2008: blr"], ["2000: addi sp, sp, -0x30", "2004: addi sp, sp, 0x30", "2008: ret"]
+  # A frameless leaf of POWER may also use the 288-byte protected zone.
+  assert call("powerpc64le-unknown-linux-gnu", power) == 32 + 112 + 288
+  assert call("riscv64gc-unknown-linux-gnu", riscv) == 32 + 0x30
+  for growth in ("stdux 1, 1, 4", "mr 1, 31"):
+    assert call("powerpc64le-unknown-linux-gnu", [f"2000: {growth}", *power[1:]]) is None, growth
+  for growth in ("sub sp, sp, a0", "mv sp, s0"):
+    assert call("riscv64gc-unknown-linux-gnu", [f"2000: {growth}", *riscv[1:]]) is None, growth
 
 
 def test_aarch64_tail_scrub_counts_the_caller_frame(directory: Path) -> None:
@@ -382,14 +426,15 @@ def test_shared_workers_are_reviewed_below_each_scrub(directory: Path) -> None:
   def reviewed(helper_frame: int, scrub: str = "    1008:      \tbl\t0x3000 <scrub>") -> dict:
     functions = [
       # Two paths need this scrub: the direct call, and the call through the helper. The inner function has
-      # its own scrub, and the scrub of the operation covers its deep path.
+      # its own scrub. The scrub of the operation covers its deep path, also below a function that scrubs less.
       (0x1000, CALLER, 32, ["    1000:      \tbl\t0x2000 <worker>", "    1004:      \tbl\t0x4000 <helper>", scrub, "    100c:      \tbl\t0x6000 <operation>"]),
       (0x2000, WORKER, 128, ["    2000:      \tret"]),
       (0x3000, SCRUB, 2064, ["    3000:      \tret"]),
       (0x4000, helper, helper_frame, ["    4000:      \tbl\t0x2000 <worker>", "    4004:      \tbl\t0x5000 <inner>", "    4008:      \tbl\t0x8000 <detect>", "    400c:      \tret"]),
       (0x5000, inner, 4096, ["    5000:      \tbl\t0x2000 <worker>", "    5004:      \tbl\t0x3000 <scrub>"]),
       (0x6000, operation, 4096, ["    6000:      \tbl\t0x7000 <deep>", "    6004:      \tbl\t0x3000 <scrub>", "    6008:      \tret"]),
-      (0x7000, "rscrypto::fixture::deep", 4096, ["    7000:      \tbl\t0x2000 <worker>", "    7004:      \tret"]),
+      (0x7000, "rscrypto::fixture::deep", 4096, ["    7000:      \tbl\t0x7800 <deeper>", "    7004:      \tbl\t0x3000 <scrub>", "    7008:      \tret"]),
+      (0x7800, "rscrypto::fixture::deeper", 4096, ["    7800:      \tbl\t0x2000 <worker>", "    7804:      \tret"]),
       (0x8000, "rscrypto::platform::detect::detect_uncached", 64, ["    8000:      \tret"]),
     ]
     return review(program("aarch64-unknown-linux-gnu", functions), [shared])["boundaries"][0]
@@ -451,6 +496,21 @@ def test_scrubbed_workers_fit_the_words_in_their_names() -> None:
     ]
     assert reviewed("x86_64-unknown-linux-gnu", functions) == [(outer, 1000 + 128 + 8, []), *problems]
 
+  # The provider has a scrub of its own. A worker can call the entropy source of a caller, through a table of functions
+  # or directly. That source gets no secret, but it can save registers in the 512 bytes below the frame.
+  provider = "rscrypto_rustls::scrub::scrubbed::worker::<256, (), <rscrypto_rustls::ticket::Keys>::rotate::{closure#0}>"
+  for draw in ("blr x8", "bl 0x4000 <draw>"):
+    functions = [
+      (0x1000, CALLER, 32, ["1000: bl 0x2000", "1004: bl 0x3000"]),
+      (0x2000, provider, 1000, [f"2000: {draw}", "2004: ret"]),
+      (0x3000, "rscrypto_rustls::scrub::scrub_dead_stack::<256>", 2080, ["3000: ret"]),
+      (0x4000, "rscrypto_rustls::replay::draw", 4096, ["4000: ret"]),
+    ]
+    assert reviewed("aarch64-unknown-linux-gnu", functions) == [(provider, 1512, [])], draw
+  # The library gives its entropy source as a closure, so an indirect call there is unknown.
+  functions[1:3] = [(0x2000, outer, 1000, ["2000: blr x8", "2004: ret"]), (0x3000, scrub(256), 2064, ["3000: ret"])]
+  assert reviewed("aarch64-unknown-linux-gnu", functions) == [(outer, 1000, ["1 unbounded path(s)"])]
+
   # Without a scrub, a worker may store only its frame record.
   registers = name(0, "backend::poly1305")
   for frame, problems in ((16, []), (32, ["depth 32 exceeds the 0-byte scrub"])):
@@ -458,6 +518,30 @@ def test_scrubbed_workers_fit_the_words_in_their_names() -> None:
     assert reviewed("aarch64-unknown-linux-gnu", functions) == [(registers, frame, problems)]
     missing = "no linked worker of aead::ascon128 sign; call it in tools/frame-review"
     assert reviewed("aarch64-unknown-linux-gnu", functions, [name(144, "aead::ascon128"), registers])[1:] == [("", 0, [missing])]
+
+
+def test_a_scrubbed_worker_counts_the_worker_that_it_does_not_scrub(directory: Path) -> None:
+  operation = "rscrypto::backend::stack::scrubbed::worker::<128, (), rscrypto::aead::aes::expand::{closure#0}>"
+  scrub = "rscrypto::backend::stack::scrub_dead_stack"
+  nested = dataclasses.replace(boundary(directory), scrub=scrub)
+
+  def depth(*body: str) -> tuple[int, list[str]]:
+    functions = [
+      (0x1000, CALLER, 32, ["1000: bl 0x2000", "1004: bl 0x3800"]),
+      (0x2000, operation, 64, [*body, "2008: ret"]),
+      (0x3000, f"{scrub}::<256>", 2064, ["3000: ret"]),
+      (0x3800, f"{scrub}::<128>", 1040, ["3800: ret"]),
+      (0x4000, WORKER, 1040, ["4000: ret"]),
+    ]
+    report = review(program("aarch64-unknown-linux-gnu", functions), [nested])
+    assert report["boundaries"][0]["passed"], report
+    worker = report["boundaries"][1]["workers"][0]
+    return worker["depth"], worker["problems"]
+
+  assert depth("2000: bl 0x4000", "2004: bl 0x3000") == (64, [])
+  # The scrub of the operation is smaller than the one that the nested worker needs, and no scrub can follow a jump.
+  assert depth("2000: bl 0x4000") == (64 + 1040, ["depth 1104 exceeds the 1024-byte scrub"])
+  assert depth("2000: bl 0x3000", "2004: b 0x4000") == (1040, ["depth 1040 exceeds the 1024-byte scrub"])
 
 
 def test_worker_names_show_the_function_of_their_work() -> None:
@@ -470,6 +554,10 @@ def test_worker_names_show_the_function_of_their_work() -> None:
       "32, 1064, <rscrypto::auth::slhdsa::SlhDsaSha2_256fSecretKey>::sign_with<rscrypto::auth::slhdsa::os_random>::{closure#0}>::{closure#0}"
     ),
     "hashes::crypto::blake2b clone": "192, rscrypto::hashes::crypto::blake2b::Blake2b256, <rscrypto::hashes::crypto::blake2b::Blake2b256 as core::clone::Clone>::clone::{closure#0}",
+    "kx_group::implementation::P256Exchange complete": (
+      "256, core::result::Result<rustls::crypto::kx::SharedSecret, rustls::error::Error>, "
+      "<rscrypto_rustls::kx_group::implementation::P256Exchange as rustls::crypto::kx::ActiveKeyExchange>::complete::{closure#0}"
+    ),
   }
   for work, arguments in names.items():
     assert scrubbed_work(f"rscrypto::backend::stack::scrubbed::worker::<{arguments}>") == work
@@ -561,12 +649,14 @@ Pass:            prolog-epilog
 Name:            StackSize
 DebugLoc:        { File: 'library/alloc\\src\\raw_vec\\mod.rs', Line: 926, 
                    Column: 0 }
-Function:        second
+Function:        second.llvm.77
 Args:
   - NumStackBytes:   '40'
 ...
 """
-  assert parse_frame_remarks(remarks, "0000000140001000 t _first\n0000000140002000 T _second\n0000000140002000 T _alias\n", "_") == {"first": 184, "second": 40, "alias": 40}
+  # The macOS linker drops the suffix of a function that several codegen units call.
+  sizes = parse_frame_remarks(remarks, "0000000140001000 t _first\n0000000140002000 T _second\n0000000140002000 T _alias\n", "_")
+  assert sizes == {"first": 184, "second.llvm.77": 40, "second": 40, "alias": 40}
   imports = parse_import_slots("00000001402df2f8 R __imp_HeapFree\n0000000140001000 t first\n")
   assert imports == {0x1402DF2F8: "HeapFree"}
 
@@ -636,9 +726,7 @@ def test_thumb_frames() -> None:
       (0x2000, "rscrypto::fixture::pack", 64, body),
       (0x3000, "__aeabi_fixture", None, assembly),
     ]
-    linked = program("thumbv6m-none-eabi", functions)
-    resolve_jump_tables(linked, Image("", "thumbv6m-none-eabi"))
-    return review_preparation(linked, ["prepare"])["whole_calls"][0]
+    return review_preparation(program("thumbv6m-none-eabi", functions, image=Image("", "thumbv6m-none-eabi")), ["prepare"])["whole_calls"][0]
 
   # The jump goes through the table that follows it, whose rows are data. `b` reaches 2 KiB, so the compiler uses `bl`
   # for the far jump to 0x2016. The last row is the padding that the linker writes between two functions: it reads as a
@@ -659,6 +747,12 @@ def test_thumb_frames() -> None:
   # Two compiled frames, four registers, and eight bytes. A call pushes nothing, and Thumb has no red zone.
   bounded = call(body, assembly)
   assert bounded["owned_bound_bytes"] == 32 + 64 + 4 * 4 + 8, bounded
+  # The walk through a function without a table follows the far jump.
+  plain = ["2000: bl 0x2006 @ imm = #0x2", "2004: b 0x200a @ imm = #0x2", "2006: bl 0x3000 @ imm = #0xff6", "200a: pop {r7, pc}"]
+  assert call(plain, assembly)["owned_bound_bytes"] == bounded["owned_bound_bytes"]
+  # A table can also hold addresses.
+  absolute = ["2000: lsls r0, r0, #0x2", "2002: adr r1, #4", "2004: ldr r0, [r1, r0]", "2006: mov pc, r0", *body[4:]]
+  assert call(absolute, assembly)["owned_bound_bytes"] == bounded["owned_bound_bytes"]
   refused = {
     "a branch enters the jump": ([line.replace("2014: pop {r7, pc}", "2014: b 0x2004") for line in body], assembly),
     "no table follows the jump": ([line for line in body if ".word" not in line], assembly),
@@ -694,11 +788,17 @@ def test_target_and_portable_scoped_boundaries_are_skipped(directory: Path) -> N
 def test_record_parsers() -> None:
   sizes = parse_stack_sizes("StackSizes [\n  Entry {\n    Functions: [a, b]\n    Size: 0x330\n  }\n  Entry {\n    Functions: [c]\n    Size: 0x10\n  }\n]")
   assert sizes == {"a": 0x330, "b": 0x330, "c": 0x10}
+  # Another codegen unit calls the function, so the compiler added a suffix.
   symbols = parse_symbols(
-    "0000000000001000 t _RNvC1a1f\n0000000000001010 t .Lpcrel_hi4\n0000000000002000 d _RNvC1a4data\n",
-    "0000000000001000 t a::f\n0000000000001010 t .Lpcrel_hi4\n0000000000002000 d a::data\n",
+    "0000000000001000 t _RNvC1a1f.llvm.343154683707554159\n0000000000001010 t .Lpcrel_hi4\n0000000000002000 d _RNvC1a4data\n",
+    "0000000000001000 t a::f (.llvm.343154683707554159)\n0000000000001010 t .Lpcrel_hi4\n0000000000002000 d a::data\n",
   )
-  assert symbols == {0x1000: ("_RNvC1a1f", "a::f")}
+  assert symbols == {0x1000: ("_RNvC1a1f.llvm.343154683707554159", "a::f")}
+  # The linker gives one address to functions with the same code. The review needs the name of the worker.
+  worker = "rscrypto::backend::stack::scrubbed::worker::<40, (), rscrypto::aead::aes::f::{closure#0}>"
+  for order in ((0, 1), (1, 0)):
+    mangled, demangled = ("".join(f"0000000000001000 t {names[index]}\n" for index in order) for names in (("_RNvC1a1f", "_RNvW"), ("a::f", worker)))
+    assert parse_symbols(mangled, demangled) == {0x1000: ("_RNvW", worker)}, order
   try:
     parse_symbols("0000000000001000 t x\n", "0000000000001004 t x\n")
   except ValueError:
@@ -803,13 +903,13 @@ def test_x86_indexed_stack_load_keeps_the_frame() -> None:
 
 
 def test_x86_save_slot_assembly_frame() -> None:
-  def call(body: list[str]) -> dict:
+  def call(body: list[str], target: str = "x86_64-unknown-linux-gnu") -> dict:
     functions = [
       (0x1000, "prepare", 32, ["1000: callq 0x2000", "1005: retq"]),
       (0x2000, "rscrypto_fixture_gcm_kernel", None, body),
       (0x3000, "rscrypto::fixture::leaf", 0, ["3000: retq"]),
     ]
-    return whole_call("x86_64-unknown-linux-gnu", functions)
+    return whole_call(target, functions)
 
   # The root's return address and frame, the call's return address, then 16 B of pushes, 0x240, at most 56 B of
   # alignment, and the 128-byte red zone of a leaf.
@@ -818,6 +918,8 @@ def test_x86_save_slot_assembly_frame() -> None:
   assert bounded["assumptions"] == ["rscrypto_fixture_gcm_kernel: assembly frame 648 B (1 symbol(s), rsp 8-byte aligned at entry, rsp reloaded from a verified save slot)"], bounded
   # A comparison only reads its last operand, so it can name the save slot.
   assert call(["2037: cmpq $0x1, 0x200(%rsp)" if line == "2037: cmpq $0x1, %rdx" else line for line in SAVE_SLOT_KERNEL]) == bounded
+  # Windows has no red zone, so the clear of the released slots adds its 16 B.
+  assert call(SAVE_SLOT_KERNEL, "x86_64-pc-windows-msvc")["owned_bound_bytes"] == 8 + 32 + 8 + 16 + 0x240 + 56 + 16
   refused = {
     "a store overlaps the save slot": ("202f: vmovdqu64 %zmm20, 0x1c0(%rsp)", "202f: vmovdqu64 %zmm20, 0x1c8(%rsp)"),
     "a branch enters the span past the store": ("200b: jae 0x2019", "200b: jae 0x2037"),
@@ -825,7 +927,7 @@ def test_x86_save_slot_assembly_frame() -> None:
     "a call runs inside the span": ("2037: cmpq $0x1, %rdx", "2037: callq 0x3000"),
     "the reload reads another slot": ("203d: movq 0x200(%rsp), %rsp", "203d: movq 0x1f8(%rsp), %rsp"),
     "rsp comes from a register": ("203d: movq 0x200(%rsp), %rsp", "203d: movq %rax, %rsp"),
-    "an access falls below the red zone": ("2011: movq $0x0, -0x10(%rsp)", "2011: movq $0x0, -0x100(%rsp)"),
+    "an access falls below the red zone": ("2011: movq $0x0, -0x10(%rsp)", "2011: movq %rax, -0x100(%rsp)"),
     "the alignment repeats in a loop": ("203b: jne 0x202f", "203b: jne 0x2023"),
     "the slot lies outside the allocation": ("201c: subq $0x240, %rsp # imm = 0x240", "201c: subq $0x200, %rsp"),
     "the stack address escapes before the save": ("2004: cmpq $0x100, %rcx", "2004: leaq 0x8(%rsp), %rdi"),
@@ -941,9 +1043,7 @@ def table(base: int, targets: Sequence[int], big_endian: bool = False, records: 
 
 
 def jump_table_call(target: str, functions: Sequence[tuple[int, str, int | None, list[str]]], image: Image) -> dict:
-  linked = program(target, functions)
-  resolve_jump_tables(linked, image)
-  return review_preparation(linked, ["prepare"])["whole_calls"][0]
+  return review_preparation(program(target, functions, image=image), ["prepare"])["whole_calls"][0]
 
 
 X86_JUMP_TABLE = [
@@ -1027,7 +1127,7 @@ def test_x86_unchecked_jump_tables_need_the_compiler_record() -> None:
 def test_s390x_and_riscv_tables_from_the_compiler_record() -> None:
   # IBM Z: the tool does not read the signed `cijh` check, so this sequence needs none. The record
   # bounds the index that `sllg` scales. The unrelated `lg` writes an unknown value into a register
-  # that the jump does not use.
+  # that the jump does not use, and other instructions can do the same.
   s390x = [
     "2000: llgfr %r2, %r13",
     "2004: sllg %r2, %r2, 2",
@@ -1044,9 +1144,10 @@ def test_s390x_and_riscv_tables_from_the_compiler_record() -> None:
     image = table(0x9000, [0x2020, 0x2030], big_endian=True, records={0x9000: 2})
     return jump_table_call("s390x-unknown-linux-gnu", functions, image)
 
-  resolved = s390x_call(s390x)
-  assert resolved["owned_bound_bytes"] == 160 + 160, resolved
-  assert any("unchecked jump table at 0x201c, 2 entries" in item for item in resolved["assumptions"]), resolved
+  for write in ("lg %r2, 24(%r1)", "lhi %r2, 1", "sgr %r2, %r5"):
+    resolved = s390x_call([line.replace("lg %r2, 24(%r1)", write) for line in s390x])
+    assert resolved["owned_bound_bytes"] == 160 + 160, (write, resolved)
+    assert any("unchecked jump table at 0x201c, 2 entries" in item for item in resolved["assumptions"]), (write, resolved)
   # RISC-V: a second path enters at the check's fall-through, so the check proves nothing there. The
   # record bounds the index, and `auipc` at that join recomputes the base. `ld` writes an unknown value.
   riscv = [
@@ -1389,6 +1490,7 @@ def main() -> None:
     test_riscv_auipc_pairs_labels_and_returns(directory)
     test_x86_got_imports_call_slots_and_red_zone(directory)
     test_x86_register_held_imports(directory)
+    test_cleanup_that_only_the_unwinder_enters_does_not_count(directory)
     test_aarch64_leaf_assembly_frames(directory)
     test_s390x_runtime_leaf_without_a_record(directory)
     test_aarch64_tail_scrub_counts_the_caller_frame(directory)
@@ -1396,6 +1498,7 @@ def main() -> None:
     test_closure_between_the_scrub_and_a_worker_is_a_worker(directory)
     test_jump_to_a_worker_needs_the_scrub(directory)
     test_shared_workers_are_reviewed_below_each_scrub(directory)
+    test_a_scrubbed_worker_counts_the_worker_that_it_does_not_scrub(directory)
     test_scrub_words_follow_the_target(directory)
     test_register_kernels_must_not_use_the_stack(directory)
     test_each_kernel_selects_its_scrub(directory)
@@ -1409,6 +1512,7 @@ def main() -> None:
   test_got_value_cannot_cross_an_unproved_control_flow_join()
   test_branch_beyond_last_function_is_not_a_recursive_call()
   test_assembly_loop_cannot_hide_repeated_stack_growth()
+  test_power_and_riscv_frames_without_a_record()
   test_x86_indexed_stack_load_keeps_the_frame()
   test_x86_save_slot_assembly_frame()
   test_x86_frame_pointer_assembly_frame()

@@ -55,7 +55,10 @@ const MAX_KEY_LEN_U8: u8 = 32;
 const MAX_KEY_LEN: usize = MAX_KEY_LEN_U8 as usize;
 const MAX_OUTPUT_LEN_U8: u8 = 32;
 /// Eight-byte words that one keyed operation can use below its caller.
-const STACK_SCRUB_WORDS: usize = 96;
+const STACK_SCRUB_WORDS: usize = cfg_select! {
+  all(target_arch = "x86_64", any(windows, target_os = "uefi")) => 104,
+  _ => 96,
+};
 
 /// Spec-defined salt size for Blake2s (RFC 7693 §2.5).
 const SALT_LEN: usize = 8;

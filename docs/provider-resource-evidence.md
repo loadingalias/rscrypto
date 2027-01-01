@@ -44,24 +44,24 @@ The tables give the largest budget over all ten builds, in KiB.
 
 | Call | ML-DSA-44 or ML-KEM-512 | ML-DSA-65 or ML-KEM-768 | ML-DSA-87 or ML-KEM-1024 |
 | --- | ---: | ---: | ---: |
-| ML-DSA signing, compact key | 62 | 89 | 133 |
-| ML-DSA signing, prepared key | 30 | 36 | 44 |
+| ML-DSA signing, compact key | 64 | 91 | 135 |
+| ML-DSA signing, prepared key | 33 | 38 | 46 |
 | ML-DSA verification | 21 | 22 | 24 |
 | ML-DSA secret-key preparation | 12 | 12 | 11 |
-| ML-KEM key generation | 15 | 20 | 28 |
-| ML-KEM encapsulation | 17 | 28 | 39 |
-| ML-KEM decapsulation | 19 | 31 | 43 |
-| ML-KEM decapsulation, prepared key | 12 | 17 | 20 |
+| ML-KEM key generation | 17 | 22 | 29 |
+| ML-KEM encapsulation | 14 | 21 | 28 |
+| ML-KEM decapsulation | 16 | 24 | 29 |
+| ML-KEM decapsulation, prepared key | 12 | 17 | 17 |
 
 | Call | Budget |
 | --- | ---: |
-| Composite ML-DSA-65 signing, compact key | 97 |
-| Composite ML-DSA-65 signing, prepared key | 44 |
-| Composite ML-DSA-65 verification | 31 |
+| Composite ML-DSA-65 signing, compact key | 99 |
+| Composite ML-DSA-65 signing, prepared key | 46 |
+| Composite ML-DSA-65 verification | 27 |
 | X-Wing key generation or decapsulation | 30 |
 | X-Wing encapsulation | 31 |
 | X-Wing decapsulation, prepared key | 18 |
-| HPKE single-shot seal or open, X25519 suite | 10 |
+| HPKE single-shot seal or open, X25519 suite | 8 |
 | HPKE single-shot seal or open, X-Wing suite | 18 |
 | HPKE `DeriveKeyPair`, X-Wing suite | 26 |
 | SLH-DSA-SHA2-128s key generation, signing, or verification | 8 |

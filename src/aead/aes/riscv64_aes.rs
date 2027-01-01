@@ -4,7 +4,7 @@ use core::arch::asm;
 ///
 /// Round keys are loaded from memory into vector registers per call
 /// since RISC-V `vreg` is clobber-only (cannot be used as input/output).
-#[repr(C, align(64))]
+#[repr(C, align(16))]
 pub(super) struct RvRoundKeys<const N: usize> {
   rk: [[u8; 16]; N],
 }

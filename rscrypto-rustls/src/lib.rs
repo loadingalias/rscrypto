@@ -33,6 +33,7 @@ pub mod quic;
 pub mod random;
 #[cfg(feature = "chacha20-rng")]
 pub mod replay;
+mod scrub;
 pub mod sign;
 #[cfg(feature = "aes-gcm")]
 pub mod ticket;

@@ -26,9 +26,11 @@ const SEC1_BYTES: usize = 65;
 const SCALAR_SAMPLING_ATTEMPTS: usize = 32;
 /// Eight-byte words of dead stack that each private-key operation overwrites.
 const STACK_SCRUB_WORDS: usize = cfg_select! {
-  target_arch = "s390x" => 832,
+  target_arch = "s390x" => 1088,
   _ => 512,
 };
+/// The same for the range check of a candidate scalar.
+const SCALAR_CHECK_STACK_SCRUB_WORDS: usize = 64;
 
 #[cfg(all(
   not(feature = "portable-only"),
@@ -134,7 +136,9 @@ impl P256EphemeralSecret {
     let mut candidate = Self([0u8; FIELD_BYTES]);
     for _ in 0..SCALAR_SAMPLING_ATTEMPTS {
       fill(&mut candidate.0).map_err(P256KeyGenerationError::Random)?;
-      if private_operation::<STACK_SCRUB_WORDS, _>(|| p256_portable::scalar_is_canonical_nonzero(&candidate.0)) {
+      if private_operation::<SCALAR_CHECK_STACK_SCRUB_WORDS, _>(|| {
+        p256_portable::scalar_is_canonical_nonzero(&candidate.0)
+      }) {
         return Ok(Self(candidate.0));
       }
       ct::zeroize(&mut candidate.0);

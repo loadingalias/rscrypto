@@ -42,6 +42,14 @@ strip = "none"
 inherits = "release"
 strip = false
 
+# Most users build with Cargo's default release settings. The frame review covers them too.
+[profile.default-symbols]
+inherits = "release-symbols"
+overflow-checks = false
+lto = false
+panic = "unwind"
+codegen-units = 16
+
 # BINSEC analyzes the CT entry points without link-time optimization.
 [profile.binsec]
 inherits = "release"

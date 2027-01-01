@@ -612,15 +612,19 @@ Release callers, and manual runs with no diagnostic input, keep the full require
 
 | Script             | Caller |
 | ------------------ | ------ |
-| `stack/frames.py`  | `just stack-frames [--target TARGET]... [--portable \| --all-configurations] [--rustflags FLAGS] [--json PATH] [--evidence DIR] [--whole-calls GROUPS \| --mldsa-preparation] [--allowances FILE] [--budgets FILE] [--write-budgets FILE]`, `just stack-budgets` |
+| `stack/frames.py`  | `just stack-frames [--target TARGET]... [--profile PROFILE]... [--portable \| --all-configurations] [--rustflags FLAGS] [--json PATH] [--evidence DIR] [--whole-calls GROUPS \| --mldsa-preparation] [--allowances FILE] [--budgets FILE] [--write-budgets FILE]`, `just stack-budgets` |
 | `stack/msvc-link.sh` | `stack/frames.py`, as the linker of its Windows programs |
 | `stack/residue.py` | `just stack-residue [--board BOARD]... [--backend native\|portable]... [--output DIR]`, or `--native-secrets`, or `--native-slhdsa --output DIR` |
 | `stack/painted.py` | `just stack-allowances [--check [FILE]] [--output DIR]`, `just stack-worker [--all-configurations \| --portable] [--debug] [--check [FILE]] [--output DIR]`, `just stack-debug-frames [--target TARGET] [--portable \| --all-configurations]` (also the CI `debug frames` job), `scripts/test/cross.py`, `painted.py judge REPORT... --expect TARGET...` (the CI `stack` job) |
 
 ### Frame review
 
-`stack/frames.py` reviews each scrubbed secret-worker boundary in a linked release binary. It covers the five Linux
-targets, Windows on x86-64 and Arm64, macOS on Arm64, and Thumbv6-M.
+`stack/frames.py` reviews each scrubbed secret-worker boundary of `rscrypto` and `rscrypto-rustls` in a linked program.
+It covers the five Linux targets, Windows on x86-64 and Arm64, macOS on Arm64, and Thumbv6-M.
+
+It covers two profiles of `tools/Cargo.toml`. `release-symbols` has the release settings of this repository, and
+`default-symbols` has the default ones of Cargo, which most users build with. `--profile` selects one.
+
 `--whole-calls GROUPS` instead reviews whole public calls, for comma-separated groups or `all`:
 `mldsa-preparation` (owned and borrowed preparation for all three parameter sets, with separate
 roots that include successful destruction), `mldsa-signing` (deterministic, prepared hedged
@@ -633,29 +637,41 @@ DeriveKeyPair, single-shot seal, and single-shot open for the X25519 and X-Wing 
 Ed25519 and with ECDSA P-256). `--mldsa-preparation` is shorthand for its first group.
 Both kinds include recoverable error branches. `--evidence DIR` retains the binary,
 its hash, symbol tables, relocations, disassembly, complete parsed call graph,
-source hashes, compiler identity, and reports in a new directory.
+source hashes, compiler identity, and reports in a new directory for each target, configuration, and profile.
+A review of whole calls uses only the `release-symbols` profile.
 
-- It builds `tools/frame-review` with the shipping release profile, `-Z emit-stack-sizes`, and
+- It builds `tools/frame-review` with `-Z emit-stack-sizes` and
   `-C llvm-args=-emit-jump-table-sizes-section`. Each flag adds only a non-allocated ELF section
   of compiler records: frame sizes, and the address and entry count of each jump table.
+  Three builds and reviews run at the same time.
   Windows and macOS programs have no such sections. For them, the compiler writes each frame size as a remark, and
   the build keeps the remarks next to the binary.
   The binary runs every ML-DSA, ML-KEM, X-Wing, HPKE, and composite ML-DSA public operation once, each public
   operation that uses the `scrubbed` helper once, and
   AES-GCM and ChaCha20-Poly1305 seal and open at lengths that reach each length-selected worker.
-- The review finds each linked worker of the `scrubbed` helper in `src/backend/stack.rs`. The name of a worker
-  carries the size of its scrub. `BOUNDARIES` in `frames.py` names the workers with a scrub of their own.
-- The build also lists the workers in the compiled library. The review fails when the binary links none for one of
-  their functions. The library does not hold an inline or generic function that nothing calls, so the list cannot
-  show it.
+  It also links every table of functions that `rscrypto-rustls` gives to rustls, except on Thumb.
+- The review finds each linked worker of the two `scrubbed` helpers, in `src/backend/stack.rs` and in
+  `rscrypto-rustls/src/scrub.rs`. The name of a worker carries the size of its scrub. `BOUNDARIES` in `frames.py` names
+  the workers with a scrub of their own.
+- The build also lists the workers in the two compiled libraries. The review fails when the binary links none for one
+  of their functions. A library does not hold an inline or generic function that nothing calls, so the list cannot
+  show it. Workers with the same code can be one function with several names.
 - A named boundary can state the targets whose artifact links its workers, and whether a
   `--portable` build does; elsewhere it is skipped rather than failed.
 - The SHA-2 and BLAKE3 kernels also process public data. For them, the review starts from each function that
   calls the scrub: what this function calls on a path to a kernel must fit. A kernel without a scrub must
   not use the stack. On x86-64 Windows, the SHA-2 kernels with hash instructions have a scrub of their own size,
   because they save vector registers of their caller.
-- The depth of a `scrubbed` worker stops at another worker with its own scrub, and at a libc call. For that
-  call it adds 512 bytes, because the first frames of a libc routine save the registers of the worker.
+- Another compiler version can make a worker deeper, by up to 192 bytes in a comparison of four versions (2026-12-31).
+  So leave at least 64 bytes when you set a size. `RUSTUP_TOOLCHAIN=nightly-DATE just stack-frames` reviews the code of
+  another nightly.
+- The depth of a `scrubbed` worker stops at another `scrubbed` worker. It also stops at a worker of a named boundary,
+  when the same function then calls a scrub of that boundary's size. It continues through a jump to a worker, because
+  no scrub can follow a jump.
+- The depth also stops at a libc call, and at the entropy source that the user of `rscrypto-rustls` supplies. These get
+  no secret from the worker. But their first frames save its registers, so each such call adds 512 bytes.
+- In the default profile, a panic unwinds. The code that only the unwinder enters does not count. The unwinder saves
+  registers deeper than each scrub, so no scrub covers a panic.
 - Linux targets other than the host link through `ct/zig-cc.sh`, with the pinned Zig on the Mac.
   POWER links against glibc 2.32,
   the first release with the IEEE-128 `printf` entry points that Zig's ppc64le libunwind calls.
@@ -664,7 +680,7 @@ source hashes, compiler identity, and reports in a new directory.
   The linked binaries are reviewed, never run.
 - Frame sizes come from the compiler's records. A frame that starts at a multiple of a large alignment also gets
   the gap that its record leaves out. Calls come from the linked disassembly, resolved by address.
-- On x86-64, AArch64, and Thumb, code without a record, such as hand-written assembly, gets a frame from
+- Code without a record, such as hand-written assembly and the precompiled standard library, gets a frame from
   its instructions. One region covers the symbols that a routine reaches by direct jumps or by running
   off its end, because ELF-visible labels split a routine and a jump keeps its frame. The frame is the
   sum of the region's stack decrements: pushes, immediate subtractions, and on x86-64
@@ -676,11 +692,10 @@ source hashes, compiler identity, and reports in a new directory.
   the source of a `mov`, `movz`, or `movs` load into a register other than `rsp`. A load writes
   no stack memory. A decrement inside a backward branch, an unresolved jump, any other indexed
   stack access, any other stack-pointer write, or an access below the stack pointer beyond the
-  red zone leaves the frame unknown. Calls leave the region; jumps out of it are charged below
-  its frame.
+  red zone leaves the frame unknown. One access there is accepted: a store of zero clears a slot
+  that the routine released, so the frame includes the slot. Calls leave the region; jumps out of
+  it are charged below its frame.
   Each derived frame appears in the report's assumptions.
-- On IBM Z, code without a record gets an empty frame when no instruction can use the stack pointer.
-  This covers the runtime's 128-bit shifts.
 - On x86-64, IBM Z, and RISC-V, a register jump through a compiler jump table is resolved when an
   unsigned bound check precedes it, every instruction in between is a table step or a store, no branch
   enters that span, and every relative entry for every checked index, read from the linked image,
@@ -692,10 +707,10 @@ source hashes, compiler identity, and reports in a new directory.
   or when the tool does not read its form, such as the signed IBM Z `cijh`. Such a jump is
   resolved only when four conditions hold:
   1. The table base has an entry count in the binary's `.llvm_jump_table_sizes` record.
-  2. Each instruction from a start row through the jump is a table step or a store, or on IBM Z
-     and RISC-V a load. A register that the steps read before they write it holds the index, and
-     the steps scale it by exactly the 4-byte entry width. A load writes an unknown value, which
-     no later step accepts.
+  2. Each instruction from a start row through the jump is a table step or a store. It can also be a
+     load on RISC-V, or an instruction on IBM Z that writes only its first operand. Such an instruction
+     writes an unknown value, which no later step accepts. A register that the steps read before they
+     write it holds the index, and the steps scale it by exactly the 4-byte entry width.
   3. No branch enters after the start row. A branch may enter at the start row, because the
      record, not the path, bounds the index.
   4. Each recorded entry, read from the linked image, lands on an instruction of the same
@@ -713,8 +728,8 @@ The review fails when:
 - a worker's depth below its caller is larger than the scrub buffer;
 - a worker of a named boundary reaches capability detection;
 - a caller of a worker does not also call the scrub, or it ends with a jump to the worker. A worker of the
-  same boundary can call another one: its depth includes the other's, and its own callers must call the scrub.
-  A closure that calls a worker and has no scrub is a worker too;
+  same boundary and a `scrubbed` worker can call one without a scrub: their depth includes it, and their own callers
+  must call the scrub. A closure that calls a worker and has no scrub is a worker too;
 - a path cannot be bounded: a function without a frame record or derivable frame, an indirect transfer,
   an unresolved import, or recursion.
   These paths are reported, never dropped.
@@ -760,7 +775,7 @@ The preparation review reports two bounds for each root.
   without allowances. That requires a root that reaches no libc import.
   `whole_call_bound_basis` names the rule that applied.
 
-The declared edges are a fixed set: the libc imports `calloc`, `malloc`, `free`,
+Each of these declared edges has a measured allowance: the libc imports `calloc`, `malloc`, `free`,
 `memcpy`, `memmove`, `memset`, `memcmp`, `bcmp`, `getauxval`, `getpid`, `mmap`, and
 `madvise`, named by a GOT relocation or a PLT stub. `getauxval` is the AArch64, POWER,
 and IBM Z Linux capability read. `getpid`, `mmap`, and `madvise` are the process-origin
@@ -801,10 +816,10 @@ Assumptions and limits:
   import and loader/IFUNC selection stays unresolved.
   When the owned bound or the whole-call bound is null, the sum of known
   frames is diagnostic information, not a stack bound.
-- Panic exits are listed but not counted, because the artifact uses `panic = "abort"`.
+- Panic exits are listed but not counted, because they do not return.
 - The tool does not check where the buffer sits inside the scrub frame.
   It checks only that the scrub's extent can hold the buffer.
-- The review covers x86-64, AArch64, POWER, IBM Z, and RISC-V 64 Linux ELF binaries.
+- The review of whole calls covers only the Linux targets.
 - It is static build evidence for the reviewed compiler, target, and features.
   It does not run the binary.
   The preparation roots use `Global`, and the `hpke-in` roots use the review arena.
@@ -909,9 +924,11 @@ QEMU runs show what the compiled code leaves in memory under emulation.
 They are not device timing evidence or device stack evidence.
 `stack/residue_test.py` (part of `just test-scripts`) checks the parsing and the judgement on synthetic logs.
 
-`just stack-residue --native-secrets` surveys the dead stack after each call that takes or returns a secret. It runs
-on macOS and Linux, on AArch64 and x86-64, and on x86-64 Windows, with both backends. It repeats the native run
-without some CPU capabilities, so that each kernel runs.
+`just stack-residue --native-secrets` surveys the dead stack and the freed heap blocks after each call of `rscrypto`
+and `rscrypto-rustls` that takes or returns a secret. It runs on macOS and Linux, on AArch64 and x86-64, and on x86-64
+Windows, with both backends and with both profiles of the [frame review](#frame-review). It repeats the native run
+without some CPU capabilities, so that it also covers the kernels for older CPUs. Some kernels run only on AMD Zen 5.
+The four builds and their runs go at the same time.
 
 - Each row runs its calls on a private painted 1 MiB stack between inaccessible guard ranges,
   two times with each of two input sets.
@@ -921,7 +938,7 @@ without some CPU capabilities, so that each kernel runs.
 - `rscrypto-secrets-residue-native NAME` runs only the rows whose names contain `NAME`. An empty selection fails.
   Use `"rustls tickets"` for ticket construction, use, rotation, expiry and drop.
 
-It does not cover registers or the heap.
+It does not cover registers, or a value that stays in an allocated block.
 
 `just stack-residue --native-slhdsa --output DIR` checks SLH-DSA-SHA2-128s on macOS
 AArch64 and Linux AArch64/x86-64, with both dispatch configurations. It uses the

@@ -28,13 +28,18 @@ use rscrypto::{
 
 use crate::native_stack::{PAINT, input, measure, plant};
 
-/// A heap in one range of addresses, so that the survey can tell a pointer from a secret. It frees nothing, so
-/// a freed block stays as the calls left it.
+/// A heap in one range of addresses, so that the survey can tell a pointer from a secret. It uses no memory again,
+/// so a freed block stays as the calls left it.
 struct Heap {
   next: AtomicUsize,
+  /// The block that was freed last.
+  freed: AtomicUsize,
 }
 
 const HEAP_BYTES: usize = 1 << 26;
+
+/// What the heap keeps before a freed block: the block that was freed before it, and its own size.
+type Header = [usize; 2];
 
 /// The address of the heap.
 static MEMORY: LazyLock<usize> = LazyLock::new(|| {
@@ -46,29 +51,64 @@ static MEMORY: LazyLock<usize> = LazyLock::new(|| {
 #[global_allocator]
 static HEAP: Heap = Heap {
   next: AtomicUsize::new(0),
+  freed: AtomicUsize::new(0),
 };
 
-// SAFETY: `alloc` gives each layout its own aligned part of one mapping that is never freed. `Survey::row` moves
-// `next` back only after the last use of the memory above it.
+// SAFETY: `alloc` gives each layout and its header an aligned part of one mapping that is never freed. `Survey::row`
+// moves `next` back only after the last use of the memory above it.
 unsafe impl GlobalAlloc for Heap {
   unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-    let start = self.next.load(Ordering::Relaxed).next_multiple_of(layout.align());
+    let start = self.next.load(Ordering::Relaxed).strict_add(size_of::<Header>());
+    let start = start.next_multiple_of(layout.align().max(size_of::<Header>()));
     let end = start.strict_add(layout.size());
     if *MEMORY == 0 || end > HEAP_BYTES || layout.align() > 1 << 16 {
       return core::ptr::null_mut();
     }
     self.next.store(end, Ordering::Relaxed);
-    core::ptr::with_exposed_provenance_mut(MEMORY.strict_add(start))
+    let block: *mut u8 = core::ptr::with_exposed_provenance_mut(MEMORY.strict_add(start));
+    // So the bytes of a block that its owner never writes do not depend on the rows before.
+    // SAFETY: this part of the mapping has no other owner.
+    unsafe { block.write_bytes(PAINT, layout.size()) };
+    block
   }
 
-  unsafe fn dealloc(&self, _: *mut u8, _: Layout) {}
+  unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+    let previous = self.freed.swap(block.addr(), Ordering::Relaxed);
+    // SAFETY: `alloc` put this header before the block.
+    unsafe { header(block.addr()).write([previous, layout.size()]) };
+  }
 }
 
-/// The inputs of one run of a row, and what its calls left.
+fn header(block: usize) -> *mut Header {
+  core::ptr::with_exposed_provenance_mut(block.strict_sub(size_of::<Header>()))
+}
+
+/// Runs `call` on a painted stack. Returns this stack, and then each block that the call freed, the last one first.
+fn memories(call: impl FnMut()) -> [Vec<u8, System>; 2] {
+  HEAP.freed.store(0, Ordering::Relaxed);
+  let bytes = measure(call);
+  let mut block = HEAP.freed.load(Ordering::Relaxed);
+  let (mut stack, mut freed) = (Vec::new_in(System), Vec::new_in(System));
+  while block != 0 {
+    // SAFETY: the block is in the list, so `dealloc` wrote its header.
+    let [previous, size] = unsafe { header(block).read() };
+    // SAFETY: the block is a part of the heap. The call freed it, so nothing writes to it.
+    freed.extend_from_slice(unsafe { core::slice::from_raw_parts(core::ptr::with_exposed_provenance(block), size) });
+    freed.resize(freed.len().next_multiple_of(8), 0);
+    block = previous;
+  }
+  stack.extend_from_slice(&bytes);
+  [stack, freed]
+}
+
+/// The name and the input of a call, and what it left on the stack and in the freed blocks.
+type Call = ([&'static str; 2], [Vec<u8, System>; 2]);
+
+/// The inputs of one run of a row, and its calls.
 struct Run {
   seed: u64,
   public: Vec<u8, System>,
-  stacks: Vec<([&'static str; 2], Vec<u8, System>), System>,
+  calls: Vec<Call, System>,
 }
 
 impl Run {
@@ -76,7 +116,7 @@ impl Run {
     Self {
       seed,
       public: Vec::new_in(System),
-      stacks: Vec::new_in(System),
+      calls: Vec::new_in(System),
     }
   }
 
@@ -113,10 +153,11 @@ impl Run {
     self.publish(unsafe { core::slice::from_raw_parts((&raw const *object).cast::<u8>(), size_of::<T>()) });
   }
 
-  /// Declares each word that `call`, which has only public inputs, leaves on its stack.
+  /// Declares each word that `call`, which has only public inputs, leaves in memory.
   fn publish_residue(&mut self, call: impl FnMut()) {
-    let stack = measure(call);
-    self.publish(&stack[stack.iter().position(|&byte| byte != PAINT).unwrap_or(stack.len())..]);
+    for memory in memories(call) {
+      self.publish(&memory[memory.iter().position(|&byte| byte != PAINT).unwrap_or(memory.len())..]);
+    }
   }
 
   /// Runs `call` on a painted stack of its own.
@@ -126,9 +167,7 @@ impl Run {
 
   /// [`Self::call`] for one of the inputs of a loop, which `input` names.
   fn call_for(&mut self, name: &'static str, input: &'static str, call: impl FnMut()) {
-    let mut stack = Vec::new_in(System);
-    stack.extend_from_slice(&measure(call));
-    self.stacks.push(([name, input], stack));
+    self.calls.push(([name, input], memories(call)));
     clear_own_stack();
   }
 }
@@ -169,22 +208,33 @@ fn public_strings(first: &[u8], second: &[u8]) -> HashSet<(Word, Word, usize)> {
   strings
 }
 
-/// Whether the aligned eight bytes that hold the word at `index` are an address in the heap, or its low half.
-fn is_address(stack: &[Word], index: usize) -> bool {
-  let [low, high] = stack.as_chunks::<2>().0[index / 2].map(|half| u64::from(u32::from_le_bytes(half)));
+/// Whether the aligned eight bytes that hold the word at `index` are an address in the heap, its low half, or its
+/// complement, which macOS keeps in a mutex.
+fn is_address(memory: &[Word], index: usize) -> bool {
+  let Some(halves) = memory.as_chunks::<2>().0.get(index / 2) else {
+    return false;
+  };
+  let [low, high] = halves.map(|half| u64::from(u32::from_le_bytes(half)));
   let (heap, mask) = (*MEMORY as u64, if high == 0 { u64::from(u32::MAX) } else { u64::MAX });
-  (high << 32 | low).wrapping_sub(heap) & mask <= HEAP_BYTES as u64
+  let value = high << 32 | low;
+  value.wrapping_sub(heap) & mask <= HEAP_BYTES as u64 || (!value).wrapping_sub(heap) <= HEAP_BYTES as u64
 }
 
-/// The distances from the top of the stack to the words that depend on the secrets: they are different for the
+/// The distances from the end of a memory to the words that depend on the secrets: they are different for the
 /// two input sets, and each set gives the same word again.
-fn residue(stacks: [&[u8]; 4], public: &HashSet<(Word, Word, usize)>) -> Vec<usize> {
-  let [first, second, second_again, first_again] = stacks.map(|stack| stack.as_chunks::<4>().0);
-  (0..first.len())
-    .filter(|&index| first[index] == first_again[index] && second[index] == second_again[index])
-    .filter(|&index| !is_public(first[index], second[index], public))
-    .filter(|&index| !(is_address(first, index) && is_address(second, index)))
-    .map(|index| size_of_val(&first[index..]))
+///
+/// A call can free more blocks for one of the input sets. Then the other one has zero for the words of these blocks.
+fn residue(memories: [&[u8]; 4], public: &HashSet<(Word, Word, usize)>) -> Vec<usize> {
+  let memories = memories.map(|memory| memory.as_chunks::<4>().0);
+  let length = memories[0].len().max(memories[1].len());
+  (0..length)
+    .filter(|&index| {
+      let [first, second, second_again, first_again] =
+        memories.map(|memory| memory.get(index).copied().unwrap_or_default());
+      first == first_again && second == second_again && !is_public(first, second, public)
+    })
+    .filter(|&index| !memories[..2].iter().all(|memory| is_address(memory, index)))
+    .map(|index| length.strict_sub(index).strict_mul(4))
     .collect()
 }
 
@@ -216,21 +266,25 @@ impl Survey {
       run
     });
     let public = public_strings(&runs[0].public, &runs[1].public);
-    for (index, ([call, input], stack)) in runs[0].stacks.iter().enumerate() {
-      let found = residue(runs.each_ref().map(|run| &run.stacks[index].1[..]), &public);
-      let used = stack.iter().skip_while(|&&byte| byte == PAINT).count();
-      self.calls = self.calls.strict_add(1);
-      if !found.is_empty() {
-        self.finds = self.finds.strict_add(1);
-        let places = found
-          .chunk_by(|high, low| high.strict_sub(*low) == 4)
-          .map(|run| format!("{}-{}", run[0], run[run.len().strict_sub(1)].strict_sub(4)));
-        let places = places.collect::<Vec<_>>().join(", ");
-        println!(
-          "{name}: {call}{input} ({used} bytes of stack): {} words, at {places} bytes from the top",
-          found.len()
-        );
+    for (index, ([call, input], memories)) in runs[0].calls.iter().enumerate() {
+      let mut clean = true;
+      for (memory, kind) in ["stack", "freed blocks"].into_iter().enumerate() {
+        let found = residue(runs.each_ref().map(|run| &run.calls[index].1[memory][..]), &public);
+        if !found.is_empty() {
+          clean = false;
+          let used = memories[memory].iter().skip_while(|&&byte| byte == PAINT).count();
+          let places = found
+            .chunk_by(|high, low| high.strict_sub(*low) == 4)
+            .map(|run| format!("{}-{}", run[0], run[run.len().strict_sub(1)].strict_sub(4)));
+          let places = places.collect::<Vec<_>>().join(", ");
+          println!(
+            "{name}: {call}{input} ({used} bytes of {kind}): {} words, at {places} bytes from the end",
+            found.len()
+          );
+        }
       }
+      self.calls = self.calls.strict_add(1);
+      self.finds = self.finds.strict_add(usize::from(!clean));
     }
     drop(public);
     HEAP.next.store(start, Ordering::Relaxed);
@@ -451,97 +505,6 @@ fn aeads(survey: &mut Survey) {
       run.publish(sealed.expect("a first message").1);
     });
   }
-}
-
-fn tickets(survey: &mut Survey) {
-  use alloc::sync::Arc;
-  use core::{cell::RefCell, time::Duration};
-
-  use rscrypto_rustls::ticket::{ticketer_with, ticketer_with_rng};
-  use rustls::{
-    crypto::{GetRandomFailed, SecureRandom},
-    pki_types::UnixTime,
-    time_provider::TimeProvider,
-  };
-
-  #[derive(Debug)]
-  struct Clock(AtomicUsize);
-
-  impl TimeProvider for Clock {
-    fn current_time(&self) -> Option<UnixTime> {
-      Some(UnixTime::since_unix_epoch(Duration::from_secs(
-        self.0.load(Ordering::Relaxed) as u64,
-      )))
-    }
-  }
-
-  #[derive(Debug)]
-  struct Source;
-  thread_local! {
-    static DRAW: RefCell<([u8; 32], bool)> = const { RefCell::new(([0; 32], false)) };
-  }
-
-  impl SecureRandom for Source {
-    fn fill(&self, out: &mut [u8]) -> Result<(), GetRandomFailed> {
-      DRAW.with_borrow(|(key, fail)| {
-        if *fail {
-          out[..17].copy_from_slice(&key[..17]);
-          return Err(GetRandomFailed);
-        }
-        out.copy_from_slice(key);
-        Ok(())
-      })
-    }
-  }
-
-  survey.row("rustls tickets", |run| {
-    let clock = Arc::new(Clock(AtomicUsize::new(0)));
-    let mut owner = None;
-    DRAW.set((run.array(0), true));
-    run.call("partial first draw", || {
-      assert!(matches!(
-        ticketer_with(&Source, clock.clone()),
-        Err(rustls::Error::FailedToGetRandomBytes)
-      ));
-    });
-    DRAW.with_borrow_mut(|draw| draw.1 = false);
-    run.call("create", || {
-      owner = Some(ticketer_with(&Source, clock.clone()).expect("complete key draw"))
-    });
-    let keys = owner.as_ref().expect("created ticketer");
-    let plain = run.bytes(1, 73);
-    let mut ticket = Vec::new();
-    run.call("seal", || ticket = keys.encrypt(&plain).expect("fresh key"));
-    run.publish(&ticket);
-    let mut opened = None;
-    run.call("open", || opened = keys.decrypt(&ticket));
-    assert_eq!(opened.as_ref(), Some(&plain));
-    ticket[12] ^= 1;
-    run.call("reject", || assert!(keys.decrypt(&ticket).is_none()));
-    ticket[12] ^= 1;
-    clock.0.store(6 * 3600, Ordering::Relaxed);
-    DRAW.set((run.array(2), true));
-    run.call("partial rotation draw", || assert!(keys.encrypt(&plain).is_none()));
-    DRAW.with_borrow_mut(|draw| draw.1 = false);
-    run.call("retry and open previous", || assert!(keys.decrypt(&ticket).is_some()));
-    clock.0.store(12 * 3600, Ordering::Relaxed);
-    DRAW.set((run.array(3), false));
-    run.call("rotate and expire", || assert!(keys.decrypt(&ticket).is_none()));
-    run.call("drop", || drop(owner.take()));
-    // Transfer a generator that still holds unread output.
-    let mut generator = ManuallyDrop::new(ChaCha20Rng::from_seed(run.array(4)));
-    generator.fill_bytes(&mut [0; 1]);
-    run.call("create with generator", || {
-      owner = Some(ticketer_with_rng(consume(&generator), clock.clone()).expect("generator draw"));
-    });
-    let keys = owner.as_ref().expect("generator ticketer");
-    let ticket = keys.encrypt(&plain).expect("first generator key");
-    run.publish(&ticket);
-    clock.0.store(18 * 3600, Ordering::Relaxed);
-    run.call("rotate with generator", || opened = keys.decrypt(&ticket));
-    assert_eq!(opened.as_ref(), Some(&plain));
-    run.call("drop with generator", || drop(owner.take()));
-  });
 }
 
 fn header_masks(survey: &mut Survey) {
@@ -777,11 +740,10 @@ fn macs(survey: &mut Survey) {
           let mut tag = 0;
           run.call("hash", || tag = $hash::hash(black_box(&key), black_box(&message)));
           run.publish(tag.to_le_bytes());
-          run.call("stream", || {
-            let mut hash = $hash::new(black_box(&key));
-            hash.write(black_box(&message));
-            tag = hash.finish();
-          });
+          // The hasher does not clear itself, so it stays outside the measured stack.
+          let mut hash = $hash::new(&key);
+          run.call("write", || hash.write(black_box(&message)));
+          run.call("finish", || tag = black_box(&hash).finish());
           run.publish(tag.to_le_bytes());
         });
       }
@@ -1328,6 +1290,46 @@ static RSA_KEYS: LazyLock<[Vec<u8>; 2]> = LazyLock::new(|| {
   [first, second]
 });
 
+/// Declares the modulus `n` of 2048 bits, and the public constant `R² mod n` for `R = 2^2048`, which each operation of
+/// the key can leave. A Montgomery product can be larger by `n` before its last subtraction.
+fn publish_rsa_key(run: &mut Run, key: &RsaPublicKey) {
+  type Number = [u64; 32];
+  fn add(x: &Number, y: &Number) -> (Number, bool) {
+    let mut carry = false;
+    let sum = core::array::from_fn(|index| {
+      let (limb, next) = x[index].carrying_add(y[index], carry);
+      carry = next;
+      limb
+    });
+    (sum, carry)
+  }
+  fn subtract(x: &Number, y: &Number) -> (Number, bool) {
+    let mut borrow = false;
+    let difference = core::array::from_fn(|index| {
+      let (limb, next) = x[index].borrowing_sub(y[index], borrow);
+      borrow = next;
+      limb
+    });
+    (difference, borrow)
+  }
+  run.publish(key.modulus());
+  let mut modulus: Number = core::array::from_fn(|index| u64::from_be_bytes(key.modulus().as_chunks().0[index]));
+  modulus.reverse();
+  // The modulus has its top bit, so `R mod n` is `R - n`. Then 2048 doublings give `R² mod n`.
+  let (mut value, _) = subtract(&[0; 32], &modulus);
+  for _ in 0..2048 {
+    let (double, carry) = add(&value, &value);
+    let (reduced, borrow) = subtract(&double, &modulus);
+    value = if borrow && !carry { double } else { reduced };
+  }
+  // Before its last subtraction, a reduction has this value or this value plus the modulus. The two keys can differ in
+  // that, so each pair is public.
+  let values = [value, add(&value, &modulus).0];
+  for index in [0, 1, usize::from(run.seed == 2), usize::from(run.seed != 2)] {
+    run.publish(values[index].map(u64::to_le_bytes).as_flattened());
+  }
+}
+
 fn rsa(survey: &mut Survey) {
   // The keys outlive the heap of one run.
   LazyLock::force(&RSA_KEYS);
@@ -1335,7 +1337,7 @@ fn rsa(survey: &mut Survey) {
   let key = |run: &mut Run| {
     let der = &RSA_KEYS[usize::from(run.seed == 2)];
     let key = RsaPrivateKey::from_pkcs8_der_with_policy(der, &policy).expect("an RSA key");
-    run.publish(key.public_key().modulus());
+    publish_rsa_key(run, key.public_key());
     key
   };
   // The same random bytes for both keys, below each modulus.
@@ -1349,9 +1351,11 @@ fn rsa(survey: &mut Survey) {
   }
   survey.row("rsa-2048 keys", |run| {
     let key = key(run);
-    let mut random = run.random::<()>(0);
+    let [mut random, mut again] = [(); 2].map(|()| run.random::<()>(0));
+    let generated = RsaPrivateKey::try_generate_with(2048, &policy, &mut random).expect("an RSA key");
+    publish_rsa_key(run, generated.public_key());
     run.call("try_generate_with", || {
-      black_box(&RsaPrivateKey::try_generate_with(2048, &policy, &mut random));
+      black_box(&RsaPrivateKey::try_generate_with(2048, &policy, &mut again));
     });
     run.call("to_pkcs8_der", || {
       black_box(&key.to_pkcs8_der());
@@ -1472,6 +1476,14 @@ fn expand<const LENGTH: usize>(suite: &[u8], secret: &HkdfSha256, label: &[u8], 
   secret.expand_array(&info).expect("a short output")
 }
 
+/// The shared secret of DHKEM(X25519, HKDF-SHA256) (RFC 9180, section 4.1).
+fn x25519_shared_secret(key: &X25519SecretKey, enc: &X25519PublicKey) -> [u8; 32] {
+  let shared = key.diffie_hellman(enc).expect("a public key");
+  let secret = extract(b"KEM\0\x20", b"", b"eae_prk", shared.as_bytes());
+  let context = [enc.to_bytes(), key.public_key().to_bytes()].concat();
+  expand(b"KEM\0\x20", &secret, b"shared_secret", &context)
+}
+
 /// The nonce of the first message (RFC 9180, section 5.1). It is no secret, and the calls leave it on the stack.
 fn first_nonce<S: HpkeSuite>(shared_secret: &[u8], info: &[u8]) -> [u8; 12] {
   let ids = [S::KEM_ID, S::KDF_ID, S::AEAD_ID].map(u16::to_be_bytes).concat();
@@ -1542,12 +1554,7 @@ fn hpke(survey: &mut Survey) {
   suite! {
     "hpke x25519", HpkeX25519HkdfSha256Aes128Gcm, |key: &HpkeX25519PrivateKey| {
       (key.public_key(), key.public_key().to_bytes())
-    }, |key: &HpkeX25519PrivateKey, enc: &X25519PublicKey| {
-      let shared = key.secret_key().diffie_hellman(enc).expect("a public key");
-      let secret = extract(b"KEM\0\x20", b"", b"eae_prk", shared.as_bytes());
-      let context = [enc.to_bytes(), key.public_key().to_bytes()].concat();
-      expand::<32>(b"KEM\0\x20", &secret, b"shared_secret", &context)
-    };
+    }, |key: &HpkeX25519PrivateKey, enc: &X25519PublicKey| x25519_shared_secret(key.secret_key(), enc);
     "hpke x-wing", HpkeXWingHkdfSha256ChaCha20Poly1305, |key: &XWingPreparedDecapsulationKey| {
       (key.encapsulation_key().prepare(), key.encapsulation_key().to_bytes())
     }, |key: &XWingPreparedDecapsulationKey, enc: &XWingCiphertext| {
@@ -1815,6 +1822,24 @@ fn without_secrets<const LENGTH: usize>(public: &[u8]) -> [u8; LENGTH] {
   key
 }
 
+/// Publishes the words of the matrix of an ML-DSA key. A key without secrets has the same matrix, so all words that
+/// its calls leave are public.
+macro_rules! publish_matrix {
+  ($run:ident, $public:expr, $secret:ident, $storage:ident) => {
+    let blank = without_secrets::<{ $secret::LENGTH }>($public.as_bytes());
+    let blank = $secret::try_from_slice(&blank).expect("a valid key");
+    $run.publish_residue(|| {
+      black_box(&blank.prepare(black_box(&mut $storage::new())));
+    });
+    $run.publish_residue(|| {
+      black_box(&blank.prepare_in(Global));
+    });
+    $run.publish_residue(|| {
+      black_box(&blank.sign_deterministic(black_box(b"message"), b""));
+    });
+  };
+}
+
 fn signatures(survey: &mut Survey) {
   macro_rules! slh_dsa {
     ($($name:literal, $profile:ident, $secret:ident;)+) => {$(
@@ -1858,21 +1883,13 @@ fn signatures(survey: &mut Survey) {
     "slh-dsa-shake-256f", SlhDsaShake256f, SlhDsaShake256fSecretKey;
   }
 
-  // Signs with a key and with its prepared forms. A key without secrets has the same matrix, so all words that its
-  // calls leave are public. Verification reads no secret.
+  // Signs with a key and with its prepared forms. Verification reads no secret.
   macro_rules! sign {
     (
       $run:ident, $public:ident, $key:ident, $storage:ident,
       $ml_dsa_public:expr, $ml_dsa_secret:ident, $ml_dsa_storage:ident
     ) => {
-      let blank = without_secrets::<{ $ml_dsa_secret::LENGTH }>($ml_dsa_public.as_bytes());
-      let blank = $ml_dsa_secret::try_from_slice(&blank).expect("a valid key");
-      $run.publish_residue(|| {
-        black_box(&blank.prepare(black_box(&mut $ml_dsa_storage::new())));
-      });
-      $run.publish_residue(|| {
-        black_box(&blank.sign_deterministic(black_box(b"message"), b""));
-      });
+      publish_matrix!($run, $ml_dsa_public, $ml_dsa_secret, $ml_dsa_storage);
       $run.call("prepare", || {
         black_box(&black_box(&$key).prepare(black_box(&mut $storage::new())));
       });
@@ -1993,9 +2010,11 @@ fn signatures(survey: &mut Survey) {
   macro_rules! composite {
     ($($name:literal, $profile:ident, $secret:ident, $storage:ident;)+) => {$(
       survey.row($name, |run| {
-        let (public, key) = $profile::generate_keypair_in(run.random(0), Global).expect("a key pair");
+        // With this tag, the public matrices of both runs take the same branches. Other branches leave other counters.
+        let random = |run: &Run| run.random(1);
+        let (public, key) = $profile::generate_keypair_in(random(run), Global).expect("a key pair");
         run.publish(public.to_bytes());
-        let mut random = [0; 2].map(|tag| run.random(tag));
+        let mut random = [(); 2].map(|()| random(run));
         run.call("generate_keypair", || {
           black_box(&$profile::generate_keypair(&mut random[0]));
         });
@@ -2046,6 +2065,8 @@ fn signatures(survey: &mut Survey) {
   }
 }
 
+mod provider;
+
 /// Leaves out the CPU capabilities that `arguments` names, and returns the other arguments.
 fn select_kernels(arguments: Vec<String>) -> Vec<String> {
   use rscrypto::platform::{Detected, expert};
@@ -2058,17 +2079,17 @@ fn select_kernels(arguments: Vec<String>) -> Vec<String> {
         target_arch = "x86_64" => {{
           use rscrypto::platform::caps::x86;
           match argument.as_str() {
-            "avx512" => x86::AVX512_READY,
-            "avx2" => x86::AVX2,
-            "sha" => x86::SHA.union(x86::SHA512),
+            "no-avx512" => x86::AVX512_READY,
+            "no-avx2" => x86::AVX2,
+            "no-sha" => x86::SHA.union(x86::SHA512),
             _ => return true,
           }
         }}
         _ => {{
           use rscrypto::platform::caps::aarch64;
           match argument.as_str() {
-            "sve2" => aarch64::SVE2,
-            "sha" => aarch64::SHA2.union(aarch64::SHA512),
+            "no-sve2" => aarch64::SVE2,
+            "no-sha" => aarch64::SHA2.union(aarch64::SHA512),
             _ => return true,
           }
         }}
@@ -2105,7 +2126,6 @@ pub(crate) fn run_all() -> bool {
 
   let mut survey = Survey::new(filters);
   aeads(&mut survey);
-  tickets(&mut survey);
   header_masks(&mut survey);
   macs(&mut survey);
   key_derivation(&mut survey);
@@ -2116,6 +2136,7 @@ pub(crate) fn run_all() -> bool {
   hpke(&mut survey);
   key_encapsulation(&mut survey);
   signatures(&mut survey);
-  println!("{} calls, {} with a secret on the stack", survey.calls, survey.finds);
+  provider::rows(&mut survey);
+  println!("{} calls, {} that left a secret", survey.calls, survey.finds);
   survey.calls > 0 && survey.finds == 0
 }

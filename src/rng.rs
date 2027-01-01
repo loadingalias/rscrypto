@@ -55,13 +55,16 @@ const BRANCH_NONCE: &[u8; chacha20::NONCE_SIZE] = b"rscrypto-rng";
 const CHUNK_SIZE: usize = 512;
 /// Output bytes per refill. The final 32 keystream bytes become the next key.
 const OUTPUT_SIZE: usize = CHUNK_SIZE - SEED_SIZE;
-/// Eight-byte words that a refill can use below its caller.
+/// Eight-byte words of dead stack that a fill overwrites after its last refill.
 const REFILL_STACK_SCRUB_WORDS: usize = cfg_select! {
-  all(target_arch = "x86_64", any(windows, target_os = "uefi")) => 248,
-  _ => 200,
+  any(
+    target_arch = "powerpc64",
+    all(target_arch = "x86_64", any(windows, target_os = "uefi"))
+  ) => 256,
+  _ => 208,
 };
 /// The same for the construction of a generator.
-const SEED_STACK_SCRUB_WORDS: usize = 144;
+const SEED_STACK_SCRUB_WORDS: usize = 176;
 
 /// ChaCha20 deterministic random generator with fast key erasure.
 ///
@@ -278,21 +281,23 @@ impl ChaCha20Rng {
   /// Fill `output` with the next bytes of the stream.
   #[inline]
   pub fn fill_bytes(&mut self, output: &mut [u8]) {
-    let mut output = output;
-    loop {
-      let unread = &mut self.chunk[self.position..OUTPUT_SIZE];
-      let count = unread.len().min(output.len());
-      let (now, rest) = output.split_at_mut(count);
-      let (taken, _) = unread.split_at_mut(count);
-      now.copy_from_slice(taken);
-      ct::zeroize(taken);
-      self.position = self.position.strict_add(count);
-      output = rest;
-      if output.is_empty() {
-        return;
-      }
-      self.refill();
+    let rest = self.drain(output);
+    if !rest.is_empty() {
+      self.refill(rest);
     }
+  }
+
+  /// Moves unread bytes to the start of `output`, and returns the rest of `output`.
+  #[inline(always)]
+  fn drain<'a>(&mut self, output: &'a mut [u8]) -> &'a mut [u8] {
+    let unread = &mut self.chunk[self.position..OUTPUT_SIZE];
+    let count = unread.len().min(output.len());
+    let (now, rest) = output.split_at_mut(count);
+    let (taken, _) = unread.split_at_mut(count);
+    now.copy_from_slice(taken);
+    ct::zeroize(taken);
+    self.position = self.position.strict_add(count);
+    rest
   }
 
   /// Return the next 4 bytes of the stream as a little-endian `u32`.
@@ -324,16 +329,23 @@ impl ChaCha20Rng {
     bytes
   }
 
+  /// Fills `output` from new chunks. All unread output was taken.
   #[inline(never)]
-  fn refill(&mut self) {
-    debug_assert_eq!(self.position, OUTPUT_SIZE);
-    // Every output byte was cleared as it was read, so the chunk is zero and
-    // XOR leaves the keystream itself.
-    scrubbed::<REFILL_STACK_SCRUB_WORDS, _>(true, || chacha20::xor_keystream_chunk(&self.key, &mut self.chunk));
-    let (_, next_key) = self.chunk.split_at_mut(OUTPUT_SIZE);
-    self.key.copy_from_slice(next_key);
-    ct::zeroize(next_key);
-    self.position = 0;
+  fn refill(&mut self, output: &mut [u8]) {
+    scrubbed::<REFILL_STACK_SCRUB_WORDS, _>(true, || {
+      let mut output = output;
+      while !output.is_empty() {
+        debug_assert_eq!(self.position, OUTPUT_SIZE);
+        // Every output byte was cleared as it was read, so the chunk is zero and
+        // XOR leaves the keystream itself.
+        chacha20::xor_keystream_chunk(&self.key, &mut self.chunk);
+        let (_, next_key) = self.chunk.split_at_mut(OUTPUT_SIZE);
+        self.key.copy_from_slice(next_key);
+        ct::zeroize(next_key);
+        self.position = 0;
+        output = self.drain(output);
+      }
+    });
   }
 }
 
@@ -422,6 +434,7 @@ impl Drop for ChaCha20Rng {
     ct::zeroize(&mut self.key);
     ct::zeroize(&mut self.branch);
     ct::zeroize(&mut self.chunk);
+    ct::zeroize_words(core::slice::from_mut(&mut self.position));
   }
 }
 

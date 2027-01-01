@@ -261,6 +261,7 @@ pub(crate) struct State {
 }
 
 impl Drop for State {
+  #[inline(always)]
   fn drop(&mut self) {
     ct::zeroize_words_no_fence(&mut self.h);
     ct::zeroize_words_no_fence(&mut self.r);

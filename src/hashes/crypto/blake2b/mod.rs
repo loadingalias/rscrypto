@@ -82,7 +82,7 @@ const MAX_OUTPUT_LEN: usize = MAX_OUTPUT_LEN_U8 as usize;
 const STACK_SCRUB_WORDS: usize = cfg_select! {
   all(target_arch = "x86_64", any(windows, target_os = "uefi")) => 208,
   target_arch = "x86_64" => 192,
-  _ => 128,
+  _ => 136,
 };
 
 /// Validated 1–64 byte Blake2b key.

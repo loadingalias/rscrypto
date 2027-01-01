@@ -158,7 +158,8 @@ macro_rules! ml_kem {
   ($($profile:ident, $seed:ident, $prepared:ident;)+) => {$({
     let mut der = [0; $seed::PKCS8_DER_LENGTH];
     $seed::from_bytes(black_box([30; _])).to_pkcs8_der_into(&mut der);
-    black_box($seed::from_pkcs8_der(&der)).expect("a PKCS #8 seed");
+    let seed = black_box($seed::from_pkcs8_der(&der)).expect("a PKCS #8 seed");
+    black_box(seed.keypair());
     let random = |out: &mut [u8]| fill(out).map_err(|()| MlKemError::RandomGenerationFailed);
     let (public, secret) = $profile::generate_prepared_keypair_in(random, Global).expect("a key pair");
     black_box($prepared::try_from_slice(secret.expose_secret().as_bytes())).expect("an expanded key");

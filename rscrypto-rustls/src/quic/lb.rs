@@ -8,6 +8,8 @@ use rscrypto::aead::expert::quic_lb::{QuicLbCipher, QuicLbKey};
 use rustls::Error;
 use rustls::crypto::{GetRandomFailed, SecureRandom};
 
+use crate::scrub::scrubbed;
+
 /// Length of the cipher buffer: the largest server-ID and nonce total.
 const BLOCK_LEN: usize = QuicLbCipher::MAX_PLAINTEXT_LEN;
 /// Longest connection ID: the first octet and the largest block, the QUIC v1 limit
@@ -17,6 +19,8 @@ const MAX_ID_LEN: usize = BLOCK_LEN + 1;
 const MAX_SERVER_ID_LEN: usize = BLOCK_LEN - QuicLbCipher::MIN_NONCE_LEN;
 /// The five low bits of the first octet.
 const LOW_BITS: u8 = 0x1f;
+/// Eight-byte words of dead stack that the construction of a key or of a configuration can use.
+const SCRUB_WORDS: usize = 384;
 
 /// A QUIC-LB configuration rotation codepoint, 0 through 6 (section 3.1).
 ///
@@ -68,8 +72,10 @@ impl LoadBalancerKey {
   /// The source must provide cryptographically secure random bytes. A failure returns the error
   /// without fallback.
   pub fn generate(random: &dyn SecureRandom) -> Result<Self, GetRandomFailed> {
-    let key = SecretBytes::<{ QuicLbKey::LENGTH }>::try_fill_with(|out| random.fill(out))?;
-    Ok(Self(QuicLbKey::from_bytes(*key.as_bytes())))
+    scrubbed::<SCRUB_WORDS, _>(|| {
+      let key = SecretBytes::<{ QuicLbKey::LENGTH }>::try_fill_with(|out| random.fill(out))?;
+      Ok(Self(QuicLbKey::from_bytes(*key.as_bytes())))
+    })
   }
 }
 
@@ -128,10 +134,12 @@ impl LoadBalancerConfig {
     first_octet: FirstOctet,
     key: LoadBalancerKey,
   ) -> Option<Self> {
-    Some(Self {
-      cipher: QuicLbCipher::new(&key.0, server_id_len, nonce_len)?,
-      rotation,
-      first_octet,
+    scrubbed::<SCRUB_WORDS, _>(|| {
+      Some(Self {
+        cipher: QuicLbCipher::new(&key.0, server_id_len, nonce_len)?,
+        rotation,
+        first_octet,
+      })
     })
   }
 

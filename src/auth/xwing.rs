@@ -64,7 +64,7 @@ use crate::{
   MlKem768Ciphertext, MlKem768EncapsulationKey, MlKem768PreparedDecapsulationKey, MlKem768PreparedEncapsulationKey,
   MlKem768SharedSecret, SecretBytes, X25519PublicKey, X25519SecretKey, X25519SharedSecret,
   backend::{
-    stack::{build, private_operation},
+    stack::{private_operation, result_words, scrubbed},
     zeroed::{self, Zeroed},
   },
   hashes::crypto::keccak::secret,
@@ -83,7 +83,7 @@ const ENCAPSULATION_RANDOM_SIZE: usize = ML_KEM_COINS_SIZE + X25519SecretKey::LE
 const ML_KEM_EMBEDDED_KEY_OFFSET: usize = 1152;
 /// Eight-byte words of dead stack that each private operation clears. The ML-KEM-768 and X25519
 /// operations inside it clear their own.
-pub(crate) const STACK_SCRUB_WORDS: usize = 384;
+pub(crate) const STACK_SCRUB_WORDS: usize = 392;
 /// `XWingLabel`, the ASCII string `\.//^\`.
 const LABEL: &[u8; 6] = b"\\.//^\\";
 
@@ -351,7 +351,9 @@ impl Kem for XWing {
   ) -> Result<(Self::EncapsulationKey, Self::DecapsulationKey), Self::KeyGenerationError> {
     let decapsulation_key = XWingDecapsulationKey::generate(fill_random)?;
     let encapsulation_key = decapsulation_key.encapsulation_key();
-    Ok(build(|| (encapsulation_key, decapsulation_key.duplicate_secret())))
+    scrubbed::<{ result_words::<(XWingEncapsulationKey, XWingDecapsulationKey)>() }, _>(true, || {
+      Ok((encapsulation_key, decapsulation_key.duplicate_secret()))
+    })
   }
 
   /// `Encapsulate` of the draft. See [`XWingPreparedEncapsulationKey::encapsulate`].
@@ -561,7 +563,9 @@ impl XWingPreparedEncapsulationKey {
     let mut ciphertext = XWingCiphertext([0; XWingCiphertext::LENGTH]);
     let mut shared = XWingSharedSecret([0; XWingSharedSecret::LENGTH]);
     self.encapsulate_into(fill_random, &mut ciphertext, &mut shared.0)?;
-    Ok(build(|| (ciphertext, shared.duplicate_secret())))
+    scrubbed::<{ result_words::<(XWingCiphertext, XWingSharedSecret)>() }, _>(true, || {
+      Ok((ciphertext, shared.duplicate_secret()))
+    })
   }
 
   /// [`Self::encapsulate`], writing the ciphertext and the shared secret in

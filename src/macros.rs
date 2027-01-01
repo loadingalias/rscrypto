@@ -325,8 +325,8 @@ macro_rules! impl_sha2_secret {
       crate::hashes::crypto::Sha2Word::write_digest(&self.state, output);
     }
 
-    /// Write the digest of `data` to `output`.
-    #[inline]
+    /// Write the digest of `data` to `output`. Inline, so that the scrub of the caller covers the kernel.
+    #[inline(always)]
     pub(crate) fn digest_secret(kernel: $kernel, data: &[u8], output: &mut [u8; $digest_len]) {
       let mut hash = Self::with_kernel(kernel);
       hash.absorb(data);

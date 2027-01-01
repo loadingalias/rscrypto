@@ -53,6 +53,8 @@ warnings = { level = "deny", priority = -1 }
 ambiguous_negative_literals = "deny"
 unsafe_op_in_unsafe_fn = "deny"
 ffi_unwind_calls = "deny"
+# An `extern "sysv64"` kernel passes vectors in registers and has no foreign caller. See `src/backend/stack.rs`.
+improper_ctypes_definitions = "allow"
 let_underscore_drop = "deny"
 unreachable_pub = "deny"
 unexpected_cfgs = { level = "deny", check-cfg = [

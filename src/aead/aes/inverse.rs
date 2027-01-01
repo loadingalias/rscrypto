@@ -41,6 +41,16 @@ pub(crate) struct Aes128DecKey {
     reason = "without an allocator, the fixslice schedule stays inline beside the hardware schedule"
   )
 )]
+// See `KeyInner`.
+#[cfg_attr(
+  any(
+    all(target_arch = "x86_64", target_feature = "sse2"),
+    target_arch = "aarch64",
+    all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")),
+    all(target_arch = "riscv64", not(feature = "portable-only"))
+  ),
+  repr(u128)
+)]
 enum Dec128Inner {
   /// The equivalent inverse cipher schedule for `aesdec`.
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
@@ -114,7 +124,7 @@ impl Aes128DecKey {
       _ => {}
     }
     Self {
-      inner: Dec128Inner::Fixslice(fixslice_slot(fixslice64::Fixslice128InvRoundKeys::ZERO)),
+      inner: Dec128Inner::Fixslice(fixslice_slot(|| fixslice64::Fixslice128InvRoundKeys::ZERO)),
     }
   }
 

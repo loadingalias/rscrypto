@@ -37,7 +37,7 @@ const POINT_LENGTH: usize = 32;
 /// Eight-byte words of dead stack that each private-key operation overwrites.
 const STACK_SCRUB_WORDS: usize = cfg_select! {
   target_pointer_width = "64" => 448,
-  _ => 272,
+  _ => 280,
 };
 const BASEPOINT_BYTES: [u8; POINT_LENGTH] = {
   let mut bytes = [0u8; POINT_LENGTH];

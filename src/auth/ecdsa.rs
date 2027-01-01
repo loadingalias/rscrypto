@@ -26,7 +26,7 @@ use crate::{
   backend::{
     der::{self, MalformedDer, TAG_BIT_STRING, TAG_OBJECT_IDENTIFIER, TAG_SEQUENCE},
     pkix::{self, KeyError},
-    stack::private_operation,
+    stack::{private_operation, result_words, scrubbed},
   },
   hashes::crypto::{Sha256, Sha384},
   secret::ZeroizingBytes,
@@ -151,10 +151,10 @@ const ECDSA_KEY_GENERATION_ATTEMPTS: usize = 32;
 /// Eight-byte words of dead stack that each P-256 private-key operation overwrites.
 const P256_STACK_SCRUB_WORDS: usize = cfg_select! {
   target_arch = "s390x" => 960,
-  _ => 640,
+  _ => 768,
 };
 /// Eight-byte words of dead stack that each P-384 private-key operation overwrites.
-const P384_STACK_SCRUB_WORDS: usize = 1024;
+const P384_STACK_SCRUB_WORDS: usize = 1152;
 /// Eight-byte words of dead stack that the check of a secret scalar overwrites.
 const SCALAR_CHECK_STACK_SCRUB_WORDS: usize = 64;
 
@@ -1058,7 +1058,15 @@ macro_rules! impl_ecdsa_keypair {
       ) -> Result<Self, EcdsaKeyGenerationError<E>> {
         // A reference, so that the drop of the result clears the secret in place.
         match $secret::try_generate_with(fill) {
-          Ok(ref secret) => Ok(Self::derive(secret)),
+          Ok(ref secret) => {
+            let public = secret.public_key();
+            scrubbed::<{ result_words::<$pair>() }, _>(true, || {
+              Ok(Self {
+                secret: secret.duplicate_secret(),
+                public,
+              })
+            })
+          }
           Err(error) => Err(error),
         }
       }

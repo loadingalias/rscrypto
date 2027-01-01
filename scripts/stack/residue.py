@@ -22,9 +22,13 @@ import selectors
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypedDict
+
+from frames import PROFILES
+from toolchain import select
 
 ROOT = Path(__file__).resolve().parents[2]
 CRATE = ROOT / "tools" / "residue-harness"
@@ -181,13 +185,13 @@ def judge(run: Run) -> ResidueReport:
   return {"board": run.board, "backend": run.backend, "scenarios": rows, "problems": problems, "passed": not problems}
 
 
-def build(binary: str, target_dir: Path, backend: str, *features: str, board: Board | None = None) -> Path:
+def build(binary: str, target_dir: Path, backend: str, *features: str, board: Board | None = None, profile: str = "release-symbols") -> Path:
   """Build a binary of the harness for a board, or for this host."""
   environment = dict(os.environ)
   environment.pop("RUSTFLAGS", None)
   environment.pop("CARGO_ENCODED_RUSTFLAGS", None)
   target_dir /= backend
-  command = ["cargo", "build", "--locked", "--profile", "release-symbols", "--manifest-path", str(CRATE / "Cargo.toml"), "--bin", binary, "--target-dir", str(target_dir)]
+  command = ["cargo", "build", "--locked", "--profile", profile, "--manifest-path", str(CRATE / "Cargo.toml"), "--bin", binary, "--target-dir", str(target_dir)]
   if backend == "portable":
     features += ("portable-only",)
   command += ["--features", ",".join(features)]
@@ -198,7 +202,7 @@ def build(binary: str, target_dir: Path, backend: str, *features: str, board: Bo
   elif platform.system() == "Windows":
     binary += ".exe"
   subprocess.run(command, check=True, env=environment, cwd=ROOT)
-  return target_dir / "release-symbols" / binary
+  return target_dir / profile / binary
 
 
 def boot(board: Board, binary: Path, timeout: float) -> str:
@@ -244,25 +248,40 @@ def markdown(report: ResidueReport) -> str:
   return "\n".join(lines) + "\n"
 
 
-# The CPU capabilities that each run of the native survey leaves out, by machine. So each kernel runs.
+# The arguments of each run of the native survey, by machine: the CPU capabilities to leave out.
 SURVEY_RUNS = {
-  "x86_64": [[], ["sha"], ["avx512"], ["avx512", "sha"], ["avx512", "avx2", "sha"]],
-  "aarch64": [[], ["sha"], ["sve2"]],
-  "arm64": [[], ["sha"]],
+  "x86_64": [[], ["no-sha"], ["no-avx512"], ["no-avx512", "no-sha"], ["no-avx512", "no-avx2", "no-sha"]],
+  "aarch64": [[], ["no-sha"], ["no-sve2"]],
+  "arm64": [[], ["no-sha"]],
 }
 # Windows has its own name for x86-64.
 SURVEY_RUNS["AMD64"] = SURVEY_RUNS["x86_64"]
 
 
 def survey() -> int:
-  """Run the survey of the calls with a secret on this host, with each backend and without some CPU capabilities."""
-  passed = True
-  for backend in BACKENDS:
-    binary = build("rscrypto-secrets-residue-native", ROOT / "target/secrets-residue-native", backend, "native-secrets")
-    for left_out in SURVEY_RUNS[platform.machine()] if backend == "native" else [[]]:
-      print("##", backend, *(f"without {capability}" for capability in left_out), flush=True)
-      passed &= subprocess.run([binary, *left_out], check=False).returncode == 0
-  return 0 if passed else 1
+  """Run the survey of the calls with a secret on this host.
+
+  It covers each profile of the frame review and each backend, also without some CPU capabilities.
+  """
+
+  def measure(pair: tuple[str, str]) -> bool:
+    profile, backend = pair
+    binary = build("rscrypto-secrets-residue-native", ROOT / "target/secrets-residue-native", backend, "native-secrets", profile=profile)
+    passed = True
+    for arguments in SURVEY_RUNS[platform.machine()] if backend == "native" else [[]]:
+      run = subprocess.run([binary, *arguments], check=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+      # One write, because the other pairs write at the same time.
+      sys.stdout.write(" ".join(["##", profile, backend, *arguments]) + "\n" + run.stdout)
+      sys.stdout.flush()
+      passed &= run.returncode == 0
+    return passed
+
+  # Without this, each build can install the missing components of rust-toolchain.toml at the same time.
+  select()
+  # Cargo locks one profile of one target directory, so the builds can run at the same time.
+  with ThreadPoolExecutor() as pool:
+    passed = list(pool.map(measure, ((profile, backend) for profile in PROFILES for backend in BACKENDS)))
+  return 0 if all(passed) else 1
 
 
 def main(argv: list[str] | None = None) -> int:

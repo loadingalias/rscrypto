@@ -65,6 +65,7 @@ pub(super) fn h_to_polyval_x86(h_bytes: core::arch::x86_64::__m128i) -> core::ar
 pub(super) struct GhashAccumulator(pub(super) u128);
 
 impl Drop for GhashAccumulator {
+  #[inline(always)]
   fn drop(&mut self) {
     ct::zeroize_words(core::slice::from_mut(&mut self.0));
   }

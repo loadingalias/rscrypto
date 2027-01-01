@@ -103,8 +103,7 @@ Every GHASH window borrows a suffix of this table. The context retains cleanup o
 clears every initialized power and the initialized pair-packed table; if an extension did not
 complete, drop clears the whole table. The context does not implement `Clone`. The table adds no
 copy, formatting, or export API. Construction writes the table and the AES schedule into the
-caller's storage; other compiler-created construction copies remain outside this inventory's
-proof.
+caller's storage.
 
 ### AES message state
 
@@ -179,23 +178,15 @@ The `rscrypto-rustls` companion keeps an HMAC key as the keyed state of
 `HmacSha256` or `HmacSha384`, and its HKDF expansion state in `HkdfSha256` or
 `HkdfSha384`. A keyed state gives every tag of its key, so it is as secret as
 the key. Both states clear on drop. Neither adapter is cloneable.
-The HMAC constructor moves the keyed state to the heap, and a scrub then
-overwrites the stack frame that held the moved copy.
-HKDF imports borrow rustls's `OkmBlock`; block expansion uses a `SecretBytes`
-scratch owner before copying into rustls's clearing `OkmBlock`.
-An HMAC tag goes into a private fixed-size `SecretBlock` before the copy
-into rustls's clearing `hmac::Tag`. The block clears on return or unwind.
+Each constructor builds the state in a [worker](secret-lifecycle.md#rustls-adapters) and returns a box.
+HKDF imports borrow rustls's `OkmBlock`.
+An HKDF block or an HMAC tag goes into a private fixed-size `SecretBlock` before the copy
+into rustls's clearing type. The block clears on return or unwind.
 
 Record, packet, and header-protection keys own rscrypto AEAD or header-protection
-contexts. Construction borrows rustls's clearing `AeadKey`, then creates typed
-rscrypto key owners and expanded contexts in private outlined workers. GNU/Linux
-AArch64 record construction allocates the final heap owner with a vacant cipher
-first. Separate concrete AES workers initialize that storage without replacing
-an existing key. ChaCha retains its own outlined initializer. A guard clears the
-retired worker frames before the allocation is released on ordinary unwind.
-Other construction paths return only a `Box` and retain their post-call guard.
-All guards run before
-the outer `AeadKey` drops. The adapters expose no key formatting or serialization.
+contexts. Construction borrows rustls's clearing `AeadKey`. A worker creates the typed
+rscrypto key owner and the expanded context, and returns only a `Box`.
+The adapters expose no key formatting or serialization.
 TLS 1.2 record keys use the same construction; an AES-GCM
 decrypter keeps only the 4-byte salt and takes each record's explicit nonce
 from the wire. `Tls13AeadAlgorithm::extract_keys` and
@@ -228,7 +219,8 @@ or `P384EphemeralSecret`. Each hybrid owns one of those and a boxed
 `MlKem1024PreparedDecapsulationKey` (SecP384r1MLKEM1024); a pure ML-KEM exchange owns only
 the boxed prepared decapsulation key. Each prepared key is generated directly into its
 allocation. Exchanges are neither cloneable nor formattable. Completing or abandoning an
-exchange drops those clearing owners.
+exchange drops those clearing owners. The agreement of a NIST curve consumes its secret,
+so the exchange puts the public scalar one in the place of the secret.
 
 Primitive shared secrets remain in rscrypto's clearing owners until copied into
 rustls's clearing `SharedSecret`. Hybrid concatenation creates one 64-byte vector
@@ -305,9 +297,9 @@ keys only child seeds. `from_seed` clears its parameter copy. `try_generate_with
 buffer that it clears, also on failure; `rand_core`'s `from_rng` and `try_from_rng` (and
 so `fork` and `try_fork`) use it. `seed_from_u64` panics before building any state.
 A [dead-stack scrub](secret-lifecycle.md#dead-stack-scrub) follows each seeding, each child derivation,
-and each refill. The trait read methods call the inherent ones. Each read clears the output bytes
+and the last refill of each read. The trait read methods call the inherent ones. Each read clears the output bytes
 it returns, and each refill erases the previous key; drop clears the key, the
-branch key, and the chunk. `Debug` shows no field. Rust moves copy the state,
+branch key, the chunk, and the read position. `Debug` shows no field. Rust moves copy the state,
 and only the final location clears.
 
 ### rustls session tickets
@@ -320,15 +312,13 @@ The rotator allocates both slots before the first key draw.
 The same worker installs the first key and each replacement in the selected slot.
 Rotation changes which slot can issue tickets. The previous key stays in its
 slot until the rotator drops it in place on [expiry](secret-lifecycle.md#rustls-session-tickets).
-`SecretBytes<32>` protects entropy acquisition. The typed key and temporary owner
-clear after context construction. The adapter neither clones nor serializes keys.
+Each draw writes straight into the typed key, which clears after context construction.
+The adapter neither clones nor serializes keys.
 Plaintext copies during seal/open stay
 in `SecretVec` until successful transfer to ciphertext or rustls-owned plaintext.
 The incoming borrowed plaintext and the returned plaintext belong to rustls.
 
-The worker borrows the slot and returns only a status. The caller scrubs the
-retired stack after each draw, including failure and ordinary unwind.
-Compiler-copy evidence applies only to the [reviewed builds](secret-lifecycle.md#rustls-session-tickets).
+The worker borrows the slot and returns only a status.
 
 ### rustls replay streams
 
@@ -352,18 +342,16 @@ owns a clearing `SecretBytes<32>`. `LoadBalancerKey` owns a clearing
 `AddressTokenKey` owns a clearing `HkdfSha256` address-token root, drawn into a
 clearing `SecretBytes<32>`. None of them is `Clone`. The key `Debug` output names
 only the type, and the configuration `Debug` adds only its public rotation and
-lengths. Each token seal or open derives an `Aes256Gcm` context through a clearing
-`SecretBytes<32>` scratch, and that context seals once. Token nonces are public
+lengths. Each token seal or open derives an `Aes256GcmKey` and its `Aes256Gcm` context,
+and the context serves only that call. Token nonces are public
 values. QUIC-LB server IDs and nonces are confidential from observers but are not
 key material: the caller supplies them, and `ServerId` and `ConnectionId` are
 plain `Copy` values. Reset tokens are returned to the caller as plain arrays.
 Token buffers belong to the caller.
 
-On that same GNU configuration, each token seal or open runs its key derivation,
-context construction, and AEAD call in one outlined worker. Its caller runs the
-construction guard after the worker returns. The derived key and its context
-live only in that worker. The operation adds no secret owner and makes no heap
-allocation.
+Each token seal or open runs its key derivation, context construction, and AEAD call
+in one worker. The derived key and its context live only there. The operation makes
+no heap allocation.
 
 ### ML-DSA storage
 

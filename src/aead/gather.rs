@@ -356,11 +356,12 @@ where
     // The fallback owns its own guard for the untouched output.
     return fallback(core::iter::once(head).chain(slices), output.release());
   };
-  let mut slots = tail.iter_mut();
-  for byte in slices.flatten() {
-    *slots.next()? = *byte;
+  // A loop over the bytes can keep one in a register, and the kernel saves that register in its frame.
+  let mut slots = &mut *tail;
+  for slice in slices {
+    slots.split_off_mut(..slice.len())?.copy_from_slice(slice);
   }
-  if slots.next().is_some() {
+  if !slots.is_empty() {
     return None;
   }
   let tag = native(head, tail, output.storage.as_mut_ptr().cast())?;

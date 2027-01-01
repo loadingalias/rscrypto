@@ -131,8 +131,8 @@ mod rsa_x86_64_ifma;
 
 /// Eight-byte words of dead stack that each private-key operation overwrites.
 const STACK_SCRUB_WORDS: usize = cfg_select! {
-  target_arch = "x86_64" => 928,
-  _ => 640,
+  target_arch = "x86_64" => 1152,
+  _ => 768,
 };
 
 /// RSAES-PKCS1-v1_5 padding bytes: `0x00 0x02`, at least eight PS bytes, and `0x00` (RFC 8017 7.2.1).

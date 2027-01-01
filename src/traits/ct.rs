@@ -528,7 +528,6 @@ pub(crate) fn zeroize_no_fence(buf: &mut [u8]) {
 
 /// Clears storage that a value has moved out of, or an output slot, without reading it.
 #[cfg(any(
-  all(target_arch = "aarch64", not(miri)),
   all(feature = "blake3", any(target_endian = "little", feature = "parallel")),
   feature = "aes-gcm",
   feature = "aes-gcm-siv",
@@ -575,6 +574,7 @@ pub fn zeroize(buf: &mut [u8]) {
   feature = "blake2b",
   feature = "blake2s",
   feature = "blake3",
+  feature = "chacha20-rng",
   feature = "chacha20poly1305",
   feature = "ed25519",
   feature = "hmac",
@@ -617,6 +617,7 @@ mod word_zero_sealed {
   feature = "blake2b",
   feature = "blake2s",
   feature = "blake3",
+  feature = "chacha20-rng",
   feature = "chacha20poly1305",
   feature = "ed25519",
   feature = "hmac",
@@ -640,6 +641,7 @@ pub(crate) use word_zero_sealed::WordZero;
   feature = "blake2b",
   feature = "blake2s",
   feature = "blake3",
+  feature = "chacha20-rng",
   feature = "chacha20poly1305",
   feature = "ed25519",
   feature = "hmac",
@@ -684,6 +686,7 @@ pub(crate) fn zeroize_fence() {
   all(feature = "aegis256", test),
   feature = "ascon-aead",
   feature = "blake3",
+  feature = "chacha20-rng",
   feature = "hmac",
   feature = "p256-ecdh",
   feature = "p384-ecdh",
@@ -708,10 +711,9 @@ pub(crate) fn zeroize_words<T: WordZero>(words: &mut [T]) {
 /// 30 ns on Apple Silicon. Wrap that work, or a whole worker loop, in this function
 /// to cover it for one toggle per scope.
 ///
-/// Compiler barriers keep the work of `f` between the two DIT writes. `f` reads
-/// its captures after DIT is set, and its result is complete before DIT is restored.
-/// On AArch64 the result barrier gives the result its own stack slot. The scope
-/// moves the result out of that slot and clears the slot before DIT is restored.
+/// On AArch64, `f` runs out of line, which keeps its work between the two DIT writes. `f`
+/// reads its captures after DIT is set, and its result is complete before DIT is restored.
+/// The result goes straight to the caller, so the scope leaves no copy of it on the stack.
 ///
 /// The previous state is restored when `f` returns or unwinds. On other
 /// architectures, on cores without `FEAT_DIT`, and under Miri, this calls `f`
@@ -729,16 +731,9 @@ pub(crate) fn zeroize_words<T: WordZero>(words: &mut [T]) {
 /// assert_eq!(sum, 4);
 /// ```
 #[inline]
-pub fn with_data_independent_timing<R>(mut f: impl FnOnce() -> R) -> R {
+pub fn with_data_independent_timing<R>(f: impl FnOnce() -> R) -> R {
   let _dit = DataIndependentTiming::enter();
-  DataIndependentTiming::barrier(&mut f);
-  let mut result = core::mem::MaybeUninit::new(f());
-  DataIndependentTiming::barrier(&mut result);
-  // The guard clears the slot after the read below moves the result into the return
-  // place, and before `_dit` drops. A local between the two would be one more copy.
-  let slot = core::mem::DropGuard::new(&mut result, DataIndependentTiming::clear);
-  // SAFETY: the slot holds the value that `f` returned, and only the guard touches it after this read.
-  unsafe { slot.assume_init_read() }
+  DataIndependentTiming::run(f)
 }
 
 /// Holds `PSTATE.DIT` set on AArch64 and restores the previous state when dropped.
@@ -749,43 +744,19 @@ struct DataIndependentTiming {
 }
 
 impl DataIndependentTiming {
-  /// Keep all work on `value` on its side of the `PSTATE.DIT` writes.
+  /// Run `f`, on AArch64 out of line, so that its work stays between the two `PSTATE.DIT` writes.
   ///
-  /// A DIT write orders memory and other side effects, but not register arithmetic. This block can
-  /// read and write `*value`, so the compiler must store `value` before it and reload it after it.
-  /// Blocks without `pure` keep their program order. Thus the closure reads its captures after
-  /// `msr DIT, #1`, and its result is complete before `msr DIT, #0`.
-  #[inline(always)]
-  fn barrier<T>(value: &mut T) {
-    cfg_select! {
-      all(target_arch = "aarch64", not(miri)) => {{
-        // SAFETY: The template is a comment, so the block executes no instruction. It leaves `*value`,
-        // the stack, and the flags unchanged. The pointer comes from a live `&mut T`.
-        unsafe {
-          core::arch::asm!("/* {0} */", in(reg) core::ptr::from_mut(value), options(nostack, preserves_flags));
-        }
-      }}
-      _ => {
-        let _ = value;
-      }
+  /// A DIT write orders memory and other side effects, but not register arithmetic. The empty block can read and
+  /// write memory, so the compiler cannot move the call of this function across a DIT write.
+  #[cfg_attr(all(target_arch = "aarch64", not(miri)), inline(never))]
+  #[cfg_attr(not(all(target_arch = "aarch64", not(miri))), inline(always))]
+  fn run<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
+    // SAFETY: the empty template executes no instruction. It leaves memory, the stack, and the flags unchanged.
+    unsafe {
+      core::arch::asm!("", options(nostack, preserves_flags));
     }
-  }
-
-  /// Clear the stack slot that [`Self::barrier`] gave a result, after the result moved out.
-  #[inline(always)]
-  fn clear<T>(slot: &mut core::mem::MaybeUninit<T>) {
-    cfg_select! {
-      all(target_arch = "aarch64", not(miri)) => {
-        // SAFETY: the slot spans `size_of::<T>()` exclusively borrowed bytes, and
-        // `MaybeUninit<u8>` has no validity requirement.
-        zeroize_uninit(unsafe {
-          core::slice::from_raw_parts_mut(core::ptr::from_mut(slot).cast(), core::mem::size_of::<T>())
-        });
-      }
-      _ => {
-        let _ = slot;
-      }
-    }
+    f()
   }
 
   /// Set `PSTATE.DIT` where `FEAT_DIT` exists; a no-op elsewhere.

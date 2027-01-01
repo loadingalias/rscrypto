@@ -503,8 +503,9 @@ cfg_select! {
 
     /// Storage for a schedule that the caller then expands in place, so no stack copy of it remains.
     #[inline]
-    fn fixslice_slot<T>(zero: T) -> FixsliceSlot<T> {
-      alloc::boxed::Box::new(zero)
+    fn fixslice_slot<T>(zero: impl FnOnce() -> T) -> FixsliceSlot<T> {
+      // `Box::new` would hold the schedule on the stack while it allocates.
+      alloc::boxed::Box::write(alloc::boxed::Box::new_uninit(), zero())
     }
   }
   _ => {
@@ -512,8 +513,8 @@ cfg_select! {
 
     /// Storage for a schedule that the caller then expands in place.
     #[inline(always)]
-    fn fixslice_slot<T>(zero: T) -> FixsliceSlot<T> {
-      zero
+    fn fixslice_slot<T>(zero: impl FnOnce() -> T) -> FixsliceSlot<T> {
+      zero()
     }
   }
 }
@@ -535,6 +536,17 @@ pub(crate) type Aes128EncKey = AesEncKey<11>;
 /// AES-256 expanded round keys: 15 round keys, 240 bytes.
 pub(crate) type Aes256EncKey = AesEncKey<15>;
 
+// A move of a key also copies the gap between its tag and its round keys. That gap can hold bytes of another key, which
+// the stack held before, and no drop clears it. So the tag fills the gap.
+#[cfg_attr(
+  any(
+    all(target_arch = "x86_64", target_feature = "sse2"),
+    target_arch = "aarch64",
+    all(target_arch = "powerpc64", feature = "nightly", not(feature = "portable-only")),
+    all(target_arch = "riscv64", not(feature = "portable-only"))
+  ),
+  repr(u128)
+)]
 enum KeyInner<const N: usize> {
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
   X86AesNi(ni::NiRoundKeys<N>),
@@ -564,7 +576,6 @@ impl<const N: usize> AesEncKey<N> {
   /// The CPU must support AES-NI and SSSE3.
   #[target_feature(enable = "aes,ssse3")]
   #[inline]
-  #[expect(improper_ctypes_definitions, reason = "no foreign caller; see `backend::stack`")]
   extern "sysv64" fn expand_x86(key: &[u8]) -> Self {
     Self {
       // SAFETY: this function enables AES-NI and SSSE3.
@@ -645,7 +656,7 @@ impl<const N: usize> AesEncKey<N> {
   #[inline]
   fn vacant_software() -> Self {
     Self {
-      inner: KeyInner::Fixslice(fixslice_slot(fixslice64::RoundKeys::ZERO)),
+      inner: KeyInner::Fixslice(fixslice_slot(|| fixslice64::RoundKeys::ZERO)),
     }
   }
 
@@ -721,10 +732,12 @@ where
       // SAFETY: the capability test establishes AES-CE. NEON is the AArch64 baseline.
       return unsafe { Self::expand_aarch64(key.as_ref()) };
     }
-    let mut ek = Self::vacant();
-    let _scrub = BlockStackScrub;
-    ek.rekey(key);
-    ek
+    // The schedule moves into the result, and leaves a copy below the scrub.
+    crate::backend::stack::scrubbed::<BLOCK_STACK_SCRUB_WORDS, _>(true, || {
+      let mut ek = Self::vacant();
+      ek.rekey(key);
+      ek
+    })
   }
 
   /// Write the schedule of `key` over this one. The backend does not change.
@@ -847,7 +860,6 @@ where
   /// The CPU must support AES-NI and SSSE3.
   #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
   #[target_feature(enable = "aes,ssse3")]
-  #[expect(improper_ctypes_definitions, reason = "no foreign caller; see `backend::stack`")]
   extern "sysv64" fn expand_gcm_x86(
     slot: &mut core::mem::MaybeUninit<Self>,
     key: &<Self as AesKey>::Bytes,
@@ -1270,6 +1282,8 @@ const BLOCK_STACK_SCRUB_WORDS: usize = 384;
 pub(super) struct BlockStackScrub;
 
 impl Drop for BlockStackScrub {
+  // Inline, so that the scrub starts where the worker did.
+  #[inline(always)]
   fn drop(&mut self) {
     crate::backend::stack::scrub_dead_stack::<BLOCK_STACK_SCRUB_WORDS>();
   }

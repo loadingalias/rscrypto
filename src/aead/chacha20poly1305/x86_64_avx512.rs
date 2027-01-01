@@ -68,7 +68,6 @@ pub(super) fn with_mac<W: poly1305::WithAeadMac>(poly_key: &[u8; 32], aad: &[u8]
 /// equals the head or is disjoint from the source. The message holds `len`
 /// bytes within ChaCha20's 2³²-block limit.
 #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq")]
-#[expect(improper_ctypes_definitions, reason = "no foreign caller; see `backend::stack`")]
 pub(super) unsafe extern "sysv64" fn seal(
   key: &[u8; KEY_SIZE],
   nonce: __m128i,
@@ -115,7 +114,6 @@ pub(super) unsafe extern "sysv64" fn seal(
 /// The caller must establish AVX512F, AVX512VL, AVX512BW, and AVX512DQ, and
 /// `data` valid for `len` reads and writes within ChaCha20's 2³²-block limit.
 #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq")]
-#[expect(improper_ctypes_definitions, reason = "no foreign caller; see `backend::stack`")]
 pub(super) unsafe extern "sysv64" fn open(
   key: &[u8; KEY_SIZE],
   nonce: __m128i,
@@ -179,7 +177,6 @@ pub(super) unsafe extern "sysv64" fn open(
 /// The contract of [`open`], with `len.div_ceil(64) + 1 <= 4 * G`.
 #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq")]
 #[inline(never)]
-#[expect(improper_ctypes_definitions, reason = "no foreign caller; see `backend::stack`")]
 unsafe extern "sysv64" fn open_one_pass<const G: usize>(
   key: &[u8; KEY_SIZE],
   nonce: __m128i,

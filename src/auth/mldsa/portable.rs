@@ -24,9 +24,9 @@ const DECODE_SCRUB_WORDS: usize = 1152;
 /// dimensions `$k` and `$l`.
 macro_rules! private {
   (|$k:ident, $l:ident| $polynomials:expr, $work:expr) => {{
-    /// Each polynomial has 128 words, and all other values on the stack have less than 1536.
+    /// Each polynomial has 128 words, and all other values on the stack have less than 1600.
     const fn scrub_words($k: usize, $l: usize) -> usize {
-      usize::strict_mul($polynomials, 128).strict_add(1536)
+      usize::strict_mul($polynomials, 128).strict_add(1600)
     }
     let work = $work;
     // A constant argument cannot depend on `K` and `L`, so each parameter set has its own arm.

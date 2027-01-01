@@ -12,7 +12,10 @@ use crate::{
 };
 
 /// Eight-byte words that one operation can use below its caller.
-const STACK_SCRUB_WORDS: usize = 200;
+const STACK_SCRUB_WORDS: usize = cfg_select! {
+  all(target_arch = "x86_64", any(windows, target_os = "uefi")) => 232,
+  _ => 216,
+};
 
 macro_rules! define_kmac {
   ($name:ident, $rate:expr, $bits:literal, $min_auth_tag_size:literal) => {

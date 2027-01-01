@@ -32,9 +32,9 @@ The claim does not cover:
 
 ### Dead-stack scrub
 
-The compiler spills registers to the stack, and no owner clears these copies.
+The compiler spills registers to the stack, and it moves values through the stack. No owner clears these copies.
 So the calls below run their secret work in an out-of-line worker. Then their caller overwrites the part of the
-stack that the worker used, also on ordinary unwind.
+stack that the worker used.
 
 | Family | Calls |
 | --- | --- |
@@ -45,10 +45,14 @@ stack that the worker used, also on ordinary unwind.
 | Random numbers | `ChaCha20Rng` |
 
 The composite ML-DSA and HPKE calls get the scrubs of the calls that they use.
+`rscrypto-rustls` also has [workers of its own](#rustls-adapters).
+A constructor that returns a secret owner by value runs in a worker too. A move leaves the old bytes, and Rust runs
+no destructor there.
 
 A kernel that keeps each secret word in registers needs no scrub. These are the SHA-2 kernels that use hash
 instructions, the BLAKE3 kernels for one lane on AArch64 and in AVX-512 rows, and the AES-NI and AES-CE kernels.
-The AVX2 ChaCha20-Poly1305 kernels clear their own frame.
+The AVX2 ChaCha20-Poly1305 kernels clear their own frame, and the register `rax`. The next function can save `rax` to
+align its stack.
 
 x86-64 Windows has three more rules:
 
@@ -62,13 +66,20 @@ x86-64 Windows has three more rules:
 
 `just stack-frames` checks the depth of each worker against its scrub on nine targets: the five Linux targets,
 Windows on x86-64 and Arm64, macOS on Arm64, and Thumbv6-M.
-The [native survey](#native-results) checks the stack after selected calls.
-Both use the release profile of this repository. With another profile, a worker can use more stack than its scrub
-overwrites. With the default release profile of Cargo, some workers do.
+The [native survey](#native-results) checks the stack and the freed heap blocks after selected calls.
+Both checks cover two profiles: the release profile of this repository, and the default release profile of Cargo.
 
-Moving a value can leave bytes in its old location.
-Rust does not run a destructor on the moved value there.
-When a constructor returns a box, moving the box leaves the secret in its allocation.
+A scrub does not cover these cases:
+
+- **Another profile.** A debug build, or another optimization level, can use more stack than the scrub overwrites.
+- **Another compiler version.** It can also use more stack. The sizes leave room for this: with Cargo's default release
+  profile, they also fit the code of Rust 1.100 beta, 1.101, and 1.103 nightly (2026-12-31).
+- **A panic.** The owners clear and the scrubs run on unwind. But the unwinder saves registers below the scrubbed part.
+- **A move in your code.** If you move a secret owner, for example into a box, your stack keeps the old bytes.
+  The `*_in` constructors build the owner in its box.
+- **Gaps in a value.** A move copies each byte of a value, also the gaps between its fields. A gap can hold old bytes
+  of the stack, and `Drop` does not clear it. So build a context in a function that holds no other copy of its key.
+
 The [limits of the residue results](#limits-of-the-residue-results) apply to each build.
 
 ### BLAKE3
@@ -85,10 +96,8 @@ The [limits of the residue results](#limits-of-the-residue-results) apply to eac
 
 ### Data-independent timing
 
-On AArch64, `with_data_independent_timing` passes the result of each scope through a compiler
-barrier, so the result gets its own stack slot inside the call. The scope reads the result into its
-return place, then clears the slot before it restores DIT. The ML-KEM, ML-DSA, X-Wing, and HPKE scopes
-write their results in place, so they return no secret and the slot costs no stack.
+On AArch64, `with_data_independent_timing` runs the work of each scope out of line, between the two writes of DIT.
+The result goes straight to the caller, so the scope leaves no copy of it on the stack.
 
 ### Readers
 
@@ -391,7 +400,22 @@ clear the entire output.
 - The AES-NI and AES-CE kernels load each round key and hash power from an owner that clears it, and keep the
   keystream, the hash state, and the tag mask in registers. Only the AVX-512 finishing pass needs a scrub.
 - The [native results](#native-results) check both on the dead stack. They do not cover registers.
-- A constructor returns its context by value. The caller's frame can keep one moved copy.
+
+### rustls adapters
+
+Each secret call of rscrypto overwrites the stack that it used. But a move of a secret in `rscrypto-rustls` or in
+rustls leaves one more copy, in a frame that no call of rscrypto reaches.
+So the provider does this work in workers of its own, each with its own scrub:
+
+- the construction of an HMAC key and of an HKDF state, and the copy of a tag or of an HKDF block into its rustls type;
+- the construction of each record, packet, header-protection, and ticket key;
+- each key exchange;
+- the generation of an HPKE key pair, and the setup of an opener;
+- the load of a signing key;
+- the generation of each QUIC key, the construction of a QUIC-LB configuration, and each address token.
+
+Some workers call the entropy source that you give. The review allows 512 bytes of stack for this call.
+A source that leaves secrets on the stack must overwrite them itself.
 
 ### rustls symmetric adapters
 
@@ -415,22 +439,8 @@ The caller owns the derived output.
 Caller-output HMAC finalization writes the outer digest directly into the destination.
 It copies the hash state once. The copy holds the inner digest and clears on drop.
 The HMAC adapter clears its fixed output block after rustls copies the tag.
-Compiler-created copies and saved registers require artifact-specific review;
-source-level clearing owners alone do not establish all-copy cleanup.
-TLS record and QUIC packet/header-key construction borrow the incoming `AeadKey`.
-GNU/Linux AArch64 record construction resolves AES capabilities and allocates the final
-heap owner with a vacant cipher before the worker reads operation-key bytes.
-Separate concrete AES workers initialize that storage and return no key value.
-Their guard runs before heap release on ordinary unwind. ChaCha retains a separate
-worker. Without debug assertions, record guards clear 4 KiB plus 64 bytes of dead
-stack for all three algorithms. Debug builds retain 32 KiB plus 64 bytes.
-The reviewed optimized call chains fit within their windows, including their
-alignment classes, selected cold paths and highest saved slots. This is evidence
-for the named artifact, not every compiler or feature combination.
-QUIC construction retains the 32 KiB window, with an extra 64 bytes on GNU/Linux
-AArch64. Other platforms retain 32 KiB. All guards run before the incoming key drops.
-Coverage depends on the compiler's actual worker frames, callees and scrub placement.
-Abort exits do not run these guards. No whole-register or all-copy erasure is claimed.
+TLS record and QUIC packet/header-key construction borrow the incoming `AeadKey` and return only a box.
+A record key of the wrong length, or without a valid nonce, holds no cipher and rejects every record.
 
 Direct AEGIS-256 and XChaCha20-Poly1305 opening borrows the destination exclusively through tag verification.
 Public length checks precede any write. A verification error clears the complete destination, including spare capacity.
@@ -478,10 +488,7 @@ padding: 1024 bytes on Linux and Windows and 256 bytes on other x86-64 targets. 
 macOS/Linux table is 256 bytes with a 384-byte pair-packed table. Construction and
 the first message of each wider batch window initialize the powers in place, from the end.
 Context drop clears each initialized power once; the other bytes never hold a power.
-The x86-64 table's 64-byte alignment changes placement, not cleanup ownership. The provider
-construction scrub addresses copies within its reviewed stack region; construction
-through other callers, live registers, and unrelated object padding retain their
-separate qualification limits.
+The x86-64 table's 64-byte alignment changes placement, not cleanup ownership.
 
 The native AES-GCM ABI state clears its named GHASH accumulator on drop. The x86-64 assembly
 clears its explicit 512- or 1024-byte GHASH power workspace before releasing it, and
@@ -515,7 +522,8 @@ pure ML-KEM groups follow the same paths; a failed server completion validates
 the peer encapsulation key before generating any secret. Ownership is listed in the
 [key-exchange inventory](secret-ownership.md#rustls-key-exchange).
 The adapter adds no raw private-key export or explicit secret duplication.
-Compiler-made moves and stack residue have not been separately qualified here.
+An exchange clears or replaces its secret in its box before the box is freed, because a move out of a box does not
+clear the heap block. The share of a hybrid fills its last word, so no gap of the box holds old bytes of the stack.
 
 ### rustls authentication
 
@@ -536,7 +544,7 @@ compares exported public SPKI with the certificate before use.
 The adapter tests cover partial entropy failure, subsequent RSA signing, workspace
 reuse across blinding refreshes with pooled and compact keys,
 malformed and oversized credential rejection, and independent signature
-verification. They do not qualify compiler-made copies or native timing.
+verification. They do not qualify native timing.
 
 Input DER enters a `zeroize::Zeroizing` guard before validation. The pinned
 pki-types/zeroize implementation wipes owned vector storage before deallocation
@@ -574,8 +582,6 @@ After a successful open, rustls owns the returned `Vec<u8>` and its cleanup.
 The rotator allocates [two slots](secret-ownership.md#rustls-session-tickets) before the first key draw.
 A worker installs each new key directly into the empty slot.
 If a draw fails, the worker clears the partial key and leaves the slot empty.
-After the worker returns or unwinds, the caller overwrites 32 KiB of retired stack.
-On GNU/Linux AArch64, it overwrites an additional 64 bytes.
 
 - At six hours, the next seal or open switches slots without moving the previous key.
 - After a failed rotation, the next call with a clock reading retries the draw.
@@ -589,16 +595,6 @@ After a fork, the child can use the copied current key only to open the parent's
 It needs a fresh key to issue tickets.
 A ticketer with a copied generator refuses new draws in the child.
 
-The `rustls tickets` row of the [native survey](#native-results) checks 12 calls.
-They cover construction, partial draws, seal, open, rejection, retry, rotation, expiry and drop.
-The generator case starts with unread output.
-On 2026-12-29, the native and portable `release-symbols` builds with
-`nightly-2026-10-24` left no repeatable secret-dependent word on the measured stack.
-The runs covered GNU/Linux and macOS on AArch64 and x86-64.
-The macOS x86-64 runs used Rosetta.
-The survey uses synthetic inputs and aborts on panic. It cannot establish
-cleanup during unwind, inside an arbitrary entropy source, or in other builds.
-
 ### rustls replay streams
 
 A `replay::Stream` clears its generator when the stream and every scope that
@@ -608,7 +604,7 @@ a shared owner draws, or a process fork copied the stream's root generator. A
 shared owner's stream, in a scoped RSA key or a generator ticketer, clears when
 that owner drops.
 Unit tests check that nested scopes and an unwinding scope restore the previous
-stream. They do not qualify compiler-made copies.
+stream.
 
 ### rustls QUIC integration
 
@@ -618,20 +614,15 @@ from the caller's fallible entropy source into clearing owners. Token derivation
 Sealing consumes the derived cipher. Its derived key clears on drop.
 Opening clears the decrypted body on authentication failure. A length error leaves the token unchanged.
 The caller owns token buffers and authenticated metadata.
-
-The same GNU configuration runs each token operation, from key derivation to
-the AEAD call, in one outlined worker. A construction guard clears the retired
-worker frames after the worker returns. The derived key and its context live
-only in those frames. HKDF scratch, caller storage, registers and complete
-token lifecycles retain their separate qualification limits.
+Each token operation, from key derivation to the AEAD call, runs in one [worker](#rustls-adapters).
+The derived key and its context live only there.
 
 Failed TLS handshake processing is sticky. The adapter suppresses subsequent
 handshake writes, traffic-key updates, exporters, identity, and handshake data.
 Rustls types own destruction of handshake, next-generation traffic, and exporter
 secrets, including owners retained by the adapter's event queue and session.
 Packet-key wrappers preserve the primitive's authenticated-decryption failure
-contract. Source-level clearing and functional failure tests do not measure
-compiler-created copies or establish native timing evidence.
+contract. Functional failure tests establish no native timing evidence.
 
 ## Export and capacity
 
@@ -699,10 +690,11 @@ Each constructor runs by value and in place.
 
 `--native-secrets` and `--native-slhdsa` run native code on a private painted stack.
 
-- **Each family under [Dead-stack scrub](#dead-stack-scrub)**, on Linux and Windows x86-64, and on Linux and macOS
-  AArch64 (2026-12-30): 2,441 calls left no 4-byte word that depends on a secret, also after a rejected input. The
-  runs cover both dispatch configurations, and each CPU without some of its capabilities, so that each kernel of
-  that CPU runs.
+- **Each family under [Dead-stack scrub](#dead-stack-scrub), and the [rustls adapters](#rustls-adapters)**, on Linux
+  x86-64, and on Linux and macOS AArch64 (2026-12-31): 2,672 calls left no 4-byte word that depends on a secret, on
+  the stack or in a freed heap block, also after a rejected input. The runs cover both dispatch configurations and
+  both profiles of the frame review. They also cover each CPU without some of its capabilities, so that the kernels
+  for older CPUs run. The x86-64 CPUs were an Intel Xeon 6 and an AMD Zen 5.
 - **SLH-DSA-SHA2-128s**, on macOS AArch64, and on Linux x86-64 and AArch64 (2026-12-26): signing, key generation,
   both imports, and each failure path leave no SK.seed, SK.prf, or `addrnd`, and no unrevealed WOTS+ chain value or
   FORS leaf secret.
@@ -711,8 +703,10 @@ Each constructor runs by value and in place.
 ### Limits of the residue results
 
 - A clean scan is an observation of one build. It does not prove that every slot is always overwritten.
-- The scans read the dead stack, not registers. The board runs also read the freed allocations.
-- No native run covers Windows on AArch64, or the x86-64 kernels that use the SHA-512 instructions.
+- The scans read the dead stack and the freed allocations. They do not read registers, or an allocation in use.
+- A function can return with a secret in a register, and a later function can save that register on the stack. Another
+  compiler version can save other registers there.
+- No native run covers Windows, POWER, IBM Z, RISC-V, or the x86-64 kernels that use the SHA-512 instructions.
 - The board runs search only for the listed secrets. The native survey also finds a value that a call computes
   from them.
 

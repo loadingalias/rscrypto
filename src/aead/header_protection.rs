@@ -20,6 +20,7 @@ const MASK_SIZE: usize = 5;
 #[cfg(feature = "chacha20poly1305")]
 const BLOCK_STACK_SCRUB_WORDS: usize = cfg_select! {
   target_arch = "powerpc64" => 56,
+  target_arch = "s390x" => 64,
   _ => 40,
 };
 

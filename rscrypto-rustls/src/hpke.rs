@@ -16,6 +16,11 @@ use rustls::crypto::hpke::{
   EncapsulatedSecret, Hpke, HpkeOpener, HpkePrivateKey, HpkePublicKey, HpkeSealer, HpkeSuite, HpkeSymmetricCipherSuite,
 };
 
+use crate::scrub::scrubbed;
+
+/// Eight-byte words of dead stack that a call with an X25519 private key can use.
+const KEY_SCRUB_WORDS: usize = 768;
+
 /// DHKEM(X25519, HKDF-SHA256) with HKDF-SHA256 and AES-128-GCM, using operating-system randomness.
 #[cfg(feature = "os-entropy")]
 pub static X25519_HKDF_SHA256_AES_128_GCM: &dyn Hpke = &X25519HkdfSha256Aes128Gcm::new(crate::random::SECURE_RANDOM);
@@ -107,11 +112,13 @@ impl Hpke for X25519HkdfSha256Aes128Gcm {
   }
 
   fn generate_key_pair(&self) -> Result<(HpkePublicKey, HpkePrivateKey), Error> {
-    let key = X25519SecretKey::try_generate_with(|out| crate::owner_fill(self.random, out))?;
-    Ok((
-      HpkePublicKey(key.public_key().as_bytes().to_vec()),
-      key.as_bytes().to_vec().into(),
-    ))
+    scrubbed::<KEY_SCRUB_WORDS, _>(|| {
+      let key = X25519SecretKey::try_generate_with(|out| crate::owner_fill(self.random, out))?;
+      Ok((
+        HpkePublicKey(key.public_key().as_bytes().to_vec()),
+        key.as_bytes().to_vec().into(),
+      ))
+    })
   }
 }
 
@@ -131,10 +138,12 @@ struct Opener(Box<HpkeReceiver<Suite>>);
 impl Opener {
   fn new(enc: &EncapsulatedSecret, info: &[u8], key: &HpkePrivateKey) -> Result<Self, Error> {
     let enc = X25519PublicKey::from_bytes(enc.0.as_slice().try_into().map_err(|_| Error::DecryptError)?);
-    let key = X25519SecretKey::from_bytes(key.secret_bytes().try_into().map_err(|_| Error::DecryptError)?);
-    HpkeReceiver::<Suite>::setup_in(&enc, &HpkeX25519PrivateKey::new(key), info, Global)
-      .map(Self)
-      .map_err(|_| Error::DecryptError)
+    scrubbed::<KEY_SCRUB_WORDS, _>(|| {
+      let key = X25519SecretKey::from_bytes(key.secret_bytes().try_into().map_err(|_| Error::DecryptError)?);
+      HpkeReceiver::<Suite>::setup_in(&enc, &HpkeX25519PrivateKey::new(key), info, Global)
+        .map(Self)
+        .map_err(|_| Error::DecryptError)
+    })
   }
 }
 

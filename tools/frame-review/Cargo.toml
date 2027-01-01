@@ -10,6 +10,8 @@ rscrypto = { path = "../..", default-features = false, features = ["aegis256", "
 
 [target.'cfg(not(target_os = "none"))'.dependencies]
 rscrypto = { path = "../..", default-features = false, features = ["os-entropy", "std"] }
+rscrypto-rustls = { path = "../../rscrypto-rustls", features = ["chacha20-rng", "mldsa65-ecdsa-p256", "mldsa65-ed25519"] }
+rustls = { workspace = true, features = ["std"] }
 
 [[bin]]
 name = "rscrypto-frame-review"
@@ -17,4 +19,4 @@ path = "src/main.rs"
 bench = false
 
 [features]
-portable-only = ["rscrypto/portable-only"]
+portable-only = ["rscrypto/portable-only", "rscrypto-rustls/portable-only"]

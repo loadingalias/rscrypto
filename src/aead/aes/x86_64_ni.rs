@@ -48,6 +48,7 @@ impl<const N: usize> NiRoundKeys<N> {
 }
 
 impl<const N: usize> Drop for NiRoundKeys<N> {
+  #[inline(always)]
   fn drop(&mut self) {
     // SAFETY: `self.rk` is a valid, aligned, fully-initialized [__m128i; N].
     // Reinterpreting as a byte slice for zeroization is sound.
@@ -61,13 +62,15 @@ impl<const N: usize> Drop for NiRoundKeys<N> {
 #[inline(always)]
 pub(super) fn load_key<const N: usize>(key: &[u8]) -> [__m128i; 2] {
   assert_eq!(key.len(), NiRoundKeys::<N>::KEY_BLOCKS.strict_mul(16));
+  let (blocks, _) = key.as_chunks::<16>();
   // SAFETY: SSE2 is the x86-64 baseline, and each load covers 16 bytes.
   unsafe {
-    let mut blocks = [_mm_setzero_si128(); 2];
-    for (block, bytes) in blocks.iter_mut().zip(key.as_chunks::<16>().0) {
-      *block = _mm_loadu_si128(bytes.as_ptr().cast());
-    }
-    blocks
+    let load = |block: &[u8; 16]| _mm_loadu_si128(block.as_ptr().cast());
+    // The compiler can turn a loop over the blocks into a `memcpy` to the stack.
+    [
+      load(&blocks[0]),
+      blocks.get(1).map_or_else(|| _mm_setzero_si128(), load),
+    ]
   }
 }
 

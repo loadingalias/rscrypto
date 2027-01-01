@@ -22,7 +22,7 @@ const CHAIN_SCRUB_WORDS: usize = cfg_select! {
   ) => 0,
   all(target_arch = "aarch64", not(feature = "portable-only")) => 8,
   all(target_arch = "x86_64", not(feature = "portable-only")) => 32,
-  target_arch = "powerpc64" => 96,
+  any(target_arch = "powerpc64", target_arch = "s390x") => 104,
   _ => 72,
 };
 
@@ -34,6 +34,7 @@ cfg_select! {
     /// Eight-byte words of stack that [`absorb_long`] can use.
     const LONG_SCRUB_WORDS: usize = cfg_select! {
       target_arch = "x86_64" => 208,
+      target_arch = "aarch64" => 176,
       _ => 144,
     };
 

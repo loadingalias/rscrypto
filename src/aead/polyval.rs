@@ -118,7 +118,6 @@ mod pclmul {
   /// The four powers before `end` must be writable.
   #[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv"))]
   #[target_feature(enable = "pclmulqdq,sse2")]
-  #[expect(improper_ctypes_definitions, reason = "no foreign caller; see `backend::stack`")]
   pub(super) unsafe extern "sysv64" fn powers_rev_4(h: __m128i, end: *mut u128) {
     let h2 = mul(h, h);
     // SAFETY: the caller's contract covers the four powers, and `u128` has the alignment of `__m128i`.
@@ -263,7 +262,6 @@ mod pclmul {
   #[cfg(any(feature = "aes-gcm", feature = "aes-gcm-siv"))]
   #[target_feature(enable = "pclmulqdq,sse2,ssse3")]
   #[inline]
-  #[expect(improper_ctypes_definitions, reason = "no foreign caller; see `backend::stack`")]
   pub(in crate::aead) extern "sysv64" fn absorb<const BIG_ENDIAN: bool>(
     acc: __m128i,
     powers: &[u128; 4],
@@ -1112,7 +1110,6 @@ mod vpclmul {
   /// # Safety
   /// The 16 powers before `end` must be writable.
   #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
-  #[expect(improper_ctypes_definitions, reason = "no foreign caller; see `backend::stack`")]
   pub(super) unsafe extern "sysv64" fn powers_rev_16(h: __m128i, end: *mut u128) {
     let low = powers_rev_4(h);
     let mid = mul4(low, _mm512_broadcast_i32x4(_mm512_castsi512_si128(low)));
@@ -1879,7 +1876,6 @@ const X86_GCMSIV_WIDE_POLYVAL_BYTES: usize = 1024;
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm-siv"))]
 #[target_feature(enable = "avx512f,avx512vl,avx512bw,avx512dq,vpclmulqdq,pclmulqdq,sse2")]
 #[inline]
-#[expect(improper_ctypes_definitions, reason = "no foreign caller; see `backend::stack`")]
 pub(super) extern "sysv64" fn x86_gcmsiv_digest(
   h: core::arch::x86_64::__m128i,
   aad: &[u8],
@@ -1917,7 +1913,6 @@ pub(super) extern "sysv64" fn x86_gcmsiv_digest(
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2", feature = "aes-gcm-siv"))]
 #[target_feature(enable = "pclmulqdq,sse2,ssse3")]
 #[inline]
-#[expect(improper_ctypes_definitions, reason = "no foreign caller; see `backend::stack`")]
 pub(super) extern "sysv64" fn x86_gcmsiv_digest_pclmul(
   h: core::arch::x86_64::__m128i,
   aad: &[u8],

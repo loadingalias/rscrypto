@@ -5,11 +5,19 @@ use rscrypto::{Aes256Gcm, Aes256GcmKey, Aes256GcmTag, HkdfSha256, HmacSha256, Hm
 use rustls::Error;
 use rustls::crypto::{GetRandomFailed, SecureRandom};
 
+use crate::scrub::scrubbed;
+
 const RESET_TOKEN_LEN: usize = 16;
 const TOKEN_NONCE_LEN: usize = 16;
 const TOKEN_TAG_LEN: usize = 16;
 const MAX_TOKEN_PLAINTEXT: usize = 4096;
+/// Each derived key seals one token, so one nonce serves them all.
+const AEAD_NONCE: Nonce96 = Nonce96::from_bytes([0; 12]);
 const TOKEN_LABEL: &[u8] = b"rscrypto-rustls QUIC token v1";
+/// Eight-byte words of dead stack that the generation of a key can use.
+const GENERATE_SCRUB_WORDS: usize = 192;
+/// The same for one token.
+const TOKEN_SCRUB_WORDS: usize = 512;
 
 /// Derives QUIC stateless-reset tokens from a static key (RFC 9000, section 10.3.2).
 ///
@@ -33,7 +41,7 @@ impl StatelessResetKey {
   /// The source must provide cryptographically secure random bytes. A failure
   /// returns the error without fallback.
   pub fn generate(random: &dyn SecureRandom) -> Result<Self, GetRandomFailed> {
-    SecretBytes::try_fill_with(|out| random.fill(out)).map(Self)
+    scrubbed::<GENERATE_SCRUB_WORDS, _>(|| SecretBytes::try_fill_with(|out| random.fill(out)).map(Self))
   }
 
   /// The stateless-reset token for `connection_id`.
@@ -90,8 +98,10 @@ impl AddressTokenKey {
   /// The source must provide cryptographically secure random bytes. A failure
   /// returns the error without fallback.
   pub fn generate(random: &dyn SecureRandom) -> Result<Self, GetRandomFailed> {
-    let key = SecretBytes::<32>::try_fill_with(|out| random.fill(out))?;
-    Ok(Self(HkdfSha256::from_prk(key.as_bytes())))
+    scrubbed::<GENERATE_SCRUB_WORDS, _>(|| {
+      let key = SecretBytes::<32>::try_fill_with(|out| random.fill(out))?;
+      Ok(Self(HkdfSha256::from_prk(key.as_bytes())))
+    })
   }
 
   /// Seal `token` in place.
@@ -115,7 +125,9 @@ impl AddressTokenKey {
     random.fill(&mut nonce)?;
     let (body, tail) = token.split_at_mut(token.len().strict_sub(Self::OVERHEAD));
     let (tag, nonce_out) = tail.split_at_mut(TOKEN_TAG_LEN);
-    tag.copy_from_slice(scrubbed(|| self.cipher(&nonce).seal(body, aad))?.as_bytes());
+    let sealed = scrubbed::<TOKEN_SCRUB_WORDS, _>(|| self.cipher(&nonce).encrypt_in_place(&AEAD_NONCE, aad, body))
+      .map_err(|_| Error::EncryptError)?;
+    tag.copy_from_slice(sealed.as_bytes());
     nonce_out.copy_from_slice(&nonce);
     Ok(())
   }
@@ -132,98 +144,27 @@ impl AddressTokenKey {
     if !(Self::OVERHEAD..=MAX_TOKEN_PLAINTEXT.strict_add(Self::OVERHEAD)).contains(&token.len()) {
       return Err(Error::DecryptError);
     }
-    let (sealed, nonce) = token.split_at_mut(token.len().strict_sub(TOKEN_NONCE_LEN));
-    scrubbed(|| self.cipher(nonce).open_in_place(sealed, aad))
+    let (body, tail) = token.split_at_mut(token.len().strict_sub(Self::OVERHEAD));
+    let (tag, nonce) = tail.split_at(TOKEN_TAG_LEN);
+    let tag = Aes256GcmTag::from_bytes(tag.try_into().map_err(|_| Error::DecryptError)?);
+    scrubbed::<TOKEN_SCRUB_WORDS, _>(|| self.cipher(nonce).decrypt_in_place(&AEAD_NONCE, aad, body, &tag))
+      .map_err(|_| Error::DecryptError)?;
+    Ok(body)
   }
 
   /// The one-use AEAD context for one token nonce.
-  fn cipher(&self, nonce: &[u8]) -> TokenCipher {
-    let key = SecretBytes::<32>::try_fill_with(|out| self.0.expand_vectored(&[TOKEN_LABEL, nonce], out))
-      .expect("one SHA-256 block is a valid HKDF output");
-    let key = Aes256GcmKey::generate(|out| out.copy_from_slice(key.as_bytes()));
-    TokenCipher {
-      cipher: Aes256Gcm::new(&key),
-    }
+  fn cipher(&self, nonce: &[u8]) -> Aes256Gcm {
+    Aes256Gcm::new(&Aes256GcmKey::generate(|out| {
+      self
+        .0
+        .expand_vectored(&[TOKEN_LABEL, nonce], out)
+        .expect("one SHA-256 block is a valid HKDF output");
+    }))
   }
 }
 
 impl core::fmt::Debug for AddressTokenKey {
   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
     f.debug_struct("AddressTokenKey").finish_non_exhaustive()
-  }
-}
-
-/// Run one token operation: key derivation, context construction, and the AEAD call.
-///
-/// On the reviewed AArch64 GNU configuration the operation runs in an outlined
-/// worker, and the construction scrub clears its retired frames after it
-/// returns: the derived key, its context, and their copies. The operation
-/// returns only public data or the caller's buffer.
-#[inline(always)]
-fn scrubbed<R>(operation: impl FnOnce() -> R) -> R {
-  #[cfg(all(
-    target_arch = "aarch64",
-    target_endian = "little",
-    target_os = "linux",
-    target_env = "gnu",
-    not(debug_assertions),
-    not(feature = "portable-only")
-  ))]
-  {
-    let _scrub = crate::aead::ConstructionStackScrub;
-    token_worker(operation)
-  }
-  #[cfg(not(all(
-    target_arch = "aarch64",
-    target_endian = "little",
-    target_os = "linux",
-    target_env = "gnu",
-    not(debug_assertions),
-    not(feature = "portable-only")
-  )))]
-  operation()
-}
-
-#[cfg(all(
-  target_arch = "aarch64",
-  target_endian = "little",
-  target_os = "linux",
-  target_env = "gnu",
-  not(debug_assertions),
-  not(feature = "portable-only")
-))]
-#[inline(never)]
-fn token_worker<R>(operation: impl FnOnce() -> R) -> R {
-  operation()
-}
-
-/// One derived token key, which seals at most once.
-struct TokenCipher {
-  cipher: Aes256Gcm,
-}
-
-impl TokenCipher {
-  /// Consume the derived key, encrypt `body` in place, and return its tag.
-  fn seal(self, body: &mut [u8], aad: &[u8]) -> Result<Aes256GcmTag, Error> {
-    // Each derived key seals once, so the fixed AEAD nonce is never reused
-    // under one key while token nonces stay distinct.
-    self
-      .cipher
-      .encrypt_in_place(&Nonce96::from_bytes([0; 12]), aad, body)
-      .map_err(|_| Error::EncryptError)
-  }
-
-  /// Decrypt `data`, which ends in the tag, and return the plaintext prefix.
-  fn open_in_place<'a>(&self, data: &'a mut [u8], aad: &[u8]) -> Result<&'a mut [u8], Error> {
-    if !(TOKEN_TAG_LEN..=MAX_TOKEN_PLAINTEXT.strict_add(TOKEN_TAG_LEN)).contains(&data.len()) {
-      return Err(Error::DecryptError);
-    }
-    let (body, tag) = data.split_at_mut(data.len().strict_sub(TOKEN_TAG_LEN));
-    let tag = Aes256GcmTag::from_bytes((&*tag).try_into().map_err(|_| Error::DecryptError)?);
-    self
-      .cipher
-      .decrypt_in_place(&Nonce96::from_bytes([0; 12]), aad, body, &tag)
-      .map_err(|_| Error::DecryptError)?;
-    Ok(body)
   }
 }

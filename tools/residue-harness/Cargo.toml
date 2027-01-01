@@ -7,7 +7,7 @@ license = "Apache-2.0"
 
 [dependencies]
 rscrypto = { path = "../..", default-features = false, features = ["alloc", "blake3", "hkdf", "ml-dsa", "ml-kem", "mldsa65-ecdsa-p256", "mldsa65-ed25519", "nightly", "slh-dsa", "x-wing", "hpke", "aes-gcm", "chacha20poly1305", "pbkdf2"] }
-rscrypto-rustls = { path = "../../rscrypto-rustls", optional = true, default-features = false, features = ["aes-gcm", "chacha20-rng"] }
+rscrypto-rustls = { path = "../../rscrypto-rustls", optional = true, features = ["chacha20-rng", "mldsa65-ecdsa-p256", "mldsa65-ed25519"] }
 rustls = { workspace = true, optional = true, features = ["std"] }
 sha2 = { version = "=0.11.1", default-features = false }
 # Independent BLAKE3 for the chaining-value needles; `pure` builds no C or assembly.

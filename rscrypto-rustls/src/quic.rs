@@ -77,7 +77,8 @@
 
 use alloc::{boxed::Box, string::ToString};
 
-use crate::aead::{Algorithm, ConstructionStackScrub, PacketKeyImpl};
+use crate::aead::{Algorithm, CONSTRUCTION_SCRUB_WORDS, PacketKeyImpl};
+use crate::scrub::scrubbed;
 #[cfg(feature = "aes-gcm")]
 use rscrypto::aead::expert::header_protection::{
   Aes128HeaderProtection, Aes128HeaderProtectionKey, Aes256HeaderProtection, Aes256HeaderProtectionKey,
@@ -93,13 +94,11 @@ const MAX_PACKET_NUMBER_LEN: usize = 4;
 
 impl rustls::quic::Algorithm for Algorithm {
   fn packet_key(&self, key: AeadKey, iv: Iv) -> Box<dyn PacketKey> {
-    let _scrub = ConstructionStackScrub;
-    boxed_packet_key(*self, key.as_ref(), iv)
+    scrubbed::<CONSTRUCTION_SCRUB_WORDS, _>(|| Box::new(PacketKeyImpl::new(*self, key.as_ref(), iv)))
   }
 
   fn header_protection_key(&self, key: AeadKey) -> Box<dyn HeaderProtectionKey> {
-    let _scrub = ConstructionStackScrub;
-    boxed_header_key(*self, key.as_ref())
+    scrubbed::<CONSTRUCTION_SCRUB_WORDS, _>(|| Box::new(HeaderKey::from_bytes(*self, key.as_ref())))
   }
 
   fn aead_key_len(&self) -> usize {
@@ -110,16 +109,6 @@ impl rustls::quic::Algorithm for Algorithm {
     // rscrypto is not currently a FIPS-validated module.
     rustls::pki_types::FipsStatus::Unvalidated
   }
-}
-
-#[inline(never)]
-fn boxed_packet_key(algorithm: Algorithm, key: &[u8], iv: Iv) -> Box<PacketKeyImpl> {
-  Box::new(PacketKeyImpl::new(algorithm, key, iv))
-}
-
-#[inline(never)]
-fn boxed_header_key(algorithm: Algorithm, key: &[u8]) -> Box<HeaderKey> {
-  Box::new(HeaderKey::from_bytes(algorithm, key))
 }
 
 // rscrypto keeps the 704- and 960-byte fixslice AES schedules inline where no AES hardware
@@ -150,37 +139,28 @@ enum HeaderKey {
 }
 
 impl HeaderKey {
-  /// The array copy that each key constructor takes by value is cleared after the copy.
   fn from_bytes(algorithm: Algorithm, bytes: &[u8]) -> Self {
     match algorithm {
       #[cfg(feature = "aes-gcm")]
-      Algorithm::Aes128 => match <[u8; 16]>::try_from(bytes) {
-        Ok(mut bytes) => {
-          let key = Aes128HeaderProtectionKey::from_bytes(bytes);
-          rscrypto::traits::ct::zeroize(&mut bytes);
-          Self::Aes128(Aes128HeaderProtection::new(&key))
-        }
-        Err(_) => Self::InvalidKeyLength,
-      },
+      Algorithm::Aes128 => <&[u8; 16]>::try_from(bytes).map(|bytes| {
+        Self::Aes128(Aes128HeaderProtection::new(&Aes128HeaderProtectionKey::from_bytes(
+          *bytes,
+        )))
+      }),
       #[cfg(feature = "aes-gcm")]
-      Algorithm::Aes256 => match <[u8; 32]>::try_from(bytes) {
-        Ok(mut bytes) => {
-          let key = Aes256HeaderProtectionKey::from_bytes(bytes);
-          rscrypto::traits::ct::zeroize(&mut bytes);
-          Self::Aes256(Aes256HeaderProtection::new(&key))
-        }
-        Err(_) => Self::InvalidKeyLength,
-      },
+      Algorithm::Aes256 => <&[u8; 32]>::try_from(bytes).map(|bytes| {
+        Self::Aes256(Aes256HeaderProtection::new(&Aes256HeaderProtectionKey::from_bytes(
+          *bytes,
+        )))
+      }),
       #[cfg(feature = "chacha20poly1305")]
-      Algorithm::ChaCha20 => match <[u8; 32]>::try_from(bytes) {
-        Ok(mut bytes) => {
-          let key = ChaCha20HeaderProtectionKey::from_bytes(bytes);
-          rscrypto::traits::ct::zeroize(&mut bytes);
-          Self::ChaCha20(ChaCha20HeaderProtection::new(&key))
-        }
-        Err(_) => Self::InvalidKeyLength,
-      },
+      Algorithm::ChaCha20 => <&[u8; 32]>::try_from(bytes).map(|bytes| {
+        Self::ChaCha20(ChaCha20HeaderProtection::new(&ChaCha20HeaderProtectionKey::from_bytes(
+          *bytes,
+        )))
+      }),
     }
+    .unwrap_or(Self::InvalidKeyLength)
   }
 
   fn mask(&self, sample: &[u8; SAMPLE_LEN]) -> Result<[u8; 5], Error> {

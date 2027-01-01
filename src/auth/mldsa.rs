@@ -51,7 +51,7 @@ mod tests;
 use crate::backend::{
   der::MalformedDer,
   pkix::{self, KeyError},
-  stack::{build, scrubbed},
+  stack::{result_words, scrubbed},
   zeroed::{self, Zeroed},
 };
 use crate::secret::ZeroizingBytes;
@@ -447,7 +447,9 @@ macro_rules! parameter_set {
       pub fn keypair_from_seed(seed: &[u8; 32]) -> Result<($public, $secret), MlDsaError> {
         let mut secret = $secret::zeroed();
         secret.expand_seed_into(seed)?;
-        Ok(build(|| (secret.public.clone(), secret.duplicate())))
+        scrubbed::<{ result_words::<($public, $secret)>() }, _>(true, || {
+          Ok((secret.public.clone(), secret.duplicate()))
+        })
       }
 
       /// Generate keys using 32 bytes from `fill_random`.

@@ -195,22 +195,20 @@ const LANE_SCRUB_WORDS: usize = cfg_select! {
 };
 /// Eight-byte words that cover the code for one lane of Zen 5.
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-const ZEN5_SCRUB_WORDS: usize = cfg_select! {
-  any(windows, target_os = "uefi") => 72,
-  _ => 48,
-};
+const ZEN5_SCRUB_WORDS: usize = 72;
 /// Eight-byte words that cover the code for groups of lanes, and the tree code between two scrubs.
 const GROUP_SCRUB_WORDS: usize = cfg_select! {
+  all(target_arch = "x86_64", any(windows, target_os = "uefi")) => 544,
   target_arch = "x86_64" => 512,
   any(target_arch = "aarch64", target_arch = "s390x") => 288,
-  target_arch = "powerpc64" => 208,
+  target_arch = "powerpc64" => 224,
   _ => 176,
 };
 /// Eight-byte words that cover a one-shot tree of up to [`SMALL_TREE`](super::SMALL_TREE) chunks, with its chaining
 /// values.
 const SMALL_TREE_SCRUB_WORDS: usize = cfg_select! {
-  target_arch = "x86_64" => 560,
-  any(target_arch = "powerpc64", target_arch = "s390x") => 336,
+  target_arch = "x86_64" => 576,
+  any(target_arch = "powerpc64", target_arch = "s390x") => 360,
   _ => 288,
 };
 

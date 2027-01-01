@@ -411,7 +411,6 @@ unsafe fn open_final<const N: usize, const G: usize>(
 // overwrites the frame the worker released.
 #[inline(never)]
 #[target_feature(enable = "aes,sse2,ssse3,avx512f,avx512vl,avx512bw,avx512dq,vaes,vpclmulqdq,pclmulqdq")]
-#[expect(improper_ctypes_definitions, reason = "no foreign caller; see `backend::stack`")]
 unsafe extern "sysv64" fn seal_worker<const N: usize>(
   rk: &[__m128i; N],
   j0: __m128i,
@@ -479,7 +478,6 @@ unsafe extern "sysv64" fn seal_worker<const N: usize>(
 // overwrites the frame the worker released.
 #[inline(never)]
 #[target_feature(enable = "aes,sse2,ssse3,avx512f,avx512vl,avx512bw,avx512dq,vaes,vpclmulqdq,pclmulqdq")]
-#[expect(improper_ctypes_definitions, reason = "no foreign caller; see `backend::stack`")]
 unsafe extern "sysv64" fn open_worker<const N: usize>(
   rk: &[__m128i; N],
   j0: __m128i,

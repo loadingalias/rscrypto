@@ -73,7 +73,7 @@ use core::ops::{Deref, DerefMut};
 use crate::backend::{
   der::MalformedDer,
   pkix::{self, KeyError},
-  stack::build,
+  stack::{result_words, scrubbed},
   zeroed,
 };
 use crate::hashes::crypto::Sha512;
@@ -337,7 +337,8 @@ macro_rules! composite {
       ) -> Result<($public, $secret), CompositeMlDsaError> {
         let mut secret = $secret::zeroed();
         secret.generate_into(&mut fill_random)?;
-        Ok(build(|| (secret.public_key(), secret.duplicate())))
+        let public = secret.public_key();
+        scrubbed::<{ result_words::<($public, $secret)>() }, _>(true, || Ok((public, secret.duplicate())))
       }
 
       /// Generate a fresh key pair using OS entropy.

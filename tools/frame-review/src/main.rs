@@ -12,6 +12,8 @@ extern crate alloc;
 
 #[cfg(target_os = "none")]
 mod bare_metal;
+#[cfg(not(target_os = "none"))]
+mod provider;
 mod scrubbed;
 
 use alloc::alloc::Global;
@@ -795,6 +797,8 @@ fn main() {
   black_box(key);
   blake3::run();
   scrubbed::run();
+  #[cfg(not(target_os = "none"))]
+  provider::run();
   {
     let (public, secret) = slhdsa_sha2_128s_generate(black_box(5)).expect("SLH-DSA key generation");
     let mut signature = [0u8; SlhDsaSha2_128s::SIGNATURE_LENGTH];

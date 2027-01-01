@@ -306,6 +306,9 @@ fn half(block: [u8; 16]) -> Half {
 /// so every access has a fixed length and no runtime copy length exists. The right half starts at
 /// octet `len - half`, which is at most 9, and ends before octet `len`, which is at most 19, so
 /// it lies inside one window.
+///
+/// Each field is made of bytes, so the value has no padding. A move copies padding, which can hold key bytes of an
+/// earlier call.
 struct Layout {
   /// Ones over the left half, without the low four bits of its last octet for odd lengths.
   left_mask: [u8; 16],
@@ -314,12 +317,12 @@ struct Layout {
   /// Whether the right half lies in the window at octet 3 (otherwise the window at octet 0).
   right_in_tail: bool,
   /// Bit offset of the right half inside its window.
-  right_shift: u32,
+  right_shift: u8,
   /// Bit offset of the right half from the start of the buffer.
-  right_start: u32,
+  right_start: u8,
   /// Left and right shifts that move the right half from bit 0 to its place in the window at
   /// octet 3. One of the two is zero.
-  tail_shifts: (u32, u32),
+  tail_shifts: (u8, u8),
   /// Plaintext length, the `length` argument of expand (section 5.4.2.2).
   len: u8,
 }
@@ -360,17 +363,14 @@ impl Layout {
       left_mask,
       right_mask,
       right_in_tail,
-      right_shift: u32::try_from(start.strict_sub(window).strict_mul(8)).expect("small shift"),
-      right_start: u32::try_from(start.strict_mul(8)).expect("small shift"),
+      right_shift: u8::try_from(start.strict_sub(window).strict_mul(8)).expect("small shift"),
+      right_start: u8::try_from(start.strict_mul(8)).expect("small shift"),
       tail_shifts: if right_in_tail {
-        (
-          u32::try_from(start.strict_sub(3).strict_mul(8)).expect("small shift"),
-          0,
-        )
+        (u8::try_from(start.strict_sub(3).strict_mul(8)).expect("small shift"), 0)
       } else {
         (
           0,
-          u32::try_from(3usize.strict_sub(start).strict_mul(8)).expect("small shift"),
+          u8::try_from(3usize.strict_sub(start).strict_mul(8)).expect("small shift"),
         )
       },
       len: u8::try_from(len).expect("QUIC-LB length fits one octet"),

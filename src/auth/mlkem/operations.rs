@@ -463,14 +463,6 @@ fn write_prepared_decapsulation_key<
   prepare_encapsulation_key_into::<K, EK_BYTES>(ek, &mut out.encapsulation);
 }
 
-fn prepare_encapsulation_key<const K: usize, const EK_BYTES: usize>(
-  ek: &[u8; EK_BYTES],
-) -> PreparedEncapsulationArithmetic<K> {
-  let mut arithmetic = PreparedEncapsulationArithmetic::zeroed();
-  prepare_encapsulation_key_into::<K, EK_BYTES>(ek, &mut arithmetic);
-  arithmetic
-}
-
 pub(super) fn prepare_encapsulation_key_into<const K: usize, const EK_BYTES: usize>(
   ek: &[u8; EK_BYTES],
   out: &mut PreparedEncapsulationArithmetic<K>,
@@ -530,12 +522,6 @@ fn sample_matrix_entries_in_pairs(rho: &[u8; SEED_BYTES], entries: &mut [Poly], 
   }
 }
 
-fn prepare_decapsulation_key_slice<const K: usize, const DK_PKE_BYTES: usize>(dk_pke: &[u8]) -> PolyVec<K> {
-  let mut s_hat = [[0u16; N]; K];
-  prepare_decapsulation_key_slice_into::<K, DK_PKE_BYTES>(dk_pke, &mut s_hat);
-  s_hat
-}
-
 fn prepare_decapsulation_key_slice_into<const K: usize, const DK_PKE_BYTES: usize>(
   dk_pke: &[u8],
   s_hat: &mut PolyVec<K>,
@@ -561,7 +547,7 @@ pub(super) fn keygen_into<
   ek: &mut [u8; EK_BYTES],
   dk: &mut [u8; DK_BYTES],
 ) {
-  private::<1280, 1728, 2432, K, _>(|| {
+  private::<1424, 1792, 2432, K, _>(|| {
     let mut d = [0u8; SEED_BYTES];
     let mut z = [0u8; SEED_BYTES];
     d.copy_from_slice(&random[..SEED_BYTES]);
@@ -600,7 +586,7 @@ pub(super) fn keygen_prepared_into<
   dk: &mut [u8; DK_BYTES],
   out: &mut PreparedDecapsulationArithmetic<K>,
 ) {
-  private::<1024, 1216, 1440, K, _>(|| {
+  private::<1024, 1280, 1440, K, _>(|| {
     let mut seed = [0u8; 33];
     seed[..SEED_BYTES].copy_from_slice(&random[..SEED_BYTES]);
     seed[SEED_BYTES] = K_U8;
@@ -689,7 +675,8 @@ pub(super) fn encapsulate<
   shared: &mut [u8; SHARED_SECRET_BYTES],
 ) {
   let ek_hash = encapsulation_key_hash(ek);
-  let arithmetic = prepare_encapsulation_key::<K, EK_BYTES>(ek);
+  let mut arithmetic = PreparedEncapsulationArithmetic::zeroed();
+  prepare_encapsulation_key_into::<K, EK_BYTES>(ek, &mut arithmetic);
   encapsulate_prepared::<K, ETA1_RANDOM_BYTES, CT_BYTES, DU, DV, POLY_DU_BYTES, POLY_DV_BYTES>(
     &arithmetic,
     &ek_hash,
@@ -709,7 +696,7 @@ fn encapsulate_with<const K: usize, const CT_BYTES: usize>(
   shared: &mut [u8; SHARED_SECRET_BYTES],
   encrypt: impl FnOnce(&[u8; SEED_BYTES], &mut [u8; CT_BYTES]),
 ) {
-  private::<960, 1376, 1600, K, _>(|| {
+  private::<960, 1408, 1600, K, _>(|| {
     let mut input = [0u8; 64];
     input[..SEED_BYTES].copy_from_slice(m);
     input[SEED_BYTES..].copy_from_slice(ek_hash);
@@ -793,7 +780,7 @@ fn decapsulate_with<const K: usize, const CT_BYTES: usize>(
   decrypt: impl FnOnce() -> [u8; SEED_BYTES],
   compare: impl FnOnce(&[u8; SEED_BYTES], &[u8; SEED_BYTES]) -> u8,
 ) {
-  private::<1280, 1856, 2176, K, _>(|| {
+  private::<1280, 1856, 1856, K, _>(|| {
     let h_stored = &dk[h_start..h_start.strict_add(HASH_BYTES)];
     let z = &dk[h_start.strict_add(HASH_BYTES)..];
 
@@ -891,7 +878,8 @@ pub(super) fn decapsulate<
   let ek = dk[DK_PKE_BYTES..DK_PKE_BYTES.strict_add(EK_BYTES)]
     .as_array::<EK_BYTES>()
     .expect("dk embeds a whole ek");
-  let encapsulation = prepare_encapsulation_key::<K, EK_BYTES>(ek);
+  let mut encapsulation = PreparedEncapsulationArithmetic::zeroed();
+  prepare_encapsulation_key_into::<K, EK_BYTES>(ek, &mut encapsulation);
   decapsulate_encoded::<K, ETA1_RANDOM_BYTES, DK_PKE_BYTES, EK_BYTES, CT_BYTES, DU, DV, POLY_DU_BYTES, POLY_DV_BYTES>(
     dk,
     &encapsulation,
@@ -1387,7 +1375,8 @@ fn pke_decrypt<
   dk_pke: &[u8],
   c: &[u8; CT_BYTES],
 ) -> [u8; SEED_BYTES] {
-  let mut s_hat = prepare_decapsulation_key_slice::<K, DK_PKE_BYTES>(dk_pke);
+  let mut s_hat = [[0u16; N]; K];
+  prepare_decapsulation_key_slice_into::<K, DK_PKE_BYTES>(dk_pke, &mut s_hat);
   let message = pke_decrypt_prepared::<K, CT_BYTES, DU, DV, POLY_DU_BYTES, POLY_DV_BYTES>(&s_hat, None, c);
   zeroize_polyvec(&mut s_hat);
   message
@@ -7751,7 +7740,8 @@ mod tests {
     }
 
     let (ek512, _) = keygen::<2, 2, 192, 768, 800, 1632>(&key_random);
-    let prepared512 = prepare_encapsulation_key::<2, 800>(&ek512);
+    let mut prepared512 = PreparedEncapsulationArithmetic::zeroed();
+    prepare_encapsulation_key_into::<2, 800>(&ek512, &mut prepared512);
     let mut ciphertext512 = [0u8; 768];
     pke_encrypt_prepared::<2, 192, 768, 10, 4, 320, 128>(&prepared512, &m, &r, &mut ciphertext512);
     assert_eq!(
@@ -7766,7 +7756,8 @@ mod tests {
     );
 
     let (ek768, _) = keygen::<3, 3, 128, 1152, 1184, 2400>(&key_random);
-    let prepared768 = prepare_encapsulation_key::<3, 1184>(&ek768);
+    let mut prepared768 = PreparedEncapsulationArithmetic::zeroed();
+    prepare_encapsulation_key_into::<3, 1184>(&ek768, &mut prepared768);
     let mut ciphertext768 = [0u8; 1088];
     pke_encrypt_prepared_768(&prepared768, &m, &r, &mut ciphertext768);
     assert_eq!(
@@ -7784,7 +7775,8 @@ mod tests {
       *byte = test_low_byte(i.strict_mul(31).strict_add(11));
     }
     let (ek1024, _) = keygen::<4, 4, 128, 1536, 1568, 3168>(&key_random);
-    let prepared1024 = prepare_encapsulation_key::<4, 1568>(&ek1024);
+    let mut prepared1024 = PreparedEncapsulationArithmetic::zeroed();
+    prepare_encapsulation_key_into::<4, 1568>(&ek1024, &mut prepared1024);
     let mut ciphertext1024 = [0u8; 1568];
     pke_encrypt_prepared_1024(&prepared1024, &m, &r, &mut ciphertext1024);
     assert_eq!(

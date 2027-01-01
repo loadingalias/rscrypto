@@ -4,7 +4,7 @@ use core::{arch::asm, simd::i64x2};
 ///
 /// POWER8 vcipher expects round keys in big-endian byte order, which
 /// matches our portable key schedule (stored as big-endian u32 words).
-#[repr(C, align(64))]
+#[repr(C, align(16))]
 pub(in crate::aead) struct PpcRoundKeys<const N: usize> {
   rk: [i64x2; N],
 }

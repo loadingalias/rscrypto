@@ -16,78 +16,14 @@ use rustls::enums::ContentType;
 use rustls::quic::{PacketKey, Tag};
 use rustls::{ConnectionTrafficSecrets, Error};
 
+use crate::scrub::scrubbed;
+
 const TAG_LEN: usize = 16;
 // rustls fragments plaintext records at 2^14 bytes (RFC 5246 §6.2.1, RFC 9846 §5.1).
 const MAX_FRAGMENT_LEN: usize = 16_384;
 
-// Keep key/context temporaries in workers that return only a heap owner. The
-// post-call scrub must cover their dead frames in the exact linked artifact.
-const CONSTRUCTION_SCRUB_BYTES: usize = 32 * 1024;
-
-pub(crate) struct ConstructionStackScrub;
-
-impl Drop for ConstructionStackScrub {
-  fn drop(&mut self) {
-    scrub_construction_stack();
-  }
-}
-
-// Record workers allocate before reading key bytes and borrow their final
-// owner. Keep their bounded scrub separate from the existing QUIC boundary.
-#[cfg(all(target_arch = "aarch64", target_os = "linux", target_env = "gnu"))]
-struct RecordConstructionStackScrub;
-
-#[cfg(all(target_arch = "aarch64", target_os = "linux", target_env = "gnu"))]
-impl Drop for RecordConstructionStackScrub {
-  fn drop(&mut self) {
-    #[cfg(not(debug_assertions))]
-    scrub_record_construction_stack::<{ (4 * 1024usize).strict_add(64) / 64 }>();
-    #[cfg(debug_assertions)]
-    scrub_construction_stack();
-  }
-}
-
-#[cfg(all(
-  target_arch = "aarch64",
-  target_os = "linux",
-  target_env = "gnu",
-  not(debug_assertions)
-))]
-#[inline(never)]
-fn scrub_record_construction_stack<const BLOCKS: usize>() {
-  #[repr(align(16))]
-  struct ScrubBlock([u8; 64]);
-  // Includes margin beyond the reviewed optimized algorithm's worker chain.
-  // Debug builds retain the full construction scrub.
-  let mut scratch = [const { ScrubBlock([0u8; 64]) }; BLOCKS];
-  for block in &mut scratch {
-    rscrypto::traits::ct::zeroize(&mut block.0);
-  }
-  core::hint::black_box(&mut scratch);
-}
-
-#[cfg(all(target_arch = "aarch64", target_os = "linux", target_env = "gnu"))]
-#[inline(never)]
-fn scrub_construction_stack() {
-  #[repr(align(16))]
-  struct ScrubBlock([u8; 64]);
-  // Preserve the reviewed dead-stack window when the leaf saves fewer registers.
-  const SCRUB_BYTES: usize = CONSTRUCTION_SCRUB_BYTES.strict_add(64);
-  const { assert!(SCRUB_BYTES.is_multiple_of(64)) };
-  let mut scratch = [const { ScrubBlock([0u8; 64]) }; SCRUB_BYTES / 64];
-  for block in &mut scratch {
-    rscrypto::traits::ct::zeroize(&mut block.0);
-  }
-  core::hint::black_box(&mut scratch);
-}
-
-#[cfg(not(all(target_arch = "aarch64", target_os = "linux", target_env = "gnu")))]
-#[inline(never)]
-fn scrub_construction_stack() {
-  let mut scratch = [0u8; CONSTRUCTION_SCRUB_BYTES];
-  rscrypto::traits::ct::zeroize(&mut scratch);
-  core::hint::black_box(&mut scratch);
-}
+/// Eight-byte words of dead stack that the construction of a cipher can use.
+pub(crate) const CONSTRUCTION_SCRUB_WORDS: usize = 768;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Algorithm {
@@ -112,45 +48,28 @@ impl Algorithm {
   }
 
   fn cipher(self, key: &[u8]) -> Cipher {
-    Cipher(match self {
+    if key.len() != self.key_len() {
+      return Cipher(None);
+    }
+    Cipher(Some(match self {
       #[cfg(feature = "aes-gcm")]
-      Self::Aes128 => <&[u8; 16]>::try_from(key)
-        .map(|bytes| {
-          PrimitiveCipher::Aes128(Aes128Gcm::new(&Aes128GcmKey::generate(|out| {
-            out.copy_from_slice(bytes)
-          })))
-        })
-        .ok(),
+      Self::Aes128 => PrimitiveCipher::Aes128(Aes128Gcm::new(&Aes128GcmKey::generate(|out| out.copy_from_slice(key)))),
       #[cfg(feature = "aes-gcm")]
-      Self::Aes256 => <&[u8; 32]>::try_from(key)
-        .map(|bytes| {
-          PrimitiveCipher::Aes256(Aes256Gcm::new(&Aes256GcmKey::generate(|out| {
-            out.copy_from_slice(bytes)
-          })))
-        })
-        .ok(),
+      Self::Aes256 => PrimitiveCipher::Aes256(Aes256Gcm::new(&Aes256GcmKey::generate(|out| out.copy_from_slice(key)))),
       #[cfg(feature = "chacha20poly1305")]
-      Self::ChaCha20 => <&[u8; 32]>::try_from(key)
-        .map(|bytes| {
-          PrimitiveCipher::ChaCha20(ChaCha20Poly1305::new(&ChaCha20Poly1305Key::generate(|out| {
-            out.copy_from_slice(bytes)
-          })))
-        })
-        .ok(),
-    })
+      Self::ChaCha20 => PrimitiveCipher::ChaCha20(ChaCha20Poly1305::new(&ChaCha20Poly1305Key::generate(|out| {
+        out.copy_from_slice(key)
+      }))),
+    }))
   }
 }
 
 impl Tls13AeadAlgorithm for Algorithm {
   fn encrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn RecordEncrypter> {
-    #[cfg(not(all(target_arch = "aarch64", target_os = "linux", target_env = "gnu")))]
-    let _scrub = ConstructionStackScrub;
     RecordKey::boxed(*self, key.as_ref(), iv)
   }
 
   fn decrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn RecordDecrypter> {
-    #[cfg(not(all(target_arch = "aarch64", target_os = "linux", target_env = "gnu")))]
-    let _scrub = ConstructionStackScrub;
     RecordKey::boxed(*self, key.as_ref(), iv)
   }
 
@@ -209,8 +128,6 @@ impl Tls12 {
 
 impl Tls12AeadAlgorithm for Tls12 {
   fn encrypter(&self, key: AeadKey, iv: &[u8], extra: &[u8]) -> Box<dyn RecordEncrypter> {
-    #[cfg(not(all(target_arch = "aarch64", target_os = "linux", target_env = "gnu")))]
-    let _scrub = ConstructionStackScrub;
     // RFC 5288 §3 leaves the explicit part to the sender but requires it to be
     // unique per key. As in rustls's other providers, it is the key block's
     // `extra` bytes XOR the sequence number, the TLS 1.3 nonce construction.
@@ -218,8 +135,6 @@ impl Tls12AeadAlgorithm for Tls12 {
   }
 
   fn decrypter(&self, key: AeadKey, iv: &[u8]) -> Box<dyn RecordDecrypter> {
-    #[cfg(not(all(target_arch = "aarch64", target_os = "linux", target_env = "gnu")))]
-    let _scrub = ConstructionStackScrub;
     // An AES-GCM decrypter takes each record's explicit part from the wire.
     let explicit = [0; NONCE_LEN];
     Tls12RecordKey::boxed(
@@ -285,12 +200,10 @@ enum PrimitiveCipher {
   ChaCha20(ChaCha20Poly1305),
 }
 
-// Empty storage rejects records and can be initialized without replacing a key.
+// Without a key of the right length, it rejects every record.
 struct Cipher(Option<PrimitiveCipher>);
 
 impl Cipher {
-  const INVALID: Self = Self(None);
-
   fn seal_gather<'input>(
     &self,
     nonce: [u8; NONCE_LEN],
@@ -356,116 +269,19 @@ impl Cipher {
   }
 }
 
-// Keep allocation and capability detection outside the operation-key worker.
-#[cfg(all(target_arch = "aarch64", target_os = "linux", target_env = "gnu"))]
-fn prepare_record_construction(algorithm: Algorithm, key_len: usize) {
-  #[cfg(feature = "aes-gcm")]
-  if matches!(algorithm, Algorithm::Aes128 | Algorithm::Aes256) && key_len == algorithm.key_len() {
-    let _caps = rscrypto::platform::caps();
-  }
-  #[cfg(not(feature = "aes-gcm"))]
-  let _ = (algorithm, key_len);
-}
-
-#[cfg(all(target_arch = "aarch64", target_os = "linux", target_env = "gnu"))]
-#[inline(never)]
-fn initialize_record_cipher(destination: &mut Cipher, algorithm: Algorithm, key: &[u8]) {
-  match algorithm {
-    #[cfg(feature = "aes-gcm")]
-    Algorithm::Aes128 => initialize_aes128_record_cipher(destination, key),
-    #[cfg(feature = "aes-gcm")]
-    Algorithm::Aes256 => initialize_aes256_record_cipher(destination, key),
-    #[cfg(feature = "chacha20poly1305")]
-    Algorithm::ChaCha20 => initialize_chacha_record_cipher(destination, key),
-  }
-}
-
-#[cfg(all(
-  target_arch = "aarch64",
-  target_os = "linux",
-  target_env = "gnu",
-  feature = "aes-gcm"
-))]
-#[inline(never)]
-fn initialize_aes128_record_cipher(destination: &mut Cipher, key: &[u8]) {
-  assert!(destination.0.is_none(), "record cipher storage must be vacant");
-  let Ok(bytes) = <&[u8; 16]>::try_from(key) else {
-    return;
-  };
-  destination.0.get_or_insert_with(|| {
-    PrimitiveCipher::Aes128(Aes128Gcm::new(&Aes128GcmKey::generate(|out| {
-      out.copy_from_slice(bytes)
-    })))
-  });
-}
-
-#[cfg(all(
-  target_arch = "aarch64",
-  target_os = "linux",
-  target_env = "gnu",
-  feature = "aes-gcm"
-))]
-#[inline(never)]
-fn initialize_aes256_record_cipher(destination: &mut Cipher, key: &[u8]) {
-  assert!(destination.0.is_none(), "record cipher storage must be vacant");
-  let Ok(bytes) = <&[u8; 32]>::try_from(key) else {
-    return;
-  };
-  destination.0.get_or_insert_with(|| {
-    PrimitiveCipher::Aes256(Aes256Gcm::new(&Aes256GcmKey::generate(|out| {
-      out.copy_from_slice(bytes)
-    })))
-  });
-}
-
-#[cfg(all(
-  target_arch = "aarch64",
-  target_os = "linux",
-  target_env = "gnu",
-  feature = "chacha20poly1305"
-))]
-#[inline(never)]
-fn initialize_chacha_record_cipher(destination: &mut Cipher, key: &[u8]) {
-  // Keep ChaCha construction out of Algorithm::cipher's AES-sized frame.
-  *destination = Cipher(
-    <&[u8; 32]>::try_from(key)
-      .map(|bytes| {
-        PrimitiveCipher::ChaCha20(ChaCha20Poly1305::new(&ChaCha20Poly1305Key::generate(|out| {
-          out.copy_from_slice(bytes)
-        })))
-      })
-      .ok(),
-  );
-}
-
 struct RecordKey {
   cipher: Cipher,
   iv: Iv,
 }
 
 impl RecordKey {
-  #[inline(never)]
   fn boxed(algorithm: Algorithm, key: &[u8], iv: Iv) -> Box<Self> {
-    #[cfg(all(target_arch = "aarch64", target_os = "linux", target_env = "gnu"))]
-    {
-      prepare_record_construction(algorithm, key.len());
-      let mut owned = Box::new(Self {
-        cipher: Cipher::INVALID,
-        iv,
-      });
-      // Declare after the owner: on unwind, clear worker frames before its
-      // heap allocation is released. The worker borrows initialized storage.
-      let _scrub = RecordConstructionStackScrub;
-      initialize_record_cipher(&mut owned.cipher, algorithm, key);
-      owned
-    }
-    #[cfg(not(all(target_arch = "aarch64", target_os = "linux", target_env = "gnu")))]
-    {
+    scrubbed::<CONSTRUCTION_SCRUB_WORDS, _>(|| {
       Box::new(Self {
         cipher: algorithm.cipher(key),
         iv,
       })
-    }
+    })
   }
 }
 
@@ -531,32 +347,18 @@ struct Tls12RecordKey {
 }
 
 impl Tls12RecordKey {
-  #[inline(never)]
   fn boxed(algorithm: Tls12, key: &[u8], nonce: Option<[u8; NONCE_LEN]>) -> Box<Self> {
-    #[cfg(all(target_arch = "aarch64", target_os = "linux", target_env = "gnu"))]
-    {
-      if nonce.is_some() {
-        prepare_record_construction(algorithm.0, key.len());
-      }
-      let mut owned = Box::new(Self {
-        cipher: Cipher::INVALID,
-        nonce: nonce.unwrap_or_default(),
-        explicit_nonce_len: algorithm.explicit_nonce_len(),
-      });
-      let _scrub = RecordConstructionStackScrub;
-      if nonce.is_some() {
-        initialize_record_cipher(&mut owned.cipher, algorithm.0, key);
-      }
-      owned
-    }
-    #[cfg(not(all(target_arch = "aarch64", target_os = "linux", target_env = "gnu")))]
-    {
+    // A cipher with the empty key rejects every record.
+    let key = if nonce.is_some() { key } else { &[] };
+    // The other fields come first, so the worker holds one copy of the cipher.
+    let (nonce, explicit_nonce_len) = (nonce.unwrap_or_default(), algorithm.explicit_nonce_len());
+    scrubbed::<CONSTRUCTION_SCRUB_WORDS, _>(|| {
       Box::new(Self {
-        cipher: nonce.map_or(Cipher::INVALID, |_| algorithm.0.cipher(key)),
-        nonce: nonce.unwrap_or_default(),
-        explicit_nonce_len: algorithm.explicit_nonce_len(),
+        cipher: algorithm.0.cipher(key),
+        nonce,
+        explicit_nonce_len,
       })
-    }
+    })
   }
 }
 

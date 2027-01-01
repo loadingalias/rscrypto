@@ -10,6 +10,9 @@
 //! A scrub does not reach the frame that calls it, and Rust does not clear a moved value. So a function
 //! that returns a secret by value returns a copy of its local owner, and the local owner clears itself.
 //!
+//! A kernel can hold its secrets only in vector registers, which needs no scrub. But a call saves these registers
+//! in the frame of the kernel. So the drop of each owner that such a kernel holds is `#[inline(always)]`.
+//!
 //! The Windows calling convention passes a vector, and each integer after the fourth, in the frame of the
 //! caller. The compiler can also turn a reference to a secret into such an argument. So on x86-64, a
 //! function that takes a secret from a frame that no scrub overwrites is `extern "sysv64"`. That
@@ -25,6 +28,7 @@
 #[cfg(any(
   feature = "aegis256",
   feature = "aes-gcm",
+  feature = "aes-gcm-siv",
   feature = "aes-siv",
   feature = "ascon-aead",
   feature = "blake2b",
@@ -65,14 +69,23 @@ pub(crate) fn scrubbed<const WORDS: usize, T>(secret: bool, work: impl FnOnce() 
   worker::<WORDS, T>(work)
 }
 
-/// Builds a result that holds a secret, such as a tuple in a `Result`, in the memory of the caller.
+/// The `WORDS` of a [`scrubbed`] worker that only builds a result with a secret `T`, such as a tuple in a `Result`.
 ///
-/// The compiler can build such a value in a temporary and then copy it. A call that stays out of line
-/// writes its result to its place.
-#[cfg(any(feature = "ml-dsa", feature = "ml-kem", feature = "slh-dsa"))]
-#[inline(never)]
-pub(crate) fn build<T>(result: impl FnOnce() -> T) -> T {
-  result()
+/// The compiler can build such a value in a temporary, and then copy it to the memory of the caller. A leaf function
+/// of POWER can also use 36 words below its frame.
+#[cfg(any(
+  feature = "ecdsa-p256",
+  feature = "ecdsa-p384",
+  feature = "ml-dsa",
+  feature = "ml-kem",
+  feature = "slh-dsa"
+))]
+pub(crate) const fn result_words<T>() -> usize {
+  let other = cfg_select! {
+    target_arch = "powerpc64" => 48,
+    _ => 40,
+  };
+  (size_of::<T>() / 8).strict_add(other).next_multiple_of(8)
 }
 
 /// Runs a private-key operation with data-independent timing, and then overwrites `WORDS` eight-byte

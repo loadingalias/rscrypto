@@ -124,7 +124,7 @@ const ARGON2_VERSION: u32 = 0x13;
 const P_LANE_WORDS: usize = 16;
 
 /// Eight-byte words of dead stack that each derivation and verification overwrites.
-const STACK_SCRUB_WORDS: usize = 1024;
+const STACK_SCRUB_WORDS: usize = 1536;
 
 /// Eight-byte words of dead stack that a lane overwrites on its Rayon thread.
 #[cfg(feature = "parallel")]

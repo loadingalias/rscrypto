@@ -1846,7 +1846,9 @@ process_extra_in_trailer_{me}:
 	addq	0+0+16(%rbp),%r10
 	adcq	8+0+16(%rbp),%r11
 
-// The frame held the Poly1305 key and the ChaCha20 key.
+// The frame held the Poly1305 key and the ChaCha20 key. RAX holds a product of the Poly1305 key, and the next
+// function can save it in its own frame to align the stack.
+	xorl	%eax,%eax
 	vpxor	%xmm0,%xmm0,%xmm0
 .irp	slot,0,32,64,96,128,160,192,224,256
 	vmovdqa	%ymm0,\slot(%rbp)

@@ -33,7 +33,7 @@ use crate::{
   backend::{
     der::MalformedDer,
     pkix::{self, KeyError},
-    stack::{build, scrubbed},
+    stack::{result_words, scrubbed},
     zeroed::{self, Zeroed},
   },
   secret::ZeroizingBytes,
@@ -1017,14 +1017,7 @@ macro_rules! impl_mlkem_profile_ops {
       #[doc = concat!("RFC 9935 `id-alg-ml-kem-*` identifier: 2.16.840.1.101.3.4.4.", stringify!($arc), ".")]
       const ALGORITHM: pkix::Algorithm = pkix::Algorithm { family: 4, arc: $arc };
 
-      /// The key pair of a `d || z` seed.
-      fn keypair_from_seed(seed: &[u8; ML_KEM_KEY_GENERATION_RANDOM_SIZE]) -> ($encapsulation_key, $decapsulation_key) {
-        let mut decapsulation_key = $decapsulation_key([0; $dk_bytes]);
-        let encapsulation_key = decapsulation_key.expand_seed(seed);
-        (encapsulation_key, decapsulation_key.duplicate_secret())
-      }
-
-      /// Like [`Self::keypair_from_seed`], with the decapsulation key generated
+      /// The key pair of a `d || z` seed, with the decapsulation key generated
       /// directly into an allocation from `alloc`.
       #[cfg(feature = "alloc")]
       fn keypair_from_seed_in<A: Allocator>(
@@ -1187,7 +1180,9 @@ macro_rules! impl_mlkem_profile_ops {
           &mut ciphertext.0,
           &mut shared_secret.0,
         );
-        Ok(build(|| (ciphertext, shared_secret.duplicate_secret())))
+        scrubbed::<{ result_words::<($ciphertext, $shared_secret)>() }, _>(true, || {
+          Ok((ciphertext, shared_secret.duplicate_secret()))
+        })
       }
     }
     impl $prepared_decapsulation_key {
@@ -1229,7 +1224,11 @@ macro_rules! impl_mlkem_profile_ops {
       ) -> Result<(Self::EncapsulationKey, Self::DecapsulationKey), Self::KeyGenerationError> {
         let mut random = ZeroizingBytes::<{ Self::KEY_GENERATION_RANDOM_SIZE }>::zeroed();
         fill_random(random.as_mut_array())?;
-        Ok(Self::keypair_from_seed(random.as_array()))
+        let mut decapsulation_key = $decapsulation_key([0; $dk_bytes]);
+        let encapsulation_key = decapsulation_key.expand_seed(random.as_array());
+        scrubbed::<{ result_words::<($encapsulation_key, $decapsulation_key)>() }, _>(true, || {
+          Ok((encapsulation_key, decapsulation_key.duplicate_secret()))
+        })
       }
 
       fn encapsulate(
@@ -1256,7 +1255,9 @@ macro_rules! impl_mlkem_profile_ops {
           &mut ciphertext.0,
           &mut shared_secret.0,
         );
-        Ok(build(|| (ciphertext, shared_secret.duplicate_secret())))
+        scrubbed::<{ result_words::<($ciphertext, $shared_secret)>() }, _>(true, || {
+          Ok((ciphertext, shared_secret.duplicate_secret()))
+        })
       }
 
       fn decapsulate(
@@ -1326,7 +1327,11 @@ macro_rules! impl_mlkem_profile_ops {
       /// Gives the same keys as [`Kem::generate_keypair`] filled with this seed.
       #[must_use]
       pub fn keypair(&self) -> ($encapsulation_key, $decapsulation_key) {
-        $profile::keypair_from_seed(self.0.as_array())
+        let mut decapsulation_key = $decapsulation_key([0; $dk_bytes]);
+        let encapsulation_key = decapsulation_key.expand_seed(self.0.as_array());
+        scrubbed::<{ result_words::<($encapsulation_key, $decapsulation_key)>() }, _>(true, || {
+          (encapsulation_key, decapsulation_key.duplicate_secret())
+        })
       }
 
       /// Like [`Self::keypair`], with the decapsulation key generated directly

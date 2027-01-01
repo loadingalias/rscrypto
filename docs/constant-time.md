@@ -755,7 +755,7 @@ keyed hashes, HKDF, HPKE context seal, open, and export, and fixed-size `ct_eq`.
 For them, a toggle would cost between 14% and 15×.
 To use DIT there, wrap the work, or a whole worker loop, in `rscrypto::traits::ct::with_data_independent_timing`.
 A unit test checks that the guard sets DIT and restores the caller's state, also when scopes nest or a panic unwinds.
-Every guarded operation runs as a closure between two compiler barriers.
+Every guarded operation runs out of line between the two DIT writes.
 Thus the compiler cannot move its work out of the DIT scope.
 
 A review of the AArch64 GNU evidence binary found no call outside the scope that holds it in source (2026-12-14).

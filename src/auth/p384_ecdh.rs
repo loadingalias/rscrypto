@@ -27,6 +27,8 @@ const STACK_SCRUB_WORDS: usize = cfg_select! {
   target_arch = "s390x" => 1664,
   _ => 1088,
 };
+/// The same for the range check of a candidate scalar.
+const SCALAR_CHECK_STACK_SCRUB_WORDS: usize = 64;
 
 /// Error returned by bounded ephemeral P-384 key generation.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -89,7 +91,9 @@ impl P384EphemeralSecret {
     let mut candidate = Self([0u8; FIELD_BYTES]);
     for _ in 0..SCALAR_SAMPLING_ATTEMPTS {
       fill(&mut candidate.0).map_err(P384KeyGenerationError::Random)?;
-      if private_operation::<STACK_SCRUB_WORDS, _>(|| p384_portable::scalar_is_canonical_nonzero(&candidate.0)) {
+      if private_operation::<SCALAR_CHECK_STACK_SCRUB_WORDS, _>(|| {
+        p384_portable::scalar_is_canonical_nonzero(&candidate.0)
+      }) {
         return Ok(Self(candidate.0));
       }
       ct::zeroize(&mut candidate.0);

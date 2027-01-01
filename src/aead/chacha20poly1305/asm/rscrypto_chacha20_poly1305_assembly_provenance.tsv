@@ -1,6 +1,6 @@
 # rscrypto ChaCha20-Poly1305 assembly provenance manifest v1
 schema	1
-transform	chacha20-poly1305-aws-lc-sys-0.41.0-transform-v1+rscrypto-span-input-v1+rscrypto-span-open-v1+rscrypto-naked-v1+rscrypto-frame-clear-v1
+transform	chacha20-poly1305-aws-lc-sys-0.41.0-transform-v1+rscrypto-span-input-v1+rscrypto-span-open-v1+rscrypto-naked-v1+rscrypto-frame-clear-v2
 archive	aws-lc-sys-0.41.0	1a2f9779ce85b93ab6170dd940ad0169b5766ff848247aff13bb788b832fe3f4	44766fa7daa88e5afc7fc6de3311c48eeeb02f39
 member	aws-lc-sys-0.41.0/aws-lc/generated-src/ios-aarch64/crypto/cipher_extra/chacha20_poly1305_armv8.S	17d07527b13c10c24d3eec341b664ac53e02ce73b67509892ba0c636169a1564
 member	aws-lc-sys-0.41.0/aws-lc/generated-src/linux-aarch64/crypto/cipher_extra/chacha20_poly1305_armv8.S	79f7baacffc67e4b3953285c58d2b23540333de1253c79f7caf17c6ca5ddd01c
@@ -12,11 +12,11 @@ member	aws-lc-sys-0.41.0/aws-lc/crypto/perlasm/x86_64-xlate.pl	2745d9400c9a5d238
 output	src/aead/chacha20poly1305/asm/rscrypto_chacha20_poly1305_hash_aad_aarch64.s	97	2567	03384c64530437b423400e53c8cb18ae8902a5fd4e981f85068c7360b40800f8
 output	src/aead/chacha20poly1305/asm/rscrypto_chacha20_poly1305_open_aarch64_apple_darwin.s	1759	44213	088455310b6281251a23ef55e83b676e050a5cf4522ab4993f89098c9a316fac
 output	src/aead/chacha20poly1305/asm/rscrypto_chacha20_poly1305_open_aarch64_linux.s	1759	44192	0be1a1b04876bf5e7c19dd508d81c46d542a7d5b9b22185c4219afbe43882a29
-output	src/aead/chacha20poly1305/asm/rscrypto_chacha20_poly1305_open_x86_64_linux.s	4185	93802	a382ff043ad87e5fac25a0eca77ba6948d314f314f97f6b4b385c9ef9e42758a
+output	src/aead/chacha20poly1305/asm/rscrypto_chacha20_poly1305_open_x86_64_linux.s	4187	93933	6a08f0ed11c1b8ec70047ee99c9a719e3b5bbfb26a33ab88423e43cc635d1f64
 output	src/aead/chacha20poly1305/asm/rscrypto_chacha20_poly1305_poly_hash_ad_x86_64_linux.s	172	2941	2ff7feb3944ce3d584806607ca60e09be469bbd6fc6df2fbd16f23b3d1f92f94
 output	src/aead/chacha20poly1305/asm/rscrypto_chacha20_poly1305_seal_aarch64_apple_darwin.s	1475	37264	2edd4e176195ab5212c8844ca5518a47e21d703de910d2beec502a83f2c8972d
 output	src/aead/chacha20poly1305/asm/rscrypto_chacha20_poly1305_seal_aarch64_linux.s	1475	37243	6547f7c7e1e9a1bd0883af6f4cd0c293e496f70a62a988f82eb2d679027be294
-output	src/aead/chacha20poly1305/asm/rscrypto_chacha20_poly1305_seal_x86_64_linux.s	4713	105052	e1961cff1b5bf0992eb657b44505ed501652cc9b8f5a9b837895ec6deecfcb88
+output	src/aead/chacha20poly1305/asm/rscrypto_chacha20_poly1305_seal_x86_64_linux.s	4715	105183	8976edb291827c80c4009cd9ab3fcc9fabb6fd2c4ac44bf04510f341713656aa
 variant	src/aead/chacha20poly1305/asm/rscrypto_chacha20_poly1305_open_aarch64_linux.s	src/aead/chacha20poly1305/asm/rscrypto_chacha20_poly1305_open_aarch64.s	elf
 variant	src/aead/chacha20poly1305/asm/rscrypto_chacha20_poly1305_open_aarch64_apple_darwin.s	src/aead/chacha20poly1305/asm/rscrypto_chacha20_poly1305_open_aarch64.s	macho
 variant	src/aead/chacha20poly1305/asm/rscrypto_chacha20_poly1305_seal_aarch64_linux.s	src/aead/chacha20poly1305/asm/rscrypto_chacha20_poly1305_seal_aarch64.s	elf

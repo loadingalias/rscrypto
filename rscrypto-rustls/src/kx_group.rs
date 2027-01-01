@@ -75,6 +75,28 @@ mod implementation {
   use rustls::crypto::kx::ffdhe::FfdheGroup;
   use rustls::crypto::kx::{ActiveKeyExchange, SharedSecret, StartedKeyExchange, SupportedKxGroup};
   use rustls::error::PeerMisbehaved;
+
+  use crate::scrub::scrubbed;
+
+  /// Eight-byte words of dead stack that a key exchange with one curve can use.
+  #[cfg(any(feature = "x25519", feature = "p256-ecdh", feature = "p384-ecdh"))]
+  const CURVE_SCRUB_WORDS: usize = 384;
+  /// The same for a key exchange that generates or uses an ML-KEM private key.
+  #[cfg(all(
+    feature = "ml-kem",
+    any(feature = "x25519", feature = "p256-ecdh", feature = "p384-ecdh")
+  ))]
+  const KEM_SCRUB_WORDS: usize = 1152;
+  /// The same for an encapsulation to a public key of `key_len` bytes, which expands the matrix of the key on the stack.
+  #[cfg(feature = "ml-kem")]
+  const fn encapsulation_scrub_words(key_len: usize) -> usize {
+    if key_len == rscrypto::MlKem768::ENCAPSULATION_KEY_SIZE {
+      2560
+    } else {
+      3584
+    }
+  }
+
   #[cfg(all(feature = "os-entropy", feature = "x25519"))]
   /// X25519 key agreement for TLS 1.3.
   pub static X25519: &dyn SupportedKxGroup = &X25519Group {
@@ -102,9 +124,11 @@ mod implementation {
   #[cfg(feature = "x25519")]
   impl SupportedKxGroup for X25519Group {
     fn start(&self) -> Result<StartedKeyExchange, Error> {
-      Ok(StartedKeyExchange::Single(Box::new(X25519Exchange::start(
-        self.random,
-      )?)))
+      scrubbed::<CURVE_SCRUB_WORDS, _>(|| {
+        Ok(StartedKeyExchange::Single(Box::new(X25519Exchange::start(
+          self.random,
+        )?)))
+      })
     }
 
     fn name(&self) -> NamedGroup {
@@ -129,19 +153,24 @@ mod implementation {
       Ok(Self { secret, public })
     }
 
-    fn agree(self, peer_pub_key: &[u8]) -> Result<X25519SharedSecret, Error> {
+    fn agree(&mut self, peer_pub_key: &[u8]) -> Result<X25519SharedSecret, Error> {
       let peer: [u8; 32] = peer_pub_key.try_into().map_err(|_| PeerMisbehaved::InvalidKeyShare)?;
       self
         .secret
         .diffie_hellman(&X25519PublicKey::from_bytes(peer))
         .map_err(|_| PeerMisbehaved::InvalidKeyShare.into())
     }
+
+    /// The agreed secret in the type of rustls.
+    fn shared_secret(&mut self, peer_pub_key: &[u8]) -> Result<SharedSecret, Error> {
+      scrubbed::<CURVE_SCRUB_WORDS, _>(|| Ok(SharedSecret::from(self.agree(peer_pub_key)?.as_bytes().as_slice())))
+    }
   }
 
   #[cfg(feature = "x25519")]
   impl ActiveKeyExchange for X25519Exchange {
-    fn complete(self: Box<Self>, peer_pub_key: &[u8]) -> Result<SharedSecret, Error> {
-      Ok(SharedSecret::from(self.agree(peer_pub_key)?.as_bytes().as_slice()))
+    fn complete(mut self: Box<Self>, peer_pub_key: &[u8]) -> Result<SharedSecret, Error> {
+      self.shared_secret(peer_pub_key)
     }
 
     fn pub_key(&self) -> &[u8] {
@@ -184,9 +213,11 @@ mod implementation {
 
       impl SupportedKxGroup for $group {
         fn start(&self) -> Result<StartedKeyExchange, Error> {
-          Ok(StartedKeyExchange::Single(Box::new($exchange::start(
-            self.random,
-          )?)))
+          scrubbed::<CURVE_SCRUB_WORDS, _>(|| {
+            Ok(StartedKeyExchange::Single(Box::new($exchange::start(
+              self.random,
+            )?)))
+          })
         }
 
         fn name(&self) -> NamedGroup {
@@ -212,17 +243,32 @@ mod implementation {
         }
 
         /// Validate the peer's canonical uncompressed point, then agree.
-        fn agree(self, peer_pub_key: &[u8]) -> Result<$shared, Error> {
+        ///
+        /// The agreement consumes the secret, and a move does not clear its source. So the scalar one, which is public,
+        /// takes the place of the secret.
+        fn agree(&mut self, peer_pub_key: &[u8]) -> Result<$shared, Error> {
           let peer = $public::from_sec1_bytes(peer_pub_key).map_err(|_| PeerMisbehaved::InvalidKeyShare)?;
-          Ok(self.secret.diffie_hellman(&peer))
+          let one = $secret::try_generate_with(|scalar| {
+            scalar[$secret::LENGTH.strict_sub(1)] = 1;
+            Ok::<_, core::convert::Infallible>(())
+          });
+          let secret = core::mem::replace(&mut self.secret, one.expect("one is a valid scalar"));
+          Ok(secret.diffie_hellman(&peer))
+        }
+
+        /// The agreed secret in the type of rustls.
+        fn shared_secret(&mut self, peer_pub_key: &[u8]) -> Result<SharedSecret, Error> {
+          scrubbed::<CURVE_SCRUB_WORDS, _>(|| {
+            Ok(SharedSecret::from(
+              self.agree(peer_pub_key)?.as_bytes().as_slice(),
+            ))
+          })
         }
       }
 
       impl ActiveKeyExchange for $exchange {
-        fn complete(self: Box<Self>, peer_pub_key: &[u8]) -> Result<SharedSecret, Error> {
-          Ok(SharedSecret::from(
-            self.agree(peer_pub_key)?.as_bytes().as_slice(),
-          ))
+        fn complete(mut self: Box<Self>, peer_pub_key: &[u8]) -> Result<SharedSecret, Error> {
+          self.shared_secret(peer_pub_key)
         }
 
         fn pub_key(&self) -> &[u8] {
@@ -341,54 +387,59 @@ mod implementation {
 
         impl SupportedKxGroup for $group {
           fn start(&self) -> Result<StartedKeyExchange, Error> {
-            let classical = $classical::start(self.random)?;
-            // The key share decapsulates once, so keep the prepared form keygen already computed.
-            let (public_key, secret) = $kem::generate_prepared_keypair_in(
-              |output| {
+            scrubbed::<KEM_SCRUB_WORDS, _>(|| {
+              let classical = $classical::start(self.random)?;
+              // The key share decapsulates once, so keep the prepared form keygen already computed.
+              let (public_key, secret) = $kem::generate_prepared_keypair_in(
+                |output| {
+                  self
+                    .random
+                    .fill(output)
+                    .map_err(|_| MlKemError::RandomGenerationFailed)
+                },
+                Global,
+              )
+              .map_err(|_| Error::FailedToGetRandomBytes)?;
+              let mut public = [0; CLIENT_SHARE_LEN.next_multiple_of(8)];
+              let share = &mut public[..CLIENT_SHARE_LEN];
+              let (post_quantum_part, classical_part) = if POST_QUANTUM_FIRST {
+                share.split_at_mut($kem::ENCAPSULATION_KEY_SIZE)
+              } else {
+                let (classical_part, post_quantum_part) = share.split_at_mut(CLASSICAL_LEN);
+                (post_quantum_part, classical_part)
+              };
+              post_quantum_part.copy_from_slice(public_key.as_bytes());
+              classical_part.copy_from_slice(classical.pub_key());
+              Ok(StartedKeyExchange::Hybrid(Box::new(Exchange {
+                classical,
+                secret,
+                public,
+              })))
+            })
+          }
+
+          fn start_and_complete(&self, client_share: &[u8]) -> Result<CompletedKeyExchange, Error> {
+            scrubbed::<{ encapsulation_scrub_words($kem::ENCAPSULATION_KEY_SIZE) }, _>(|| {
+              let (kem_share, classical_share) =
+                split(client_share, CLIENT_SHARE_LEN).ok_or(PeerMisbehaved::InvalidKeyShare)?;
+              let peer = $encapsulation_key::try_from_slice(kem_share).map_err(|_| PeerMisbehaved::InvalidKeyShare)?;
+              let mut classical = $classical::start(self.random)?;
+              let mut classical_public = [0; CLASSICAL_LEN];
+              classical_public.copy_from_slice(classical.pub_key());
+              let classical_secret = classical.agree(classical_share)?;
+              let (ciphertext, kem_secret) = $kem::encapsulate(&peer, |output| {
                 self
                   .random
                   .fill(output)
                   .map_err(|_| MlKemError::RandomGenerationFailed)
-              },
-              Global,
-            )
-            .map_err(|_| Error::FailedToGetRandomBytes)?;
-            let mut public = [0; CLIENT_SHARE_LEN];
-            let (post_quantum_part, classical_part) = if POST_QUANTUM_FIRST {
-              public.split_at_mut($kem::ENCAPSULATION_KEY_SIZE)
-            } else {
-              let (classical_part, post_quantum_part) = public.split_at_mut(CLASSICAL_LEN);
-              (post_quantum_part, classical_part)
-            };
-            post_quantum_part.copy_from_slice(public_key.as_bytes());
-            classical_part.copy_from_slice(classical.pub_key());
-            Ok(StartedKeyExchange::Hybrid(Box::new(Exchange {
-              classical,
-              secret,
-              public,
-            })))
-          }
-
-          fn start_and_complete(&self, client_share: &[u8]) -> Result<CompletedKeyExchange, Error> {
-            let (kem_share, classical_share) =
-              split(client_share, CLIENT_SHARE_LEN).ok_or(PeerMisbehaved::InvalidKeyShare)?;
-            let peer = $encapsulation_key::try_from_slice(kem_share).map_err(|_| PeerMisbehaved::InvalidKeyShare)?;
-            let classical = $classical::start(self.random)?;
-            let mut classical_public = [0; CLASSICAL_LEN];
-            classical_public.copy_from_slice(classical.pub_key());
-            let classical_secret = classical.agree(classical_share)?;
-            let (ciphertext, kem_secret) = $kem::encapsulate(&peer, |output| {
-              self
-                .random
-                .fill(output)
-                .map_err(|_| MlKemError::RandomGenerationFailed)
-            })
-            // The peer key passed its FIPS 203 check at import, so only entropy can fail.
-            .map_err(|_| Error::FailedToGetRandomBytes)?;
-            Ok(CompletedKeyExchange {
-              group: self.name(),
-              pub_key: concat(ciphertext.as_bytes(), &classical_public),
-              secret: SharedSecret::from(concat(kem_secret.as_bytes(), classical_secret.as_bytes())),
+              })
+              // The peer key passed its FIPS 203 check at import, so only entropy can fail.
+              .map_err(|_| Error::FailedToGetRandomBytes)?;
+              Ok(CompletedKeyExchange {
+                group: self.name(),
+                pub_key: concat(ciphertext.as_bytes(), &classical_public),
+                secret: SharedSecret::from(concat(kem_secret.as_bytes(), classical_secret.as_bytes())),
+              })
             })
           }
 
@@ -404,25 +455,28 @@ mod implementation {
         struct Exchange {
           classical: $classical,
           secret: Box<$decapsulation_key>,
-          public: [u8; CLIENT_SHARE_LEN],
+          /// The client share, and zeros up to a whole word. Padding would carry old stack bytes to the heap.
+          public: [u8; CLIENT_SHARE_LEN.next_multiple_of(8)],
         }
 
         impl ActiveKeyExchange for Exchange {
-          fn complete(self: Box<Self>, server_share: &[u8]) -> Result<SharedSecret, Error> {
-            let (kem_share, classical_share) =
-              split(server_share, SERVER_SHARE_LEN).ok_or(PeerMisbehaved::InvalidKeyShare)?;
-            let ciphertext = $ciphertext::try_from_slice(kem_share).map_err(|_| PeerMisbehaved::InvalidKeyShare)?;
-            let classical_secret = self.classical.agree(classical_share)?;
-            // ML-KEM rejects implicitly, so a typed ciphertext cannot fail decapsulation.
-            let kem_secret = self.secret.decapsulate(&ciphertext);
-            Ok(SharedSecret::from(concat(
-              kem_secret.as_bytes(),
-              classical_secret.as_bytes(),
-            )))
+          fn complete(mut self: Box<Self>, server_share: &[u8]) -> Result<SharedSecret, Error> {
+            scrubbed::<KEM_SCRUB_WORDS, _>(|| {
+              let (kem_share, classical_share) =
+                split(server_share, SERVER_SHARE_LEN).ok_or(PeerMisbehaved::InvalidKeyShare)?;
+              let ciphertext = $ciphertext::try_from_slice(kem_share).map_err(|_| PeerMisbehaved::InvalidKeyShare)?;
+              let classical_secret = self.classical.agree(classical_share)?;
+              // ML-KEM rejects implicitly, so a typed ciphertext cannot fail decapsulation.
+              let kem_secret = self.secret.decapsulate(&ciphertext);
+              Ok(SharedSecret::from(concat(
+                kem_secret.as_bytes(),
+                classical_secret.as_bytes(),
+              )))
+            })
           }
 
           fn pub_key(&self) -> &[u8] {
-            &self.public
+            &self.public[..CLIENT_SHARE_LEN]
           }
 
           fn ffdhe_group(&self) -> Option<FfdheGroup<'static>> {
@@ -439,10 +493,8 @@ mod implementation {
             (NamedGroup::$classical_name, self.classical.pub_key())
           }
 
-          fn complete_component(self: Box<Self>, peer_pub_key: &[u8]) -> Result<SharedSecret, Error> {
-            Ok(SharedSecret::from(
-              self.classical.agree(peer_pub_key)?.as_bytes().as_slice(),
-            ))
+          fn complete_component(mut self: Box<Self>, peer_pub_key: &[u8]) -> Result<SharedSecret, Error> {
+            self.classical.shared_secret(peer_pub_key)
           }
 
           fn into_key_exchange(self: Box<Self>) -> Box<dyn ActiveKeyExchange> {
@@ -514,19 +566,21 @@ mod implementation {
           }
 
           fn start_and_complete(&self, client_share: &[u8]) -> Result<CompletedKeyExchange, Error> {
-            let peer = $encapsulation_key::try_from_slice(client_share).map_err(|_| PeerMisbehaved::InvalidKeyShare)?;
-            let (ciphertext, secret) = $kem::encapsulate(&peer, |output| {
-              self
-                .random
-                .fill(output)
-                .map_err(|_| MlKemError::RandomGenerationFailed)
-            })
-            // The peer key passed its FIPS 203 check at import, so only entropy can fail.
-            .map_err(|_| Error::FailedToGetRandomBytes)?;
-            Ok(CompletedKeyExchange {
-              group: self.name(),
-              pub_key: ciphertext.as_bytes().to_vec(),
-              secret: SharedSecret::from(secret.as_bytes().as_slice()),
+            scrubbed::<{ encapsulation_scrub_words($kem::ENCAPSULATION_KEY_SIZE) }, _>(|| {
+              let peer = $encapsulation_key::try_from_slice(client_share).map_err(|_| PeerMisbehaved::InvalidKeyShare)?;
+              let (ciphertext, secret) = $kem::encapsulate(&peer, |output| {
+                self
+                  .random
+                  .fill(output)
+                  .map_err(|_| MlKemError::RandomGenerationFailed)
+              })
+              // The peer key passed its FIPS 203 check at import, so only entropy can fail.
+              .map_err(|_| Error::FailedToGetRandomBytes)?;
+              Ok(CompletedKeyExchange {
+                group: self.name(),
+                pub_key: ciphertext.as_bytes().to_vec(),
+                secret: SharedSecret::from(secret.as_bytes().as_slice()),
+              })
             })
           }
 

@@ -42,6 +42,7 @@ impl<const N: usize> CeRoundKeys<N> {
 }
 
 impl<const N: usize> Drop for CeRoundKeys<N> {
+  #[inline(always)]
   fn drop(&mut self) {
     // SAFETY: `self.rk` is a valid, aligned, fully-initialized [uint8x16_t; N].
     // Reinterpreting as a byte slice for zeroization is sound.
@@ -55,13 +56,12 @@ impl<const N: usize> Drop for CeRoundKeys<N> {
 #[inline(always)]
 pub(super) fn load_key<const N: usize>(key: &[u8]) -> [uint8x16_t; 2] {
   assert_eq!(key.len(), CeRoundKeys::<N>::KEY_BLOCKS.strict_mul(16));
+  let (blocks, _) = key.as_chunks::<16>();
   // SAFETY: NEON is the AArch64 baseline, and each load covers 16 bytes.
   unsafe {
-    let mut blocks = [vdupq_n_u8(0); 2];
-    for (block, bytes) in blocks.iter_mut().zip(key.as_chunks::<16>().0) {
-      *block = vld1q_u8(bytes.as_ptr());
-    }
-    blocks
+    let load = |block: &[u8; 16]| vld1q_u8(block.as_ptr());
+    // The compiler can turn a loop over the blocks into a `memcpy` to the stack.
+    [load(&blocks[0]), blocks.get(1).map_or_else(|| vdupq_n_u8(0), load)]
   }
 }
 

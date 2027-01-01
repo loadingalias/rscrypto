@@ -25,7 +25,7 @@ const STACK_SCRUB_WORDS: usize = cfg_select! {
 /// The same between two buffers, which keeps the state of the authenticator above the kernels.
 const DIRECT_STACK_SCRUB_WORDS: usize = cfg_select! {
   all(target_arch = "x86_64", any(windows, target_os = "uefi")) => 360,
-  target_arch = "x86_64" => 312,
+  target_arch = "x86_64" => 328,
   target_arch = "aarch64" => 424,
   _ => 264,
 };

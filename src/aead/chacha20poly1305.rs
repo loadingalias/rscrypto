@@ -16,12 +16,16 @@ const TAG_SIZE: usize = 16;
 const NONCE_SIZE: usize = Nonce96::LENGTH;
 const MAX_PLAINTEXT_LEN: u64 = (u32::MAX as u64) * (chacha20::BLOCK_SIZE as u64);
 /// Eight-byte words that the composed kernels can use below their caller.
-const STACK_SCRUB_WORDS: usize = 256;
+const STACK_SCRUB_WORDS: usize = cfg_select! {
+  all(target_arch = "x86_64", any(windows, target_os = "uefi")) => 272,
+  _ => 256,
+};
 /// The same for an open over segments, which keeps the state of the authenticator above the kernels.
 const SEGMENTS_STACK_SCRUB_WORDS: usize = cfg_select! {
-  all(target_arch = "x86_64", any(windows, target_os = "uefi")) => 392,
-  target_arch = "x86_64" => 320,
-  _ => 296,
+  all(target_arch = "x86_64", any(windows, target_os = "uefi")) => 408,
+  target_arch = "x86_64" => 344,
+  target_arch = "powerpc64" => 320,
+  _ => 304,
 };
 /// The same for one portable ChaCha20 block and a short Poly1305 message.
 #[cfg(any(
@@ -35,7 +39,8 @@ const SEGMENTS_STACK_SCRUB_WORDS: usize = cfg_select! {
 ))]
 const SHORT_STACK_SCRUB_WORDS: usize = cfg_select! {
   target_arch = "powerpc64" => 112,
-  _ => 80,
+  any(windows, target_os = "uefi") => 104,
+  _ => 88,
 };
 #[cfg(any(
   all(target_arch = "x86_64", target_feature = "sse2"),
@@ -189,15 +194,11 @@ impl ChaCha20Poly1305 {
       target_endian = "little"
     )
   ))]
-  fn empty_text_tag(&self, nonce: &Nonce96, aad: &[u8]) -> Option<[u8; TAG_SIZE]> {
-    (aad.len() <= SMALL_AAD_FAST_MAX).then(|| {
-      scrubbed::<SHORT_STACK_SCRUB_WORDS, _>(true, || {
-        let mut poly_key = chacha20::poly1305_key_gen(self.key.as_bytes(), nonce.as_bytes());
-        let tag = poly1305::authenticate_aead_empty_text_portable(aad, &poly_key);
-        ct::zeroize(&mut poly_key);
-        tag
-      })
-    })
+  fn empty_text_tag(&self, nonce: &Nonce96, aad: &[u8]) -> [u8; TAG_SIZE] {
+    let mut poly_key = chacha20::poly1305_key_gen(self.key.as_bytes(), nonce.as_bytes());
+    let tag = poly1305::authenticate_aead_empty_text_portable(aad, &poly_key);
+    ct::zeroize(&mut poly_key);
+    tag
   }
 
   #[cfg(all(
@@ -932,9 +933,8 @@ impl Aead for ChaCha20Poly1305 {
         target_endian = "little"
       )
     ))]
-    if buffer.is_empty()
-      && let Some(tag) = self.empty_text_tag(nonce, aad)
-    {
+    if buffer.is_empty() && aad.len() <= SMALL_AAD_FAST_MAX {
+      let tag = scrubbed::<SHORT_STACK_SCRUB_WORDS, _>(true, || self.empty_text_tag(nonce, aad));
       return Ok(ChaCha20Poly1305Tag::from_bytes(tag));
     }
 
@@ -1013,10 +1013,10 @@ impl Aead for ChaCha20Poly1305 {
         target_endian = "little"
       )
     ))]
-    if buffer.is_empty()
-      && let Some(expected) = &mut self.empty_text_tag(nonce, aad)
-    {
-      return super::verify(expected, tag.as_bytes(), buffer);
+    if buffer.is_empty() && aad.len() <= SMALL_AAD_FAST_MAX {
+      return scrubbed::<SHORT_STACK_SCRUB_WORDS, _>(true, || {
+        super::verify(&mut self.empty_text_tag(nonce, aad), tag.as_bytes(), buffer)
+      });
     }
 
     #[cfg(all(
@@ -1194,18 +1194,21 @@ mod tests {
     let nonce = Nonce96::from_bytes([0x24; NONCE_SIZE]);
     let cipher = ChaCha20Poly1305::new(&key);
 
-    for aad_len in [0usize, 1, 14, 15, 16, 17, 31, 32, 33, 63, 64] {
+    for aad_len in [0usize, 1, 14, 15, 16, 17, 31, 32, 33, SMALL_AAD_FAST_MAX] {
       let aad = (0u8..)
         .take(aad_len)
         .map(|index| 0xa7u8.wrapping_add(index.wrapping_mul(7)))
         .collect::<Vec<_>>();
       let mut ciphertext = Vec::new();
 
-      let expected_tag = cipher
+      let expected = cipher
         .encrypt_in_place_owned_unchecked(&nonce, &aad, &mut ciphertext)
         .expect("owned path must produce an empty-text tag");
-      let expected = (aad_len <= SMALL_AAD_FAST_MAX).then(|| expected_tag.to_bytes());
-      assert_eq!(cipher.empty_text_tag(&nonce, &aad), expected, "aad_len={aad_len}");
+      assert_eq!(
+        cipher.empty_text_tag(&nonce, &aad),
+        expected.to_bytes(),
+        "aad_len={aad_len}"
+      );
     }
   }
 

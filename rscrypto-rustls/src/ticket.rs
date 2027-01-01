@@ -14,9 +14,12 @@ use std::time::Instant;
 
 use rscrypto::aead::{Nonce96, expert::AeadWithNonce};
 use rscrypto::platform::ProcessOrigin;
-use rscrypto::{Aes256Gcm, Aes256GcmKey, Aes256GcmTag, SecretBytes, SecretVec};
+use rscrypto::{Aes256Gcm, Aes256GcmKey, Aes256GcmTag, SecretVec};
 use rustls::crypto::{GetRandomFailed, SecureRandom, TicketProducer};
 use rustls::time_provider::TimeProvider;
+
+use crate::aead::CONSTRUCTION_SCRUB_WORDS;
+use crate::scrub::scrubbed;
 
 const ROTATION: Duration = Duration::from_secs(6 * 60 * 60);
 const MAX_PLAINTEXT: usize = 16_384;
@@ -149,15 +152,15 @@ struct Generation {
 }
 
 impl Generation {
-  // Publish only into the final slot. The caller clears this worker's frame after it returns.
-  #[inline(never)]
+  /// Put a new key straight into its final slot.
   fn install(
     slot: &mut Option<Self>,
     created: Duration,
     fill: impl FnOnce(&mut [u8; 32]) -> Result<(), GetRandomFailed>,
   ) -> Result<(), GetRandomFailed> {
-    let secret = SecretBytes::try_fill_with(fill)?;
-    let key = Aes256GcmKey::from_bytes(*secret.as_bytes());
+    let mut drawn = Ok(());
+    let key = Aes256GcmKey::generate(|out| drawn = fill(out));
+    drawn?;
     slot.get_or_insert_with(|| Self {
       key: TicketKey::from_key(&key),
       created,
@@ -212,8 +215,7 @@ impl Keys {
     }
     let slot = &mut self.slots[usize::from(self.second_is_current)];
     if slot.is_none() {
-      let _scrub = crate::aead::ConstructionStackScrub;
-      Generation::install(slot, now, |out| source.fill(out))?;
+      scrubbed::<CONSTRUCTION_SCRUB_WORDS, _>(|| Generation::install(slot, now, |out| source.fill(out)))?;
     }
     Ok(())
   }

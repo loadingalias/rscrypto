@@ -322,7 +322,7 @@ fn x86_64_rsa_montgomery_kernel_matches_portable_across_supported_widths() {
     let modulus = rsa_montgomery_test_modulus(words);
     let a = rsa_montgomery_test_limbs(words, 0x243f_6a88_85a3_08d3);
     let b = rsa_montgomery_test_limbs(words, 0x1319_8a2e_0370_7344);
-    let r2 = public_montgomery_r2(&modulus);
+    let r2 = private_montgomery_r2(&modulus);
     let mut kernel_t = vec![0u64; rsa_x86_64_mont::scratch_words(words)];
     let mut portable_t = vec![0u64; words.strict_mul(2).strict_add(2)];
     let mut kernel_out = vec![0u64; words];
@@ -518,11 +518,10 @@ fn public_montgomery_r2_matches_doubling_definition() {
         reference_double_mod_in_place(&mut expected, &modulus.limbs);
       }
 
-      assert_eq!(
-        &*public_montgomery_r2(&modulus),
-        expected.as_slice(),
-        "{words} limbs, top byte {top:#04x}"
-      );
+      let [mut r2, mut tmp] = [(); 2].map(|()| vec![0u64; words]);
+      let mut t = vec![0u64; words.strict_mul(2).strict_add(2)];
+      public_montgomery_r2_into(&mut r2, &modulus, &mut tmp, &mut t);
+      assert_eq!(r2, expected, "{words} limbs, top byte {top:#04x}");
       let precomputed = RsaPublicModulus::new_with_montgomery_r2(&bytes, modulus.bits);
       assert_eq!(
         precomputed.montgomery_r2(),

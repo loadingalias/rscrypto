@@ -7,7 +7,7 @@ crate::aead::rv64_aes_wrappers!("zknd": aes64ds(rs1, rs2), aes64dsm(rs1, rs2), a
 ///
 /// Each round key is split into the two register halves that [`load_halves`]
 /// describes.
-#[repr(C, align(64))]
+#[repr(C, align(16))]
 pub(super) struct RvScalarRoundKeys<const N: usize> {
   rk: [(u64, u64); N],
 }

@@ -14,7 +14,7 @@ const TAG_SIZE: usize = 16;
 /// Eight-byte words of dead stack that [`AesSivCmac256::new`] overwrites.
 const NEW_SCRUB_WORDS: usize = cfg_select! {
   any(target_arch = "x86_64", target_arch = "aarch64") => 256,
-  _ => 384,
+  _ => 448,
 };
 
 define_aead_key_type!(AesSivCmac256Key, KEY_SIZE, "AES-SIV-CMAC-256 secret key (32 bytes).");

@@ -206,7 +206,7 @@ impl RsaPublicModulus {
       n0_256,
     };
     if precompute_r2 {
-      modulus.r2 = Some(public_montgomery_r2(&modulus));
+      modulus.r2 = Some(private_montgomery_r2(&modulus));
     }
     modulus
   }
@@ -862,15 +862,6 @@ fn limb_bit_len(limbs: &[u64]) -> usize {
   0
 }
 
-fn public_montgomery_r2(modulus: &RsaPublicModulus) -> Box<[u64]> {
-  let limbs = modulus.limbs.len();
-  let mut r2 = vec![0u64; limbs];
-  let mut tmp = vec![0u64; limbs];
-  let mut t = vec![0u64; limbs.strict_mul(2).strict_add(2)];
-  public_montgomery_r2_into(&mut r2, modulus, &mut tmp, &mut t);
-  r2.into_boxed_slice()
-}
-
 /// Write `R² mod n` for `R = 2^(64·L)` and the odd `L`-limb public modulus `n`.
 ///
 /// Doubling from `2^(bits(n) - 1)` reaches `2^(65·L) mod n`, the Montgomery form of `2^L`.
@@ -891,10 +882,10 @@ fn public_montgomery_r2_into(r2: &mut [u64], modulus: &RsaPublicModulus, tmp: &m
   }
 }
 
-/// Return `R² mod n` as [`public_montgomery_r2_into`] computes it, for a secret `n`.
+/// Return `R² mod n` as [`public_montgomery_r2_into`] computes it, for the modulus or a secret prime of a private key.
 ///
-/// The first byte of `n` is nonzero, so `2^(8·(bytes - 1))` is below `n`. The doublings start there and
-/// do not read the bit length of `n`.
+/// For a prime, `bits` is the width of its bytes, and its first byte is nonzero. So `2^(bits - 8)` is below `n`. The
+/// doublings start there and do not read the bit length of `n`.
 fn private_montgomery_r2(modulus: &RsaPublicModulus) -> Box<[u64]> {
   let limbs = modulus.limbs.len();
   let mut r2 = vec![0u64; limbs];

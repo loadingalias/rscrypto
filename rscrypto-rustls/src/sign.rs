@@ -15,6 +15,11 @@ use rustls::crypto::KeyProvider;
 use rustls::crypto::SigningKey;
 use rustls::pki_types::PrivateKeyDer;
 
+use crate::scrub::scrubbed;
+
+/// Eight-byte words of dead stack that the load of a key can use.
+const LOAD_SCRUB_WORDS: usize = 2304;
+
 #[cfg(any(feature = "ml-dsa", feature = "mldsa65-ed25519", feature = "mldsa65-ecdsa-p256"))]
 macro_rules! impl_tls_signer {
   ($entropy_error:path) => {
@@ -237,30 +242,32 @@ impl KeyProvider for Provider {
       return Err(key_rejected());
     }
     let _random = self.random;
-    #[cfg(any(feature = "mldsa65-ed25519", feature = "mldsa65-ecdsa-p256"))]
-    if let Some(key) = composite::load(&key_der, _random, self.compact) {
-      return Ok(Box::new(key));
-    }
-    #[cfg(feature = "ml-dsa")]
-    if let Some(key) = mldsa::load(&key_der, _random, self.compact) {
-      return Ok(Box::new(key));
-    }
-    #[cfg(feature = "rsa")]
-    if let Some(key) = rsa::load(
-      &key_der,
-      _random,
-      self.compact,
-      self.rsa_sizes,
-      #[cfg(feature = "chacha20-rng")]
-      self.scoped,
-    )? {
-      return Ok(Box::new(key));
-    }
-    #[cfg(any(feature = "ed25519", feature = "ecdsa-p256", feature = "ecdsa-p384"))]
-    if let Some(key) = curve::load(&key_der, _random)? {
-      return Ok(Box::new(key));
-    }
-    Err(key_rejected())
+    scrubbed::<LOAD_SCRUB_WORDS, _>(|| {
+      #[cfg(any(feature = "mldsa65-ed25519", feature = "mldsa65-ecdsa-p256"))]
+      if let Some(key) = composite::load(&key_der, _random, self.compact) {
+        return Ok(Box::new(key) as Box<dyn SigningKey>);
+      }
+      #[cfg(feature = "ml-dsa")]
+      if let Some(key) = mldsa::load(&key_der, _random, self.compact) {
+        return Ok(Box::new(key) as Box<dyn SigningKey>);
+      }
+      #[cfg(feature = "rsa")]
+      if let Some(key) = rsa::load(
+        &key_der,
+        _random,
+        self.compact,
+        self.rsa_sizes,
+        #[cfg(feature = "chacha20-rng")]
+        self.scoped,
+      )? {
+        return Ok(Box::new(key) as Box<dyn SigningKey>);
+      }
+      #[cfg(any(feature = "ed25519", feature = "ecdsa-p256", feature = "ecdsa-p384"))]
+      if let Some(key) = curve::load(&key_der, _random)? {
+        return Ok(Box::new(key) as Box<dyn SigningKey>);
+      }
+      Err(key_rejected())
+    })
   }
 }
 
@@ -478,7 +485,7 @@ mod curve {
 mod rsa {
   use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
   use core::fmt;
-  use std::sync::Mutex;
+  use std::sync::{LazyLock, Mutex};
 
   use rscrypto::{
     RsaPkcs1v15Profile, RsaPrivateKey, RsaPssProfile, RsaPublicKeyPolicy, RsaSignatureProfile, RsaSigningWorkspace,
@@ -521,8 +528,9 @@ mod rsa {
     ),
   ];
 
-  /// Idle signing workspaces that one loaded key keeps, at most.
-  const MAX_IDLE_WORKSPACES: usize = 64;
+  /// Idle signing workspaces that one loaded key keeps, at most: one for each signature that can run at the same time.
+  static MAX_IDLE_WORKSPACES: LazyLock<usize> =
+    LazyLock::new(|| std::thread::available_parallelism().map_or(1, usize::from).min(64));
 
   /// Load an RSA key, or `None` if `der` holds no valid RSA key in `sizes`.
   ///
@@ -556,18 +564,11 @@ mod rsa {
       None
     };
     let spki = key.public_key().to_spki_der();
-    let idle_limit = if compact {
-      0
-    } else {
-      std::thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(MAX_IDLE_WORKSPACES)
-    };
     Ok(Some(Key {
       shared: Arc::new(Shared {
         key,
         idle: Mutex::new(Vec::new()),
-        idle_limit,
+        compact,
         #[cfg(feature = "chacha20-rng")]
         blinding,
       }),
@@ -579,12 +580,12 @@ mod rsa {
   /// A loaded key and its idle workspaces, shared by the key and its signers.
   struct Shared {
     key: RsaPrivateKey,
-    /// Workspaces that no signature is using; at most `idle_limit`. Signing
-    /// clears a workspace's scratch before it returns, and the workspace keeps
-    /// its blinding pair between signatures.
+    /// Workspaces that no signature is using; at most `MAX_IDLE_WORKSPACES`.
+    /// Signing clears a workspace's scratch before it returns, and the workspace
+    /// keeps its blinding pair between signatures.
     idle: Mutex<Vec<RsaSigningWorkspace>>,
-    /// Zero for a compact key, which keeps no workspace.
-    idle_limit: usize,
+    /// Keep no workspace.
+    compact: bool,
     /// The key's own blinding generator, with `Provider::scoped`.
     #[cfg(feature = "chacha20-rng")]
     blinding: Option<crate::replay::Stream>,
@@ -615,8 +616,11 @@ mod rsa {
 
     /// Keep `workspace` for the next signature, or drop it at the limit.
     fn give_back(&self, workspace: RsaSigningWorkspace) {
+      if self.compact {
+        return;
+      }
       let mut idle = self.idle.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-      if idle.len() < self.idle_limit {
+      if idle.len() < *MAX_IDLE_WORKSPACES {
         idle.push(workspace);
       }
     }
@@ -626,7 +630,7 @@ mod rsa {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
       f.debug_struct("RsaKey")
         .field("key", &self.key)
-        .field("idle_limit", &self.idle_limit)
+        .field("compact", &self.compact)
         .finish_non_exhaustive()
     }
   }
