@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.5.0] - 2027-01-01
+- The default key exchange groups are now X25519MLKEM768, SecP384r1MLKEM1024, MLKEM1024, P-384, X25519, and P-256, in this order. Before, they were X25519MLKEM768, X25519, P-256, and P-384. The new order also applies to `ClientProvider` and to opt-in TLS 1.2. ML-DSA authentication is now a default feature.
+  - P-384 is the first classical group. On the first connection to a server, a client makes a P-384 key in addition to its X25519MLKEM768 key. A server with X25519, but with neither X25519MLKEM768 nor P-384, needs one more round trip. rustls then remembers the group of that server. On 31 December 2026, `github.com`, `api.github.com`, and `ghcr.io` are such servers.
+  - The first ClientHello to a server is 75 bytes larger: 1,504 bytes for `localhost`. It can need a second TCP segment.
+  - ML-DSA makes a stripped client about 130 KiB larger on Arm64 macOS. To leave it out, set `default-features = false` and select the other features.
+  - `default_provider()` can now connect to `cnsa2_provider()` if each certificate uses ML-DSA-87.
+  - `post_quantum_required_provider()` also accepts SecP384r1MLKEM1024.
+  - X25519 and P-256 will leave the default groups before 2028. NIST disallows new use of P-256 after 2027, and it does not approve X25519 outside a hybrid. Both groups stay in the crate.
+  
+  To keep the old list, set `provider.kx_groups = vec![X25519MLKEM768, X25519, SECP256R1, SECP384R1].into()` with the constants of `kx_group`.
+
+- The provider now needs rustls `=0.24.0-dev.4` and rustls-webpki `=0.104.0-alpha.9`. Use the same rustls version in your crate. This rustls release has these security fixes:
+  - A client without a certificate can no longer resume a session on a server that requires one.
+  - A resumed session can no longer outlive the certificates that verified it. The prepared verifiers give rustls this limit.
+  - Path building examines a limited number of intermediates.
+  
+  `enforce_revocation_expiration` now also rejects a list before its issue time.
+  By default, a rustls client now sends a post-quantum key share and a classical one.
+
+- The provider now overwrites the stack after each call that moves a secret, also with Cargo's default release profile. Before, it did this only for record, packet, ticket, and HMAC keys, and on Arm64 Linux for address tokens. Now it also covers HKDF states, HPKE keys, each key exchange, the load of a signing key, and each QUIC key.
+  
+  A completed key exchange no longer leaves its private key in the heap block that it frees.
+  
+  The construction of a record, packet, or ticket key now overwrites 6 KiB of stack, not 32 KiB. On Intel Xeon 6, the old overwrite took 23% of a resumed TLS 1.2 handshake.
+
+- The provider now compiles on stable Rust for POWER, IBM Z, and RV64 Linux. The new `nightly` feature enables the `nightly` feature of rscrypto. On these targets, it keeps the vector backends, which need nightly Rust.
+
+- Install session ticket keys in their final slots and clear temporary stack storage after each draw.
+  Rotate keys without moving the previous key. Clear the generator argument when a replay stream takes ownership.
+
+### 📦 Dependencies
+
+- updated rscrypto to 0.16.2
 ## [0.4.1] - 2026-12-28
 - TLS works on x86-64 processors with the SHA-512 instructions, for example Intel Arrow Lake-S and Lunar Lake. Before, rscrypto gave wrong SHA-384 and SHA-512 digests there. So the provider refused valid certificates that use these hashes or Ed25519, and a handshake with a SHA-384 cipher suite failed against a correct peer.
 

@@ -2645,7 +2645,7 @@ dependencies = [
 
 [[package]]
 name = "rscrypto"
-version = "0.16.1"
+version = "0.16.2"
 dependencies = [
  "aegis",
  "aes",
@@ -2724,7 +2724,7 @@ dependencies = [
 
 [[package]]
 name = "rscrypto-rustls"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "aes",
  "rscrypto",
