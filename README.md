@@ -38,7 +38,7 @@ Use SHA-256 for a complete message or feed it one chunk at a time.
 
 ```toml
 [dependencies]
-rscrypto = { version = "0.16.1", default-features = false, features = ["sha2"] }
+rscrypto = { version = "0.16.2", default-features = false, features = ["sha2"] }
 ```
 
 ```rust
@@ -60,7 +60,7 @@ Messages can have different lengths. The operation needs neither `alloc` nor `st
 
 ```toml
 [dependencies]
-rscrypto = { version = "0.16.1", default-features = false, features = ["blake2b"] }
+rscrypto = { version = "0.16.2", default-features = false, features = ["blake2b"] }
 ```
 
 ```rust
@@ -85,7 +85,7 @@ This example uses the operating system to generate a key and a random nonce.
 
 ```toml
 [dependencies]
-rscrypto = { version = "0.16.1", features = ["xchacha20poly1305", "os-entropy"] }
+rscrypto = { version = "0.16.2", features = ["xchacha20poly1305", "os-entropy"] }
 ```
 
 ```rust
@@ -149,7 +149,7 @@ The [API compatibility notes](docs/api-compatibility.md) cover the migrations fr
 
 ## TLS and QUIC provider
 
-Use [`rscrypto-rustls` 0.4.1](rscrypto-rustls/README.md#install) with `rscrypto` 0.16.1 and `std`.
+Use [`rscrypto-rustls` 0.5.0](rscrypto-rustls/README.md#install) with `rscrypto` 0.16.2 and `std`.
 For a direct rustls dependency, use the provider's version, so that the configuration types match.
 The [provider quick start](rscrypto-rustls/README.md#quick-start) shows how to prefer or require hybrid key exchange.
 

@@ -28,11 +28,11 @@ third-party security audit. See [Limits](#limits).
 
 ```toml
 [dependencies]
-rscrypto-rustls = "0.4.1"
-rustls = "=0.24.0-dev.3"
+rscrypto-rustls = "0.5.0"
+rustls = "=0.24.0-dev.4"
 ```
 
-The provider requires rscrypto 0.16.1 or a compatible patch release.
+The provider requires rscrypto 0.16.2 or a compatible patch release.
 Use the same rustls version as the provider so that the configuration types match.
 The crate needs `std` and Rust 1.100.0 or later.
 
@@ -191,7 +191,7 @@ The [platform guide](https://github.com/loadingalias/rscrypto/blob/main/docs/pla
 For a CNSA 2.0 product, select only the algorithms of `cnsa2_provider()`. This build has no elliptic curve and no RSA.
 
 ```toml
-rscrypto-rustls = { version = "0.4.1", default-features = false, features = ["os-entropy", "hkdf", "aes-gcm", "ml-kem", "ml-dsa"] }
+rscrypto-rustls = { version = "0.5.0", default-features = false, features = ["os-entropy", "hkdf", "aes-gcm", "ml-kem", "ml-dsa"] }
 ```
 
 The [feature guide](https://github.com/loadingalias/rscrypto/blob/main/docs/features.md#list-the-algorithms-of-a-product) shows

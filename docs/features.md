@@ -11,13 +11,13 @@ Choose one entry for the `[dependencies]` section of `Cargo.toml`.
 For SHA-2 in a `no_std` build, disable the default features.
 
 ```toml
-rscrypto = { version = "0.16.1", default-features = false, features = ["sha2"] }
+rscrypto = { version = "0.16.2", default-features = false, features = ["sha2"] }
 ```
 
 For all primitive families with operating-system randomness, keep the defaults.
 
 ```toml
-rscrypto = { version = "0.16.1", features = ["full", "os-entropy"] }
+rscrypto = { version = "0.16.2", features = ["full", "os-entropy"] }
 ```
 
 Umbrella features are convenient, but they make the build larger:
